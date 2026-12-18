@@ -218,6 +218,15 @@
   - `ignoreActivities`（`crates/pv-plugins/src/ignore_activities.rs`，依 `../Vencord/src/plugins/ignoreActivities/index.tsx`）：於送出 Gateway `op: 3` 時依 `ignoredNames` / `whitelistMode` 過濾特定遊戲/活動。
 - **直接安裝／解除安裝工具鏈（Phase 4 雛形，`crates/pv-launcher/src/main.rs`）**：
   - 支援 `pv-launcher install <dest> <phoenix-exe>` 與 `pv-launcher uninstall <dest>`：自動複製 `pv-inject.exe`、`pv_loader.dll`、產生預設 `config.toml` 與一鍵啟動腳本 `Launch-PhoenixVencord.cmd`（解除安裝時保留 `config.toml`），已於 `local/test-dist` 實測安裝與移除。
+- **新增第 19～24 個 Vencord 等價外掛（累計 24 個內建外掛、51 個單元測試全數通過）**：
+  - `iLoveSpam`（`crates/pv-plugins/src/i_love_spam.rs`，依 `../Vencord/src/plugins/iLoveSpam/index.ts`）：清除訊息旗標 `1 << 20`，不摺疊被標記為疑似垃圾訊息的內容。
+  - `autoDndWhilePlaying`（`crates/pv-plugins/src/auto_dnd_while_playing.rs`，依 `../Vencord/src/plugins/autoDndWhilePlaying/index.ts`）：當 Gateway `op: 3` 含活動時自動將狀態切換為 `dnd`（可設 `statusToSet`）。
+  - `superReactionTweaks`（`crates/pv-plugins/src/super_reaction_tweaks.rs`，依 `../Vencord/src/plugins/superReactionTweaks/index.ts`）：移除 `MESSAGE_CREATE` / `MESSAGE_UPDATE` / `MESSAGE_REACTION_ADD` 的超級表情符號 burst 中繼資料。
+  - `hideAttachments`（`crates/pv-plugins/src/hide_attachments.rs`，依 `../Vencord/src/plugins/hideAttachments/index.tsx`）：隱藏接收訊息中的附件清單。
+  - `fixImagesQuality`（`crates/pv-plugins/src/fix_images_quality.rs`，依 `../Vencord/src/plugins/fixImagesQuality/index.tsx`）：將 `media.discordapp.net/attachments/...` 重寫為原圖 `cdn.discordapp.com`。
+  - `customCommands`（`crates/pv-plugins/src/custom_commands.rs`，依 `../Vencord/src/plugins/customCommands/index.ts`）：在送出訊息前展開自訂指令觸發詞（`tags = "!shrug=..."`）。
+- **`ThemeConfig::css_file` 支援（`crates/pv-core/src/config.rs`、`crates/pv-loader/src/lib.rs`）**：
+  - 支援直接指定外部 `.theme.css` 檔案路徑，解析 `--token: #RRGGBB[AA];` 並套用至 `ManaThemeColors`。
 - **User Settings 結構化定位**：
   - 反組譯確認 `0x08ea3206` 為 User Settings 標籤查詢函式（涵蓋 `Account`、`Appearance`、`Developer Options`、`Experiments`、`Phoenix Dev` 等），呼叫端集中於 `0x000a8cff..0x000af46b` 與 `0x0015547c`。
 

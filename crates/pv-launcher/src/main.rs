@@ -179,6 +179,12 @@ fn main() {
             }
             println!("isolated local exe ok: {} exists={}", p.display(), p.is_file());
         }
+        "plugins" => {
+            for p in builtin_plugins() {
+                let m = p.meta();
+                println!("{:<22} | {} ({})", m.id, m.description, m.vencord_source);
+            }
+        }
         "install" => {
             let dest = args
                 .get(1)

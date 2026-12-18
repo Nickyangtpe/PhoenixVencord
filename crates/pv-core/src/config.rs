@@ -18,6 +18,9 @@ pub struct ThemeConfig {
     /// Optional CSS snippet / `.theme.css` content whose `--token: #hex;` variables are mapped to ManaThemeColors.
     #[serde(default)]
     pub css: Option<String>,
+    /// Optional path to a `.theme.css` file on disk.
+    #[serde(default)]
+    pub css_file: Option<String>,
 }
 
 /// Parse `#RRGGBB` or `#RRGGBBAA` (leading `#` optional) into packed `0xRRGGBBAA`.

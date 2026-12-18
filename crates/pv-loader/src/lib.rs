@@ -714,6 +714,17 @@ extern "C" fn observe_mana_set_global(cx: usize, theme_ptr: usize, _r8: usize, _
                             }
                         }
                     }
+                    if let Some(ref css_path) = hs.config.theme.css_file {
+                        if let Ok(css_text) = std::fs::read_to_string(css_path) {
+                            for (tok, rgba) in parse_css_color_vars(&css_text) {
+                                let slot = get_mut(colors_ptr, tok.as_ptr(), tok.len());
+                                if !slot.is_null() {
+                                    unsafe { *slot = rgba };
+                                    token_hits += 1;
+                                }
+                            }
+                        }
+                    }
                     if token_hits > 0 {
                         applied.push_str(&format!(" [colors={token_hits}]"));
                     }

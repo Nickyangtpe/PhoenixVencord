@@ -3,23 +3,35 @@
 //! GPL-3.0-or-later licensing.
 
 pub mod anonymise_file_names;
+pub mod auto_dnd_while_playing;
 pub mod clear_urls;
+pub mod custom_commands;
 pub mod custom_rpc;
+pub mod disable_call_idle;
 pub mod experiments;
 pub mod fake_nitro;
+pub mod fake_profile_themes;
+pub mod fix_images_quality;
 pub mod game_activity_toggle;
+pub mod hide_attachments;
+pub mod i_love_spam;
 pub mod ignore_activities;
 pub mod message_logger;
+pub mod no_blocked_messages;
+pub mod no_pending_count;
 pub mod no_profile_themes;
 pub mod no_reply_mention;
+pub mod no_server_emojis;
 pub mod no_track;
 pub mod relationship_notifier;
 pub mod send_timestamps;
 pub mod show_hidden_channels;
 pub mod silent_message_toggle;
 pub mod silent_typing;
+pub mod super_reaction_tweaks;
 pub mod text_replace;
 pub mod unindent;
+pub mod unsuppress_embeds;
 
 use pv_core::Plugin;
 
@@ -43,5 +55,17 @@ pub fn builtin_plugins() -> Vec<Box<dyn Plugin>> {
         Box::new(show_hidden_channels::ShowHiddenChannels),
         Box::new(no_profile_themes::NoProfileThemes),
         Box::new(ignore_activities::IgnoreActivities),
+        Box::new(no_blocked_messages::NoBlockedMessages),
+        Box::new(fake_profile_themes::FakeProfileThemes),
+        Box::new(no_server_emojis::NoServerEmojis),
+        Box::new(unsuppress_embeds::UnsuppressEmbeds),
+        Box::new(no_pending_count::NoPendingCount),
+        Box::new(disable_call_idle::DisableCallIdle),
+        Box::new(i_love_spam::ILoveSpam),
+        Box::new(auto_dnd_while_playing::AutoDndWhilePlaying),
+        Box::new(super_reaction_tweaks::SuperReactionTweaks),
+        Box::new(hide_attachments::HideAttachments),
+        Box::new(fix_images_quality::FixImagesQuality),
+        Box::new(custom_commands::CustomCommands),
     ]
 }
