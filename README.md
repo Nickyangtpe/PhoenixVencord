@@ -255,6 +255,7 @@
   - 預設設定：存活 6 秒，6 個 observer 安裝完成，`mana_set_global` / `mana_theme_sync` / `http_send` 正常。
   - 封裝後的 `pv-inject.exe` + `pv_loader.dll` + `config.toml`：存活 8 秒。
   - `pv-launcher.exe` GUI：建立視窗後存活 2 秒（之後終止本地啟動器行程）；`check-local` 接受 local 複本（exit 0）、拒絕正式安裝路徑（exit 1）。
+- **透明問題的第二個因素：移除 `--start-minimized`（`crates/pv-launcher/src/main.rs`）**：使用者回報按下 Launch 後初始視窗透明、點任務欄圖示重新開啟才正常。隔離複本實測確認 `--start-minimized` 會讓 `Zed::Window` 在前 6 秒保持 `visible=False`；移除後 t=1s 即為 `visible=True`、非 iconic、非 layered（`exstyle=0x240100`）。已從 `install_bundle` 產生的 `Launch-PhoenixVencord.cmd` 範本移除 `--start-minimized`，並加單元測試防止回歸。
 - **尚未驗證 / 已知限制**：登入帳號下的完整外掛行為、真實訊息送出改寫與 ClientAccessGate bypass 未驗證；GPUI 原生設定分頁與 ContextMenu 嵌入尚未實作（目前為行程內獨立 Win32 視窗）；`.theme.css` 僅支援 `--token: #hex;` 顏色變數，不支援完整 CSS 版面。
 
 ## 3. 公開資料整理

@@ -126,7 +126,7 @@ pub fn install_bundle(
     }
     let launcher_cmd = dest_dir.join("Launch-PhoenixVencord.cmd");
     let script = format!(
-        "@echo off\r\nset \"PV_MODE=net-active\"\r\nset \"PV_CONFIG=%~dp0config.toml\"\r\nset \"PV_LOG=%~dp0pv-loader.log\"\r\n\"%~dp0pv-inject.exe\" \"{}\" \"%~dp0pv_loader.dll\" -- --multi-instance --no-store --secrets file --start-minimized %*\r\n",
+        "@echo off\r\nset \"PV_MODE=net-active\"\r\nset \"PV_CONFIG=%~dp0config.toml\"\r\nset \"PV_LOG=%~dp0pv-loader.log\"\r\n\"%~dp0pv-inject.exe\" \"{}\" \"%~dp0pv_loader.dll\" -- --multi-instance --no-store --secrets file %*\r\n",
         phoenix_exe.display()
     );
     fs::write(&launcher_cmd, script).map_err(|e| format!("write launcher cmd: {e}"))?;
@@ -315,7 +315,9 @@ mod tests {
         let files = install_bundle(&src, &dst, &phoenix_exe).unwrap();
         assert_eq!(files.len(), 5);
         assert!(dst.join("config.toml").is_file());
-        assert!(dst.join("Launch-PhoenixVencord.cmd").is_file());
+        let generated_cmd = fs::read_to_string(dst.join("Launch-PhoenixVencord.cmd")).unwrap();
+        assert!(generated_cmd.contains("--multi-instance"));
+        assert!(!generated_cmd.contains("--start-minimized"));
         assert!(dst.join("pv-launcher.exe").is_file());
 
         let refused = install_bundle(
