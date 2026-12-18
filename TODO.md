@@ -7,15 +7,16 @@
 ## A. 嵌入式原生 GPUI 設定（目前主線）
 
 ### A1. 靜態研究與 RVA/ABI 取得（2.0.101652）
-- [ ] 從 `local/ida/phoenix-2.0.101652.i64` / `local/tools/scan_refs.py` 確認 `settings_label`（頁面名稱函式）位置與 ABI。
+> 完整證據、layout 與未知清單：`local/notes/embedded-ui-2.0.101652.md`（摘要見 `HANDOFF.md` §3.2）。
+- [x] 從 `local/ida/phoenix-2.0.101652.i64` / `local/tools/scan_refs.py` 確認 `settings_label`（頁面名稱函式）位置與 ABI（`sub_148EA3206`，頁面名稱 switch 已對照）。
 - [ ] 確認 `settings_visibility` guard 位置（page 24 可見性）。
-- [ ] 確認 `settings_section`（user settings 頁面渲染）函式 RVA、`page_offset`（oracle 稱 0x614）、captures/arguments ABI（Windows：arguments）。
-- [ ] 確認 `settings_sidebar_rows`：sidebar render RVA、`Vec<Entry>` layout/len、row builder RVA、push 函式/ inline push、selected 函式、entry size、click vtable。
-- [ ] 確認 `settings_sidebar_group`：category/heading constructor、separator tag、圖示 ID。
-- [ ] 確認 `settings_title`、`settings_header`、`settings_page_changed` 的 RVA/用途。
-- [ ] 確認 `SwitchRow` 建立/切換函式與 layout（已知 len 0x258、labelled 0x1e8、on_change 0x240）。
-- [ ] 確認 GPUI element builders 與 layout offsets：`element_div`、`element_into_any`、`element_push_child`、`element_style`、`element_text`、`element_group`、`element_style_default/element_layout`、`element_click`、`element_id`、input 系列、`dismiss_build/register`、`app_notify`、`frame_schedule`。
-- [ ] 把以上確切 RVA/layout/ABI 寫入 `HANDOFF.md` 與 `local/notes/embedded-ui-2.0.101652.md`（含驗證方式與 prologue bytes）。
+- [x] 確認 `settings_section`（user settings 頁面渲染）函式 RVA、`page_offset`（`0x614`）、captures/arguments ABI（`sub_140128BB8`，6 args，`rcx=out`、`rdx=self`；case 0x11 → 空元素；carrier 用 page 17/0x11）。
+- [x] 確認 `settings_sidebar_rows`：sidebar render RVA（`0x15341e`）、list call `0x140157393`（CFG slot `0x1594b6e78` → `jmp rax` thunk `0x152bbf390`）、row builder `0x1402a0592`、growth `0x14034f2f0`（只做 grow，inline copy）、selected/icon/payload offsets、entry size `0xa8`、vtable `0x14130bd410`、captures layout 0x60。
+- [ ] 確認 `settings_sidebar_group`：category/heading constructor、separator tag、圖示 ID（已確認 item kind 2=heading / 7=divider，其餘待確認）。
+- [ ] 確認 `settings_title`、`settings_header`、`settings_page_changed` 的 RVA/用途（title/header 已看過；page_changed 未定位）。
+- [ ] 確認 `SwitchRow` 建立/切換函式與 layout（已知 len 0x258、labelled 0x1e8、on_change 0x240；constructor RVA 待定位）。
+- [ ] 確認 GPUI element builders 與 layout offsets：`element_div`、`element_into_any`、`element_push_child`、`element_style`、`element_text`、`element_group`、`element_style_default/element_layout` 已反編譯；`element_click`、`element_id`、interactivity accessor、input 系列、`dismiss_build/register`、`app_notify`、`frame_schedule` 待確認。
+- [x] 把以上確切 RVA/layout/ABI 寫入 `HANDOFF.md` 與 `local/notes/embedded-ui-2.0.101652.md`（含驗證方式與未知清單）。
 - [ ] 檢查 `local/ida/` 舊腳本（`inspect_abi.py` 輸出缺失）並補齊需要的反編譯摘錄。
 
 ### A2. 設計（以 Vencord 原始設計為原型）
