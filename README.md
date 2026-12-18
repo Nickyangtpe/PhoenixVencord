@@ -227,6 +227,14 @@
   - `customCommands`（`crates/pv-plugins/src/custom_commands.rs`，依 `../Vencord/src/plugins/customCommands/index.ts`）：在送出訊息前展開自訂指令觸發詞（`tags = "!shrug=..."`）。
 - **`ThemeConfig::css_file` 支援（`crates/pv-core/src/config.rs`、`crates/pv-loader/src/lib.rs`）**：
   - 支援直接指定外部 `.theme.css` 檔案路徑，解析 `--token: #RRGGBB[AA];` 並套用至 `ManaThemeColors`。
+- **新增第 25～29 個 Vencord 等價外掛（累計 29 個內建外掛、60 個單元測試全數通過）**：
+  - `onePingPerDM`（`crates/pv-plugins/src/one_ping_per_dm.rs`，依 `../Vencord/src/plugins/onePingPerDM/index.ts`）：在已開啟未讀 DM 收到後續訊息時抑制重複通知旗標，直到發送/收到 `MESSAGE_ACK`。
+  - `noTypingAnimation`（`crates/pv-plugins/src/no_typing_animation.rs`，依 `../Vencord/src/plugins/noTypingAnimation/index.ts`）：過濾接收的 `TYPING_START` 事件以停用輸入動畫。
+  - `validReply`（`crates/pv-plugins/src/valid_reply.rs`，依 `../Vencord/src/plugins/validReply/index.ts`）：快取已收到的訊息並自動補齊回覆中遺失的 `referenced_message`。
+  - `noOnboardingDelay`（`crates/pv-plugins/src/no_onboarding_delay.rs`，依 `../Vencord/src/plugins/noOnboardingDelay/index.ts`）：移除 `GUILD_CREATE` 中的 `GUILD_ONBOARDING_EVER_ENABLED` 延遲門檻。
+  - `alwaysAnimate`（`crates/pv-plugins/src/always_animate.rs`，依 `../Vencord/src/plugins/alwaysAnimate/index.ts`）：於 `READY` `user_settings` 強制啟用 `animate_emoji` 與 `animate_stickers`。
+- **Theme 熱套用重繪鉤子（`crates/pv-loader/src/lib.rs`、`crates/pv-loader/src/ui.rs`）**：
+  - 掛載 `mana_theme_sync`（`0x0a12f600`），於 `Ctrl+Shift+V` 按下 `Save & Apply` 時設定 `THEME_DIRTY`，於下一次同步呼叫 `mana_get_global`（`0x0a0e75a0`）重新套用 `base_theme`、`accent_hex`、`colors`、`css` 與 `css_file`。
 - **User Settings 結構化定位**：
   - 反組譯確認 `0x08ea3206` 為 User Settings 標籤查詢函式（涵蓋 `Account`、`Appearance`、`Developer Options`、`Experiments`、`Phoenix Dev` 等），呼叫端集中於 `0x000a8cff..0x000af46b` 與 `0x0015547c`。
 

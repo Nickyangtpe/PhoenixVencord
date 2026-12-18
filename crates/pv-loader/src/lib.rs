@@ -27,7 +27,7 @@ use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -373,6 +373,12 @@ unsafe fn try_read_bytes_slice<'a>(base_ptr: usize) -> Option<&'a [u8]> {
 const RVA_BYTES_STATIC_VTABLE: usize = 0x181fb770;
 const RVA_RUST_ALLOC: usize = 0x075653b0;
 const RVA_MANA_THEME_GET_MUT: usize = 0x0d5ce177;
+const RVA_MANA_GET_GLOBAL: usize = 0x0a0e75a0;
+static THEME_DIRTY: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn mark_theme_dirty() {
+    THEME_DIRTY.store(true, Ordering::Release);
+}
 
 const ACCENT_TOKENS: &[&str] = &[
     "text-brand",
@@ -651,87 +657,96 @@ extern "C" fn observe_gateway_frame(_sret: usize, _state: usize, payload_ptr: us
     }
 }
 
+fn apply_theme_to_ptr(theme_ptr: usize) -> String {
+    let mut applied = String::new();
+    let Ok(hs) = host_state().try_lock() else {
+        return applied;
+    };
+    if let Some(ref bt) = hs.config.theme.base_theme {
+        let code: Option<u8> = match bt.to_ascii_lowercase().as_str() {
+            "light" => Some(0),
+            "dark" => Some(1),
+            "darker" => Some(2),
+            "midnight" | "amoled" => Some(3),
+            _ => None,
+        };
+        if let Some(c) = code {
+            unsafe { *(theme_ptr.wrapping_add(0xb8) as *mut u8) = c };
+            applied.push_str(" [base_theme-applied]");
+        }
+    }
+    let colors_arc = unsafe { *(theme_ptr.wrapping_add(0x70) as *const usize) };
+    let colors_ptr = if looks_like_user_ptr(colors_arc) {
+        colors_arc.wrapping_add(0x10)
+    } else {
+        0
+    };
+    if colors_ptr != 0 {
+        let base = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
+        if base != 0 {
+            let get_mut: extern "C" fn(usize, *const u8, usize) -> *mut u32 =
+                unsafe { std::mem::transmute(base + RVA_MANA_THEME_GET_MUT) };
+            let mut token_hits = 0usize;
+            if let Some(ref hex) = hs.config.theme.accent_hex {
+                if let Some(rgba) = parse_hex_rgba(hex) {
+                    for tok in ACCENT_TOKENS {
+                        let slot = get_mut(colors_ptr, tok.as_ptr(), tok.len());
+                        if !slot.is_null() {
+                            unsafe { *slot = rgba };
+                            token_hits += 1;
+                        }
+                    }
+                }
+            }
+            for (tok, hex) in &hs.config.theme.colors {
+                if let Some(rgba) = parse_hex_rgba(hex) {
+                    let slot = get_mut(colors_ptr, tok.as_ptr(), tok.len());
+                    if !slot.is_null() {
+                        unsafe { *slot = rgba };
+                        token_hits += 1;
+                    }
+                }
+            }
+            if let Some(ref css) = hs.config.theme.css {
+                for (tok, rgba) in parse_css_color_vars(css) {
+                    let slot = get_mut(colors_ptr, tok.as_ptr(), tok.len());
+                    if !slot.is_null() {
+                        unsafe { *slot = rgba };
+                        token_hits += 1;
+                    }
+                }
+            }
+            if let Some(ref css_path) = hs.config.theme.css_file {
+                if let Ok(css_text) = std::fs::read_to_string(css_path) {
+                    for (tok, rgba) in parse_css_color_vars(&css_text) {
+                        let slot = get_mut(colors_ptr, tok.as_ptr(), tok.len());
+                        if !slot.is_null() {
+                            unsafe { *slot = rgba };
+                            token_hits += 1;
+                        }
+                    }
+                }
+            }
+            if token_hits > 0 {
+                applied.push_str(&format!(" [colors={token_hits}]"));
+            }
+        }
+    }
+    applied
+}
+
 extern "C" fn observe_mana_set_global(cx: usize, theme_ptr: usize, _r8: usize, _r9: usize) {
     let n = MANA_SET_HITS.fetch_add(1, Ordering::Relaxed);
     if !looks_like_user_ptr(theme_ptr) {
         return;
     }
     let active = NET_ACTIVE_MODE.lock().map(|g| *g).unwrap_or(false);
-    let mut applied = String::new();
-    if active {
-        if let Ok(hs) = host_state().try_lock() {
-            if let Some(ref bt) = hs.config.theme.base_theme {
-                let code: Option<u8> = match bt.to_ascii_lowercase().as_str() {
-                    "light" => Some(0),
-                    "dark" => Some(1),
-                    "darker" => Some(2),
-                    "midnight" | "amoled" => Some(3),
-                    _ => None,
-                };
-                if let Some(c) = code {
-                    unsafe { *(theme_ptr.wrapping_add(0xb8) as *mut u8) = c };
-                    applied.push_str(" [base_theme-applied]");
-                }
-            }
-            let colors_arc = unsafe { *(theme_ptr.wrapping_add(0x70) as *const usize) };
-            let colors_ptr = if looks_like_user_ptr(colors_arc) {
-                colors_arc.wrapping_add(0x10)
-            } else {
-                0
-            };
-            if colors_ptr != 0 {
-                let base = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
-                if base != 0 {
-                    let get_mut: extern "C" fn(usize, *const u8, usize) -> *mut u32 =
-                        unsafe { std::mem::transmute(base + RVA_MANA_THEME_GET_MUT) };
-                    let mut token_hits = 0usize;
-                    if let Some(ref hex) = hs.config.theme.accent_hex {
-                        if let Some(rgba) = parse_hex_rgba(hex) {
-                            for tok in ACCENT_TOKENS {
-                                let slot = get_mut(colors_ptr, tok.as_ptr(), tok.len());
-                                if !slot.is_null() {
-                                    unsafe { *slot = rgba };
-                                    token_hits += 1;
-                                }
-                            }
-                        }
-                    }
-                    for (tok, hex) in &hs.config.theme.colors {
-                        if let Some(rgba) = parse_hex_rgba(hex) {
-                            let slot = get_mut(colors_ptr, tok.as_ptr(), tok.len());
-                            if !slot.is_null() {
-                                unsafe { *slot = rgba };
-                                token_hits += 1;
-                            }
-                        }
-                    }
-                    if let Some(ref css) = hs.config.theme.css {
-                        for (tok, rgba) in parse_css_color_vars(css) {
-                            let slot = get_mut(colors_ptr, tok.as_ptr(), tok.len());
-                            if !slot.is_null() {
-                                unsafe { *slot = rgba };
-                                token_hits += 1;
-                            }
-                        }
-                    }
-                    if let Some(ref css_path) = hs.config.theme.css_file {
-                        if let Ok(css_text) = std::fs::read_to_string(css_path) {
-                            for (tok, rgba) in parse_css_color_vars(&css_text) {
-                                let slot = get_mut(colors_ptr, tok.as_ptr(), tok.len());
-                                if !slot.is_null() {
-                                    unsafe { *slot = rgba };
-                                    token_hits += 1;
-                                }
-                            }
-                        }
-                    }
-                    if token_hits > 0 {
-                        applied.push_str(&format!(" [colors={token_hits}]"));
-                    }
-                }
-            }
-        }
-    }
+    let applied = if active {
+        THEME_DIRTY.store(false, Ordering::Release);
+        apply_theme_to_ptr(theme_ptr)
+    } else {
+        String::new()
+    };
     if n < 10 {
         let base_theme = unsafe { *(theme_ptr.wrapping_add(0xb8) as *const u8) };
         let grad_tag = unsafe { *(theme_ptr.wrapping_add(0xa0) as *const u8) };
@@ -744,8 +759,21 @@ extern "C" fn observe_mana_set_global(cx: usize, theme_ptr: usize, _r8: usize, _
 
 extern "C" fn observe_mana_theme_sync(cx: usize, _r2: usize, _r3: usize, _r4: usize) {
     let n = MANA_SYNC_HITS.fetch_add(1, Ordering::Relaxed);
-    if n < 10 {
-        abi_log(format!("[ui] mana_theme_sync #{n}: cx={cx:#x}"));
+    let active = NET_ACTIVE_MODE.lock().map(|g| *g).unwrap_or(false);
+    let mut applied = String::new();
+    if active && THEME_DIRTY.swap(false, Ordering::AcqRel) && looks_like_user_ptr(cx) {
+        let base = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
+        if base != 0 {
+            let get_global: extern "C" fn(usize) -> usize =
+                unsafe { std::mem::transmute(base + RVA_MANA_GET_GLOBAL) };
+            let theme_ptr = get_global(cx);
+            if looks_like_user_ptr(theme_ptr) {
+                applied = apply_theme_to_ptr(theme_ptr);
+            }
+        }
+    }
+    if n < 10 || !applied.is_empty() {
+        abi_log(format!("[ui] mana_theme_sync #{n}: cx={cx:#x}{applied}"));
     }
 }
 
@@ -833,6 +861,11 @@ fn early_install(mode: &str) -> Result<(), String> {
                 "mana_set_global",
                 &TARGET_MANA_SET_GLOBAL,
                 observe_mana_set_global as extern "C" fn(usize, usize, usize, usize),
+            ),
+            (
+                "mana_theme_sync",
+                &TARGET_MANA_THEME_SYNC,
+                observe_mana_theme_sync as extern "C" fn(usize, usize, usize, usize),
             ),
         ] {
             let (page, tramp) = install_observer_detour(base, spec, obs)?;

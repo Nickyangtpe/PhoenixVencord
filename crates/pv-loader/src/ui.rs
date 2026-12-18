@@ -4,7 +4,7 @@
 //! plugins, edit plugin settings, and switch GPUI `ManaTheme` base themes in real time
 //! while `PV_CONFIG` is hot-reloaded by `pv-loader`.
 
-use crate::{host_state, plugin_chain, save_config_to_env};
+use crate::{host_state, mark_theme_dirty, plugin_chain, save_config_to_env};
 use pv_core::SettingValue;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -370,6 +370,7 @@ unsafe extern "system" fn wnd_proc(
                     let _ = SettingValue::Bool(true);
                 }
                 save_config_to_env();
+                mark_theme_dirty();
             }
             0
         }

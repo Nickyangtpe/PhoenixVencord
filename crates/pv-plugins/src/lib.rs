@@ -2,6 +2,7 @@
 //! preserving upstream Vencord (`../Vencord/src/plugins/`) semantics and
 //! GPL-3.0-or-later licensing.
 
+pub mod always_animate;
 pub mod anonymise_file_names;
 pub mod auto_dnd_while_playing;
 pub mod clear_urls;
@@ -18,11 +19,14 @@ pub mod i_love_spam;
 pub mod ignore_activities;
 pub mod message_logger;
 pub mod no_blocked_messages;
+pub mod no_onboarding_delay;
 pub mod no_pending_count;
 pub mod no_profile_themes;
 pub mod no_reply_mention;
 pub mod no_server_emojis;
 pub mod no_track;
+pub mod no_typing_animation;
+pub mod one_ping_per_dm;
 pub mod relationship_notifier;
 pub mod send_timestamps;
 pub mod show_hidden_channels;
@@ -32,6 +36,7 @@ pub mod super_reaction_tweaks;
 pub mod text_replace;
 pub mod unindent;
 pub mod unsuppress_embeds;
+pub mod valid_reply;
 
 use pv_core::Plugin;
 
@@ -67,5 +72,10 @@ pub fn builtin_plugins() -> Vec<Box<dyn Plugin>> {
         Box::new(hide_attachments::HideAttachments),
         Box::new(fix_images_quality::FixImagesQuality),
         Box::new(custom_commands::CustomCommands),
+        Box::new(one_ping_per_dm::OnePingPerDM),
+        Box::new(no_typing_animation::NoTypingAnimation),
+        Box::new(valid_reply::ValidReply),
+        Box::new(no_onboarding_delay::NoOnboardingDelay),
+        Box::new(always_animate::AlwaysAnimate),
     ]
 }
