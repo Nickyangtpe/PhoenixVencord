@@ -9,9 +9,65 @@ pub struct ThemeConfig {
     /// Optional base theme override: "dark", "light", "darker", or "midnight".
     #[serde(default)]
     pub base_theme: Option<String>,
-    /// Optional primary accent hex color (e.g. "#5865f2").
+    /// Optional primary accent hex color (e.g. "#5865f2" or "#5865f2ff").
     #[serde(default)]
     pub accent_hex: Option<String>,
+    /// Optional per-token ManaThemeColors overrides (token name -> "#RRGGBB" or "#RRGGBBAA").
+    #[serde(default)]
+    pub colors: BTreeMap<String, String>,
+    /// Optional CSS snippet / `.theme.css` content whose `--token: #hex;` variables are mapped to ManaThemeColors.
+    #[serde(default)]
+    pub css: Option<String>,
+}
+
+/// Parse `#RRGGBB` or `#RRGGBBAA` (leading `#` optional) into packed `0xRRGGBBAA`.
+pub fn parse_hex_rgba(input: &str) -> Option<u32> {
+    let hex = input.trim().strip_prefix('#').unwrap_or(input.trim());
+    match hex.len() {
+        6 => {
+            let rgb = u32::from_str_radix(hex, 16).ok()?;
+            Some((rgb << 8) | 0xFF)
+        }
+        8 => u32::from_str_radix(hex, 16).ok(),
+        _ => None,
+    }
+}
+
+/// Extract `--<token>: #RRGGBB[AA];` CSS custom properties into a `token -> 0xRRGGBBAA` map.
+pub fn parse_css_color_vars(css: &str) -> BTreeMap<String, u32> {
+    let mut out = BTreeMap::new();
+    // Strip /* ... */ block comments.
+    let mut clean = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(start) = rest.find("/*") {
+        clean.push_str(&rest[..start]);
+        if let Some(end) = rest[start + 2..].find("*/") {
+            rest = &rest[start + 2 + end + 2..];
+        } else {
+            rest = "";
+            break;
+        }
+    }
+    clean.push_str(rest);
+
+    for decl in clean.split(';') {
+        let Some(pos) = decl.find("--") else {
+            continue;
+        };
+        let after = &decl[pos + 2..];
+        let Some((name, val)) = after.split_once(':') else {
+            continue;
+        };
+        let name = name.trim();
+        let val = val.trim().trim_end_matches("!important").trim();
+        if name.is_empty() {
+            continue;
+        }
+        if let Some(rgba) = parse_hex_rgba(val) {
+            out.insert(name.to_string(), rgba);
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -81,5 +137,29 @@ mod tests {
             parsed.plugins["silentTyping"].settings["showTypingIn"].as_str(),
             Some("123,456")
         );
+    }
+
+    #[test]
+    fn parses_hex_rgba_colors() {
+        assert_eq!(parse_hex_rgba("#5865f2"), Some(0x5865_f2ff));
+        assert_eq!(parse_hex_rgba("1e1f22cc"), Some(0x1e1f_22cc));
+        assert_eq!(parse_hex_rgba("bad"), None);
+    }
+
+    #[test]
+    fn parses_css_custom_properties() {
+        let css = r#"
+            /* comment --ignored: #000000; */
+            :root {
+                --chat-background-default: #101218;
+                --text-brand: #ff55aa !important;
+                --not-a-color: 12px;
+            }
+        "#;
+        let vars = parse_css_color_vars(css);
+        assert_eq!(vars.get("chat-background-default"), Some(&0x1012_18ff));
+        assert_eq!(vars.get("text-brand"), Some(&0xff55_aaff));
+        assert!(!vars.contains_key("ignored"));
+        assert!(!vars.contains_key("not-a-color"));
     }
 }

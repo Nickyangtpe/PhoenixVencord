@@ -18,7 +18,10 @@ mod detour;
 mod ui;
 
 use detour::{apply_patch, install_counting_detour, install_observer_detour, HookTarget};
-use pv_core::{normalize_route, split_query, Chain, ChainOutcome, Config, HostState, HttpMethod};
+use pv_core::{
+    normalize_route, parse_css_color_vars, parse_hex_rgba, split_query, Chain, ChainOutcome,
+    Config, HostState, HttpMethod,
+};
 use pv_plugins::builtin_plugins;
 use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
@@ -369,6 +372,15 @@ unsafe fn try_read_bytes_slice<'a>(base_ptr: usize) -> Option<&'a [u8]> {
 
 const RVA_BYTES_STATIC_VTABLE: usize = 0x181fb770;
 const RVA_RUST_ALLOC: usize = 0x075653b0;
+const RVA_MANA_THEME_GET_MUT: usize = 0x0d5ce177;
+
+const ACCENT_TOKENS: &[&str] = &[
+    "text-brand",
+    "icon-brand",
+    "control-brand-foreground-new",
+    "brand-background-hover",
+    "brand-border-active",
+];
 
 unsafe fn try_rewrite_bytes_in_place(base_ptr: usize, new_bytes: &[u8]) -> bool {
     if !looks_like_user_ptr(base_ptr) {
@@ -645,7 +657,7 @@ extern "C" fn observe_mana_set_global(cx: usize, theme_ptr: usize, _r8: usize, _
         return;
     }
     let active = NET_ACTIVE_MODE.lock().map(|g| *g).unwrap_or(false);
-    let mut applied = "";
+    let mut applied = String::new();
     if active {
         if let Ok(hs) = host_state().try_lock() {
             if let Some(ref bt) = hs.config.theme.base_theme {
@@ -658,7 +670,53 @@ extern "C" fn observe_mana_set_global(cx: usize, theme_ptr: usize, _r8: usize, _
                 };
                 if let Some(c) = code {
                     unsafe { *(theme_ptr.wrapping_add(0xb8) as *mut u8) = c };
-                    applied = " [base_theme-applied]";
+                    applied.push_str(" [base_theme-applied]");
+                }
+            }
+            let colors_arc = unsafe { *(theme_ptr.wrapping_add(0x70) as *const usize) };
+            let colors_ptr = if looks_like_user_ptr(colors_arc) {
+                colors_arc.wrapping_add(0x10)
+            } else {
+                0
+            };
+            if colors_ptr != 0 {
+                let base = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
+                if base != 0 {
+                    let get_mut: extern "C" fn(usize, *const u8, usize) -> *mut u32 =
+                        unsafe { std::mem::transmute(base + RVA_MANA_THEME_GET_MUT) };
+                    let mut token_hits = 0usize;
+                    if let Some(ref hex) = hs.config.theme.accent_hex {
+                        if let Some(rgba) = parse_hex_rgba(hex) {
+                            for tok in ACCENT_TOKENS {
+                                let slot = get_mut(colors_ptr, tok.as_ptr(), tok.len());
+                                if !slot.is_null() {
+                                    unsafe { *slot = rgba };
+                                    token_hits += 1;
+                                }
+                            }
+                        }
+                    }
+                    for (tok, hex) in &hs.config.theme.colors {
+                        if let Some(rgba) = parse_hex_rgba(hex) {
+                            let slot = get_mut(colors_ptr, tok.as_ptr(), tok.len());
+                            if !slot.is_null() {
+                                unsafe { *slot = rgba };
+                                token_hits += 1;
+                            }
+                        }
+                    }
+                    if let Some(ref css) = hs.config.theme.css {
+                        for (tok, rgba) in parse_css_color_vars(css) {
+                            let slot = get_mut(colors_ptr, tok.as_ptr(), tok.len());
+                            if !slot.is_null() {
+                                unsafe { *slot = rgba };
+                                token_hits += 1;
+                            }
+                        }
+                    }
+                    if token_hits > 0 {
+                        applied.push_str(&format!(" [colors={token_hits}]"));
+                    }
                 }
             }
         }

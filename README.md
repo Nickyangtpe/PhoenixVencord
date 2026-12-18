@@ -205,10 +205,19 @@
 - **新增 2 個 UI 同步型 Vencord 等價外掛（累計 14 個內建外掛、38 個單元測試全數通過）**：
   - `experiments`（`../Vencord/src/plugins/experiments/index.tsx`）：於入站 `READY` `d.user.flags` / `public_flags` 寫入 `STAFF`（`1 << 0`），實機在 `local/` 觀察到 `[plugin] [info][experiments] experiments: enabled STAFF flag on READY user` 與 `READY` `[gw-dispatch-rewritten]`，解鎖 Phoenix 原生 `Experiments` / `Developer Options` 分頁。
   - `fakeNitro`（`../Vencord/src/plugins/fakeNitro/index.tsx`）：將送出訊息內的 `<:name:id>` / `<a:name:id>` 轉為 CDN 連結/超連結，並於 `READY` 寫入 `d.user.premium_type = 2` 解鎖用戶端 Nitro 主題。
-- **GPUI `ManaTheme` 原生佈景主題 Hook（`mana_set_global` RVA `0x0a1e9c90`）**：
-  - 於 `PV_MODE=ui-probe` 與 `net-active` 實測取得即時 `cx` 與 `ManaTheme`（`0xc0` bytes、`base_theme` 位移 `+0xb8`、`colors_arc` 位移 `+0x70`），並支援由 `Config::theme.base_theme`（`light` / `dark` / `darker` / `midnight`）即時覆寫 `base_theme`（實測 `[base_theme-applied]`）。
+- **GPUI `ManaTheme` 原生佈景主題 Hook（`mana_set_global` RVA `0x0a1e9c90` + `mana_theme_get_mut` RVA `0x0d5ce177`）**：
+  - 於 `PV_MODE=ui-probe` 與 `net-active` 實測取得即時 `cx` 與 `ManaTheme`（`0xc0` bytes、`base_theme` 位移 `+0xb8`、`colors_arc` 位移 `+0x70`），並支援由 `Config::theme.base_theme`（`light` / `dark` / `darker` / `midnight`）即時覆寫 `base_theme`。
+  - 透過 `mana_theme_get_mut(colors_ptr, token, len)` 支援依 Mana token 名稱精準覆寫 `u32` RGBA 調色盤：實作 `accent_hex`（套用至 `text-brand`、`icon-brand`、`control-brand-foreground-new`、`brand-background-hover`、`brand-border-active`）、`colors` map 與 `css`（`--token: #hex;` CSS 變數解析），並在 `local/` 實測 `[base_theme-applied] [colors=4]` 且進程穩定運行無 crash。
+- **新增第 15 個外掛 `customRPC`（`crates/pv-plugins/src/custom_rpc.rs`）**：
+  - 依 `../Vencord/src/plugins/customRPC/index.tsx` 於送出 Gateway `op: 3`（`PRESENCE_UPDATE`）自動注入可設定的 Rich Presence（`appID`、`appName`、`details`、`state`、`type`），全 workspace 增至 15 個內建外掛、40 個單元測試全數通過。
 - **行程內原生設定管理視窗（`crates/pv-loader/src/ui.rs`、`Ctrl+Shift+V`）**：
-  - 於 `net-active` 模式建立獨立 Win32 設定視窗執行緒（清單切換外掛啟閉、檢視描述與來源路徑、修改 `base_theme` 並即時寫回 `PV_CONFIG` TOML）。
+  - 於 `net-active` 模式建立獨立 Win32 設定視窗執行緒（清單切換外掛啟閉、檢視描述與來源路徑、修改 `base_theme` 與 `accent_hex` 並即時寫回 `PV_CONFIG` TOML）。
+- **新增第 16～18 個 Vencord 等價外掛（累計 18 個內建外掛、45 個單元測試全數通過）**：
+  - `showHiddenChannels`（`crates/pv-plugins/src/show_hidden_channels.rs`，依 `../Vencord/src/plugins/showHiddenChannels/index.ts`）：於 `READY` / `GUILD_CREATE` / `CHANNEL_CREATE` / `CHANNEL_UPDATE` 清除 `permission_overwrites[*].deny` 的 `VIEW_CHANNEL` 位元（`1 << 10`）。
+  - `noProfileThemes`（`crates/pv-plugins/src/no_profile_themes.rs`，依 `../Vencord/src/plugins/noProfileThemes/index.ts`）：移除 `READY` `users[*]` 與 `USER_PROFILE_UPDATE` 中非本人帳號的 `theme_colors`。
+  - `ignoreActivities`（`crates/pv-plugins/src/ignore_activities.rs`，依 `../Vencord/src/plugins/ignoreActivities/index.tsx`）：於送出 Gateway `op: 3` 時依 `ignoredNames` / `whitelistMode` 過濾特定遊戲/活動。
+- **直接安裝／解除安裝工具鏈（Phase 4 雛形，`crates/pv-launcher/src/main.rs`）**：
+  - 支援 `pv-launcher install <dest> <phoenix-exe>` 與 `pv-launcher uninstall <dest>`：自動複製 `pv-inject.exe`、`pv_loader.dll`、產生預設 `config.toml` 與一鍵啟動腳本 `Launch-PhoenixVencord.cmd`（解除安裝時保留 `config.toml`），已於 `local/test-dist` 實測安裝與移除。
 - **User Settings 結構化定位**：
   - 反組譯確認 `0x08ea3206` 為 User Settings 標籤查詢函式（涵蓋 `Account`、`Appearance`、`Developer Options`、`Experiments`、`Phoenix Dev` 等），呼叫端集中於 `0x000a8cff..0x000af46b` 與 `0x0015547c`。
 

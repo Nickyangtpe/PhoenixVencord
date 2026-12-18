@@ -4,14 +4,18 @@
 
 pub mod anonymise_file_names;
 pub mod clear_urls;
+pub mod custom_rpc;
 pub mod experiments;
 pub mod fake_nitro;
 pub mod game_activity_toggle;
+pub mod ignore_activities;
 pub mod message_logger;
+pub mod no_profile_themes;
 pub mod no_reply_mention;
 pub mod no_track;
 pub mod relationship_notifier;
 pub mod send_timestamps;
+pub mod show_hidden_channels;
 pub mod silent_message_toggle;
 pub mod silent_typing;
 pub mod text_replace;
@@ -35,5 +39,9 @@ pub fn builtin_plugins() -> Vec<Box<dyn Plugin>> {
         Box::new(relationship_notifier::RelationshipNotifier),
         Box::new(fake_nitro::FakeNitro),
         Box::new(experiments::Experiments),
+        Box::new(custom_rpc::CustomRpc),
+        Box::new(show_hidden_channels::ShowHiddenChannels),
+        Box::new(no_profile_themes::NoProfileThemes),
+        Box::new(ignore_activities::IgnoreActivities),
     ]
 }

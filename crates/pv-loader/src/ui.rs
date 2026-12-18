@@ -53,6 +53,7 @@ const ID_ENABLED: usize = 102;
 const ID_DESC: usize = 103;
 const ID_THEME_EDIT: usize = 104;
 const ID_SAVE_BTN: usize = 105;
+const ID_ACCENT_EDIT: usize = 106;
 
 #[repr(C)]
 struct WndClassExW {
@@ -128,6 +129,7 @@ static mut LIST_HWND: Hwnd = std::ptr::null_mut();
 static mut CHECK_HWND: Hwnd = std::ptr::null_mut();
 static mut DESC_HWND: Hwnd = std::ptr::null_mut();
 static mut THEME_HWND: Hwnd = std::ptr::null_mut();
+static mut ACCENT_HWND: Hwnd = std::ptr::null_mut();
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -157,6 +159,11 @@ unsafe fn populate_list() {
         let bt = cfg.theme.base_theme.as_deref().unwrap_or("");
         let w = wide(bt);
         SetWindowTextW(THEME_HWND, w.as_ptr());
+    }
+    if !ACCENT_HWND.is_null() {
+        let ac = cfg.theme.accent_hex.as_deref().unwrap_or("");
+        let w = wide(ac);
+        SetWindowTextW(ACCENT_HWND, w.as_ptr());
     }
 }
 
@@ -260,10 +267,24 @@ unsafe extern "system" fn wnd_proc(
                 WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_LEFT | ES_AUTOHSCROLL,
                 236,
                 260,
-                160,
+                120,
                 24,
                 hwnd,
                 ID_THEME_EDIT as Hmenu,
+                hinst,
+                std::ptr::null_mut(),
+            );
+            ACCENT_HWND = CreateWindowExW(
+                0,
+                cls_edit.as_ptr(),
+                std::ptr::null(),
+                WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_LEFT | ES_AUTOHSCROLL,
+                364,
+                260,
+                110,
+                24,
+                hwnd,
+                ID_ACCENT_EDIT as Hmenu,
                 hinst,
                 std::ptr::null_mut(),
             );
@@ -281,7 +302,15 @@ unsafe extern "system" fn wnd_proc(
                 hinst,
                 std::ptr::null_mut(),
             );
-            for w in [LIST_HWND, CHECK_HWND, DESC_HWND, lbl, THEME_HWND, save_btn] {
+            for w in [
+                LIST_HWND,
+                CHECK_HWND,
+                DESC_HWND,
+                lbl,
+                THEME_HWND,
+                ACCENT_HWND,
+                save_btn,
+            ] {
                 if !w.is_null() && !font.is_null() {
                     SendMessageW(w, WM_SETFONT, font as usize, 1);
                 }
@@ -319,11 +348,23 @@ unsafe extern "system" fn wnd_proc(
                 } else {
                     String::new()
                 };
+                let mut abuf = [0u16; 64];
+                let an = GetWindowTextW(ACCENT_HWND, abuf.as_mut_ptr(), abuf.len() as i32);
+                let accent_str = if an > 0 {
+                    String::from_utf16_lossy(&abuf[..an as usize]).trim().to_string()
+                } else {
+                    String::new()
+                };
                 if let Ok(mut hs) = host_state().lock() {
                     hs.config.theme.base_theme = if theme_str.is_empty() {
                         None
                     } else {
                         Some(theme_str)
+                    };
+                    hs.config.theme.accent_hex = if accent_str.is_empty() {
+                        None
+                    } else {
+                        Some(accent_str)
                     };
                     // Ensure required plugins remain enabled if toggled.
                     let _ = SettingValue::Bool(true);

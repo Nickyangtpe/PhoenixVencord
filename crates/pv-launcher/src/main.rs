@@ -67,6 +67,78 @@ fn default_discord_dir() -> Option<PathBuf> {
     env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Discord"))
 }
 
+fn default_install_dir() -> Option<PathBuf> {
+    env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("PhoenixVencord"))
+}
+
+pub fn generate_default_config_toml() -> String {
+    let mut cfg = Config::default();
+    for p in builtin_plugins() {
+        let m = p.meta();
+        cfg.set_enabled(
+            m.id,
+            matches!(
+                m.id,
+                "noTrack"
+                    | "silentTyping"
+                    | "unindent"
+                    | "noReplyMention"
+                    | "clearURLs"
+                    | "sendTimestamps"
+                    | "anonymiseFileNames"
+            ),
+        );
+    }
+    cfg.to_toml().unwrap_or_default()
+}
+
+pub fn install_bundle(
+    src_dir: &Path,
+    dest_dir: &Path,
+    phoenix_exe: &Path,
+) -> Result<Vec<PathBuf>, String> {
+    fs::create_dir_all(dest_dir).map_err(|e| format!("create_dir_all: {e}"))?;
+    let mut copied = Vec::new();
+    for bin in ["pv-inject.exe", "pv_loader.dll"] {
+        let from = src_dir.join(bin);
+        if !from.is_file() {
+            return Err(format!("missing build artifact: {}", from.display()));
+        }
+        let to = dest_dir.join(bin);
+        fs::copy(&from, &to).map_err(|e| format!("copy {bin}: {e}"))?;
+        copied.push(to);
+    }
+    let cfg_path = dest_dir.join("config.toml");
+    if !cfg_path.exists() {
+        fs::write(&cfg_path, generate_default_config_toml())
+            .map_err(|e| format!("write config.toml: {e}"))?;
+        copied.push(cfg_path.clone());
+    }
+    let launcher_cmd = dest_dir.join("Launch-PhoenixVencord.cmd");
+    let script = format!(
+        "@echo off\r\nset PV_MODE=net-active\r\nset PV_CONFIG=%~dp0config.toml\r\n\"%~dp0pv-inject.exe\" \"{}\" \"%~dp0pv_loader.dll\" %*\r\n",
+        phoenix_exe.display()
+    );
+    fs::write(&launcher_cmd, script).map_err(|e| format!("write launcher cmd: {e}"))?;
+    copied.push(launcher_cmd);
+    Ok(copied)
+}
+
+pub fn uninstall_bundle(dest_dir: &Path) -> Result<usize, String> {
+    if !dest_dir.exists() {
+        return Ok(0);
+    }
+    let mut removed = 0usize;
+    for name in ["pv-inject.exe", "pv_loader.dll", "Launch-PhoenixVencord.cmd"] {
+        let p = dest_dir.join(name);
+        if p.is_file() {
+            fs::remove_file(&p).map_err(|e| format!("remove {name}: {e}"))?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let cmd = args.first().map(String::as_str).unwrap_or("status");
@@ -107,8 +179,52 @@ fn main() {
             }
             println!("isolated local exe ok: {} exists={}", p.display(), p.is_file());
         }
+        "install" => {
+            let dest = args
+                .get(1)
+                .map(PathBuf::from)
+                .or_else(default_install_dir)
+                .unwrap_or_else(|| PathBuf::from("PhoenixVencord-dist"));
+            let exe = args.get(2).map(PathBuf::from).or_else(|| {
+                default_discord_dir().and_then(|d| discover_phoenix_under(&d).pop().map(|i| i.exe))
+            });
+            let Some(phoenix_exe) = exe else {
+                eprintln!("no Phoenix Discord.exe found; pass <dest-dir> <phoenix-exe>");
+                std::process::exit(1);
+            };
+            let src_dir = env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_path_buf))
+                .unwrap_or_else(|| PathBuf::from("."));
+            match install_bundle(&src_dir, &dest, &phoenix_exe) {
+                Ok(files) => {
+                    println!("Installed PhoenixVencord to {} ({} files):", dest.display(), files.len());
+                    for f in files {
+                        println!("  - {}", f.display());
+                    }
+                }
+                Err(e) => {
+                    eprintln!("install failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        "uninstall" => {
+            let dest = args
+                .get(1)
+                .map(PathBuf::from)
+                .or_else(default_install_dir)
+                .unwrap_or_else(|| PathBuf::from("PhoenixVencord-dist"));
+            match uninstall_bundle(&dest) {
+                Ok(n) => println!("Uninstalled {n} files from {} (config.toml preserved)", dest.display()),
+                Err(e) => {
+                    eprintln!("uninstall failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         _ => {
-            eprintln!("usage: pv-launcher [status|discover|check-local <exe>]");
+            eprintln!("usage: pv-launcher [status|discover|check-local <exe>|install <dest> <exe>|uninstall <dest>]");
             std::process::exit(2);
         }
     }
@@ -141,5 +257,27 @@ mod tests {
         assert_eq!(found[0].version, "2.0.101652");
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn installs_and_uninstalls_bundle_in_temp_dir() {
+        let base = std::env::temp_dir().join("pv_launcher_test_install");
+        let _ = fs::remove_dir_all(&base);
+        let src = base.join("src");
+        let dst = base.join("dst");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("pv-inject.exe"), b"MZ").unwrap();
+        fs::write(src.join("pv_loader.dll"), b"MZ").unwrap();
+
+        let files = install_bundle(&src, &dst, Path::new(r"C:\Phoenix\Discord.exe")).unwrap();
+        assert_eq!(files.len(), 4);
+        assert!(dst.join("config.toml").is_file());
+        assert!(dst.join("Launch-PhoenixVencord.cmd").is_file());
+
+        let removed = uninstall_bundle(&dst).unwrap();
+        assert_eq!(removed, 3);
+        assert!(dst.join("config.toml").is_file());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
