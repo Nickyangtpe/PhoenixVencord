@@ -1,0 +1,283 @@
+//! `pv-inject <exe> <dll> [-- arguments...]`
+//!
+//! Starts the given executable suspended (CREATE_SUSPENDED), writes the DLL path
+//! into the new process, queues an APC on the target's main thread to call
+//! LoadLibraryW on it, and resumes the thread. The technique is the same one
+//! documented by Sunbird and PhoeCord for Phoenix (both GPL-compatible /
+//! reference projects; see README).
+//!
+//! For isolated Phoenix testing only. The launch path must be a copy under
+//! `local/`.
+
+use std::env;
+use std::ffi::{c_void, OsStr};
+use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::ptr::null_mut;
+
+type Handle = *mut c_void;
+type Bool = i32;
+
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
+const MEM_COMMIT: u32 = 0x0000_1000;
+const MEM_RESERVE: u32 = 0x0000_2000;
+const PAGE_READWRITE: u32 = 0x0000_0004;
+
+#[repr(C)]
+struct StartupInfoW {
+    cb: u32,
+    lp_reserved: *mut u16,
+    lp_desktop: *mut u16,
+    lp_title: *mut u16,
+    dw_x: u32,
+    dw_y: u32,
+    dw_x_size: u32,
+    dw_y_size: u32,
+    dw_x_count_chars: u32,
+    dw_y_count_chars: u32,
+    dw_fill_attribute: u32,
+    dw_flags: u32,
+    w_show_window: u16,
+    cb_reserved2: u16,
+    lp_reserved2: *mut u8,
+    h_std_input: Handle,
+    h_std_output: Handle,
+    h_std_error: Handle,
+}
+
+impl Default for StartupInfoW {
+    fn default() -> Self {
+        Self {
+            cb: std::mem::size_of::<StartupInfoW>() as u32,
+            lp_reserved: null_mut(),
+            lp_desktop: null_mut(),
+            lp_title: null_mut(),
+            dw_x: 0,
+            dw_y: 0,
+            dw_x_size: 0,
+            dw_y_size: 0,
+            dw_x_count_chars: 0,
+            dw_y_count_chars: 0,
+            dw_fill_attribute: 0,
+            dw_flags: 0,
+            w_show_window: 0,
+            cb_reserved2: 0,
+            lp_reserved2: null_mut(),
+            h_std_input: null_mut(),
+            h_std_output: null_mut(),
+            h_std_error: null_mut(),
+        }
+    }
+}
+
+#[repr(C)]
+struct ProcessInformation {
+    h_process: Handle,
+    h_thread: Handle,
+    dw_process_id: u32,
+    dw_thread_id: u32,
+}
+
+type ApcCallback = extern "system" fn(usize);
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateProcessW(
+        lp_application_name: *const u16,
+        lp_command_line: *mut u16,
+        lp_process_attributes: *mut c_void,
+        lp_thread_attributes: *mut c_void,
+        b_inherit_handles: Bool,
+        dw_creation_flags: u32,
+        lp_environment: *mut c_void,
+        lp_current_directory: *const u16,
+        lp_startup_info: *mut StartupInfoW,
+        lp_process_information: *mut ProcessInformation,
+    ) -> Bool;
+    fn VirtualAllocEx(
+        h_process: Handle,
+        lp_address: *mut c_void,
+        dw_size: usize,
+        fl_allocation_type: u32,
+        fl_protect: u32,
+    ) -> *mut c_void;
+    fn WriteProcessMemory(
+        h_process: Handle,
+        lp_base_address: *mut c_void,
+        lp_buffer: *const c_void,
+        n_size: usize,
+        lp_number_of_bytes_written: *mut usize,
+    ) -> Bool;
+    fn QueueUserAPC(pfn_apc: ApcCallback, h_thread: Handle, dw_data: usize) -> u32;
+    fn ResumeThread(h_thread: Handle) -> u32;
+    fn CloseHandle(h_object: Handle) -> Bool;
+    fn GetModuleHandleW(lp_module_name: *const u16) -> Handle;
+    fn GetProcAddress(h_module: Handle, lp_proc_name: *const u8) -> *mut c_void;
+    fn GetLastError() -> u32;
+}
+
+fn wide(s: &OsStr) -> Vec<u16> {
+    s.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+fn quote_arg(s: &str) -> String {
+    if !s.is_empty() && !s.chars().any(|c| c == ' ' || c == '\t' || c == '"') {
+        return s.to_string();
+    }
+    let mut out = String::from("\"");
+    let mut backslashes = 0usize;
+    for c in s.chars() {
+        if c == '\\' {
+            backslashes += 1;
+        } else if c == '"' {
+            out.extend(std::iter::repeat('\\').take(backslashes * 2 + 1));
+            out.push('"');
+            backslashes = 0;
+        } else {
+            out.extend(std::iter::repeat('\\').take(backslashes));
+            backslashes = 0;
+            out.push(c);
+        }
+    }
+    out.extend(std::iter::repeat('\\').take(backslashes * 2));
+    out.push('"');
+    out
+}
+
+fn last_error(context: &str) -> io::Error {
+    let code = unsafe { GetLastError() };
+    io::Error::new(
+        io::ErrorKind::Other,
+        format!("{context} failed (Win32 error {code})"),
+    )
+}
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.len() < 2 {
+        eprintln!("usage: pv-inject <exe> <dll> [-- arguments...]");
+        std::process::exit(2);
+    }
+    let exe = &args[0];
+    let dll = &args[1];
+    let child_args: Vec<String> = match args.iter().position(|a| a == "--") {
+        Some(i) => args[i + 1..].to_vec(),
+        None => Vec::new(),
+    };
+
+    let exe_wide = wide(OsStr::new(exe));
+    let dll_wide = wide(OsStr::new(dll));
+
+    let mut cmdline = format!("{}", quote_arg(exe));
+    for a in &child_args {
+        cmdline.push(' ');
+        cmdline.push_str(&quote_arg(a));
+    }
+    let mut cmdline_wide: Vec<u16> = cmdline.encode_utf16().chain(std::iter::once(0)).collect();
+
+    // Log path can be carried to the DLL through the inherited environment.
+    // The caller sets PV_LOG before starting this process.
+
+    let mut si = StartupInfoW::default();
+    let mut pi = ProcessInformation {
+        h_process: null_mut(),
+        h_thread: null_mut(),
+        dw_process_id: 0,
+        dw_thread_id: 0,
+    };
+
+    let ok = unsafe {
+        CreateProcessW(
+            exe_wide.as_ptr(),
+            cmdline_wide.as_mut_ptr(),
+            null_mut(),
+            null_mut(),
+            0,
+            CREATE_SUSPENDED,
+            null_mut(),
+            null_mut(),
+            &mut si,
+            &mut pi,
+        )
+    };
+    if ok == 0 {
+        eprintln!("CreateProcessW failed: {}", last_error("CreateProcessW"));
+        std::process::exit(1);
+    }
+
+    let dll_bytes = dll_wide.len() * std::mem::size_of::<u16>();
+    let remote = unsafe {
+        VirtualAllocEx(
+            pi.h_process,
+            null_mut(),
+            dll_bytes,
+            MEM_COMMIT | MEM_RESERVE,
+            PAGE_READWRITE,
+        )
+    };
+    if remote.is_null() {
+        eprintln!("VirtualAllocEx failed: {}", last_error("VirtualAllocEx"));
+        cleanup(&pi, false);
+        std::process::exit(1);
+    }
+
+    let mut written = 0usize;
+    let ok = unsafe {
+        WriteProcessMemory(
+            pi.h_process,
+            remote,
+            dll_wide.as_ptr().cast(),
+            dll_bytes,
+            &mut written,
+        )
+    };
+    if ok == 0 || written != dll_bytes {
+        eprintln!("WriteProcessMemory failed: {}", last_error("WriteProcessMemory"));
+        cleanup(&pi, true);
+        std::process::exit(1);
+    }
+
+    let kernel32 = unsafe { GetModuleHandleW(wide(OsStr::new("kernel32.dll")).as_ptr()) };
+    let load_library_w = unsafe { GetProcAddress(kernel32, b"LoadLibraryW\0".as_ptr()) };
+    if load_library_w.is_null() {
+        eprintln!("GetProcAddress(LoadLibraryW) failed: {}", last_error("GetProcAddress"));
+        cleanup(&pi, true);
+        std::process::exit(1);
+    }
+    let apc: ApcCallback = unsafe { std::mem::transmute(load_library_w) };
+
+    let queued = unsafe { QueueUserAPC(apc, pi.h_thread, remote as usize) };
+    if queued == 0 {
+        eprintln!("QueueUserAPC failed: {}", last_error("QueueUserAPC"));
+        cleanup(&pi, true);
+        std::process::exit(1);
+    }
+
+    if unsafe { ResumeThread(pi.h_thread) } == u32::MAX {
+        eprintln!("ResumeThread failed: {}", last_error("ResumeThread"));
+        cleanup(&pi, true);
+        std::process::exit(1);
+    }
+
+    println!("pid={}", pi.dw_process_id);
+    unsafe {
+        CloseHandle(pi.h_thread);
+        CloseHandle(pi.h_process);
+    }
+}
+
+fn cleanup(pi: &ProcessInformation, terminate: bool) {
+    if terminate {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn TerminateProcess(h_process: Handle, u_exit_code: u32) -> Bool;
+        }
+        unsafe {
+            TerminateProcess(pi.h_process, 1);
+        }
+    }
+    unsafe {
+        CloseHandle(pi.h_thread);
+        CloseHandle(pi.h_process);
+    }
+}

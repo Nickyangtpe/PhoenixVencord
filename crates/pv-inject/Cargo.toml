@@ -1,0 +1,10 @@
+[package]
+name = "pv-inject"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Launch a Discord Phoenix copy suspended and inject pv-loader via APC"
+
+[[bin]]
+name = "pv-inject"
+path = "src/main.rs"

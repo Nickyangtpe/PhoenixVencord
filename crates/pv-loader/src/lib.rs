@@ -1,0 +1,1031 @@
+//! PoC in-process loader for Discord Phoenix 2.0.101652 (isolated `local/` copy).
+//!
+//! `DllMain` synchronously parses the mapped PE and locates `ClientAccessGate`'s
+//! reader with the same structural shape as Sunbird / PhoeCord (string anchor ->
+//! page function -> inlined `cmp al, 2` call, or a <=64-byte stub two calls deep).
+//! This runs before the client's startup code so the patch is in place in time.
+//! A worker thread afterwards writes the log and, in hook mode, counts calls.
+//!
+//! Environment:
+//!   PV_LOG   path of the log file (required for a useful run; empty = no log)
+//!   PV_MODE  "probe" (default; locate only), "patch" (mov al,2; ret at entry),
+//!            "hook" (access gate), "net-hook" (HTTP + Gateway counting detours),
+//!            or "alloc-hook" (rust_alloc counting detour)
+//!
+//! Nothing here reads account data or tokens.
+
+mod detour;
+mod ui;
+
+use detour::{apply_patch, install_counting_detour, install_observer_detour, HookTarget};
+use pv_core::{normalize_route, split_query, Chain, ChainOutcome, Config, HostState, HttpMethod};
+use pv_plugins::builtin_plugins;
+use std::ffi::c_void;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+type Handle = *mut c_void;
+type Bool = i32;
+
+const DLL_PROCESS_ATTACH: u32 = 1;
+
+static EARLY_LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static ABI_LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static HOOK_HITS: AtomicU64 = AtomicU64::new(0);
+static HTTP_SEND_HITS: AtomicU64 = AtomicU64::new(0);
+static HTTP_POLL_HITS: AtomicU64 = AtomicU64::new(0);
+static GW_SEND_TEXT_HITS: AtomicU64 = AtomicU64::new(0);
+static GW_INFLATE_HITS: AtomicU64 = AtomicU64::new(0);
+static GW_FRAME_HITS: AtomicU64 = AtomicU64::new(0);
+static MANA_SET_HITS: AtomicU64 = AtomicU64::new(0);
+static MANA_SYNC_HITS: AtomicU64 = AtomicU64::new(0);
+static OVERLAY_RENDER_HITS: AtomicU64 = AtomicU64::new(0);
+static ALLOC_HITS: AtomicU64 = AtomicU64::new(0);
+static HOOK_MODE: Mutex<bool> = Mutex::new(false);
+static NETSEND_MODE: Mutex<bool> = Mutex::new(false);
+static ALLOC_MODE: Mutex<bool> = Mutex::new(false);
+static ABI_PROBE_MODE: Mutex<bool> = Mutex::new(false);
+static NET_ACTIVE_MODE: Mutex<bool> = Mutex::new(false);
+
+// Oracle RVAs for Phoenix 2.0.101652 (confirmed by our PE scanner and the
+// read-only PhoeCord `check` reference output). Only applied after verifying
+// the target prologue bytes; a different build fails closed.
+const TARGET_HTTP_SEND: HookTarget = HookTarget {
+    name: "http_send",
+    rva: 0x0e982640,
+    expected_prologue: &[0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53],
+};
+const TARGET_HTTP_POLL: HookTarget = HookTarget {
+    name: "http_poll",
+    rva: 0x0e9a1940,
+    expected_prologue: &[0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53],
+};
+const TARGET_GATEWAY_SEND_TEXT: HookTarget = HookTarget {
+    name: "gateway_send_text",
+    rva: 0x0e8bbb20,
+    expected_prologue: &[0x55, 0x56, 0x57, 0x48, 0x83, 0xec, 0x70, 0x48, 0x8d, 0x6c, 0x24, 0x70],
+};
+const TARGET_GATEWAY_INFLATE: HookTarget = HookTarget {
+    name: "gateway_inflate",
+    rva: 0x0e8881c0,
+    expected_prologue: &[
+        0x55, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xc8, 0x00, 0x00, 0x00, 0x48, 0x8d, 0xac, 0x24,
+        0x80, 0x00, 0x00, 0x00,
+    ],
+};
+const TARGET_GATEWAY_FRAME: HookTarget = HookTarget {
+    name: "gateway_frame",
+    rva: 0x0e8b2020,
+    expected_prologue: &[0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53],
+};
+const TARGET_MANA_SET_GLOBAL: HookTarget = HookTarget {
+    name: "mana_set_global",
+    rva: 0x0a1e9c90,
+    expected_prologue: &[
+        0x55, 0x56, 0x57, 0x48, 0x81, 0xec, 0xa0, 0x00, 0x00, 0x00, 0x48, 0x8d, 0xac, 0x24, 0x80,
+        0x00, 0x00, 0x00,
+    ],
+};
+const TARGET_MANA_THEME_SYNC: HookTarget = HookTarget {
+    name: "mana_theme_sync",
+    rva: 0x0a12f600,
+    expected_prologue: &[0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53],
+};
+const TARGET_OVERLAY_RENDER: HookTarget = HookTarget {
+    name: "overlay_render",
+    rva: 0x079ae4c1,
+    expected_prologue: &[
+        0x56, 0x48, 0x83, 0xec, 0x30, 0x48, 0x89, 0xce, 0x48, 0x8b, 0x44, 0x24, 0x60,
+    ],
+};
+const TARGET_RUST_ALLOC: HookTarget = HookTarget {
+    name: "rust_alloc",
+    rva: 0x075653b0,
+    expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xec, 0x28, 0x48, 0x89, 0xd7, 0x48, 0x89, 0xce],
+};
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetModuleHandleW(lp_module_name: *const u16) -> Handle;
+    fn CreateThread(
+        lp_thread_attributes: *mut c_void,
+        dw_stack_size: usize,
+        lp_start_address: extern "system" fn(*mut c_void) -> u32,
+        lp_parameter: *mut c_void,
+        dw_creation_flags: u32,
+        lp_thread_id: *mut u32,
+    ) -> Handle;
+    fn CloseHandle(h_object: Handle) -> Bool;
+}
+
+fn early_log(msg: impl Into<String>) {
+    if let Ok(mut guard) = EARLY_LINES.lock() {
+        guard.push(msg.into());
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn DllMain(_hmodule: Handle, reason: u32, _reserved: *mut c_void) -> Bool {
+    if reason == DLL_PROCESS_ATTACH {
+        let mode = std::env::var("PV_MODE").unwrap_or_else(|_| "probe".into());
+        if let Ok(mut guard) = HOOK_MODE.lock() {
+            *guard = mode == "hook";
+        }
+        if let Ok(mut guard) = NETSEND_MODE.lock() {
+            *guard = mode == "net-hook";
+        }
+        if let Ok(mut guard) = ALLOC_MODE.lock() {
+            *guard = mode == "alloc-hook";
+        }
+        if let Ok(mut guard) = ABI_PROBE_MODE.lock() {
+            *guard = mode == "abi-probe" || mode == "ui-probe";
+        }
+        if let Ok(mut guard) = NET_ACTIVE_MODE.lock() {
+            *guard = mode == "net-active";
+        }
+        let started = Instant::now();
+        match std::panic::catch_unwind(|| early_install(&mode)) {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => early_log(format!("early_install failed: {e}")),
+            Err(_) => early_log("early_install panicked"),
+        }
+        early_log(format!("early_install took {} ms", started.elapsed().as_millis()));
+        unsafe {
+            let mut tid = 0u32;
+            let h = CreateThread(
+                std::ptr::null_mut(),
+                0,
+                worker,
+                std::ptr::null_mut(),
+                0,
+                &mut tid,
+            );
+            if !h.is_null() {
+                CloseHandle(h);
+            }
+        }
+    }
+    1
+}
+
+extern "system" fn worker(_param: *mut c_void) -> u32 {
+    let net_active_mode = NET_ACTIVE_MODE.lock().map(|g| *g).unwrap_or(false);
+    if net_active_mode && std::env::var_os("PV_NO_UI").is_none() {
+        ui::spawn_settings_ui_thread();
+    }
+    let log_path = std::env::var_os("PV_LOG").map(PathBuf::from);
+    let mut file: Option<File> = None;
+    if let Some(path) = log_path {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        file = OpenOptions::new().create(true).append(true).open(&path).ok();
+    }
+    if let Some(f) = file.as_mut() {
+        if let Ok(guard) = EARLY_LINES.lock() {
+            let _ = writeln!(f, "pv-loader attached pid={} mode={}", std::process::id(), std::env::var("PV_MODE").unwrap_or_else(|_| "probe".into()));
+            for line in guard.iter() {
+                let _ = writeln!(f, "{line}");
+            }
+            let _ = f.flush();
+        }
+        let hook_mode = HOOK_MODE.lock().map(|g| *g).unwrap_or(false);
+        let netsend_mode = NETSEND_MODE.lock().map(|g| *g).unwrap_or(false);
+        let alloc_mode = ALLOC_MODE.lock().map(|g| *g).unwrap_or(false);
+        let abi_probe_mode = ABI_PROBE_MODE.lock().map(|g| *g).unwrap_or(false);
+        let net_active_mode = NET_ACTIVE_MODE.lock().map(|g| *g).unwrap_or(false);
+        if hook_mode || netsend_mode || alloc_mode || abi_probe_mode || net_active_mode {
+            let _ = writeln!(
+                f,
+                "waiting for hook hits (access_gate={hook_mode}, net_hooks={netsend_mode}, rust_alloc={alloc_mode}, abi_probe={abi_probe_mode}, net_active={net_active_mode})..."
+            );
+            let _ = f.flush();
+            let mut last_gate = 0u64;
+            let mut last_http_send = 0u64;
+            let mut last_http_poll = 0u64;
+            let mut last_gw_send = 0u64;
+            let mut last_gw_inflate = 0u64;
+            let mut last_alloc = 0u64;
+            for _ in 0..150 {
+                std::thread::sleep(Duration::from_millis(200));
+                if abi_probe_mode || net_active_mode {
+                    if let Ok(mut guard) = ABI_LINES.lock() {
+                        if !guard.is_empty() {
+                            for line in guard.drain(..) {
+                                let _ = writeln!(f, "{line}");
+                            }
+                            let _ = f.flush();
+                        }
+                    }
+                }
+                if hook_mode {
+                    let hits = HOOK_HITS.load(Ordering::Relaxed);
+                    if hits != last_gate {
+                        let _ = writeln!(f, "access_gate hook hits: {hits}");
+                        let _ = f.flush();
+                        last_gate = hits;
+                    }
+                }
+                if netsend_mode {
+                    let hs = HTTP_SEND_HITS.load(Ordering::Relaxed);
+                    let hp = HTTP_POLL_HITS.load(Ordering::Relaxed);
+                    let gs = GW_SEND_TEXT_HITS.load(Ordering::Relaxed);
+                    let gi = GW_INFLATE_HITS.load(Ordering::Relaxed);
+                    if (hs, hp, gs, gi) != (last_http_send, last_http_poll, last_gw_send, last_gw_inflate) {
+                        let _ = writeln!(
+                            f,
+                            "net hooks: http_send={hs} http_poll={hp} gateway_send_text={gs} gateway_inflate={gi}"
+                        );
+                        let _ = f.flush();
+                        last_http_send = hs;
+                        last_http_poll = hp;
+                        last_gw_send = gs;
+                        last_gw_inflate = gi;
+                    }
+                }
+                if alloc_mode {
+                    let hits = ALLOC_HITS.load(Ordering::Relaxed);
+                    if hits != last_alloc {
+                        let _ = writeln!(f, "rust_alloc hits: {hits}");
+                        let _ = f.flush();
+                        last_alloc = hits;
+                    }
+                }
+            }
+            let _ = writeln!(
+                f,
+                "hook monitor finished: access_gate={last_gate} http_send={last_http_send} http_poll={last_http_poll} gateway_send_text={last_gw_send} gateway_inflate={last_gw_inflate} rust_alloc={last_alloc}"
+            );
+        }
+        let _ = writeln!(f, "worker done");
+        let _ = f.flush();
+    }
+    0
+}
+
+fn abi_log(msg: String) {
+    if let Ok(mut guard) = ABI_LINES.try_lock() {
+        if guard.len() < 128 {
+            guard.push(msg);
+        }
+    }
+}
+
+fn looks_like_user_ptr(p: usize) -> bool {
+    (0x10000..=0x7FFF_FFFF_FFFF).contains(&p)
+}
+
+static PLUGIN_CHAIN: OnceLock<Chain> = OnceLock::new();
+static HOST_STATE: OnceLock<Mutex<HostState>> = OnceLock::new();
+
+fn plugin_chain() -> &'static Chain {
+    PLUGIN_CHAIN.get_or_init(|| Chain::new(builtin_plugins()))
+}
+
+fn load_config_from_env() -> Config {
+    std::env::var_os("PV_CONFIG")
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| Config::from_toml(&s).ok())
+        .unwrap_or_else(|| {
+            let mut c = Config::default();
+            c.set_enabled("silentTyping", true);
+            c.set_enabled("unindent", true);
+            c.set_enabled("noReplyMention", true);
+            c.set_enabled("clearURLs", true);
+            c.set_enabled("sendTimestamps", true);
+            c.set_enabled("anonymiseFileNames", true);
+            c.set_enabled("textReplace", true);
+            c
+        })
+}
+
+fn host_state() -> &'static Mutex<HostState> {
+    HOST_STATE.get_or_init(|| Mutex::new(HostState::new(load_config_from_env())))
+}
+
+pub(crate) fn save_config_to_env() {
+    if let Some(path) = std::env::var_os("PV_CONFIG") {
+        if let Ok(hs) = host_state().lock() {
+            if let Ok(toml_str) = hs.config.to_toml() {
+                let _ = std::fs::write(path, toml_str);
+            }
+        }
+    }
+}
+
+fn redact_route_ids(route: &str) -> String {
+    route
+        .split('/')
+        .map(|seg| {
+            if !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()) {
+                "<id>"
+            } else {
+                seg
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+unsafe fn try_read_rust_string(base_ptr: usize) -> Option<(usize, usize, String)> {
+    if !looks_like_user_ptr(base_ptr) {
+        return None;
+    }
+    let words = std::slice::from_raw_parts(base_ptr as *const usize, 3);
+    // Try (cap, ptr, len) first, then (ptr, cap, len)
+    for (cap_i, ptr_i, len_i) in [(0, 1, 2), (1, 0, 2)] {
+        let cap = words[cap_i];
+        let ptr = words[ptr_i];
+        let len = words[len_i];
+        if looks_like_user_ptr(ptr) && len > 0 && len <= cap && len <= 65536 {
+            let slice = std::slice::from_raw_parts(ptr as *const u8, len);
+            if let Ok(s) = std::str::from_utf8(slice) {
+                return Some((ptr_i, len, s.to_string()));
+            }
+        }
+    }
+    None
+}
+
+unsafe fn try_read_bytes_slice<'a>(base_ptr: usize) -> Option<&'a [u8]> {
+    if !looks_like_user_ptr(base_ptr) {
+        return None;
+    }
+    let words = std::slice::from_raw_parts(base_ptr as *const usize, 4);
+    // Confirmed `bytes::Bytes` layout on 2.0.101652: (vtable, ptr, len, data)
+    let vtable = words[0];
+    let ptr = words[1];
+    let len = words[2];
+    if looks_like_user_ptr(vtable) && looks_like_user_ptr(ptr) && len > 0 && len <= 1024 * 1024 {
+        Some(std::slice::from_raw_parts(ptr as *const u8, len))
+    } else {
+        None
+    }
+}
+
+const RVA_BYTES_STATIC_VTABLE: usize = 0x181fb770;
+const RVA_RUST_ALLOC: usize = 0x075653b0;
+
+unsafe fn try_rewrite_bytes_in_place(base_ptr: usize, new_bytes: &[u8]) -> bool {
+    if !looks_like_user_ptr(base_ptr) {
+        return false;
+    }
+    let words = std::slice::from_raw_parts_mut(base_ptr as *mut usize, 4);
+    let vtable = words[0];
+    let ptr = words[1];
+    let len = words[2];
+    if !looks_like_user_ptr(vtable) || !looks_like_user_ptr(ptr) {
+        return false;
+    }
+    if new_bytes.len() <= len {
+        std::ptr::copy_nonoverlapping(new_bytes.as_ptr(), ptr as *mut u8, new_bytes.len());
+        words[2] = new_bytes.len();
+        return true;
+    }
+    // Larger payload: replace with static Bytes vtable (0x181fb770, drop is no-op 0x224dd0).
+    let base = GetModuleHandleW(std::ptr::null()) as usize;
+    if base == 0 {
+        return false;
+    }
+    let static_vt = base + RVA_BYTES_STATIC_VTABLE;
+    let leaked: &'static mut [u8] = Box::leak(new_bytes.to_vec().into_boxed_slice());
+    words[0] = static_vt;
+    words[1] = leaked.as_ptr() as usize;
+    words[2] = leaked.len();
+    words[3] = 0;
+    true
+}
+
+unsafe fn try_rewrite_rust_string(base_ptr: usize, new_str: &str) -> bool {
+    if !looks_like_user_ptr(base_ptr) {
+        return false;
+    }
+    let words = std::slice::from_raw_parts_mut(base_ptr as *mut usize, 3);
+    // Confirmed layout on 2.0.101652: (cap, ptr, len)
+    let cap = words[0];
+    let ptr = words[1];
+    let len = words[2];
+    if !looks_like_user_ptr(ptr) || len == 0 || len > cap {
+        return false;
+    }
+    if new_str.len() <= cap {
+        std::ptr::copy_nonoverlapping(new_str.as_ptr(), ptr as *mut u8, new_str.len());
+        words[2] = new_str.len();
+        return true;
+    }
+    let base = GetModuleHandleW(std::ptr::null()) as usize;
+    if base == 0 {
+        return false;
+    }
+    let alloc_fn: extern "C" fn(usize, usize) -> *mut u8 =
+        std::mem::transmute(base + RVA_RUST_ALLOC);
+    let new_cap = new_str.len().next_power_of_two().max(64);
+    let new_ptr = alloc_fn(new_cap, 1);
+    if new_ptr.is_null() {
+        return false;
+    }
+    std::ptr::copy_nonoverlapping(new_str.as_ptr(), new_ptr, new_str.len());
+    words[0] = new_cap;
+    words[1] = new_ptr as usize;
+    words[2] = new_str.len();
+    true
+}
+
+extern "C" fn observe_http_send(_self_ptr: usize, req_ptr: usize, _r8: usize, _r9: usize) {
+    let n = HTTP_SEND_HITS.fetch_add(1, Ordering::Relaxed);
+    if looks_like_user_ptr(req_ptr) {
+        let url_info = unsafe { try_read_rust_string(req_ptr + 0xb0) };
+        if let Some((_, _, raw)) = url_info {
+            let m_bytes = unsafe { std::slice::from_raw_parts((req_ptr + 0xf8) as *const u8, 24) };
+            let body_disc = unsafe { *(req_ptr.wrapping_add(0x78) as *const u64) };
+            let route = normalize_route(&raw);
+            let safe_route = redact_route_ids(&route);
+            let method = match m_bytes[0] {
+                1 => HttpMethod::Get,
+                2 => HttpMethod::Post,
+                3 => HttpMethod::Put,
+                4 => HttpMethod::Delete,
+                8 => HttpMethod::Patch,
+                _ => HttpMethod::Other,
+            };
+            let mut body_json = if body_disc == 3 {
+                unsafe { try_read_bytes_slice(req_ptr + 0x80) }
+                    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
+            } else {
+                None
+            };
+            let has_json = body_json.is_some();
+            let outcome = if let Ok(mut hs) = host_state().try_lock() {
+                plugin_chain().run_rest_request(&mut hs, method, &route, split_query(&raw), &mut body_json)
+            } else {
+                ChainOutcome::Pass
+            };
+            let active = NET_ACTIVE_MODE.lock().map(|g| *g).unwrap_or(false);
+            let mut acted = "";
+            if active {
+                match outcome {
+                    ChainOutcome::Reply { .. } | ChainOutcome::Drop => {
+                        if unsafe { try_rewrite_rust_string(req_ptr + 0xb0, "http://127.0.0.1:0/pv-blocked") } {
+                            acted = " [blocked-in-place]";
+                        }
+                    }
+                    ChainOutcome::Changed => {
+                        if body_disc == 3 {
+                            if let Some(ref val) = body_json {
+                                if let Ok(new_bytes) = serde_json::to_vec(val) {
+                                    if unsafe { try_rewrite_bytes_in_place(req_ptr + 0x80, &new_bytes) } {
+                                        acted = " [body-rewritten]";
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ChainOutcome::Pass => {}
+                }
+            }
+            let tag = match outcome {
+                ChainOutcome::Reply { status, .. } => format!("Reply({status})"),
+                ChainOutcome::Drop => "Drop".to_string(),
+                ChainOutcome::Changed => "Changed".to_string(),
+                ChainOutcome::Pass => "Pass".to_string(),
+            };
+            if n < 12 || route == "/science" || route == "/quests/decision" || !matches!(outcome, ChainOutcome::Pass) {
+                abi_log(format!(
+                    "[abi] http_send #{n}: m={:#04x}({}) body_disc={body_disc} json={has_json} route={safe_route} chain={tag}{acted}",
+                    m_bytes[0],
+                    method.as_str()
+                ));
+            }
+        }
+    }
+}
+
+extern "C" fn observe_gateway_send_text(_sret: usize, _self_ptr: usize, str_ptr: usize, _r9: usize) {
+    let n = GW_SEND_TEXT_HITS.fetch_add(1, Ordering::Relaxed);
+    if let Some((ptr_idx, len, raw)) = unsafe { try_read_rust_string(str_ptr) } {
+        if let Ok(mut json_val) = serde_json::from_str::<serde_json::Value>(&raw) {
+            let op = json_val.get("op").and_then(|o| o.as_u64()).unwrap_or(255) as u8;
+            let outcome = if let Ok(mut hs) = host_state().try_lock() {
+                plugin_chain().run_send(&mut hs, op, &mut json_val)
+            } else {
+                ChainOutcome::Pass
+            };
+            let active = NET_ACTIVE_MODE.lock().map(|g| *g).unwrap_or(false);
+            let mut acted = "";
+            if active && matches!(outcome, ChainOutcome::Changed) && ptr_idx == 1 {
+                if let Ok(new_str) = serde_json::to_string(&json_val) {
+                    if unsafe { try_rewrite_rust_string(str_ptr, &new_str) } {
+                        acted = " [gw-rewritten]";
+                    }
+                }
+            }
+            let tag = match outcome {
+                ChainOutcome::Reply { status, .. } => format!("Reply({status})"),
+                ChainOutcome::Drop => "Drop".to_string(),
+                ChainOutcome::Changed => "Changed".to_string(),
+                ChainOutcome::Pass => "Pass".to_string(),
+            };
+            if n < 25 || !matches!(outcome, ChainOutcome::Pass) {
+                abi_log(format!(
+                    "[abi] gateway_send_text #{n}: ptr_idx={ptr_idx} len={len} op={op} chain={tag}{acted}"
+                ));
+            }
+        } else if n < 25 {
+            abi_log(format!(
+                "[abi] gateway_send_text #{n}: ptr_idx={ptr_idx} len={len} (non-json)"
+            ));
+        }
+    }
+}
+
+extern "C" fn observe_gateway_inflate(_sret: usize, _buf: usize, ptr: usize, len: usize) {
+    let n = GW_INFLATE_HITS.fetch_add(1, Ordering::Relaxed);
+    if n < 20 && looks_like_user_ptr(ptr) && len > 0 && len < 16 * 1024 * 1024 {
+        let head = unsafe { std::slice::from_raw_parts(ptr as *const u8, len.min(4)) };
+        abi_log(format!("[abi] gateway_inflate #{n}: len={len} head={}", hex(head)));
+    }
+}
+
+extern "C" fn observe_gateway_frame(_sret: usize, _state: usize, payload_ptr: usize, _meta: usize) {
+    let n = GW_FRAME_HITS.fetch_add(1, Ordering::Relaxed);
+    if !looks_like_user_ptr(payload_ptr) {
+        return;
+    }
+    let w = unsafe { std::slice::from_raw_parts_mut(payload_ptr as *mut usize, 2) };
+    let (ptr, len, len_slot): (usize, usize, *mut usize) = if w[0] == 0 {
+        if looks_like_user_ptr(w[1]) {
+            let inner = unsafe { std::slice::from_raw_parts_mut(w[1] as *mut usize, 3) };
+            (inner[1], inner[2], &mut inner[2] as *mut usize)
+        } else {
+            (0, 0, std::ptr::null_mut())
+        }
+    } else {
+        (w[0], w[1], &mut w[1] as *mut usize)
+    };
+    if !looks_like_user_ptr(ptr) || len == 0 || len >= 16 * 1024 * 1024 {
+        return;
+    }
+    let slice = unsafe { std::slice::from_raw_parts_mut(ptr as *mut u8, len) };
+    if slice[0] == 0x83 {
+        if n < 20 {
+            abi_log(format!("[abi] gateway_frame #{n}: ETF len={len}"));
+        }
+        return;
+    }
+    let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(slice) else {
+        if n < 20 {
+            abi_log(format!(
+                "[abi] gateway_frame #{n}: raw len={len} head={}",
+                hex(&slice[..len.min(4)])
+            ));
+        }
+        return;
+    };
+
+    let op = v.get("op").and_then(|x| x.as_u64());
+    let t_owned = v.get("t").and_then(|x| x.as_str()).map(str::to_string);
+    let mut outcome = ChainOutcome::Pass;
+    let mut plugin_logs = Vec::new();
+    if op == Some(0) {
+        if let (Some(ref ev_name), Some(d_val)) = (t_owned.as_deref(), v.get_mut("d")) {
+            if let Ok(mut hs) = host_state().try_lock() {
+                outcome = plugin_chain().run_dispatch(&mut hs, ev_name, d_val);
+                if !hs.logs.is_empty() {
+                    plugin_logs.append(&mut hs.logs);
+                }
+            }
+        }
+    }
+    for line in plugin_logs {
+        abi_log(format!("[plugin] {line}"));
+    }
+
+    let active = NET_ACTIVE_MODE.lock().map(|g| *g).unwrap_or(false);
+    let mut acted = "";
+    if active && !len_slot.is_null() {
+        match outcome {
+            ChainOutcome::Drop => {
+                let noop = b"{\"op\":11}";
+                if len >= noop.len() {
+                    slice[..noop.len()].copy_from_slice(noop);
+                    unsafe { *len_slot = noop.len() };
+                    acted = " [gw-dropped->op11]";
+                }
+            }
+            ChainOutcome::Changed => {
+                if let Ok(new_bytes) = serde_json::to_vec(&v) {
+                    if new_bytes.len() <= len {
+                        slice[..new_bytes.len()].copy_from_slice(&new_bytes);
+                        unsafe { *len_slot = new_bytes.len() };
+                        acted = " [gw-dispatch-rewritten]";
+                    } else {
+                        acted = " [gw-dispatch-too-large]";
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if n < 20 || !matches!(outcome, ChainOutcome::Pass) {
+        let t_disp = t_owned.as_deref().unwrap_or("-");
+        abi_log(format!(
+            "[abi] gateway_frame #{n}: JSON len={len} op={op:?} t={t_disp} chain={outcome:?}{acted}"
+        ));
+    }
+}
+
+extern "C" fn observe_mana_set_global(cx: usize, theme_ptr: usize, _r8: usize, _r9: usize) {
+    let n = MANA_SET_HITS.fetch_add(1, Ordering::Relaxed);
+    if !looks_like_user_ptr(theme_ptr) {
+        return;
+    }
+    let active = NET_ACTIVE_MODE.lock().map(|g| *g).unwrap_or(false);
+    let mut applied = "";
+    if active {
+        if let Ok(hs) = host_state().try_lock() {
+            if let Some(ref bt) = hs.config.theme.base_theme {
+                let code: Option<u8> = match bt.to_ascii_lowercase().as_str() {
+                    "light" => Some(0),
+                    "dark" => Some(1),
+                    "darker" => Some(2),
+                    "midnight" | "amoled" => Some(3),
+                    _ => None,
+                };
+                if let Some(c) = code {
+                    unsafe { *(theme_ptr.wrapping_add(0xb8) as *mut u8) = c };
+                    applied = " [base_theme-applied]";
+                }
+            }
+        }
+    }
+    if n < 10 {
+        let base_theme = unsafe { *(theme_ptr.wrapping_add(0xb8) as *const u8) };
+        let grad_tag = unsafe { *(theme_ptr.wrapping_add(0xa0) as *const u8) };
+        let colors_arc = unsafe { *(theme_ptr.wrapping_add(0x70) as *const usize) };
+        abi_log(format!(
+            "[ui] mana_set_global #{n}: cx={cx:#x} theme={theme_ptr:#x} base_theme={base_theme} grad_tag={grad_tag} colors_arc={colors_arc:#x}{applied}"
+        ));
+    }
+}
+
+extern "C" fn observe_mana_theme_sync(cx: usize, _r2: usize, _r3: usize, _r4: usize) {
+    let n = MANA_SYNC_HITS.fetch_add(1, Ordering::Relaxed);
+    if n < 10 {
+        abi_log(format!("[ui] mana_theme_sync #{n}: cx={cx:#x}"));
+    }
+}
+
+extern "C" fn observe_overlay_render(sret: usize, cx: usize, r8: usize, r9: usize) {
+    let n = OVERLAY_RENDER_HITS.fetch_add(1, Ordering::Relaxed);
+    if n < 5 {
+        abi_log(format!(
+            "[ui] overlay_render #{n}: sret={sret:#x} cx={cx:#x} r8={r8:#x} r9={r9:#x}"
+        ));
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn pv_access_gate_hook() -> u32 {
+    HOOK_HITS.fetch_add(1, Ordering::Relaxed);
+    2
+}
+
+fn early_install(mode: &str) -> Result<(), String> {
+    let base = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
+    if base == 0 {
+        return Err("GetModuleHandleW(NULL) failed".into());
+    }
+    early_log(format!("image base = {base:#x}"));
+    if mode == "net-hook" {
+        for (spec, counter) in [
+            (&TARGET_HTTP_SEND, &HTTP_SEND_HITS),
+            (&TARGET_HTTP_POLL, &HTTP_POLL_HITS),
+            (&TARGET_GATEWAY_SEND_TEXT, &GW_SEND_TEXT_HITS),
+            (&TARGET_GATEWAY_INFLATE, &GW_INFLATE_HITS),
+        ] {
+            let (page, tramp) = install_counting_detour(base, spec, counter)?;
+            early_log(format!(
+                "installed {} detour rva={:#x} page={page:#x} trampoline={tramp:#x}",
+                spec.name, spec.rva
+            ));
+        }
+        return Ok(());
+    }
+    if mode == "ui-probe" {
+        for (name, spec, obs) in [
+            (
+                "mana_set_global",
+                &TARGET_MANA_SET_GLOBAL,
+                observe_mana_set_global as extern "C" fn(usize, usize, usize, usize),
+            ),
+            (
+                "mana_theme_sync",
+                &TARGET_MANA_THEME_SYNC,
+                observe_mana_theme_sync as extern "C" fn(usize, usize, usize, usize),
+            ),
+            (
+                "overlay_render",
+                &TARGET_OVERLAY_RENDER,
+                observe_overlay_render as extern "C" fn(usize, usize, usize, usize),
+            ),
+        ] {
+            let (page, tramp) = install_observer_detour(base, spec, obs)?;
+            early_log(format!(
+                "installed {name} observer rva={:#x} page={page:#x} trampoline={tramp:#x}",
+                spec.rva
+            ));
+        }
+        return Ok(());
+    }
+    if mode == "abi-probe" || mode == "net-active" {
+        for (name, spec, obs) in [
+            ("http_send", &TARGET_HTTP_SEND, observe_http_send as extern "C" fn(usize, usize, usize, usize)),
+            (
+                "gateway_send_text",
+                &TARGET_GATEWAY_SEND_TEXT,
+                observe_gateway_send_text as extern "C" fn(usize, usize, usize, usize),
+            ),
+            (
+                "gateway_inflate",
+                &TARGET_GATEWAY_INFLATE,
+                observe_gateway_inflate as extern "C" fn(usize, usize, usize, usize),
+            ),
+            (
+                "gateway_frame",
+                &TARGET_GATEWAY_FRAME,
+                observe_gateway_frame as extern "C" fn(usize, usize, usize, usize),
+            ),
+            (
+                "mana_set_global",
+                &TARGET_MANA_SET_GLOBAL,
+                observe_mana_set_global as extern "C" fn(usize, usize, usize, usize),
+            ),
+        ] {
+            let (page, tramp) = install_observer_detour(base, spec, obs)?;
+            early_log(format!(
+                "installed {name} observer rva={:#x} page={page:#x} trampoline={tramp:#x}",
+                spec.rva
+            ));
+        }
+        return Ok(());
+    }
+    if mode == "alloc-hook" {
+        let (page, tramp) = install_counting_detour(base, &TARGET_RUST_ALLOC, &ALLOC_HITS)?;
+        early_log(format!(
+            "installed {} detour rva={:#x} page={page:#x} trampoline={tramp:#x}",
+            TARGET_RUST_ALLOC.name, TARGET_RUST_ALLOC.rva
+        ));
+        return Ok(());
+    }
+    let image = Image::parse(base)?;
+    early_log(format!(
+        "sections: text={:#x}+{:#x} rdata={:#x}+{:#x} pdata={:#x}+{:#x}",
+        image.text.va, image.text.size, image.rdata.va, image.rdata.size, image.pdata.va, image.pdata.size
+    ));
+    let reader_rva = locate_access_gate(&image)?;
+    let target = base + reader_rva as usize;
+    early_log(format!("access_gate reader rva = {reader_rva:#x} va = {target:#x}"));
+    let bytes = unsafe { std::slice::from_raw_parts(target as *const u8, 16) };
+    early_log(format!("reader prologue: {}", hex(bytes)));
+
+    match mode {
+        "patch" => {
+            apply_patch(target, &[0xB0, 0x02, 0xC3])?;
+            early_log("patched entry to B0 02 C3 (mov al,2; ret)");
+        }
+        "hook" => {
+            let hook_addr = pv_access_gate_hook as *const () as usize;
+            let mut patch = Vec::with_capacity(14);
+            patch.extend_from_slice(&[0xFF, 0x25, 0x00, 0x00, 0x00, 0x00]);
+            patch.extend_from_slice(&(hook_addr as u64).to_le_bytes());
+            apply_patch(target, &patch)?;
+            early_log(format!("installed absolute jmp hook -> {hook_addr:#x}"));
+        }
+        _ => {
+            early_log("probe mode: no patch written");
+        }
+    }
+    let after = unsafe { std::slice::from_raw_parts(target as *const u8, 16) };
+    early_log(format!("after: {}", hex(after)));
+    Ok(())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ")
+}
+
+#[derive(Clone, Copy)]
+struct Section {
+    va: usize,
+    size: usize,
+}
+
+struct Image {
+    base: usize,
+    text: Section,
+    rdata: Section,
+    pdata: Section,
+    functions: Vec<(u32, u32)>,
+}
+
+impl Image {
+    fn parse(base: usize) -> Result<Self, String> {
+        unsafe {
+            let dos = std::slice::from_raw_parts(base as *const u8, 0x1000);
+            if &dos[0..2] != b"MZ" {
+                return Err("no MZ signature".into());
+            }
+            let lfanew = u32::from_le_bytes(dos[0x3c..0x40].try_into().unwrap()) as usize;
+            let nt = std::slice::from_raw_parts((base + lfanew) as *const u8, 0x1000);
+            if &nt[0..4] != b"PE\0\0" {
+                return Err("no PE signature".into());
+            }
+            let nsec = u16::from_le_bytes(nt[6..8].try_into().unwrap()) as usize;
+            let opt_size = u16::from_le_bytes(nt[20..22].try_into().unwrap()) as usize;
+            let opt = 24usize;
+            let magic = u16::from_le_bytes(nt[opt..opt + 2].try_into().unwrap());
+            if magic != 0x20b {
+                return Err(format!("unexpected optional header magic {magic:#x}"));
+            }
+            let mut text = None;
+            let mut rdata = None;
+            let mut pdata = None;
+            let sec_tab = opt + opt_size;
+            for i in 0..nsec {
+                let o = sec_tab + i * 40;
+                let name = &nt[o..o + 8];
+                let vsize = u32::from_le_bytes(nt[o + 8..o + 12].try_into().unwrap()) as usize;
+                let va = u32::from_le_bytes(nt[o + 12..o + 16].try_into().unwrap()) as usize;
+                let name_trimmed = name.split(|&b| b == 0).next().unwrap_or(name);
+                let sec = Section { va, size: vsize };
+                match name_trimmed {
+                    b".text" => text = Some(sec),
+                    b".rdata" => rdata = Some(sec),
+                    b".pdata" => pdata = Some(sec),
+                    _ => {}
+                }
+            }
+            let text = text.ok_or("no .text")?;
+            let rdata = rdata.ok_or("no .rdata")?;
+            let pdata = pdata.ok_or("no .pdata")?;
+            let pdata_ptr = (base + pdata.va) as *const u8;
+            let n = pdata.size / 12;
+            let mut functions = Vec::with_capacity(n);
+            for i in 0..n {
+                let p = pdata_ptr.add(i * 12);
+                let begin = u32::from_le_bytes(std::slice::from_raw_parts(p, 4).try_into().unwrap());
+                let end = u32::from_le_bytes(std::slice::from_raw_parts(p.add(4), 4).try_into().unwrap());
+                if begin != 0 || end != 0 {
+                    functions.push((begin, end));
+                }
+            }
+            if !functions.windows(2).all(|w| w[0].0 <= w[1].0) {
+                functions.sort_unstable_by_key(|f| f.0);
+            }
+            Ok(Image { base, text, rdata, pdata, functions })
+        }
+    }
+
+    fn func_of(&self, rva: u32) -> Option<(u32, u32)> {
+        let idx = match self.functions.binary_search_by_key(&rva, |f| f.0) {
+            Ok(i) => i,
+            Err(0) => return None,
+            Err(i) => i - 1,
+        };
+        let (b, e) = self.functions[idx];
+        if rva >= b && rva < e {
+            Some((b, e))
+        } else {
+            None
+        }
+    }
+
+    fn is_func_start(&self, rva: u32) -> bool {
+        self.functions.binary_search_by_key(&rva, |f| f.0).is_ok()
+    }
+
+    fn bytes(&self, rva: u32, len: usize) -> &[u8] {
+        unsafe { std::slice::from_raw_parts((self.base + rva as usize) as *const u8, len) }
+    }
+}
+
+fn locate_access_gate(image: &Image) -> Result<u32, String> {
+    const NEEDLE: &[u8] = b"desktop_access_gate_blocked";
+    let rdata = image.bytes(image.rdata.va as u32, image.rdata.size);
+    let str_off = find_bytes(rdata, NEEDLE).ok_or("anchor string not found in .rdata")?;
+    let str_rva = image.rdata.va as u32 + str_off as u32;
+    let str_va = image.base as u64 + str_rva as u64;
+
+    let text = image.bytes(image.text.va as u32, image.text.size);
+    let mut page_call_sites = Vec::new();
+    for i in 0..text.len().saturating_sub(7) {
+        if !matches!(text[i], 0x48 | 0x4C) || text[i + 1] != 0x8D {
+            continue;
+        }
+        let modrm = text[i + 2];
+        if modrm & 0xC7 != 0x05 {
+            continue;
+        }
+        let disp = i32::from_le_bytes(text[i + 3..i + 7].try_into().unwrap()) as i64;
+        let next_va = image.base as i64 + image.text.va as i64 + (i + 7) as i64;
+        if next_va + disp == str_va as i64 {
+            let site_rva = image.text.va as u32 + i as u32;
+            page_call_sites.push(site_rva);
+            early_log(format!("xref: lea at rva {site_rva:#x} -> string rva {str_rva:#x}"));
+        }
+    }
+    if page_call_sites.is_empty() {
+        for i in 0..text.len().saturating_sub(4) {
+            let disp = i32::from_le_bytes(text[i..i + 4].try_into().unwrap()) as i64;
+            let next_va = image.base as i64 + image.text.va as i64 + (i + 4) as i64;
+            if next_va + disp == str_va as i64 {
+                let rva = image.text.va as u32 + i as u32;
+                if image.func_of(rva).is_some() {
+                    early_log(format!("xref (raw disp) at rva {rva:#x}"));
+                    page_call_sites.push(rva);
+                }
+            }
+        }
+    }
+    let page_funcs: Vec<(u32, u32)> = {
+        let mut v = Vec::new();
+        for site in &page_call_sites {
+            if let Some(f) = image.func_of(*site) {
+                if !v.contains(&f) {
+                    v.push(f);
+                }
+            }
+        }
+        v
+    };
+    if page_funcs.len() != 1 {
+        return Err(format!("expected 1 page function, got {}", page_funcs.len()));
+    }
+    let (page_begin, page_end) = page_funcs[0];
+    early_log(format!("page function: {page_begin:#x}..{page_end:#x}"));
+
+    let calls = calls_in(image, page_begin, page_end);
+    early_log(format!("page calls: {}", calls.iter().map(|(t, _)| format!("{t:#x}")).collect::<Vec<_>>().join(", ")));
+
+    let mut reads = Vec::new();
+    for pair in calls.windows(2) {
+        let (stub, reader) = (pair[0].0, pair[1].0);
+        if let Some((sb, se)) = image.func_of(stub) {
+            if se - sb <= 64 {
+                if let Some((first, _)) = calls_in(image, sb, se).first() {
+                    if *first == reader {
+                        reads.push(reader);
+                    }
+                }
+            }
+        }
+    }
+    if reads.is_empty() {
+        for (target, tail) in &calls {
+            if tail.starts_with(&[0x3C, 0x02]) || tail.starts_with(&[0x83, 0xF8, 0x02]) {
+                reads.push(*target);
+            }
+        }
+    }
+    reads.sort_unstable();
+    reads.dedup();
+    early_log(format!("candidate readers: {}", reads.iter().map(|r| format!("{r:#x}")).collect::<Vec<_>>().join(", ")));
+    if reads.len() != 1 {
+        return Err(format!("expected 1 access-gate reader, got {}", reads.len()));
+    }
+    Ok(reads[0])
+}
+
+fn calls_in(image: &Image, begin: u32, end: u32) -> Vec<(u32, Vec<u8>)> {
+    if end <= begin {
+        return Vec::new();
+    }
+    let len = (end - begin) as usize;
+    let code = image.bytes(begin, len);
+    let mut out = Vec::new();
+    for i in 0..code.len().saturating_sub(5) {
+        if code[i] != 0xE8 {
+            continue;
+        }
+        let rel = i32::from_le_bytes(code[i + 1..i + 5].try_into().unwrap()) as i64;
+        let target = (begin as i64) + (i as i64) + 5 + rel;
+        if target < 0 || target > u32::MAX as i64 {
+            continue;
+        }
+        let target = target as u32;
+        if image.is_func_start(target) {
+            let tail = code[i + 5..].to_vec();
+            out.push((target, tail));
+        }
+    }
+    out
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}

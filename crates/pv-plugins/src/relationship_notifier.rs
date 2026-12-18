@@ -1,0 +1,222 @@
+//! RelationshipNotifier — tracks friends, DM groups, and guilds from Gateway dispatches and
+//! logs when a friend, group chat, or server removes you.
+//!
+//! Upstream Vencord reference: `../Vencord/src/plugins/relationshipNotifier/index.ts` (GPL-3.0-or-later).
+//!
+//! Differences from Vencord:
+//! - Vencord shows desktop/in-app toast notifications via Discord's notification API and hooks
+//!   `removeRelationship` / `leaveGuild` / `closePrivateChannel` so self-initiated removals are ignored.
+//! - On the network layer, we track `READY`, `GUILD_CREATE`/`GUILD_DELETE`,
+//!   `CHANNEL_CREATE`/`CHANNEL_DELETE`, and `RELATIONSHIP_ADD`/`RELATIONSHIP_REMOVE` in `HostState`
+//!   and emit host log entries (toast/OS notification UI is Phase 3).
+
+use pv_core::{
+    Event, EventKind, Host, Plugin, PluginMeta, SettingDef, SettingValue, Verdict,
+};
+use serde_json::{json, Value};
+
+const KEY_FRIENDS: &str = "friends";
+const KEY_GUILDS: &str = "guilds";
+const KEY_GROUPS: &str = "groups";
+
+static SETTINGS: &[SettingDef] = &[
+    SettingDef {
+        key: "friends",
+        description: "Notify when a friend removes you",
+        default: SettingValue::Bool(true),
+    },
+    SettingDef {
+        key: "servers",
+        description: "Notify when you are removed from a server",
+        default: SettingValue::Bool(true),
+    },
+    SettingDef {
+        key: "groups",
+        description: "Notify when you are removed from a group DM",
+        default: SettingValue::Bool(true),
+    },
+];
+
+static META: PluginMeta = PluginMeta {
+    id: "relationshipNotifier",
+    name: "RelationshipNotifier",
+    description: "Logs/notifies when a friend, group chat, or server removes you",
+    vencord_source: "../Vencord/src/plugins/relationshipNotifier/index.ts",
+    required: false,
+    settings: SETTINGS,
+};
+
+pub struct RelationshipNotifier;
+
+fn record_name(host: &mut dyn Host, bucket: &str, id: &str, label: &str) {
+    let mut map = host
+        .kv_get(bucket)
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    map.insert(id.to_string(), Value::String(label.to_string()));
+    host.kv_set(bucket.to_string(), Value::Object(map));
+}
+
+fn take_name(host: &mut dyn Host, bucket: &str, id: &str) -> Option<String> {
+    let mut map = host.kv_get(bucket).and_then(|v| v.as_object().cloned())?;
+    let removed = map.remove(id).and_then(|v| v.as_str().map(str::to_string));
+    host.kv_set(bucket.to_string(), Value::Object(map));
+    removed
+}
+
+impl Plugin for RelationshipNotifier {
+    fn meta(&self) -> &PluginMeta {
+        &META
+    }
+
+    fn wants(&self, kind: &EventKind<'_>) -> bool {
+        matches!(
+            kind,
+            EventKind::GatewayDispatch { event_name }
+                if matches!(
+                    *event_name,
+                    "READY"
+                        | "GUILD_CREATE"
+                        | "GUILD_DELETE"
+                        | "CHANNEL_CREATE"
+                        | "CHANNEL_DELETE"
+                        | "RELATIONSHIP_ADD"
+                        | "RELATIONSHIP_REMOVE"
+                )
+        )
+    }
+
+    fn on_event(&self, host: &mut dyn Host, event: Event<'_>) -> Verdict {
+        let Event::GatewayDispatch { event_name, d: data } = event else {
+            return Verdict::Pass;
+        };
+
+        match event_name {
+            "READY" => {
+                if let Some(guilds) = data.get("guilds").and_then(Value::as_array) {
+                    let mut map = serde_json::Map::new();
+                    for g in guilds {
+                        if let (Some(id), Some(name)) = (
+                            g.get("id").and_then(Value::as_str),
+                            g.get("name").and_then(Value::as_str),
+                        ) {
+                            map.insert(id.to_string(), Value::String(name.to_string()));
+                        }
+                    }
+                    host.kv_set(KEY_GUILDS.to_string(), Value::Object(map));
+                }
+                if let Some(rels) = data.get("relationships").and_then(Value::as_array) {
+                    let mut map = serde_json::Map::new();
+                    for r in rels {
+                        if r.get("type").and_then(Value::as_u64) == Some(1) {
+                            if let Some(id) = r.get("id").and_then(Value::as_str) {
+                                let name = r
+                                    .pointer("/user/username")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or(id);
+                                map.insert(id.to_string(), json!(name));
+                            }
+                        }
+                    }
+                    host.kv_set(KEY_FRIENDS.to_string(), Value::Object(map));
+                }
+            }
+            "GUILD_CREATE" => {
+                if let (Some(id), Some(name)) = (
+                    data.get("id").and_then(Value::as_str),
+                    data.get("name").and_then(Value::as_str),
+                ) {
+                    record_name(host, KEY_GUILDS, id, name);
+                }
+            }
+            "GUILD_DELETE" if host.get_bool("servers", true) => {
+                if data.get("unavailable").and_then(Value::as_bool) != Some(true) {
+                    if let Some(id) = data.get("id").and_then(Value::as_str) {
+                        if let Some(name) = take_name(host, KEY_GUILDS, id) {
+                            host.log(
+                                "info",
+                                &format!("relationshipNotifier: removed from guild '{name}' ({id})"),
+                            );
+                        }
+                    }
+                }
+            }
+            "CHANNEL_CREATE" => {
+                if data.get("type").and_then(Value::as_u64) == Some(3) {
+                    if let Some(id) = data.get("id").and_then(Value::as_str) {
+                        let name = data
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Group DM");
+                        record_name(host, KEY_GROUPS, id, name);
+                    }
+                }
+            }
+            "CHANNEL_DELETE" if host.get_bool("groups", true) => {
+                if let Some(id) = data.get("id").and_then(Value::as_str) {
+                    if let Some(name) = take_name(host, KEY_GROUPS, id) {
+                        host.log(
+                            "info",
+                            &format!("relationshipNotifier: removed from group '{name}' ({id})"),
+                        );
+                    }
+                }
+            }
+            "RELATIONSHIP_ADD" => {
+                if data.get("type").and_then(Value::as_u64) == Some(1) {
+                    if let Some(id) = data.get("id").and_then(Value::as_str) {
+                        let name = r_username(data, id);
+                        record_name(host, KEY_FRIENDS, id, &name);
+                    }
+                }
+            }
+            "RELATIONSHIP_REMOVE" if host.get_bool("friends", true) => {
+                if data.get("type").and_then(Value::as_u64) == Some(1) {
+                    if let Some(id) = data.get("id").and_then(Value::as_str) {
+                        let name =
+                            take_name(host, KEY_FRIENDS, id).unwrap_or_else(|| id.to_string());
+                        host.log(
+                            "info",
+                            &format!("relationshipNotifier: unfriended by '{name}' ({id})"),
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+        Verdict::Pass
+    }
+}
+
+fn r_username(data: &Value, fallback: &str) -> String {
+    data.pointer("/user/username")
+        .and_then(Value::as_str)
+        .unwrap_or(fallback)
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pv_core::{Chain, Config, HostState};
+    use serde_json::json;
+
+    #[test]
+    fn logs_friend_and_guild_removals() {
+        let mut cfg = Config::default();
+        cfg.set_enabled("relationshipNotifier", true);
+        let mut host = HostState::new(cfg);
+        let chain = Chain::new(vec![Box::new(RelationshipNotifier)]);
+
+        let mut add = json!({ "id": "42", "type": 1, "user": { "username": "alice" } });
+        chain.run_dispatch(&mut host, "RELATIONSHIP_ADD", &mut add);
+
+        let mut rem = json!({ "id": "42", "type": 1 });
+        chain.run_dispatch(&mut host, "RELATIONSHIP_REMOVE", &mut rem);
+
+        assert!(host
+            .logs
+            .iter()
+            .any(|l| l.contains("unfriended by 'alice' (42)")));
+    }
+}

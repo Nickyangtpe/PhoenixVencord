@@ -1,0 +1,107 @@
+//! SilentMessageToggle — adds `SUPPRESS_NOTIFICATIONS` (`flags |= 4096`) to outgoing messages
+//! so recipients are not pinged.
+//!
+//! Upstream Vencord reference: `../Vencord/src/plugins/silentMessageToggle/index.tsx` (GPL-3.0-or-later).
+//!
+//! Differences from Vencord:
+//! - Vencord adds a chat-bar toggle button and optionally auto-disables after one message (`autoDisable`).
+//! - On the network layer, we set `flags |= (1 << 12)` (`4096`) on `POST /channels/*/messages`
+//!   when the plugin is enabled; chat-bar button UI is deferred to Phase 3.
+
+use pv_core::{
+    route_matches, Event, EventKind, Host, HttpMethod, Plugin, PluginMeta, SettingDef,
+    SettingValue, Verdict,
+};
+use serde_json::Value;
+
+const SUPPRESS_NOTIFICATIONS: u64 = 1 << 12; // 4096
+
+static SETTINGS: &[SettingDef] = &[SettingDef {
+    key: "autoDisable",
+    description: "Automatically disable silent mode after sending one message",
+    default: SettingValue::Bool(true),
+}];
+
+static META: PluginMeta = PluginMeta {
+    id: "silentMessageToggle",
+    name: "SilentMessageToggle",
+    description: "Send messages silently without notifying recipients (flags |= 4096)",
+    vencord_source: "../Vencord/src/plugins/silentMessageToggle/index.tsx",
+    required: false,
+    settings: SETTINGS,
+};
+
+pub struct SilentMessageToggle;
+
+impl Plugin for SilentMessageToggle {
+    fn meta(&self) -> &PluginMeta {
+        &META
+    }
+
+    fn wants(&self, kind: &EventKind<'_>) -> bool {
+        matches!(
+            kind,
+            EventKind::RestRequest { method: HttpMethod::Post, route }
+                if route_matches("/channels/*/messages", route)
+        )
+    }
+
+    fn on_event(&self, host: &mut dyn Host, event: Event<'_>) -> Verdict {
+        let Event::RestRequest {
+            method: HttpMethod::Post,
+            route,
+            body,
+            ..
+        } = event
+        else {
+            return Verdict::Pass;
+        };
+
+        if !route_matches("/channels/*/messages", route) {
+            return Verdict::Pass;
+        }
+
+        let Some(Value::Object(map)) = body.as_mut() else {
+            return Verdict::Pass;
+        };
+
+        let cur = map.get("flags").and_then(|v| v.as_u64()).unwrap_or(0);
+        if cur & SUPPRESS_NOTIFICATIONS != 0 {
+            return Verdict::Pass;
+        }
+        map.insert(
+            "flags".to_string(),
+            Value::from(cur | SUPPRESS_NOTIFICATIONS),
+        );
+        if host.get_bool("autoDisable", true) {
+            host.log("info", "silentMessageToggle: applied flags|=4096 (autoDisable=true)");
+        }
+        Verdict::Changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pv_core::{Chain, ChainOutcome, Config, HostState};
+    use serde_json::json;
+
+    #[test]
+    fn sets_suppress_notifications_flag_on_outgoing_message() {
+        let mut cfg = Config::default();
+        cfg.set_enabled("silentMessageToggle", true);
+        let mut host = HostState::new(cfg);
+        let chain = Chain::new(vec![Box::new(SilentMessageToggle)]);
+
+        let mut body = Some(json!({ "content": "hey" }));
+        let out = chain.run_rest_request(
+            &mut host,
+            HttpMethod::Post,
+            "/channels/123/messages",
+            None,
+            &mut body,
+        );
+        assert_eq!(out, ChainOutcome::Changed);
+        assert_eq!(body.unwrap()["flags"], 4096);
+    }
+}

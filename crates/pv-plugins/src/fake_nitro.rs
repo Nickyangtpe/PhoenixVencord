@@ -1,0 +1,218 @@
+//! FakeNitro — converts custom emoji syntax (`<:name:id>` / `<a:name:id>`) in outgoing
+//! messages into CDN links (optionally hyperlinked) and unlocks client-side Nitro UI themes
+//! (`premium_type: 2`) on `READY`.
+//!
+//! Upstream Vencord reference: `../Vencord/src/plugins/fakeNitro/index.tsx` (GPL-3.0-or-later).
+//!
+//! Differences from Vencord:
+//! - Vencord also converts APNG stickers via canvas-to-GIF upload and patches client-side emoji
+//!   picker availability; on Phoenix's network layer we rewrite outgoing emoji syntax and unlock
+//!   `d.user.premium_type = 2` on `READY` (client-side Nitro themes/app icons).
+
+use pv_core::{
+    route_matches, Event, EventKind, Host, HttpMethod, Plugin, PluginMeta, SettingDef,
+    SettingValue, Verdict,
+};
+use serde_json::Value;
+
+static SETTINGS: &[SettingDef] = &[
+    SettingDef {
+        key: "transformEmojis",
+        description: "Convert <:name:id> and <a:name:id> in outgoing messages into CDN emoji links",
+        default: SettingValue::Bool(true),
+    },
+    SettingDef {
+        key: "emojiSize",
+        description: "Emoji image size in pixels (e.g. 48)",
+        default: SettingValue::Integer(48),
+    },
+    SettingDef {
+        key: "useHyperLinks",
+        description: "Format fake emojis as markdown hyperlinks [name](url)",
+        default: SettingValue::Bool(true),
+    },
+    SettingDef {
+        key: "unlockClientThemes",
+        description: "Set user.premium_type = 2 on READY to unlock client-side Nitro themes",
+        default: SettingValue::Bool(true),
+    },
+];
+
+static META: PluginMeta = PluginMeta {
+    id: "fakeNitro",
+    name: "FakeNitro",
+    description: "Send custom emojis as CDN links and unlock client-side Nitro themes",
+    vencord_source: "../Vencord/src/plugins/fakeNitro/index.tsx",
+    required: false,
+    settings: SETTINGS,
+};
+
+pub struct FakeNitro;
+
+fn rewrite_custom_emojis(input: &str, size: i64, use_hyperlinks: bool) -> Option<String> {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    let mut changed = false;
+
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start..];
+        let Some(end) = after.find('>') else {
+            out.push_str(after);
+            rest = "";
+            break;
+        };
+        let token = &after[1..end];
+        if let Some(url_md) = parse_emoji_token(token, size, use_hyperlinks) {
+            out.push_str(&url_md);
+            changed = true;
+            rest = &after[end + 1..];
+        } else {
+            out.push('<');
+            rest = &after[1..];
+        }
+    }
+    out.push_str(rest);
+
+    if changed {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+fn parse_emoji_token(token: &str, size: i64, use_hyperlinks: bool) -> Option<String> {
+    let (animated, body) = if let Some(b) = token.strip_prefix("a:") {
+        (true, b)
+    } else if let Some(b) = token.strip_prefix(':') {
+        (false, b)
+    } else {
+        return None;
+    };
+
+    let (name, id) = body.split_once(':')?;
+    if name.is_empty()
+        || id.is_empty()
+        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        || !id.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let ext = if animated { "gif" } else { "webp" };
+    let url = format!("https://cdn.discordapp.com/emojis/{id}.{ext}?size={size}");
+    if use_hyperlinks {
+        Some(format!("[{name}]({url})"))
+    } else {
+        Some(url)
+    }
+}
+
+impl Plugin for FakeNitro {
+    fn meta(&self) -> &PluginMeta {
+        &META
+    }
+
+    fn wants(&self, kind: &EventKind<'_>) -> bool {
+        matches!(
+            kind,
+            EventKind::RestRequest { method: HttpMethod::Post, route }
+                if route_matches("/channels/*/messages", route)
+        ) || matches!(
+            kind,
+            EventKind::RestRequest { method: HttpMethod::Patch, route }
+                if route_matches("/channels/*/messages/*", route)
+        ) || matches!(
+            kind,
+            EventKind::GatewayDispatch {
+                event_name: "READY"
+            }
+        )
+    }
+
+    fn on_event(&self, host: &mut dyn Host, event: Event<'_>) -> Verdict {
+        match event {
+            Event::RestRequest { body, .. } => {
+                if !host.get_bool("transformEmojis", true) {
+                    return Verdict::Pass;
+                }
+                let Some(Value::Object(map)) = body.as_mut() else {
+                    return Verdict::Pass;
+                };
+                let Some(content) = map.get("content").and_then(Value::as_str) else {
+                    return Verdict::Pass;
+                };
+                let size = host
+                    .get_setting("emojiSize")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(48)
+                    .clamp(16, 128);
+                let hyperlinks = host.get_bool("useHyperLinks", true);
+                let Some(rewritten) = rewrite_custom_emojis(content, size, hyperlinks) else {
+                    return Verdict::Pass;
+                };
+                map.insert("content".to_string(), Value::String(rewritten));
+                Verdict::Changed
+            }
+            Event::GatewayDispatch {
+                event_name: "READY",
+                d,
+            } => {
+                if !host.get_bool("unlockClientThemes", true) {
+                    return Verdict::Pass;
+                }
+                let Some(user) = d.get_mut("user").and_then(Value::as_object_mut) else {
+                    return Verdict::Pass;
+                };
+                if user.get("premium_type").and_then(Value::as_u64) == Some(2) {
+                    return Verdict::Pass;
+                }
+                user.insert("premium_type".to_string(), Value::from(2));
+                host.log("info", "fakeNitro: unlocked client-side premium_type=2 on READY");
+                Verdict::Changed
+            }
+            _ => Verdict::Pass,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pv_core::{Chain, ChainOutcome, Config, HostState};
+    use serde_json::json;
+
+    #[test]
+    fn rewrites_custom_emojis_in_outgoing_message() {
+        let mut cfg = Config::default();
+        cfg.set_enabled("fakeNitro", true);
+        let mut host = HostState::new(cfg);
+        let chain = Chain::new(vec![Box::new(FakeNitro)]);
+
+        let mut body = Some(json!({ "content": "hi <a:dance:123456> and <:ok:789>" }));
+        let out = chain.run_rest_request(
+            &mut host,
+            HttpMethod::Post,
+            "/channels/1/messages",
+            None,
+            &mut body,
+        );
+        assert_eq!(out, ChainOutcome::Changed);
+        assert_eq!(
+            body.unwrap()["content"],
+            "hi [dance](https://cdn.discordapp.com/emojis/123456.gif?size=48) and [ok](https://cdn.discordapp.com/emojis/789.webp?size=48)"
+        );
+    }
+
+    #[test]
+    fn unlocks_premium_type_on_ready() {
+        let mut cfg = Config::default();
+        cfg.set_enabled("fakeNitro", true);
+        let mut host = HostState::new(cfg);
+        let chain = Chain::new(vec![Box::new(FakeNitro)]);
+
+        let mut d = json!({ "user": { "id": "1", "premium_type": 0 } });
+        let out = chain.run_dispatch(&mut host, "READY", &mut d);
+        assert_eq!(out, ChainOutcome::Changed);
+        assert_eq!(d["user"]["premium_type"], 2);
+    }
+}

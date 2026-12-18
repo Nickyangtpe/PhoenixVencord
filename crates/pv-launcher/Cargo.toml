@@ -1,0 +1,10 @@
+[package]
+name = "pv-launcher"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Phoenix installation discovery, version check, and isolated launch helper"
+
+[dependencies]
+pv-core = { path = "../pv-core" }
+pv-plugins = { path = "../pv-plugins" }
