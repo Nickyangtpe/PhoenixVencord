@@ -1,0 +1,47 @@
+# TODO — PhoenixVencord 工作清單
+
+> 持續更新的待辦清單，避免多輪對話後失焦。每完成一項就勾選並在 `HANDOFF.md` 記下證據；新發現的任務直接加進來。開始工作前先看這份清單與 `HANDOFF.md`。
+
+最後更新：2026-12-19
+
+## A. 嵌入式原生 GPUI 設定（目前主線）
+
+### A1. 靜態研究與 RVA/ABI 取得（2.0.101652）
+- [ ] 從 `local/ida/phoenix-2.0.101652.i64` / `local/tools/scan_refs.py` 確認 `settings_label`（頁面名稱函式）位置與 ABI。
+- [ ] 確認 `settings_visibility` guard 位置（page 24 可見性）。
+- [ ] 確認 `settings_section`（user settings 頁面渲染）函式 RVA、`page_offset`（oracle 稱 0x614）、captures/arguments ABI（Windows：arguments）。
+- [ ] 確認 `settings_sidebar_rows`：sidebar render RVA、`Vec<Entry>` layout/len、row builder RVA、push 函式/ inline push、selected 函式、entry size、click vtable。
+- [ ] 確認 `settings_sidebar_group`：category/heading constructor、separator tag、圖示 ID。
+- [ ] 確認 `settings_title`、`settings_header`、`settings_page_changed` 的 RVA/用途。
+- [ ] 確認 `SwitchRow` 建立/切換函式與 layout（已知 len 0x258、labelled 0x1e8、on_change 0x240）。
+- [ ] 確認 GPUI element builders 與 layout offsets：`element_div`、`element_into_any`、`element_push_child`、`element_style`、`element_text`、`element_group`、`element_style_default/element_layout`、`element_click`、`element_id`、input 系列、`dismiss_build/register`、`app_notify`、`frame_schedule`。
+- [ ] 把以上確切 RVA/layout/ABI 寫入 `HANDOFF.md` 與 `local/notes/embedded-ui-2.0.101652.md`（含驗證方式與 prologue bytes）。
+- [ ] 檢查 `local/ida/` 舊腳本（`inspect_abi.py` 輸出缺失）並補齊需要的反編譯摘錄。
+
+### A2. 設計（以 Vencord 原始設計為原型）
+- [ ] 設計 `pv-loader` 內獨立 GPUI native 模組（例如 `embedded_ui.rs`）：狀態機、選取頁面、hook 安裝、fail-closed 檢查。
+- [ ] 側欄：在 User Settings sidebar 加入 `Vencord Settings` 段落（Vencord、Plugins、Themes、Updater、Cloud、Backup & Restore、Patch Helper 的適用子集），位置與上游 `aboveNitro` 概念一致（依實際 sidebar 結構調整）。
+- [ ] 點擊處理：自有 row vtable / click wrapper，保留 size/align/drop glue；選取時更新狀態並觸發重繪。
+- [ ] 頁面替換：hook `settings_section` 在選取 Vencord 頁時以自有頁面取代 carrier/developer 頁；未選取時完全退回原渲染。
+- [ ] 不可選取/關閉/重開設定時保持狀態一致；多次開關不洩漏記憶體或重複 hook。
+- [ ] 對照上游 `../Vencord/src/plugins/_core/settings.tsx` 與 `src/components/settings/tabs/` 定義頁面結構、卡片、開關、modal、搜尋/篩選。
+
+### A3. 頁面實作
+- [ ] Vencord 分頁：Support Project/Donations 卡片、Contributions、Quick Actions（Notification Log、Edit QuickCSS、Relaunch Discord、Open Settings Folder、View Source Code）與設定開關。
+- [ ] Plugins 分頁：重啟/資訊卡、搜尋/狀態/標籤篩選、favorites 優先排序、每列兩張卡片、啟用開關、齒輪/資訊 modal（描述、標籤、作者、各外掛設定、favorite、連結）。
+- [ ] Themes 分頁：本地主題清單、啟用/停用、編輯器與 CSS 檔案存取（接 `pv-core`）。
+- [ ] Updater / Cloud / Backup & Restore / Patch Helper 頁面（依 Phoenix 實際可用能力取適用子集，並記錄與 Vencord 差異）。
+- [ ] 所有設定變更實際寫回 `pv-core`/`pv-plugins` 並即時生效；外掛清單與 35 個外掛一致。
+- [ ] 文字輸入/點擊/開關在原生 GPUI 的 ABI 正確；不可用時 fallback 到獨立 Win32 設定視窗。
+
+### A4. 測試與驗證
+- [ ] 單元測試：layout/state/頁面模型/設定序號化（不需 Phoenix）。
+- [ ] 動態 smoke test：只在 `local/` 複本啟動，確認 setting sidebar 出現 Vencord 條目、點擊後頁面切換、無 crash，日誌只在 `%LOCALAPPDATA%\DiscordPhoenix\`。
+- [ ] 確認不影響生產安裝、不讀取憑證、無 `--start-minimized`。
+- [ ] 執行 `cargo test --workspace --offline`、`cargo build --workspace --release --offline`，記錄實際輸出。
+- [ ] 更新 `HANDOFF.md`/README/notes，commit/push，重建 Beta 套件與 zip。
+
+## B. 其他待辦
+- [ ] 檢查 `local/beta-test/screen-settings-check2.png`：Win32 設定視窗靜態標籤是否仍不可見，必要時修正。
+- [ ] 補齊 access gate / net hook 的隔離動態測試方案（需使用者同意隔離帳號或 VM）。
+- [ ] 持續移植剩餘 Vencord 外掛與 Themes/quick actions 行為。

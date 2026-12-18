@@ -20,7 +20,7 @@
   - 獨立 Win32 設定視窗 `PhoenixVencordSettingsWnd` 可見且載入 35 外掛 UI；模擬 `Ctrl+Shift+V` 可顯示（`settings_visible_after=True`），截圖 `local/beta-test/screen-settings-check2.png`
   - Beta zip：`local/PhoenixVencord-Beta-v0.1.0-beta.1.zip`（約 771 KB）
 - 進行中／阻塞：
-  - 原生 GPUI 嵌入設定（Vencord Settings 側欄段落 + 頁面替換）尚未實作。
+  - 原生 GPUI 嵌入設定靜態 ABI 已大幅確認（`local/notes/embedded-ui-2.0.101652.md`）；尚未實作與動態驗證。
   - `ClientAccessGate` bypass（RVA `0x757ce62`，patch `B0 02 C3`）與即時已登入 REST 改寫無法安全動態驗證（需隔離測試帳號/VM；不得動用正式帳號或憑證）。
   - 本地複本可能共用 OS keychain session；避免讀取憑證與 `--logout`。
   - Win32 設定視窗靜態標籤繪製問題待檢查（截圖 `local/beta-test/screen-settings-check2.png`）。
@@ -99,7 +99,7 @@ Layouts：HTTP request size `0x168`（body `+0x78`、url `+0xb0`、method `+0xf8
 
 ### 3.2 設定嵌入（GPUI UI）結構定位 2.0.101652
 
-來自 `local/notes/phoecord-sigs-2.0.101652.txt`：
+完整 ABI/layout/prologue 證據與未知清單見 `local/notes/embedded-ui-2.0.101652.md`；以下為摘要。
 
 - 結構化 locator 全部 found：`settings label`、`settings visibility`、`settings section`、`settings sidebar rows`、`settings sidebar group`、`settings title`、`settings page changed`、`settings layer`。
 - `settings page byte = 0x614`；`settings captures = none (arguments)`（Windows 以 arguments 傳遞）。
@@ -114,6 +114,13 @@ Layouts：HTTP request size `0x168`（body `+0x78`、url `+0xb0`、method `+0xf8
   - `settings_sidebar_push 0x0034f2f0`、`settings_sidebar_row 0x002a0592`、`settings_sidebar_row_vtable 0x130bd410`、`settings_sidebar_clone_weak 0x0a8d8bd0`
   - `settings_sidebar_clone_context` missed（render 自己 clone）；`settings_sidebar_list` missed（render 自己做 dyn call）
 - 這些 structural locator 的 RVA 目前 oracle `sigs` 只印名稱/狀態，**尚未全部抽出確切函式 RVA**；需用 IDA DB（`local/ida/phoenix-2.0.101652.i64`，可用 `idat -A -S` 或 `idalib`/Python）或自有 scanner 依結構事實取得。
+- 已從 IDA DB 驗證（詳見 `local/notes/embedded-ui-2.0.101652.md`）：
+  - `settings_section` = `sub_140128BB8`（RVA `0x128bb8`，6 個 fastcall 參數，`rcx=out`、`rdx=self`，`self+0x614` 為 page byte，case 0x11/Developer 輸出空元素）。
+  - Carrier 頁面：**用 page 17（0x11 Developer）**，原生為空頁，替換輸出安全。
+  - `settings_sidebar_list`：render `0x14015341e` 內 `0x140157393` 為 `call qword ptr [rip+0x1935fadf]`，CFG slot VA `0x1594b6e78` -> `jmp rax` thunk；列表 Vec header 在 `[rbp+0x1990]`，item size `0xa8`（cap/ptr/len 假設需於 hook 實作驗證）。
+  - 側欄 row builder `sub_1402A0592`（RVA `0x2a0592`，item `0xa8`，captures 0x60 layout `{counted 0x08/0x20/0x28, plain 0x10/0x18/0x30, weak 0x38..0x57, page 0x58}`），page-row vtable VA `0x14130bd410`（drop/size/align/calls[3]）；row icon `+0xa0`、selected byte `+0xa2`。
+  - Element builders：`element_div 0xa717920`（out `0x88` 或 `0x90` bytes，待確認）、`element_into_any 0xa7413f0 -> 0x14a604a30`、`element_push_child 0xa65bf20`、`element_style 0xa72dc70`、`element_text 0xa604820`、`element_group 0xa72e8c0`、`empty_element 0x14935d160`、`shared_string static 0x14a127a50` / `from_str 0x14a7ba007`。
+  - 未定：`element_click/id` 真正入口與 interactivity accessor、switch/input/dismiss/frames ABI、`sub_14034F2F0` push ABI、settings_visibility/group/page_changed/layer 確切 RVA。
 
 ### 3.3 上游 Vencord 設定設計（行為基準）
 
@@ -135,8 +142,8 @@ Layouts：HTTP request size `0x168`（body `+0x78`、url `+0xb0`、method `+0xf8
 
 ## 5. 下一步
 
-1. 從 `local/ida/phoenix-2.0.101652.i64`（或 scanner）抽出 2.0.101652 確切 RVA/ABI：settings section render、sidebar render/list/row/push、title/group/page-changed、switch row、GPUI element builders 與 layout offsets；hook 前驗證 prologue，不符就 fail closed。
-2. 在 `pv-loader` 新增獨立的原生 GPUI 設定模組：hook sidebar 加入 Vencord Settings 段落/項目，hook user settings section render 在選取 Vencord 頁時替換 carrier/developer 頁；維護自己的 selection/click/redraw 狀態與 vtable（保留 size/align/drop glue）。
+1. 依 `local/notes/embedded-ui-2.0.101652.md` 補齊剩餘 ABI（row builder stack args、click/id/interactivity、switch/input/dismiss、frames、push growth、settings_visibility 等）。
+2. 在 `pv-loader` 新增獨立的原生 GPUI 設定模組（例如 `embedded.rs`）：hook sidebar 在 User Settings sidebar 加入 Vencord Settings 段落/頁面列（page 17 carrier），hook `settings_section`（`0x128bb8`）在選取 Vencord 頁時替換輸出；維護自己的 selection/click/redraw 狀態與 vtable（保留 size/align/drop glue）；所有 hook 前驗證 prologue，不符就 fail closed。
 3. 依上游 `settings.tsx` 與 `src/components/settings/tabs/` 實作 Vencord 風格頁面（Vencord、Plugins、Themes 及適用的 Updater/Cloud/Backup/Patch Helper），接上 `pv-core`/`pv-plugins` 的設定存取與儲存；保留獨立 Win32 設定視窗作為 fallback。
 4. 檢查 `local/beta-test/screen-settings-check2.png` 的 Win32 靜態標籤繪製問題。
 5. 跑 `cargo test --workspace --offline`、release build、只在 `local/` 複本做 smoke test；更新 `HANDOFF.md`/README/notes；commit/push；重建 Beta 套件與 zip。
