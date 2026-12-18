@@ -1,10 +1,13 @@
 //! Native Win32 in-process Vencord Settings & Theme Manager window (`Ctrl+Shift+V`).
 //!
 //! Opens a lightweight settings dialog inside the Phoenix process so users can toggle
-//! plugins, edit plugin settings, and switch GPUI `ManaTheme` base themes in real time
-//! while `PV_CONFIG` is hot-reloaded by `pv-loader`.
+//! plugins, edit plugin settings, choose a `.theme.css` file, and switch GPUI
+//! `ManaTheme` base themes/accent colors in real time while `PV_CONFIG` is
+//! hot-reloaded by `pv-loader`.
 
-use crate::{host_state, mark_theme_dirty, plugin_chain, save_config_to_env};
+use crate::{
+    host_state, mark_theme_dirty, plugin_chain, refresh_theme_overlay_from_host, save_config_to_env,
+};
 use pv_core::SettingValue;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,7 +43,10 @@ const BM_GETCHECK: u32 = 0x00F0;
 const BM_SETCHECK: u32 = 0x00F1;
 
 const ES_LEFT: u32 = 0x0000;
+const ES_MULTILINE: u32 = 0x0004;
+const ES_AUTOVSCROLL: u32 = 0x0040;
 const ES_AUTOHSCROLL: u32 = 0x0080;
+const ES_WANTRETURN: u32 = 0x1000;
 
 const SW_SHOW: i32 = 5;
 const MOD_CONTROL: u32 = 0x0002;
@@ -54,6 +60,15 @@ const ID_DESC: usize = 103;
 const ID_THEME_EDIT: usize = 104;
 const ID_SAVE_BTN: usize = 105;
 const ID_ACCENT_EDIT: usize = 106;
+const ID_SETTINGS_EDIT: usize = 107;
+const ID_CSS_EDIT: usize = 108;
+const ID_CSS_BROWSE: usize = 109;
+const ID_STATUS: usize = 110;
+
+const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
+const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
+const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
+const OFN_EXPLORER: u32 = 0x0008_0000;
 
 #[repr(C)]
 struct WndClassExW {
@@ -82,6 +97,33 @@ struct Msg {
     pt_y: i32,
 }
 
+#[repr(C)]
+struct OpenFileNameW {
+    l_struct_size: u32,
+    hwnd_owner: Hwnd,
+    h_instance: Hinstance,
+    lpstr_filter: *const u16,
+    lpstr_custom_filter: *mut u16,
+    n_max_cust_filter: u32,
+    n_filter_index: u32,
+    lpstr_file: *mut u16,
+    n_max_file: u32,
+    lpstr_file_title: *mut u16,
+    n_max_file_title: u32,
+    lpstr_initial_dir: *const u16,
+    lpstr_title: *const u16,
+    flags: u32,
+    n_file_offset: u16,
+    n_file_extension: u16,
+    lpstr_def_ext: *const u16,
+    l_cust_data: isize,
+    lpfn_hook: *mut c_void,
+    lp_template_name: *const u16,
+    pv_reserved: *mut c_void,
+    dw_reserved: u32,
+    flags_ex: u32,
+}
+
 #[link(name = "user32")]
 extern "system" {
     fn RegisterClassExW(lpwcx: *const WndClassExW) -> u16;
@@ -103,7 +145,12 @@ extern "system" {
     fn SetForegroundWindow(h_wnd: Hwnd) -> i32;
     fn DestroyWindow(h_wnd: Hwnd) -> i32;
     fn DefWindowProcW(h_wnd: Hwnd, msg: u32, w_param: usize, l_param: isize) -> isize;
-    fn GetMessageW(lp_msg: *mut Msg, h_wnd: Hwnd, w_msg_filter_min: u32, w_msg_filter_max: u32) -> i32;
+    fn GetMessageW(
+        lp_msg: *mut Msg,
+        h_wnd: Hwnd,
+        w_msg_filter_min: u32,
+        w_msg_filter_max: u32,
+    ) -> i32;
     fn TranslateMessage(lp_msg: *const Msg) -> i32;
     fn DispatchMessageW(lp_msg: *const Msg) -> isize;
     fn SendMessageW(h_wnd: Hwnd, msg: u32, w_param: usize, l_param: isize) -> isize;
@@ -112,6 +159,11 @@ extern "system" {
     fn RegisterHotKey(h_wnd: Hwnd, id: i32, fs_modifiers: u32, vk: u32) -> i32;
     fn UnregisterHotKey(h_wnd: Hwnd, id: i32) -> i32;
     fn PostQuitMessage(n_exit_code: i32);
+}
+
+#[link(name = "comdlg32")]
+extern "system" {
+    fn GetOpenFileNameW(lpofn: *mut OpenFileNameW) -> i32;
 }
 
 #[link(name = "gdi32")]
@@ -128,14 +180,117 @@ static mut MAIN_HWND: Hwnd = std::ptr::null_mut();
 static mut LIST_HWND: Hwnd = std::ptr::null_mut();
 static mut CHECK_HWND: Hwnd = std::ptr::null_mut();
 static mut DESC_HWND: Hwnd = std::ptr::null_mut();
+static mut SETTINGS_HWND: Hwnd = std::ptr::null_mut();
 static mut THEME_HWND: Hwnd = std::ptr::null_mut();
 static mut ACCENT_HWND: Hwnd = std::ptr::null_mut();
+static mut CSS_HWND: Hwnd = std::ptr::null_mut();
+static mut STATUS_HWND: Hwnd = std::ptr::null_mut();
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-unsafe fn populate_list() {
+unsafe fn set_text(hwnd: Hwnd, text: &str) {
+    if hwnd.is_null() {
+        return;
+    }
+    let w = wide(text);
+    SetWindowTextW(hwnd, w.as_ptr());
+}
+
+unsafe fn get_text(hwnd: Hwnd, max_chars: usize) -> String {
+    if hwnd.is_null() {
+        return String::new();
+    }
+    let mut buf = vec![0u16; max_chars.max(2)];
+    let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+    if n <= 0 {
+        String::new()
+    } else {
+        String::from_utf16_lossy(&buf[..n as usize]).to_string()
+    }
+}
+
+fn value_to_string(v: &SettingValue) -> String {
+    match v {
+        SettingValue::Bool(b) => b.to_string(),
+        SettingValue::Integer(n) => n.to_string(),
+        SettingValue::String(s) => s.clone(),
+    }
+}
+
+fn settings_for_plugin(plugin_id: &str) -> String {
+    let meta = plugin_chain()
+        .plugins()
+        .iter()
+        .find(|p| p.meta().id == plugin_id)
+        .map(|p| p.meta());
+    let Some(meta) = meta else {
+        return String::new();
+    };
+    if meta.settings.is_empty() {
+        return "(no settings)".to_string();
+    }
+    let cfg = host_state()
+        .lock()
+        .map(|g| g.config.clone())
+        .unwrap_or_default();
+    let saved = cfg.plugins.get(plugin_id).map(|p| &p.settings);
+    let mut lines = Vec::new();
+    for def in meta.settings {
+        let val = saved
+            .and_then(|m| m.get(def.key))
+            .cloned()
+            .unwrap_or_else(|| def.default.clone());
+        lines.push(format!("{} = {}", def.key, value_to_string(&val)));
+    }
+    lines.join("\r\n")
+}
+
+fn parse_settings_text(plugin_id: &str, text: &str) -> usize {
+    let Some(meta) = plugin_chain()
+        .plugins()
+        .iter()
+        .find(|p| p.meta().id == plugin_id)
+        .map(|p| p.meta())
+    else {
+        return 0;
+    };
+    let mut applied = 0usize;
+    let Ok(mut hs) = host_state().lock() else {
+        return 0;
+    };
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with('[') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim();
+        let Some(def) = meta.settings.iter().find(|d| d.key == key) else {
+            continue;
+        };
+        let parsed = match &def.default {
+            SettingValue::Bool(_) => match value.to_ascii_lowercase().as_str() {
+                "true" | "1" | "yes" | "on" => Some(SettingValue::Bool(true)),
+                "false" | "0" | "no" | "off" => Some(SettingValue::Bool(false)),
+                _ => None,
+            },
+            SettingValue::Integer(_) => value.parse::<i64>().ok().map(SettingValue::Integer),
+            SettingValue::String(_) => Some(SettingValue::String(value.to_string())),
+        };
+        if let Some(v) = parsed {
+            hs.config.set_setting(plugin_id, key, v);
+            applied += 1;
+        }
+    }
+    applied
+}
+
+unsafe fn populate_list(selected: usize) {
     if LIST_HWND.is_null() {
         return;
     }
@@ -155,16 +310,13 @@ unsafe fn populate_list() {
         ));
         SendMessageW(LIST_HWND, LB_ADDSTRING, 0, label.as_ptr() as isize);
     }
-    if !THEME_HWND.is_null() {
-        let bt = cfg.theme.base_theme.as_deref().unwrap_or("");
-        let w = wide(bt);
-        SetWindowTextW(THEME_HWND, w.as_ptr());
-    }
-    if !ACCENT_HWND.is_null() {
-        let ac = cfg.theme.accent_hex.as_deref().unwrap_or("");
-        let w = wide(ac);
-        SetWindowTextW(ACCENT_HWND, w.as_ptr());
-    }
+    let count = chain.plugins().len();
+    let idx = if count == 0 { 0 } else { selected.min(count - 1) };
+    SendMessageW(LIST_HWND, LB_SETCURSEL, idx, 0);
+    set_text(THEME_HWND, cfg.theme.base_theme.as_deref().unwrap_or(""));
+    set_text(ACCENT_HWND, cfg.theme.accent_hex.as_deref().unwrap_or(""));
+    set_text(CSS_HWND, cfg.theme.css_file.as_deref().unwrap_or(""));
+    sync_selection(idx);
 }
 
 unsafe fn sync_selection(idx: usize) {
@@ -181,11 +333,67 @@ unsafe fn sync_selection(idx: usize) {
         SendMessageW(CHECK_HWND, BM_SETCHECK, usize::from(on), 0);
     }
     if !DESC_HWND.is_null() {
-        let text = wide(&format!(
+        let mut text = format!(
             "{}\r\n\r\nID: {}\r\nSource: {}",
             meta.description, meta.id, meta.vencord_source
-        ));
-        SetWindowTextW(DESC_HWND, text.as_ptr());
+        );
+        if !meta.settings.is_empty() {
+            let mut key_lines = Vec::new();
+            for def in meta.settings {
+                key_lines.push(format!("- {}: {}", def.key, def.description));
+            }
+            text.push_str("\r\n\r\nSettings:\r\n");
+            text.push_str(&key_lines.join("\r\n"));
+        }
+        set_text(DESC_HWND, &text);
+    }
+    set_text(SETTINGS_HWND, &settings_for_plugin(meta.id));
+}
+
+unsafe fn browse_css_file(owner: Hwnd) {
+    let mut file_buf = [0u16; 1024];
+    let current = get_text(CSS_HWND, 1020);
+    if !current.is_empty() {
+        let w = wide(&current);
+        let n = w.len().saturating_sub(1).min(file_buf.len() - 1);
+        file_buf[..n].copy_from_slice(&w[..n]);
+    }
+    let filter: Vec<u16> = "Theme CSS (*.css)\0*.css\0All files (*.*)\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let title = wide("Select a .theme.css file");
+    let mut ofn = OpenFileNameW {
+        l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+        hwnd_owner: owner,
+        h_instance: GetModuleHandleW(std::ptr::null()),
+        lpstr_filter: filter.as_ptr(),
+        lpstr_custom_filter: std::ptr::null_mut(),
+        n_max_cust_filter: 0,
+        n_filter_index: 1,
+        lpstr_file: file_buf.as_mut_ptr(),
+        n_max_file: file_buf.len() as u32,
+        lpstr_file_title: std::ptr::null_mut(),
+        n_max_file_title: 0,
+        lpstr_initial_dir: std::ptr::null(),
+        lpstr_title: title.as_ptr(),
+        flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        n_file_offset: 0,
+        n_file_extension: 0,
+        lpstr_def_ext: std::ptr::null(),
+        l_cust_data: 0,
+        lpfn_hook: std::ptr::null_mut(),
+        lp_template_name: std::ptr::null(),
+        pv_reserved: std::ptr::null_mut(),
+        dw_reserved: 0,
+        flags_ex: 0,
+    };
+    if GetOpenFileNameW(&mut ofn) != 0 {
+        let end = file_buf
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(file_buf.len());
+        let path = String::from_utf16_lossy(&file_buf[..end]);
+        set_text(CSS_HWND, &path);
     }
 }
 
@@ -212,7 +420,7 @@ unsafe extern "system" fn wnd_proc(
                 12,
                 12,
                 210,
-                320,
+                520,
                 hwnd,
                 ID_LIST as Hmenu,
                 hinst,
@@ -238,23 +446,73 @@ unsafe extern "system" fn wnd_proc(
                 wide("Select a plugin on the left.").as_ptr(),
                 WS_CHILD | WS_VISIBLE,
                 236,
-                50,
-                250,
-                170,
+                46,
+                450,
+                82,
                 hwnd,
                 ID_DESC as Hmenu,
                 hinst,
                 std::ptr::null_mut(),
             );
-            let lbl = CreateWindowExW(
+            let lbl_settings = CreateWindowExW(
                 0,
                 cls_static.as_ptr(),
-                wide("Base Theme (light/dark/darker/midnight):").as_ptr(),
+                wide("Plugin settings (key = value, one per line):").as_ptr(),
                 WS_CHILD | WS_VISIBLE,
                 236,
+                132,
+                450,
+                18,
+                hwnd,
+                std::ptr::null_mut(),
+                hinst,
+                std::ptr::null_mut(),
+            );
+            SETTINGS_HWND = CreateWindowExW(
+                0,
+                cls_edit.as_ptr(),
+                std::ptr::null(),
+                WS_CHILD
+                    | WS_VISIBLE
+                    | WS_BORDER
+                    | WS_TABSTOP
+                    | WS_VSCROLL
+                    | ES_LEFT
+                    | ES_MULTILINE
+                    | ES_AUTOVSCROLL
+                    | ES_WANTRETURN,
                 236,
-                250,
-                20,
+                152,
+                450,
+                150,
+                hwnd,
+                ID_SETTINGS_EDIT as Hmenu,
+                hinst,
+                std::ptr::null_mut(),
+            );
+            let lbl_theme = CreateWindowExW(
+                0,
+                cls_static.as_ptr(),
+                wide("Base theme (light/dark/darker/midnight):").as_ptr(),
+                WS_CHILD | WS_VISIBLE,
+                236,
+                312,
+                200,
+                18,
+                hwnd,
+                std::ptr::null_mut(),
+                hinst,
+                std::ptr::null_mut(),
+            );
+            let lbl_accent = CreateWindowExW(
+                0,
+                cls_static.as_ptr(),
+                wide("Accent hex (#RRGGBB):").as_ptr(),
+                WS_CHILD | WS_VISIBLE,
+                446,
+                312,
+                180,
+                18,
                 hwnd,
                 std::ptr::null_mut(),
                 hinst,
@@ -266,8 +524,8 @@ unsafe extern "system" fn wnd_proc(
                 std::ptr::null(),
                 WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_LEFT | ES_AUTOHSCROLL,
                 236,
-                260,
-                120,
+                332,
+                180,
                 24,
                 hwnd,
                 ID_THEME_EDIT as Hmenu,
@@ -279,12 +537,54 @@ unsafe extern "system" fn wnd_proc(
                 cls_edit.as_ptr(),
                 std::ptr::null(),
                 WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_LEFT | ES_AUTOHSCROLL,
-                364,
-                260,
-                110,
+                446,
+                332,
+                180,
                 24,
                 hwnd,
                 ID_ACCENT_EDIT as Hmenu,
+                hinst,
+                std::ptr::null_mut(),
+            );
+            let lbl_css = CreateWindowExW(
+                0,
+                cls_static.as_ptr(),
+                wide("Theme CSS file (.theme.css, --token: #hex;):").as_ptr(),
+                WS_CHILD | WS_VISIBLE,
+                236,
+                370,
+                450,
+                18,
+                hwnd,
+                std::ptr::null_mut(),
+                hinst,
+                std::ptr::null_mut(),
+            );
+            CSS_HWND = CreateWindowExW(
+                0,
+                cls_edit.as_ptr(),
+                std::ptr::null(),
+                WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_LEFT | ES_AUTOHSCROLL,
+                236,
+                390,
+                340,
+                24,
+                hwnd,
+                ID_CSS_EDIT as Hmenu,
+                hinst,
+                std::ptr::null_mut(),
+            );
+            let browse_btn = CreateWindowExW(
+                0,
+                cls_btn.as_ptr(),
+                wide("Browse...").as_ptr(),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                586,
+                388,
+                100,
+                28,
+                hwnd,
+                ID_CSS_BROWSE as Hmenu,
                 hinst,
                 std::ptr::null_mut(),
             );
@@ -294,11 +594,26 @@ unsafe extern "system" fn wnd_proc(
                 wide("Save & Apply").as_ptr(),
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                 236,
-                298,
-                120,
-                30,
+                436,
+                140,
+                32,
                 hwnd,
                 ID_SAVE_BTN as Hmenu,
+                hinst,
+                std::ptr::null_mut(),
+            );
+            STATUS_HWND = CreateWindowExW(
+                0,
+                cls_static.as_ptr(),
+                wide("Changes are written to config.toml. Press Ctrl+Shift+V to reopen this window.")
+                    .as_ptr(),
+                WS_CHILD | WS_VISIBLE,
+                236,
+                478,
+                450,
+                44,
+                hwnd,
+                ID_STATUS as Hmenu,
                 hinst,
                 std::ptr::null_mut(),
             );
@@ -306,18 +621,23 @@ unsafe extern "system" fn wnd_proc(
                 LIST_HWND,
                 CHECK_HWND,
                 DESC_HWND,
-                lbl,
+                lbl_settings,
+                SETTINGS_HWND,
+                lbl_theme,
                 THEME_HWND,
+                lbl_accent,
                 ACCENT_HWND,
+                lbl_css,
+                CSS_HWND,
+                browse_btn,
                 save_btn,
+                STATUS_HWND,
             ] {
                 if !w.is_null() && !font.is_null() {
                     SendMessageW(w, WM_SETFONT, font as usize, 1);
                 }
             }
-            populate_list();
-            SendMessageW(LIST_HWND, LB_SETCURSEL, 0, 0);
-            sync_selection(0);
+            populate_list(0);
             0
         }
         WM_COMMAND => {
@@ -336,25 +656,27 @@ unsafe extern "system" fn wnd_proc(
                         if let Ok(mut hs) = host_state().lock() {
                             hs.config.set_enabled(p.meta().id, checked);
                         }
-                        populate_list();
-                        SendMessageW(LIST_HWND, LB_SETCURSEL, sel as usize, 0);
+                        save_config_to_env();
+                        populate_list(sel as usize);
                     }
                 }
+            } else if id == ID_CSS_BROWSE {
+                browse_css_file(hwnd);
             } else if id == ID_SAVE_BTN {
-                let mut buf = [0u16; 64];
-                let n = GetWindowTextW(THEME_HWND, buf.as_mut_ptr(), buf.len() as i32);
-                let theme_str = if n > 0 {
-                    String::from_utf16_lossy(&buf[..n as usize]).trim().to_string()
+                let sel = SendMessageW(LIST_HWND, LB_GETCURSEL, 0, 0);
+                let settings_count = if sel >= 0 {
+                    if let Some(p) = plugin_chain().plugins().get(sel as usize) {
+                        let text = get_text(SETTINGS_HWND, 32768);
+                        parse_settings_text(p.meta().id, &text)
+                    } else {
+                        0
+                    }
                 } else {
-                    String::new()
+                    0
                 };
-                let mut abuf = [0u16; 64];
-                let an = GetWindowTextW(ACCENT_HWND, abuf.as_mut_ptr(), abuf.len() as i32);
-                let accent_str = if an > 0 {
-                    String::from_utf16_lossy(&abuf[..an as usize]).trim().to_string()
-                } else {
-                    String::new()
-                };
+                let theme_str = get_text(THEME_HWND, 64).trim().to_string();
+                let accent_str = get_text(ACCENT_HWND, 64).trim().to_string();
+                let css_str = get_text(CSS_HWND, 1024).trim().to_string();
                 if let Ok(mut hs) = host_state().lock() {
                     hs.config.theme.base_theme = if theme_str.is_empty() {
                         None
@@ -366,11 +688,19 @@ unsafe extern "system" fn wnd_proc(
                     } else {
                         Some(accent_str)
                     };
-                    // Ensure required plugins remain enabled if toggled.
-                    let _ = SettingValue::Bool(true);
+                    hs.config.theme.css_file = if css_str.is_empty() {
+                        None
+                    } else {
+                        Some(css_str)
+                    };
                 }
                 save_config_to_env();
+                refresh_theme_overlay_from_host();
                 mark_theme_dirty();
+                set_text(
+                    STATUS_HWND,
+                    &format!("Saved. Plugin settings updated: {settings_count}. Theme applies on next sync."),
+                );
             }
             0
         }
@@ -416,10 +746,10 @@ pub fn spawn_settings_ui_thread() {
             cls.as_ptr(),
             title.as_ptr(),
             WS_OVERLAPPEDWINDOW,
-            120,
-            120,
-            520,
-            390,
+            100,
+            100,
+            704,
+            580,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             hinst,

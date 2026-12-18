@@ -23,6 +23,7 @@ use pv_core::{
     Config, HostState, HttpMethod,
 };
 use pv_plugins::builtin_plugins;
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -123,6 +124,24 @@ extern "system" {
         lp_thread_id: *mut u32,
     ) -> Handle;
     fn CloseHandle(h_object: Handle) -> Bool;
+    fn VirtualQuery(
+        lp_address: *const c_void,
+        lp_buffer: *mut MemoryBasicInformation,
+        dw_length: usize,
+    ) -> usize;
+}
+
+#[repr(C)]
+struct MemoryBasicInformation {
+    base_address: *mut c_void,
+    allocation_base: *mut c_void,
+    allocation_protect: u32,
+    partition_id: u16,
+    _pad: u16,
+    region_size: usize,
+    state: u32,
+    protect: u32,
+    mem_type: u32,
 }
 
 fn early_log(msg: impl Into<String>) {
@@ -293,17 +312,7 @@ fn load_config_from_env() -> Config {
     std::env::var_os("PV_CONFIG")
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| Config::from_toml(&s).ok())
-        .unwrap_or_else(|| {
-            let mut c = Config::default();
-            c.set_enabled("silentTyping", true);
-            c.set_enabled("unindent", true);
-            c.set_enabled("noReplyMention", true);
-            c.set_enabled("clearURLs", true);
-            c.set_enabled("sendTimestamps", true);
-            c.set_enabled("anonymiseFileNames", true);
-            c.set_enabled("textReplace", true);
-            c
-        })
+        .unwrap_or_else(pv_plugins::default_config)
 }
 
 fn host_state() -> &'static Mutex<HostState> {
@@ -374,10 +383,308 @@ const RVA_BYTES_STATIC_VTABLE: usize = 0x181fb770;
 const RVA_RUST_ALLOC: usize = 0x075653b0;
 const RVA_MANA_THEME_GET_MUT: usize = 0x0d5ce177;
 const RVA_MANA_GET_GLOBAL: usize = 0x0a0e75a0;
+const MANA_THEME_SIZE: usize = 0xc0;
+const MANA_COLORS_SIZE: usize = 0xbc0;
+const MANA_COLORS_REF_OFFSET: usize = 0x10;
+const MANA_BASE_THEME_OFFSET: usize = 0xb8;
+const ARC_THEME_COLORS_DATA_OFFSET: usize = 0x70;
+const ARC_COLORS_DATA_OFFSET: usize = 0x10;
 static THEME_DIRTY: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Default)]
+struct ThemeOverlay {
+    base_theme: Option<u8>,
+    palette: BTreeMap<String, u32>,
+}
+
+struct ThemeTableState {
+    addr: usize,
+    /// Slot offsets we have written, mapped to the original 4 bytes so a theme
+    /// edit or config clear restores only the slots we touched.
+    saved: BTreeMap<u32, [u8; 4]>,
+}
+
+static THEME_OVERLAY: Mutex<Option<ThemeOverlay>> = Mutex::new(None);
+static THEME_TABLES: Mutex<Vec<ThemeTableState>> = Mutex::new(Vec::new());
 
 pub(crate) fn mark_theme_dirty() {
     THEME_DIRTY.store(true, Ordering::Release);
+}
+
+pub(crate) fn refresh_theme_overlay_from_host() {
+    let cfg = host_state()
+        .lock()
+        .map(|g| g.config.clone())
+        .unwrap_or_default();
+    let overlay = build_theme_overlay(&cfg);
+    if let Ok(mut guard) = THEME_OVERLAY.lock() {
+        *guard = Some(overlay);
+    }
+}
+
+fn build_theme_overlay(cfg: &Config) -> ThemeOverlay {
+    let mut overlay = ThemeOverlay::default();
+    if let Some(ref bt) = cfg.theme.base_theme {
+        overlay.base_theme = match bt.to_ascii_lowercase().as_str() {
+            "light" => Some(0),
+            "dark" => Some(1),
+            "darker" => Some(2),
+            "midnight" | "amoled" => Some(3),
+            _ => None,
+        };
+    }
+    if let Some(ref hex) = cfg.theme.accent_hex {
+        if let Some(rgba) = parse_hex_rgba(hex) {
+            for tok in ACCENT_TOKENS {
+                overlay.palette.insert((*tok).to_string(), rgba);
+            }
+        }
+    }
+    for (tok, hex) in &cfg.theme.colors {
+        if let Some(rgba) = parse_hex_rgba(hex) {
+            overlay.palette.insert(tok.clone(), rgba);
+        }
+    }
+    if let Some(ref css) = cfg.theme.css {
+        for (tok, rgba) in parse_css_color_vars(css) {
+            overlay.palette.insert(tok, rgba);
+        }
+    }
+    // Read and parse `.theme.css` here (on config load / UI save), never inside a
+    // hot hook. Hooks apply an immutable, pre-parsed snapshot.
+    if let Some(ref css_path) = cfg.theme.css_file {
+        if let Ok(css_text) = std::fs::read_to_string(css_path) {
+            for (tok, rgba) in parse_css_color_vars(&css_text) {
+                overlay.palette.insert(tok, rgba);
+            }
+        }
+    }
+    overlay
+}
+
+fn current_theme_overlay() -> ThemeOverlay {
+    if let Ok(guard) = THEME_OVERLAY.lock() {
+        if let Some(overlay) = guard.as_ref() {
+            return overlay.clone();
+        }
+    }
+    if let Ok(host) = host_state().try_lock() {
+        let overlay = build_theme_overlay(&host.config);
+        if let Ok(mut guard) = THEME_OVERLAY.lock() {
+            *guard = Some(overlay.clone());
+        }
+        return overlay;
+    }
+    ThemeOverlay::default()
+}
+
+fn memory_range_accessible(addr: usize, len: usize, write: bool) -> bool {
+    if addr < 0x10000 || len == 0 {
+        return false;
+    }
+    let Some(end) = addr.checked_add(len) else {
+        return false;
+    };
+    let mut cur = addr;
+    let mbi_size = std::mem::size_of::<MemoryBasicInformation>();
+    while cur < end {
+        let mut mbi: MemoryBasicInformation = unsafe { std::mem::zeroed() };
+        let got = unsafe { VirtualQuery(cur as *const c_void, &mut mbi, mbi_size) };
+        if got != mbi_size || mbi.state != 0x1000 {
+            return false;
+        }
+        if (mbi.protect & 0x100) != 0 {
+            return false; // PAGE_GUARD
+        }
+        let base_prot = mbi.protect & 0xFF;
+        let writable = matches!(base_prot, 0x04 | 0x08 | 0x40 | 0x80);
+        let readable = writable || matches!(base_prot, 0x02 | 0x20);
+        if !readable || (write && !writable) {
+            return false;
+        }
+        let Some(region_end) = (mbi.base_address as usize).checked_add(mbi.region_size) else {
+            return false;
+        };
+        if region_end <= cur {
+            return false;
+        }
+        cur = region_end;
+    }
+    true
+}
+
+/// Decodes `ManaTheme.colors_ref`: a `(tag, pointer)` pair where tag 0 points
+/// directly at `ManaThemeColors`, tag 1 is an `Arc` whose data sits at +0x70,
+/// and tag 2 is an `Arc` whose data sits at +0x10.
+fn decode_colors_table_ptr(tag: u64, ptr: usize) -> Option<usize> {
+    if ptr == 0 || ptr % 8 != 0 {
+        return None;
+    }
+    let offset = match tag {
+        0 => 0usize,
+        1 => ARC_THEME_COLORS_DATA_OFFSET,
+        2 => ARC_COLORS_DATA_OFFSET,
+        _ => return None,
+    };
+    let at = ptr.checked_add(offset)?;
+    if at % 4 != 0 {
+        return None;
+    }
+    Some(at)
+}
+
+unsafe fn colors_table_for_theme(theme_ptr: usize) -> Option<(usize, usize, u64)> {
+    if theme_ptr % 8 != 0 || !memory_range_accessible(theme_ptr, MANA_THEME_SIZE, false) {
+        return None;
+    }
+    let colors_ref = theme_ptr + MANA_COLORS_REF_OFFSET;
+    let tag = std::ptr::read(colors_ref as *const u64);
+    let ptr = std::ptr::read((colors_ref + 8) as *const usize);
+    let table_at = decode_colors_table_ptr(tag, ptr)?;
+    if !memory_range_accessible(table_at, MANA_COLORS_SIZE, false) {
+        return None;
+    }
+    Some((table_at, ptr, tag))
+}
+
+unsafe fn ensure_table_state(addr: usize, arc_ptr: usize, tag: u64) {
+    let Ok(mut tables) = THEME_TABLES.lock() else {
+        return;
+    };
+    if tables.iter().any(|t| t.addr == addr) || tables.len() >= 8 {
+        return;
+    }
+    if !memory_range_accessible(addr, MANA_COLORS_SIZE, true) {
+        return;
+    }
+    // Keep one strong reference for Arc-backed tables so the address cannot be
+    // recycled while we hold slot snapshots. Bounded to 8 tables per process.
+    // Validate the Arc strong/weak counters before touching them; if they look
+    // wrong, skip this table entirely instead of writing through a bad pointer.
+    if matches!(tag, 1 | 2) {
+        if arc_ptr % 8 != 0
+            || !memory_range_accessible(arc_ptr, 16, true)
+            || !memory_range_accessible(arc_ptr, 16, false)
+        {
+            return;
+        }
+        let strong = std::ptr::read(arc_ptr as *const usize);
+        let weak = std::ptr::read((arc_ptr + 8) as *const usize);
+        if strong == 0 || strong > (1usize << 48) || weak == 0 || weak > (1usize << 48) {
+            return;
+        }
+        let counter = &*(arc_ptr as *const AtomicU64);
+        counter.fetch_add(1, Ordering::Relaxed);
+    } else if tag != 0 {
+        return;
+    }
+    tables.push(ThemeTableState {
+        addr,
+        saved: BTreeMap::new(),
+    });
+}
+
+unsafe fn apply_palette(
+    palette: &BTreeMap<String, u32>,
+    table_at: usize,
+    arc_ptr: usize,
+    tag: u64,
+) -> (usize, usize) {
+    let base = GetModuleHandleW(std::ptr::null()) as usize;
+    if base == 0 {
+        return (0, 0);
+    }
+    let get_mut: extern "C" fn(usize, *const u8, usize) -> *mut u32 =
+        std::mem::transmute(base + RVA_MANA_THEME_GET_MUT);
+    ensure_table_state(table_at, arc_ptr, tag);
+    let Ok(mut tables) = THEME_TABLES.lock() else {
+        return (0, 0);
+    };
+    let mut hits = 0usize;
+    let mut painted = 0usize;
+    // Resolve token offsets on the current table only. `get_mut` is called for
+    // lookup; we never write through the returned pointer without re-checking
+    // that the slot lies inside the validated 0xbc0-byte table.
+    let mut desired: BTreeMap<u32, [u8; 4]> = BTreeMap::new();
+    for (tok, rgba) in palette {
+        if tok.is_empty() || tok.len() > 256 {
+            continue;
+        }
+        let slot = get_mut(table_at, tok.as_ptr(), tok.len());
+        if slot.is_null() {
+            continue;
+        }
+        let Some(offset) = (slot as usize).checked_sub(table_at) else {
+            continue;
+        };
+        if offset % 4 != 0 || offset + 4 > MANA_COLORS_SIZE {
+            continue;
+        }
+        desired.insert(offset as u32, rgba.to_le_bytes());
+        hits += 1;
+    }
+    for table in tables.iter_mut() {
+        let is_current = table.addr == table_at;
+        if !memory_range_accessible(table.addr, MANA_COLORS_SIZE, false) {
+            continue;
+        }
+        if is_current {
+            // Restore slots that are no longer overridden.
+            let stale: Vec<u32> = table
+                .saved
+                .keys()
+                .copied()
+                .filter(|off| !desired.contains_key(off))
+                .collect();
+            for off in stale {
+                let Some(orig) = table.saved.get(&off).copied() else {
+                    continue;
+                };
+                let at = table.addr + off as usize;
+                if memory_range_accessible(at, 4, true) {
+                    let cur = std::slice::from_raw_parts(at as *const u8, 4);
+                    if cur != orig {
+                        std::ptr::copy_nonoverlapping(orig.as_ptr(), at as *mut u8, 4);
+                        painted += 1;
+                    }
+                    table.saved.remove(&off);
+                }
+            }
+            for (off, bytes) in &desired {
+                let at = table.addr + *off as usize;
+                if !memory_range_accessible(at, 4, true) {
+                    continue;
+                }
+                if !table.saved.contains_key(off) {
+                    let cur = std::slice::from_raw_parts(at as *const u8, 4);
+                    let mut orig = [0u8; 4];
+                    orig.copy_from_slice(cur);
+                    table.saved.insert(*off, orig);
+                }
+                let cur = std::slice::from_raw_parts(at as *const u8, 4);
+                if cur != bytes.as_slice() {
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, 4);
+                    painted += 1;
+                }
+            }
+        } else {
+            // A previous table (e.g. after a base-theme swap): restore any
+            // slots we had overridden so stale colors don't linger.
+            let stale: Vec<u32> = table.saved.keys().copied().collect();
+            for off in stale {
+                let Some(orig) = table.saved.get(&off).copied() else {
+                    continue;
+                };
+                let at = table.addr + off as usize;
+                if memory_range_accessible(at, 4, true) {
+                    std::ptr::copy_nonoverlapping(orig.as_ptr(), at as *mut u8, 4);
+                    painted += 1;
+                }
+                table.saved.remove(&off);
+            }
+        }
+    }
+    (hits, painted)
 }
 
 const ACCENT_TOKENS: &[&str] = &[
@@ -659,77 +966,24 @@ extern "C" fn observe_gateway_frame(_sret: usize, _state: usize, payload_ptr: us
 
 fn apply_theme_to_ptr(theme_ptr: usize) -> String {
     let mut applied = String::new();
-    let Ok(hs) = host_state().try_lock() else {
+    if theme_ptr % 8 != 0 || !memory_range_accessible(theme_ptr, MANA_THEME_SIZE, false) {
         return applied;
-    };
-    if let Some(ref bt) = hs.config.theme.base_theme {
-        let code: Option<u8> = match bt.to_ascii_lowercase().as_str() {
-            "light" => Some(0),
-            "dark" => Some(1),
-            "darker" => Some(2),
-            "midnight" | "amoled" => Some(3),
-            _ => None,
-        };
-        if let Some(c) = code {
-            unsafe { *(theme_ptr.wrapping_add(0xb8) as *mut u8) = c };
+    }
+    let overlay = current_theme_overlay();
+    if let Some(code) = overlay.base_theme {
+        let slot = theme_ptr + MANA_BASE_THEME_OFFSET;
+        if memory_range_accessible(slot, 1, true) {
+            unsafe { *(slot as *mut u8) = code };
             applied.push_str(" [base_theme-applied]");
         }
     }
-    let colors_arc = unsafe { *(theme_ptr.wrapping_add(0x70) as *const usize) };
-    let colors_ptr = if looks_like_user_ptr(colors_arc) {
-        colors_arc.wrapping_add(0x10)
-    } else {
-        0
-    };
-    if colors_ptr != 0 {
-        let base = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
-        if base != 0 {
-            let get_mut: extern "C" fn(usize, *const u8, usize) -> *mut u32 =
-                unsafe { std::mem::transmute(base + RVA_MANA_THEME_GET_MUT) };
-            let mut token_hits = 0usize;
-            if let Some(ref hex) = hs.config.theme.accent_hex {
-                if let Some(rgba) = parse_hex_rgba(hex) {
-                    for tok in ACCENT_TOKENS {
-                        let slot = get_mut(colors_ptr, tok.as_ptr(), tok.len());
-                        if !slot.is_null() {
-                            unsafe { *slot = rgba };
-                            token_hits += 1;
-                        }
-                    }
-                }
-            }
-            for (tok, hex) in &hs.config.theme.colors {
-                if let Some(rgba) = parse_hex_rgba(hex) {
-                    let slot = get_mut(colors_ptr, tok.as_ptr(), tok.len());
-                    if !slot.is_null() {
-                        unsafe { *slot = rgba };
-                        token_hits += 1;
-                    }
-                }
-            }
-            if let Some(ref css) = hs.config.theme.css {
-                for (tok, rgba) in parse_css_color_vars(css) {
-                    let slot = get_mut(colors_ptr, tok.as_ptr(), tok.len());
-                    if !slot.is_null() {
-                        unsafe { *slot = rgba };
-                        token_hits += 1;
-                    }
-                }
-            }
-            if let Some(ref css_path) = hs.config.theme.css_file {
-                if let Ok(css_text) = std::fs::read_to_string(css_path) {
-                    for (tok, rgba) in parse_css_color_vars(&css_text) {
-                        let slot = get_mut(colors_ptr, tok.as_ptr(), tok.len());
-                        if !slot.is_null() {
-                            unsafe { *slot = rgba };
-                            token_hits += 1;
-                        }
-                    }
-                }
-            }
-            if token_hits > 0 {
-                applied.push_str(&format!(" [colors={token_hits}]"));
-            }
+    if let Some((table_at, arc_ptr, tag)) = unsafe { colors_table_for_theme(theme_ptr) } {
+        let (hits, painted) =
+            unsafe { apply_palette(&overlay.palette, table_at, arc_ptr, tag) };
+        if hits > 0 {
+            applied.push_str(&format!(" [colors={hits} tables_painted={painted}]"));
+        } else if overlay.palette.is_empty() && painted > 0 {
+            applied.push_str(&format!(" [theme-restored tables={painted}]"));
         }
     }
     applied
@@ -748,9 +1002,16 @@ extern "C" fn observe_mana_set_global(cx: usize, theme_ptr: usize, _r8: usize, _
         String::new()
     };
     if n < 10 {
-        let base_theme = unsafe { *(theme_ptr.wrapping_add(0xb8) as *const u8) };
-        let grad_tag = unsafe { *(theme_ptr.wrapping_add(0xa0) as *const u8) };
-        let colors_arc = unsafe { *(theme_ptr.wrapping_add(0x70) as *const usize) };
+        let mut base_theme = 0u8;
+        let mut grad_tag = 0u8;
+        let mut colors_arc = 0usize;
+        if theme_ptr % 8 == 0 && memory_range_accessible(theme_ptr, MANA_THEME_SIZE, false) {
+            unsafe {
+                base_theme = *(theme_ptr.wrapping_add(0xb8) as *const u8);
+                grad_tag = *(theme_ptr.wrapping_add(0xa0) as *const u8);
+                colors_arc = *(theme_ptr.wrapping_add(0x10 + 8) as *const usize);
+            }
+        }
         abi_log(format!(
             "[ui] mana_set_global #{n}: cx={cx:#x} theme={theme_ptr:#x} base_theme={base_theme} grad_tag={grad_tag} colors_arc={colors_arc:#x}{applied}"
         ));

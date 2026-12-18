@@ -79,3 +79,22 @@ pub fn builtin_plugins() -> Vec<Box<dyn Plugin>> {
         Box::new(always_animate::AlwaysAnimate),
     ]
 }
+
+/// Shared default configuration used by both the launcher-generated
+/// `config.toml` and the loader fallback. Keeps Beta defaults identical.
+pub fn default_config() -> pv_core::Config {
+    let mut cfg = pv_core::Config::default();
+    for id in [
+        "noTrack",
+        "silentTyping",
+        "unindent",
+        "noReplyMention",
+        "clearURLs",
+        "sendTimestamps",
+        "anonymiseFileNames",
+        "textReplace",
+    ] {
+        cfg.set_enabled(id, true);
+    }
+    cfg
+}

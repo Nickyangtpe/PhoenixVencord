@@ -116,6 +116,37 @@ extern "system" {
     fn GetLastError() -> u32;
 }
 
+/// Beta safety guard: only allow launching a Phoenix copy whose canonical path
+/// lives under a `PhoenixVencord\local\` workspace. Never touch the official
+/// `%LOCALAPPDATA%\Discord\` install from this research Beta.
+fn is_isolated_local_exe(exe: &std::path::Path) -> bool {
+    use std::path::Component;
+    let resolved = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+    let mut stack: Vec<String> = Vec::new();
+    for comp in resolved.components() {
+        match comp {
+            Component::Prefix(p) => {
+                stack.push(format!("prefix:{}", p.as_os_str().to_string_lossy().to_ascii_lowercase()))
+            }
+            Component::RootDir => stack.push("root".into()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if stack.len() > 2 {
+                    stack.pop();
+                }
+            }
+            Component::Normal(s) => stack.push(s.to_string_lossy().to_ascii_lowercase()),
+        }
+    }
+    let under_local = stack
+        .windows(2)
+        .any(|w| w[0] == "phoenixvencord" && w[1] == "local");
+    let under_official = stack
+        .windows(3)
+        .any(|w| w[0] == "appdata" && w[1] == "local" && w[2] == "discord");
+    under_local && !under_official
+}
+
 fn wide(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
 }
@@ -160,6 +191,16 @@ fn main() {
     }
     let exe = &args[0];
     let dll = &args[1];
+    if !is_isolated_local_exe(std::path::Path::new(exe)) {
+        eprintln!(
+            "refusing to inject non-isolated executable: {exe}\nBeta builds only launch copies under PhoenixVencord\\local\\. Copy the Phoenix directory into local\\ first."
+        );
+        std::process::exit(1);
+    }
+    if !std::path::Path::new(dll).is_file() {
+        eprintln!("loader DLL not found: {dll}");
+        std::process::exit(1);
+    }
     let child_args: Vec<String> = match args.iter().position(|a| a == "--") {
         Some(i) => args[i + 1..].to_vec(),
         None => Vec::new(),
@@ -279,5 +320,24 @@ fn cleanup(pi: &ProcessInformation, terminate: bool) {
     unsafe {
         CloseHandle(pi.h_thread);
         CloseHandle(pi.h_process);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_isolated_local_exe;
+    use std::path::Path;
+
+    #[test]
+    fn isolation_guard_rejects_official_and_parent_escape() {
+        assert!(is_isolated_local_exe(Path::new(
+            r"C:\Users\Test\Downloads\Vencord\PhoenixVencord\local\phoenix-2.0.101652\Discord.exe"
+        )));
+        assert!(!is_isolated_local_exe(Path::new(
+            r"C:\Users\Test\AppData\Local\Discord\phoenix-2.0.101652\Discord.exe"
+        )));
+        assert!(!is_isolated_local_exe(Path::new(
+            r"C:\Users\Test\Downloads\Vencord\PhoenixVencord\local\..\..\AppData\Local\Discord\phoenix-2.0.101652\Discord.exe"
+        )));
     }
 }

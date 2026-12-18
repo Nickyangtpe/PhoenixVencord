@@ -1,0 +1,583 @@
+//! Native Win32 Beta launcher window for PhoenixVencord.
+//!
+//! Lets the user install/update the loader bundle next to an isolated
+//! `PhoenixVencord\local\...` Phoenix copy, launch it, open the config folder,
+//! or uninstall. The isolation guard in `install_bundle` and `pv-inject` still
+//! rejects any path outside `PhoenixVencord\local\`.
+
+use crate::{
+    discover_phoenix_under, install_bundle, is_isolated_local_exe, uninstall_bundle,
+};
+use std::ffi::c_void;
+use std::path::{Path, PathBuf};
+
+type Hwnd = *mut c_void;
+type Hmenu = *mut c_void;
+type Hinstance = *mut c_void;
+type Hfont = *mut c_void;
+
+const WM_CREATE: u32 = 0x0001;
+const WM_DESTROY: u32 = 0x0002;
+const WM_COMMAND: u32 = 0x0111;
+const WM_SETFONT: u32 = 0x0030;
+
+const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
+const WS_VISIBLE: u32 = 0x1000_0000;
+const WS_CHILD: u32 = 0x4000_0000;
+const WS_TABSTOP: u32 = 0x0001_0000;
+const WS_BORDER: u32 = 0x0080_0000;
+
+const BS_PUSHBUTTON: u32 = 0x0000;
+const BS_DEFPUSHBUTTON: u32 = 0x0001;
+const ES_LEFT: u32 = 0x0000;
+const ES_AUTOHSCROLL: u32 = 0x0080;
+
+const SW_SHOW: i32 = 5;
+
+const ID_PHOENIX_EDIT: usize = 201;
+const ID_DEST_EDIT: usize = 202;
+const ID_BROWSE_BTN: usize = 203;
+const ID_INSTALL_BTN: usize = 204;
+const ID_LAUNCH_BTN: usize = 205;
+const ID_FOLDER_BTN: usize = 206;
+const ID_UNINSTALL_BTN: usize = 207;
+const ID_STATUS: usize = 208;
+
+const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
+const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
+const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
+const OFN_EXPLORER: u32 = 0x0008_0000;
+
+#[repr(C)]
+struct WndClassExW {
+    cb_size: u32,
+    style: u32,
+    lpfn_wnd_proc: Option<unsafe extern "system" fn(Hwnd, u32, usize, isize) -> isize>,
+    cb_cls_extra: i32,
+    cb_wnd_extra: i32,
+    h_instance: Hinstance,
+    h_icon: *mut c_void,
+    h_cursor: *mut c_void,
+    h_br_background: *mut c_void,
+    lpsz_menu_name: *const u16,
+    lpsz_class_name: *const u16,
+    h_icon_sm: *mut c_void,
+}
+
+#[repr(C)]
+struct Msg {
+    hwnd: Hwnd,
+    message: u32,
+    w_param: usize,
+    l_param: isize,
+    time: u32,
+    pt_x: i32,
+    pt_y: i32,
+}
+
+#[repr(C)]
+struct OpenFileNameW {
+    l_struct_size: u32,
+    hwnd_owner: Hwnd,
+    h_instance: Hinstance,
+    lpstr_filter: *const u16,
+    lpstr_custom_filter: *mut u16,
+    n_max_cust_filter: u32,
+    n_filter_index: u32,
+    lpstr_file: *mut u16,
+    n_max_file: u32,
+    lpstr_file_title: *mut u16,
+    n_max_file_title: u32,
+    lpstr_initial_dir: *const u16,
+    lpstr_title: *const u16,
+    flags: u32,
+    n_file_offset: u16,
+    n_file_extension: u16,
+    lpstr_def_ext: *const u16,
+    l_cust_data: isize,
+    lpfn_hook: *mut c_void,
+    lp_template_name: *const u16,
+    pv_reserved: *mut c_void,
+    dw_reserved: u32,
+    flags_ex: u32,
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn RegisterClassExW(lpwcx: *const WndClassExW) -> u16;
+    fn CreateWindowExW(
+        dw_ex_style: u32,
+        lp_class_name: *const u16,
+        lp_window_name: *const u16,
+        dw_style: u32,
+        x: i32,
+        y: i32,
+        n_width: i32,
+        n_height: i32,
+        h_wnd_parent: Hwnd,
+        h_menu: Hmenu,
+        h_instance: Hinstance,
+        lp_param: *mut c_void,
+    ) -> Hwnd;
+    fn ShowWindow(h_wnd: Hwnd, n_cmd_show: i32) -> i32;
+    fn UpdateWindow(h_wnd: Hwnd) -> i32;
+    fn DefWindowProcW(h_wnd: Hwnd, msg: u32, w_param: usize, l_param: isize) -> isize;
+    fn GetMessageW(
+        lp_msg: *mut Msg,
+        h_wnd: Hwnd,
+        w_msg_filter_min: u32,
+        w_msg_filter_max: u32,
+    ) -> i32;
+    fn TranslateMessage(lp_msg: *const Msg) -> i32;
+    fn DispatchMessageW(lp_msg: *const Msg) -> isize;
+    fn SendMessageW(h_wnd: Hwnd, msg: u32, w_param: usize, l_param: isize) -> isize;
+    fn SetWindowTextW(h_wnd: Hwnd, lp_string: *const u16) -> i32;
+    fn GetWindowTextW(h_wnd: Hwnd, lp_string: *mut u16, n_max_count: i32) -> i32;
+    fn PostQuitMessage(n_exit_code: i32);
+}
+
+#[link(name = "comdlg32")]
+extern "system" {
+    fn GetOpenFileNameW(lpofn: *mut OpenFileNameW) -> i32;
+}
+
+#[link(name = "gdi32")]
+extern "system" {
+    fn GetStockObject(i: i32) -> *mut c_void;
+}
+
+extern "system" {
+    fn GetModuleHandleW(lp_module_name: *const u16) -> Hinstance;
+}
+
+static mut PHOENIX_HWND: Hwnd = std::ptr::null_mut();
+static mut DEST_HWND: Hwnd = std::ptr::null_mut();
+static mut STATUS_HWND: Hwnd = std::ptr::null_mut();
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+unsafe fn set_text(hwnd: Hwnd, text: &str) {
+    if hwnd.is_null() {
+        return;
+    }
+    let w = wide(text);
+    SetWindowTextW(hwnd, w.as_ptr());
+}
+
+unsafe fn get_text(hwnd: Hwnd, max_chars: usize) -> String {
+    if hwnd.is_null() {
+        return String::new();
+    }
+    let mut buf = vec![0u16; max_chars.max(2)];
+    let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+    if n <= 0 {
+        String::new()
+    } else {
+        String::from_utf16_lossy(&buf[..n as usize])
+    }
+}
+
+fn src_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Finds isolated Phoenix copies near the current executable (for example
+/// `local\phoenix-2.0.101652\Discord.exe` when the launcher lives in
+/// `local\PhoenixVencord-Beta\`).
+fn find_local_phoenix() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let mut dir = exe.parent()?.to_path_buf();
+    for _ in 0..6 {
+        for root in [dir.clone(), dir.join("local")] {
+            let installs = discover_phoenix_under(&root);
+            if let Some(ins) = installs.into_iter().rev().find(|i| is_isolated_local_exe(&i.exe)) {
+                return Some(ins.exe);
+            }
+        }
+        if !dir.pop() {
+            break;
+        }
+    }
+    None
+}
+
+unsafe fn browse_phoenix(owner: Hwnd) {
+    let mut file_buf = [0u16; 1024];
+    let current = get_text(PHOENIX_HWND, 1020);
+    if !current.is_empty() {
+        let w = wide(&current);
+        let n = w.len().saturating_sub(1).min(file_buf.len() - 1);
+        file_buf[..n].copy_from_slice(&w[..n]);
+    }
+    let filter: Vec<u16> = "Phoenix Discord.exe (Discord.exe)\0Discord.exe\0All files (*.*)\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let title = wide("Select an isolated local copy of Phoenix Discord.exe");
+    let mut ofn = OpenFileNameW {
+        l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+        hwnd_owner: owner,
+        h_instance: GetModuleHandleW(std::ptr::null()),
+        lpstr_filter: filter.as_ptr(),
+        lpstr_custom_filter: std::ptr::null_mut(),
+        n_max_cust_filter: 0,
+        n_filter_index: 1,
+        lpstr_file: file_buf.as_mut_ptr(),
+        n_max_file: file_buf.len() as u32,
+        lpstr_file_title: std::ptr::null_mut(),
+        n_max_file_title: 0,
+        lpstr_initial_dir: std::ptr::null(),
+        lpstr_title: title.as_ptr(),
+        flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        n_file_offset: 0,
+        n_file_extension: 0,
+        lpstr_def_ext: std::ptr::null(),
+        l_cust_data: 0,
+        lpfn_hook: std::ptr::null_mut(),
+        lp_template_name: std::ptr::null(),
+        pv_reserved: std::ptr::null_mut(),
+        dw_reserved: 0,
+        flags_ex: 0,
+    };
+    if GetOpenFileNameW(&mut ofn) != 0 {
+        let end = file_buf
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(file_buf.len());
+        let path = String::from_utf16_lossy(&file_buf[..end]);
+        if is_isolated_local_exe(Path::new(&path)) {
+            set_text(PHOENIX_HWND, &path);
+            set_text(
+                STATUS_HWND,
+                "Selected isolated local Phoenix copy. Click Install / Update.",
+            );
+        } else {
+            set_text(
+                STATUS_HWND,
+                "Refused: Beta only allows copies under PhoenixVencord\\local\\. Copy the Phoenix folder there first.",
+            );
+        }
+    }
+}
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: Hwnd,
+    msg: u32,
+    w_param: usize,
+    l_param: isize,
+) -> isize {
+    match msg {
+        WM_CREATE => {
+            let hinst = GetModuleHandleW(std::ptr::null());
+            let font: Hfont = GetStockObject(17); // DEFAULT_GUI_FONT
+            let cls_btn = wide("BUTTON");
+            let cls_static = wide("STATIC");
+            let cls_edit = wide("EDIT");
+
+            let lbl1 = CreateWindowExW(
+                0,
+                cls_static.as_ptr(),
+                wide("Phoenix local copy (Discord.exe):").as_ptr(),
+                WS_CHILD | WS_VISIBLE,
+                14,
+                14,
+                560,
+                18,
+                hwnd,
+                std::ptr::null_mut(),
+                hinst,
+                std::ptr::null_mut(),
+            );
+            PHOENIX_HWND = CreateWindowExW(
+                0,
+                cls_edit.as_ptr(),
+                std::ptr::null(),
+                WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_LEFT | ES_AUTOHSCROLL,
+                14,
+                34,
+                486,
+                24,
+                hwnd,
+                ID_PHOENIX_EDIT as Hmenu,
+                hinst,
+                std::ptr::null_mut(),
+            );
+            let browse_btn = CreateWindowExW(
+                0,
+                cls_btn.as_ptr(),
+                wide("Browse...").as_ptr(),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                508,
+                33,
+                86,
+                26,
+                hwnd,
+                ID_BROWSE_BTN as Hmenu,
+                hinst,
+                std::ptr::null_mut(),
+            );
+
+            let lbl2 = CreateWindowExW(
+                0,
+                cls_static.as_ptr(),
+                wide("PhoenixVencord install folder:").as_ptr(),
+                WS_CHILD | WS_VISIBLE,
+                14,
+                70,
+                560,
+                18,
+                hwnd,
+                std::ptr::null_mut(),
+                hinst,
+                std::ptr::null_mut(),
+            );
+            DEST_HWND = CreateWindowExW(
+                0,
+                cls_edit.as_ptr(),
+                std::ptr::null(),
+                WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_LEFT | ES_AUTOHSCROLL,
+                14,
+                90,
+                580,
+                24,
+                hwnd,
+                ID_DEST_EDIT as Hmenu,
+                hinst,
+                std::ptr::null_mut(),
+            );
+
+            let install_btn = CreateWindowExW(
+                0,
+                cls_btn.as_ptr(),
+                wide("Install / Update").as_ptr(),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+                14,
+                132,
+                130,
+                32,
+                hwnd,
+                ID_INSTALL_BTN as Hmenu,
+                hinst,
+                std::ptr::null_mut(),
+            );
+            let launch_btn = CreateWindowExW(
+                0,
+                cls_btn.as_ptr(),
+                wide("Launch").as_ptr(),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                154,
+                132,
+                110,
+                32,
+                hwnd,
+                ID_LAUNCH_BTN as Hmenu,
+                hinst,
+                std::ptr::null_mut(),
+            );
+            let folder_btn = CreateWindowExW(
+                0,
+                cls_btn.as_ptr(),
+                wide("Open Folder").as_ptr(),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                274,
+                132,
+                110,
+                32,
+                hwnd,
+                ID_FOLDER_BTN as Hmenu,
+                hinst,
+                std::ptr::null_mut(),
+            );
+            let uninstall_btn = CreateWindowExW(
+                0,
+                cls_btn.as_ptr(),
+                wide("Uninstall").as_ptr(),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                394,
+                132,
+                110,
+                32,
+                hwnd,
+                ID_UNINSTALL_BTN as Hmenu,
+                hinst,
+                std::ptr::null_mut(),
+            );
+
+            STATUS_HWND = CreateWindowExW(
+                0,
+                cls_static.as_ptr(),
+                wide("Beta: only isolated copies under PhoenixVencord\\local\\ are allowed.").as_ptr(),
+                WS_CHILD | WS_VISIBLE,
+                14,
+                176,
+                584,
+                66,
+                hwnd,
+                ID_STATUS as Hmenu,
+                hinst,
+                std::ptr::null_mut(),
+            );
+
+            for w in [
+                lbl1,
+                PHOENIX_HWND,
+                browse_btn,
+                lbl2,
+                DEST_HWND,
+                install_btn,
+                launch_btn,
+                folder_btn,
+                uninstall_btn,
+                STATUS_HWND,
+            ] {
+                if !w.is_null() && !font.is_null() {
+                    SendMessageW(w, WM_SETFONT, font as usize, 1);
+                }
+            }
+
+            let dest = src_dir();
+            set_text(DEST_HWND, &dest.to_string_lossy());
+            if let Some(phoenix) = find_local_phoenix() {
+                set_text(PHOENIX_HWND, &phoenix.to_string_lossy());
+            }
+            0
+        }
+        WM_COMMAND => {
+            let id = w_param & 0xFFFF;
+            match id {
+                ID_BROWSE_BTN => browse_phoenix(hwnd),
+                ID_INSTALL_BTN => {
+                    let phoenix = PathBuf::from(get_text(PHOENIX_HWND, 1020).trim());
+                    let dest = PathBuf::from(get_text(DEST_HWND, 1020).trim());
+                    if phoenix.as_os_str().is_empty() || !is_isolated_local_exe(&phoenix) {
+                        set_text(
+                            STATUS_HWND,
+                            "Refused: select a Phoenix Discord.exe under PhoenixVencord\\local\\.",
+                        );
+                        return 0;
+                    }
+                    if dest.as_os_str().is_empty() {
+                        set_text(STATUS_HWND, "Choose an install folder first.");
+                        return 0;
+                    }
+                    match install_bundle(&src_dir(), &dest, &phoenix) {
+                        Ok(files) => set_text(
+                            STATUS_HWND,
+                            &format!(
+                                "Installed/updated {} files in {}. Click Launch. Inside the game, press Ctrl+Shift+V for settings.",
+                                files.len(),
+                                dest.display()
+                            ),
+                        ),
+                        Err(e) => set_text(STATUS_HWND, &format!("Install failed: {e}")),
+                    }
+                }
+                ID_LAUNCH_BTN => {
+                    let dest = PathBuf::from(get_text(DEST_HWND, 1020).trim());
+                    let cmd = dest.join("Launch-PhoenixVencord.cmd");
+                    if !cmd.is_file() {
+                        set_text(
+                            STATUS_HWND,
+                            "Not installed yet. Click Install / Update first.",
+                        );
+                        return 0;
+                    }
+                    match std::process::Command::new("cmd.exe")
+                        .arg("/C")
+                        .arg(&cmd)
+                        .current_dir(&dest)
+                        .spawn()
+                    {
+                        Ok(child) => set_text(
+                            STATUS_HWND,
+                            &format!(
+                                "Launched isolated Phoenix (pid {}). In-game settings: Ctrl+Shift+V.",
+                                child.id()
+                            ),
+                        ),
+                        Err(e) => set_text(STATUS_HWND, &format!("Launch failed: {e}")),
+                    }
+                }
+                ID_FOLDER_BTN => {
+                    let dest = PathBuf::from(get_text(DEST_HWND, 1020).trim());
+                    if dest.is_dir() {
+                        let _ = std::process::Command::new("explorer.exe")
+                            .arg(&dest)
+                            .spawn();
+                    } else {
+                        set_text(STATUS_HWND, "Install folder does not exist yet.");
+                    }
+                }
+                ID_UNINSTALL_BTN => {
+                    let dest = PathBuf::from(get_text(DEST_HWND, 1020).trim());
+                    match uninstall_bundle(&dest) {
+                        Ok(n) => set_text(
+                            STATUS_HWND,
+                            &format!("Removed {n} loader files (config.toml kept)."),
+                        ),
+                        Err(e) => set_text(STATUS_HWND, &format!("Uninstall failed: {e}")),
+                    }
+                }
+                _ => {}
+            }
+            0
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, w_param, l_param),
+    }
+}
+
+pub fn run_gui() {
+    unsafe {
+        let hinst = GetModuleHandleW(std::ptr::null());
+        let cls = wide("PhoenixVencordBetaLauncher");
+        let wc = WndClassExW {
+            cb_size: std::mem::size_of::<WndClassExW>() as u32,
+            style: 0,
+            lpfn_wnd_proc: Some(wnd_proc),
+            cb_cls_extra: 0,
+            cb_wnd_extra: 0,
+            h_instance: hinst,
+            h_icon: std::ptr::null_mut(),
+            h_cursor: std::ptr::null_mut(),
+            h_br_background: 6 as *mut c_void, // COLOR_WINDOW + 1
+            lpsz_menu_name: std::ptr::null(),
+            lpsz_class_name: cls.as_ptr(),
+            h_icon_sm: std::ptr::null_mut(),
+        };
+        RegisterClassExW(&wc);
+        let title = wide("PhoenixVencord Beta Launcher");
+        let hwnd = CreateWindowExW(
+            0,
+            cls.as_ptr(),
+            title.as_ptr(),
+            WS_OVERLAPPEDWINDOW,
+            120,
+            120,
+            640,
+            300,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            hinst,
+            std::ptr::null_mut(),
+        );
+        if hwnd.is_null() {
+            eprintln!("failed to create launcher window");
+            return;
+        }
+        ShowWindow(hwnd, SW_SHOW);
+        UpdateWindow(hwnd);
+        let mut msg = std::mem::zeroed::<Msg>();
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}

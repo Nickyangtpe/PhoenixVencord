@@ -206,8 +206,9 @@
   - `experiments`（`../Vencord/src/plugins/experiments/index.tsx`）：於入站 `READY` `d.user.flags` / `public_flags` 寫入 `STAFF`（`1 << 0`），實機在 `local/` 觀察到 `[plugin] [info][experiments] experiments: enabled STAFF flag on READY user` 與 `READY` `[gw-dispatch-rewritten]`，解鎖 Phoenix 原生 `Experiments` / `Developer Options` 分頁。
   - `fakeNitro`（`../Vencord/src/plugins/fakeNitro/index.tsx`）：將送出訊息內的 `<:name:id>` / `<a:name:id>` 轉為 CDN 連結/超連結，並於 `READY` 寫入 `d.user.premium_type = 2` 解鎖用戶端 Nitro 主題。
 - **GPUI `ManaTheme` 原生佈景主題 Hook（`mana_set_global` RVA `0x0a1e9c90` + `mana_theme_get_mut` RVA `0x0d5ce177`）**：
-  - 於 `PV_MODE=ui-probe` 與 `net-active` 實測取得即時 `cx` 與 `ManaTheme`（`0xc0` bytes、`base_theme` 位移 `+0xb8`、`colors_arc` 位移 `+0x70`），並支援由 `Config::theme.base_theme`（`light` / `dark` / `darker` / `midnight`）即時覆寫 `base_theme`。
-  - 透過 `mana_theme_get_mut(colors_ptr, token, len)` 支援依 Mana token 名稱精準覆寫 `u32` RGBA 調色盤：實作 `accent_hex`（套用至 `text-brand`、`icon-brand`、`control-brand-foreground-new`、`brand-background-hover`、`brand-border-active`）、`colors` map 與 `css`（`--token: #hex;` CSS 變數解析），並在 `local/` 實測 `[base_theme-applied] [colors=4]` 且進程穩定運行無 crash。
+  - 於 `PV_MODE=ui-probe` 與 `net-active` 實測取得即時 `cx` 與 `ManaTheme`（`0xc0` bytes、`base_theme` 位移 `+0xb8`），並支援由 `Config::theme.base_theme`（`light` / `dark` / `darker` / `midnight`）即時覆寫 `base_theme`。
+  - 修正調色盤解析（`local/notes/theme_disasm.txt` 反組譯 + PhoeCord 唯讀布局參考）：`ManaTheme.colors_ref` 位於 `+0x10`，為 `(tag, ptr)`；tag `0` → `ptr`、tag `1` → `ptr + 0x70`、tag `2` → `ptr + 0x10`，才是 `ManaThemeColors`（`0xbc0` bytes）表位址。先前直接解參考 `theme_ptr + 0x70` 的假設已確認錯誤且已移除。
+  - 透過驗證後的 table 位址呼叫 `mana_theme_get_mut(table_ptr, token, len)` 取得 slot，再以 `VirtualQuery` 檢查整個 `0xc0` / `0xbc0` 記憶體範圍可讀寫與 slot 邊界後才逐 slot 寫入 `u32` RGBA；同時保存每個 slot 原始 4 bytes 以便還原。設定（`.theme.css` 讀檔與解析）在 config/UI 儲存時先建成不可變快照，hook 內不做檔案 I/O。實作 `accent_hex`（`text-brand`、`icon-brand`、`control-brand-foreground-new`、`brand-background-hover`、`brand-border-active`）、`colors` map、`css` 與 `css_file`，隔離 `local/` 實測 `base_theme="darker"` + accent + colors + css_file 連續運行 12 秒以上，log 顯示 `[base_theme-applied] [colors=3 tables_painted=3]`，行程存活。
 - **新增第 15 個外掛 `customRPC`（`crates/pv-plugins/src/custom_rpc.rs`）**：
   - 依 `../Vencord/src/plugins/customRPC/index.tsx` 於送出 Gateway `op: 3`（`PRESENCE_UPDATE`）自動注入可設定的 Rich Presence（`appID`、`appName`、`details`、`state`、`type`），全 workspace 增至 15 個內建外掛、40 個單元測試全數通過。
 - **行程內原生設定管理視窗（`crates/pv-loader/src/ui.rs`、`Ctrl+Shift+V`）**：
@@ -237,6 +238,23 @@
   - 掛載 `mana_theme_sync`（`0x0a12f600`），於 `Ctrl+Shift+V` 按下 `Save & Apply` 時設定 `THEME_DIRTY`，於下一次同步呼叫 `mana_get_global`（`0x0a0e75a0`）重新套用 `base_theme`、`accent_hex`、`colors`、`css` 與 `css_file`。
 - **User Settings 結構化定位**：
   - 反組譯確認 `0x08ea3206` 為 User Settings 標籤查詢函式（涵蓋 `Account`、`Appearance`、`Developer Options`、`Experiments`、`Phoenix Dev` 等），呼叫端集中於 `0x000a8cff..0x000af46b` 與 `0x0015547c`。
+
+### 2.12 Beta v0.1.0-beta.1（2026-12-19，實際建置與隔離測試）
+
+- **外掛數量與測試**：`crates/pv-plugins/src/lib.rs` 目前註冊 **35** 個內建外掛模組（35 個 `pub mod` / 35 個 `Box::new`），`cargo test --workspace --offline` 共 **63** 個單元測試全部通過（6 + 1 + 3 + 2 + 47 + 4，0 失敗）。先前段落中的 29 個與 60 個為較早里程碑數字。
+- **安全隔離強制化**：
+  - `pv-inject` 與 `pv-launcher` 都內建 `is_isolated_local_exe`，以 canonical path + `..` 解析後要求路徑位於 `PhoenixVencord\local\` 且不在 `AppData\Local\Discord`；`install_bundle`、CLI `install` / `check-local`、GUI 與注入器啟動前都會強制檢查，否則拒絕執行（含單元測試）。
+  - `pv-launcher` 的預設安裝/解除安裝目錄改為啟動器所在資料夾，避免未經同意寫入工作區外。
+- **預設設定統一**：`pv_plugins::default_config()` 成為 launcher 產生 `config.toml` 與 loader 找不到設定檔時的同一份預設（`noTrack`、`silentTyping`、`unindent`、`noReplyMention`、`clearURLs`、`sendTimestamps`、`anonymiseFileNames`、`textReplace`）。
+- **原生 Win32 啟動器 GUI（`crates/pv-launcher/src/gui.rs`）**：`pv-launcher.exe` 無參數啟動時提供 Browse / Install-Update / Launch / Open Folder / Uninstall 與隔離路徑提示。
+- **行程內設定視窗擴充（`crates/pv-loader/src/ui.rs`）**：除了外掛啟閉與 `base_theme` / `accent_hex`，新增每外掛設定文字編輯（`key = value`）與 `.theme.css` 檔案選擇器（`GetOpenFileNameW`）。
+- **Beta 封裝位置**：`local/PhoenixVencord-Beta/`（不提交二進位），含 `pv-launcher.exe`、`pv-inject.exe`、`pv_loader.dll`、`config.toml`、`Launch-PhoenixVencord.cmd`、`themes/example.theme.css`、`README-BETA.txt`。
+- **實際執行的隔離測試**：
+  - 主題設定（`base_theme="darker"`、`accent_hex="#ff3366"`、`text-brand="#22cc88"`、`icon-brand="#abcdef"` via `css_file`）：`local/` 複本存活 12 秒，log 有 `[base_theme-applied] [colors=3 tables_painted=3]`、`mana_theme_sync` 與 `http_send` 紀錄，之後只終止該 local 路徑子行程。
+  - 預設設定：存活 6 秒，6 個 observer 安裝完成，`mana_set_global` / `mana_theme_sync` / `http_send` 正常。
+  - 封裝後的 `pv-inject.exe` + `pv_loader.dll` + `config.toml`：存活 8 秒。
+  - `pv-launcher.exe` GUI：建立視窗後存活 2 秒（之後終止本地啟動器行程）；`check-local` 接受 local 複本（exit 0）、拒絕正式安裝路徑（exit 1）。
+- **尚未驗證 / 已知限制**：登入帳號下的完整外掛行為、真實訊息送出改寫與 ClientAccessGate bypass 未驗證；GPUI 原生設定分頁與 ContextMenu 嵌入尚未實作（目前為行程內獨立 Win32 視窗）；`.theme.css` 僅支援 `--token: #hex;` 顏色變數，不支援完整 CSS 版面。
 
 ## 3. 公開資料整理
 
