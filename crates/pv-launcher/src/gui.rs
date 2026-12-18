@@ -18,14 +18,21 @@ type Hfont = *mut c_void;
 
 const WM_CREATE: u32 = 0x0001;
 const WM_DESTROY: u32 = 0x0002;
+const WM_PAINT: u32 = 0x000F;
+const WM_ERASEBKGND: u32 = 0x0014;
 const WM_COMMAND: u32 = 0x0111;
+const WM_CTLCOLORSTATIC: u32 = 0x0138;
 const WM_SETFONT: u32 = 0x0030;
 
 const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
+const WS_CLIPCHILDREN: u32 = 0x0200_0000;
 const WS_VISIBLE: u32 = 0x1000_0000;
 const WS_CHILD: u32 = 0x4000_0000;
 const WS_TABSTOP: u32 = 0x0001_0000;
 const WS_BORDER: u32 = 0x0080_0000;
+
+const BG_COLOR_REF: u32 = 0x00F0_F0F0; // RGB(240,240,240)
+const IDC_ARROW: usize = 32512;
 
 const BS_PUSHBUTTON: u32 = 0x0000;
 const BS_DEFPUSHBUTTON: u32 = 0x0001;
@@ -73,6 +80,24 @@ struct Msg {
     time: u32,
     pt_x: i32,
     pt_y: i32,
+}
+
+#[repr(C)]
+struct Rect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[repr(C)]
+struct PaintStruct {
+    hdc: *mut c_void,
+    f_erase: i32,
+    rc_paint: Rect,
+    f_restore: i32,
+    f_inc_update: i32,
+    rgb_reserved: [u8; 32],
 }
 
 #[repr(C)]
@@ -134,6 +159,11 @@ extern "system" {
     fn SetWindowTextW(h_wnd: Hwnd, lp_string: *const u16) -> i32;
     fn GetWindowTextW(h_wnd: Hwnd, lp_string: *mut u16, n_max_count: i32) -> i32;
     fn PostQuitMessage(n_exit_code: i32);
+    fn GetClientRect(h_wnd: Hwnd, lp_rect: *mut Rect) -> i32;
+    fn FillRect(hdc: *mut c_void, lprc: *const Rect, hbr: *mut c_void) -> i32;
+    fn BeginPaint(h_wnd: Hwnd, lp_paint: *mut PaintStruct) -> *mut c_void;
+    fn EndPaint(h_wnd: Hwnd, lp_paint: *const PaintStruct) -> i32;
+    fn LoadCursorW(h_instance: Hinstance, lp_cursor_name: *const u16) -> *mut c_void;
 }
 
 #[link(name = "comdlg32")]
@@ -144,6 +174,7 @@ extern "system" {
 #[link(name = "gdi32")]
 extern "system" {
     fn GetStockObject(i: i32) -> *mut c_void;
+    fn CreateSolidBrush(color: u32) -> *mut c_void;
 }
 
 extern "system" {
@@ -153,6 +184,7 @@ extern "system" {
 static mut PHOENIX_HWND: Hwnd = std::ptr::null_mut();
 static mut DEST_HWND: Hwnd = std::ptr::null_mut();
 static mut STATUS_HWND: Hwnd = std::ptr::null_mut();
+static mut BG_BRUSH: *mut c_void = std::ptr::null_mut();
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -271,6 +303,44 @@ unsafe extern "system" fn wnd_proc(
     l_param: isize,
 ) -> isize {
     match msg {
+        WM_ERASEBKGND => {
+            if !BG_BRUSH.is_null() {
+                let mut rc = Rect {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                if GetClientRect(hwnd, &mut rc) != 0 {
+                    FillRect(l_param as *mut c_void, &rc, BG_BRUSH);
+                }
+            }
+            1
+        }
+        WM_PAINT => {
+            let mut ps: PaintStruct = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            if !hdc.is_null() && !BG_BRUSH.is_null() {
+                let mut rc = Rect {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                if GetClientRect(hwnd, &mut rc) != 0 {
+                    FillRect(hdc, &rc, BG_BRUSH);
+                }
+            }
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_CTLCOLORSTATIC => {
+            if !BG_BRUSH.is_null() {
+                BG_BRUSH as isize
+            } else {
+                DefWindowProcW(hwnd, msg, w_param, l_param)
+            }
+        }
         WM_CREATE => {
             let hinst = GetModuleHandleW(std::ptr::null());
             let font: Hfont = GetStockObject(17); // DEFAULT_GUI_FONT
@@ -537,17 +607,20 @@ unsafe extern "system" fn wnd_proc(
 pub fn run_gui() {
     unsafe {
         let hinst = GetModuleHandleW(std::ptr::null());
+        if BG_BRUSH.is_null() {
+            BG_BRUSH = CreateSolidBrush(BG_COLOR_REF);
+        }
         let cls = wide("PhoenixVencordBetaLauncher");
         let wc = WndClassExW {
             cb_size: std::mem::size_of::<WndClassExW>() as u32,
-            style: 0,
+            style: 0x0003, // CS_VREDRAW | CS_HREDRAW
             lpfn_wnd_proc: Some(wnd_proc),
             cb_cls_extra: 0,
             cb_wnd_extra: 0,
             h_instance: hinst,
             h_icon: std::ptr::null_mut(),
-            h_cursor: std::ptr::null_mut(),
-            h_br_background: 6 as *mut c_void, // COLOR_WINDOW + 1
+            h_cursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW as *const u16),
+            h_br_background: BG_BRUSH,
             lpsz_menu_name: std::ptr::null(),
             lpsz_class_name: cls.as_ptr(),
             h_icon_sm: std::ptr::null_mut(),
@@ -558,7 +631,7 @@ pub fn run_gui() {
             0,
             cls.as_ptr(),
             title.as_ptr(),
-            WS_OVERLAPPEDWINDOW,
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             120,
             120,
             640,

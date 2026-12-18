@@ -247,6 +247,7 @@
   - `pv-launcher` 的預設安裝/解除安裝目錄改為啟動器所在資料夾，避免未經同意寫入工作區外。
 - **預設設定統一**：`pv_plugins::default_config()` 成為 launcher 產生 `config.toml` 與 loader 找不到設定檔時的同一份預設（`noTrack`、`silentTyping`、`unindent`、`noReplyMention`、`clearURLs`、`sendTimestamps`、`anonymiseFileNames`、`textReplace`）。
 - **原生 Win32 啟動器 GUI（`crates/pv-launcher/src/gui.rs`）**：`pv-launcher.exe` 無參數啟動時提供 Browse / Install-Update / Launch / Open Folder / Uninstall 與隔離路徑提示。
+- **視窗透明／背景繪製修正（`crates/pv-launcher/src/gui.rs`、`crates/pv-loader/src/ui.rs`）**：兩個 Win32 視窗改為 `WS_CLIPCHILDREN`、自訂 `WM_ERASEBKGND` / `WM_PAINT` / `WM_CTLCOLORSTATIC` 以實心背景筆刷（`CreateSolidBrush`）填滿、`LoadCursorW` 箭頭游標，設定視窗熱鍵開啟時加入 topmost 切換與 `RedrawWindow`。先前 `PrintWindow` 擷取雖正常，但那只證明視窗內容可被要求重繪，不能證明 DWM 實際顯示不透明；使用者回報在更新版本後「現在看起來正常了」。**注意**：`Discord.exe` 主視窗本身沒有被此修正直接改動，透明問題的確切根因仍列為未完全隔離（可能與先前的 Win32 設定/啟動器視窗或顯示合成時序有關）。
 - **行程內設定視窗擴充（`crates/pv-loader/src/ui.rs`）**：除了外掛啟閉與 `base_theme` / `accent_hex`，新增每外掛設定文字編輯（`key = value`）與 `.theme.css` 檔案選擇器（`GetOpenFileNameW`）。
 - **Beta 封裝位置**：`local/PhoenixVencord-Beta/`（不提交二進位），含 `pv-launcher.exe`、`pv-inject.exe`、`pv_loader.dll`、`config.toml`、`Launch-PhoenixVencord.cmd`、`themes/example.theme.css`、`README-BETA.txt`。
 - **實際執行的隔離測試**：

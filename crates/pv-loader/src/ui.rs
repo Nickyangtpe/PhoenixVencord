@@ -19,11 +19,15 @@ type Hfont = *mut c_void;
 
 const WM_CREATE: u32 = 0x0001;
 const WM_DESTROY: u32 = 0x0002;
+const WM_PAINT: u32 = 0x000F;
+const WM_ERASEBKGND: u32 = 0x0014;
 const WM_COMMAND: u32 = 0x0111;
+const WM_CTLCOLORSTATIC: u32 = 0x0138;
 const WM_HOTKEY: u32 = 0x0312;
 const WM_SETFONT: u32 = 0x0030;
 
 const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
+const WS_CLIPCHILDREN: u32 = 0x0200_0000;
 const WS_VISIBLE: u32 = 0x1000_0000;
 const WS_CHILD: u32 = 0x4000_0000;
 const WS_TABSTOP: u32 = 0x0001_0000;
@@ -48,11 +52,22 @@ const ES_AUTOVSCROLL: u32 = 0x0040;
 const ES_AUTOHSCROLL: u32 = 0x0080;
 const ES_WANTRETURN: u32 = 0x1000;
 
-const SW_SHOW: i32 = 5;
+const SW_SHOWNORMAL: i32 = 1;
+const HWND_TOPMOST: isize = -1;
+const HWND_NOTOPMOST: isize = -2;
+const SWP_NOSIZE: u32 = 0x0001;
+const SWP_NOMOVE: u32 = 0x0002;
+const SWP_SHOWWINDOW: u32 = 0x0040;
+const RDW_INVALIDATE: u32 = 0x0001;
+const RDW_ERASE: u32 = 0x0004;
+const RDW_ALLCHILDREN: u32 = 0x0080;
+const RDW_UPDATENOW: u32 = 0x0100;
 const MOD_CONTROL: u32 = 0x0002;
 const MOD_SHIFT: u32 = 0x0004;
 const VK_V: u32 = 0x56;
 const HOTKEY_ID: i32 = 0x5056; // "PV"
+const BG_COLOR_REF: u32 = 0x00F0_F0F0; // RGB(240,240,240), COLORREF is 0x00BBGGRR
+const IDC_ARROW: usize = 32512;
 
 const ID_LIST: usize = 101;
 const ID_ENABLED: usize = 102;
@@ -95,6 +110,24 @@ struct Msg {
     time: u32,
     pt_x: i32,
     pt_y: i32,
+}
+
+#[repr(C)]
+struct Rect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[repr(C)]
+struct PaintStruct {
+    hdc: *mut c_void,
+    f_erase: i32,
+    rc_paint: Rect,
+    f_restore: i32,
+    f_inc_update: i32,
+    rgb_reserved: [u8; 32],
 }
 
 #[repr(C)]
@@ -159,6 +192,26 @@ extern "system" {
     fn RegisterHotKey(h_wnd: Hwnd, id: i32, fs_modifiers: u32, vk: u32) -> i32;
     fn UnregisterHotKey(h_wnd: Hwnd, id: i32) -> i32;
     fn PostQuitMessage(n_exit_code: i32);
+    fn GetClientRect(h_wnd: Hwnd, lp_rect: *mut Rect) -> i32;
+    fn FillRect(hdc: *mut c_void, lprc: *const Rect, hbr: *mut c_void) -> i32;
+    fn BeginPaint(h_wnd: Hwnd, lp_paint: *mut PaintStruct) -> *mut c_void;
+    fn EndPaint(h_wnd: Hwnd, lp_paint: *const PaintStruct) -> i32;
+    fn SetWindowPos(
+        h_wnd: Hwnd,
+        h_wnd_insert_after: isize,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        u_flags: u32,
+    ) -> i32;
+    fn RedrawWindow(
+        h_wnd: Hwnd,
+        lprc_update: *const Rect,
+        hrgn_update: *mut c_void,
+        flags: u32,
+    ) -> i32;
+    fn LoadCursorW(h_instance: Hinstance, lp_cursor_name: *const u16) -> *mut c_void;
 }
 
 #[link(name = "comdlg32")]
@@ -169,6 +222,7 @@ extern "system" {
 #[link(name = "gdi32")]
 extern "system" {
     fn GetStockObject(i: i32) -> *mut c_void;
+    fn CreateSolidBrush(color: u32) -> *mut c_void;
 }
 
 extern "system" {
@@ -185,6 +239,7 @@ static mut THEME_HWND: Hwnd = std::ptr::null_mut();
 static mut ACCENT_HWND: Hwnd = std::ptr::null_mut();
 static mut CSS_HWND: Hwnd = std::ptr::null_mut();
 static mut STATUS_HWND: Hwnd = std::ptr::null_mut();
+static mut BG_BRUSH: *mut c_void = std::ptr::null_mut();
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -404,6 +459,44 @@ unsafe extern "system" fn wnd_proc(
     l_param: isize,
 ) -> isize {
     match msg {
+        WM_ERASEBKGND => {
+            if !BG_BRUSH.is_null() {
+                let mut rc = Rect {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                if GetClientRect(hwnd, &mut rc) != 0 {
+                    FillRect(l_param as *mut c_void, &rc, BG_BRUSH);
+                }
+            }
+            1
+        }
+        WM_PAINT => {
+            let mut ps: PaintStruct = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            if !hdc.is_null() && !BG_BRUSH.is_null() {
+                let mut rc = Rect {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                if GetClientRect(hwnd, &mut rc) != 0 {
+                    FillRect(hdc, &rc, BG_BRUSH);
+                }
+            }
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_CTLCOLORSTATIC => {
+            if !BG_BRUSH.is_null() {
+                BG_BRUSH as isize
+            } else {
+                DefWindowProcW(hwnd, msg, w_param, l_param)
+            }
+        }
         WM_CREATE => {
             let hinst = GetModuleHandleW(std::ptr::null());
             let font: Hfont = GetStockObject(17); // DEFAULT_GUI_FONT
@@ -705,8 +798,32 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_HOTKEY if w_param as i32 == HOTKEY_ID => {
-            ShowWindow(hwnd, SW_SHOW);
+            ShowWindow(hwnd, SW_SHOWNORMAL);
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+            SetWindowPos(
+                hwnd,
+                HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
             SetForegroundWindow(hwnd);
+            RedrawWindow(
+                hwnd,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+            );
             0
         }
         WM_DESTROY => {
@@ -724,17 +841,20 @@ pub fn spawn_settings_ui_thread() {
     }
     std::thread::spawn(|| unsafe {
         let hinst = GetModuleHandleW(std::ptr::null());
+        if BG_BRUSH.is_null() {
+            BG_BRUSH = CreateSolidBrush(BG_COLOR_REF);
+        }
         let cls = wide("PhoenixVencordSettingsWnd");
         let wc = WndClassExW {
             cb_size: std::mem::size_of::<WndClassExW>() as u32,
-            style: 0,
+            style: 0x0003, // CS_VREDRAW | CS_HREDRAW
             lpfn_wnd_proc: Some(wnd_proc),
             cb_cls_extra: 0,
             cb_wnd_extra: 0,
             h_instance: hinst,
             h_icon: std::ptr::null_mut(),
-            h_cursor: std::ptr::null_mut(),
-            h_br_background: 6 as *mut c_void, // COLOR_WINDOW + 1
+            h_cursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW as *const u16),
+            h_br_background: BG_BRUSH,
             lpsz_menu_name: std::ptr::null(),
             lpsz_class_name: cls.as_ptr(),
             h_icon_sm: std::ptr::null_mut(),
@@ -745,7 +865,7 @@ pub fn spawn_settings_ui_thread() {
             0,
             cls.as_ptr(),
             title.as_ptr(),
-            WS_OVERLAPPEDWINDOW,
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             100,
             100,
             704,
