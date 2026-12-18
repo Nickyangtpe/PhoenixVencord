@@ -1,0 +1,148 @@
+# HANDOFF.md — PhoenixVencord 交接報告與重要資源
+
+> 本檔是跨對話、跨 agent 的持久交接報告。每次重大進展或工作階段結束時更新；早期發現的工具、資源、分析結果要**當下**寫進來，不要只留在對話中。較長或敏感的細節放 `local/notes/`，這裡保留摘要與路徑。此檔不含憑證或個人路徑。
+
+最後更新：2026-12-19
+
+## 1. 目前狀態
+
+- 目標：從零以 Rust 移植 Vencord（GPL-3.0-or-later，上游在 `../Vencord/`）到 Discord Phoenix（Rust + GPUI）。使用者強調核心是盡量還原 Vencord 的原始設計與 UX，包括把 Vencord 設定**嵌入 Discord 原生設定側欄與頁面**。
+- 已提交並推送（`origin/main`）：
+  - `5aa105b` AGENTS：要求交接報告與重要資源記錄
+  - `e0e4c10` 產生之啟動腳本移除 `--start-minimized`
+  - `78f93ba` 修正 Win32 launcher/settings 視窗背景繪製問題（使用者確認正常）
+  - `5128c3c` Beta v0.1.0-beta.1：安全 ManaTheme 色表、`local/` 隔離檢查、launcher GUI、35 個外掛、63 個測試
+  - 更早：網路 hook、主題 `mana_theme_sync` reload、`pv-proxy`、`pv-core`、`pv-plugins` 等
+- 已驗證（實際跑過）：
+  - `cargo test --workspace --offline`：exit 0，63 tests
+  - `cargo build --workspace --release --offline`：exit 0
+  - 以 `local/PhoenixVencord-Beta/Launch-PhoenixVencord.cmd` 啟動 `local/` 複本：2 秒時 `Zed::Window` 可見、observers installed
+  - 獨立 Win32 設定視窗 `PhoenixVencordSettingsWnd` 可見且載入 35 外掛 UI；模擬 `Ctrl+Shift+V` 可顯示（`settings_visible_after=True`），截圖 `local/beta-test/screen-settings-check2.png`
+  - Beta zip：`local/PhoenixVencord-Beta-v0.1.0-beta.1.zip`（約 771 KB）
+- 進行中／阻塞：
+  - 原生 GPUI 嵌入設定（Vencord Settings 側欄段落 + 頁面替換）尚未實作。
+  - `ClientAccessGate` bypass（RVA `0x757ce62`，patch `B0 02 C3`）與即時已登入 REST 改寫無法安全動態驗證（需隔離測試帳號/VM；不得動用正式帳號或憑證）。
+  - 本地複本可能共用 OS keychain session；避免讀取憑證與 `--logout`。
+  - Win32 設定視窗靜態標籤繪製問題待檢查（截圖 `local/beta-test/screen-settings-check2.png`）。
+
+## 2. 關鍵資源與可重現指令
+
+### 2.1 IDA Pro 9.4 與已完成的分析（早期重要資源，勿忘）
+
+- IDA Pro 9.4 安裝於 `%APPDATA%\Hex-Rays\IDA Pro\`，內有 `idat.exe`（headless）、`ida.exe`、Hex-Rays、Python 3.11、MCP plugin。
+  - **`idat.exe` 不在 PATH**；在 `C:\Program Files` 搜尋不到。請直接呼叫 `%APPDATA%\Hex-Rays\IDA Pro\idat.exe`。
+  - Headless 用法：`idat.exe -A -S<script.py> <input.exe>`（`analyze.log` 已證明可成功執行）。
+- 已建好的 IDA 資料庫：`local/ida/phoenix-2.0.101652.i64`（約 6.37 GB）。
+  - `local/ida/analyze.log` 顯示分析完成：`ANALYSIS_DONE 2142.7 s, functions: 1957876`，已成功 `save_database`。
+  - binary image base `0x140000000`；RVA = VA - `0x140000000`。
+- 既有腳本（`local/ida/`）：
+  - `analyze.py`：對 `local/phoenix-2.0.101652/Discord.exe` 全自動分析並儲存 `.i64`。
+  - `inspect_hooks.py`：反編譯 `http_send`、`http_poll`、`gateway_send_text`、`gateway_inflate`、`gateway_send`、access gate reader，輸出 `hooks_decompile.txt`。
+  - `inspect_abi.py`：反編譯呼叫端 ABI（輸出目標 `abi_details.txt`；目前目錄未見此檔，執行時注意）。
+  - `init.py`、`test.py`：連線/測試用；`small.exe(.id0/.id1/...)` 為小型測試資料庫。
+  - 其餘日誌：`inspect_hooks.log`、`inspect_abi.log`、`analyze.log`、`hooks_decompile.txt`。
+- 其他靜態分析工具：
+  - `local/tools/scan_refs.py`：mapped PE 載入、byte/string 搜尋、RIP-relative xref、`.pdata` function bounds、Capstone disassembly。
+  - 系統 `python`（`%LOCALAPPDATA%\Programs\Python\Python310\python.exe`）已安裝 `pefile`、`capstone`、`numpy`（已用 `python -c "import ..."` 驗證）。
+  - `rg` 可用。PowerShell 顯示中文時可能 mojibake；讀 UTF-8 檔可用 Python `io.open(..., encoding='utf-8')`。
+
+### 2.2 測試對象與隔離路徑
+
+- 分析／測試複本：`local/phoenix-2.0.101652/Discord.exe`
+  - Phoenix 2.0.101652, stable/win，534,979,000 bytes
+  - SHA-256 `5936E95F13AA4112B1115AFC9C2BD158B7D802681145F73D2F823DD202CE93B0`
+- 動態測試必須只用 `local/` 複本，日誌須在 `%LOCALAPPDATA%\DiscordPhoenix\`（不是 `Discord-PhoenixData`）。不可碰正式安裝、不可 `--logout`、不可記錄 token/Authorization/Cookie。
+- 啟動腳本不要加 `--start-minimized`（會造成初始視窗隱藏/透明）。
+- 測試前留意 shell 可能殘留 `PV_NO_UI` 環境變數（必要時 `Remove-Item Env:PV_NO_UI`）。
+
+### 2.3 Oracle / 參考資料（只讀，不複製程式碼）
+
+- PhoeCord v1.3.8 下載與原始碼：`local/refs/phoecord-downloads/`
+  - 可執行檔 `local/refs/phoecord-downloads/bin/phoecord.exe`（只作唯讀 oracle；釋放檔 SHA-256 已驗證，見 `local/notes/phoenix-2.0.101652-native.md`）。
+  - 原始碼（參考用）：`local/refs/phoecord-downloads/src/phoecord-1.3.8/crates/...`
+    - 設定側欄 hook 參考：`phoecord-loader/src/hooks/settings_sidebar.rs`
+    - 設定頁面替換參考：`phoecord-loader/src/hooks/settings_page.rs`
+    - 元素繪製／樣式／點擊：`phoecord-loader/src/hooks/{element,section_draw,style,click}.rs`
+    - locator：`phoecord-sigs/src/locate/settings.rs`、`phoecord-sigs/src/table.rs`、`table/settings.rs`
+- Oracle 輸出（已存檔）：
+  - `local/notes/phoecord-sigs-2.0.101652.txt`（structural locators、layout、signature-table 名稱與 RVA）
+  - `local/notes/phoecord-check-2.0.101652.txt`（typed locators；settings_page 因舊 switch-row AOB 未匹配而 missed）
+- 我們的即時研究筆記（部分內容較舊，仍可查）：
+  - `local/notes/phoenix-2.0.101652-native.md`
+  - `local/notes/theme_disasm.txt`
+- 上游 Vencord（行為與設計基準）：
+  - `../Vencord/src/plugins/_core/settings.tsx`：Vencord Settings 側欄段落、panel/category/custom layout、預設位置 aboveNitro、各分頁定義。
+  - `../Vencord/src/components/settings/tabs/`：Vencord、Plugins、Themes、Updater、Sync 分頁 UI 原型。
+- 注意：PhoeCord/Sunbird/Ashcord 僅可作為研究與行為對照，**不可**複製其程式碼或二進位到本 repo/發佈檔。
+
+## 3. 關鍵技術發現（已驗證的靜態事實）
+
+### 3.1 2.0.101652 核心 RVA（`.text`）
+
+| 名稱 | RVA |
+|---|---|
+| `http_send` | `0x0e982640` |
+| `http_poll`（vtable / fn） | `0x17d1c5d0` / `0x0e9a1940` |
+| `rust_alloc` / `rust_dealloc` | `0x075653b0` / `0x07565410` |
+| `gateway_inflate` / `gateway_frame` | `0x0e8881c0` / `0x0e8b2020` |
+| `gateway_send` / `gateway_send_text` | `0x0e8abc30` / `0x0e8bbb20` |
+| `client_state` | `0x0e870df0` |
+| `bytes_static_vtable` | `0x181fb770` |
+| `frame_schedule` | `0x09100d30` |
+| `app_notify` | `0x0a8f9b60` |
+| `overlay_render` | `0x079ae4c1` |
+| `mana_theme` set_global / global / sync / get_mut | `0x0a1e9c90` / `0x0a1f68b0` / `0x0a12f600` / `0x0d5ce177` |
+| access gate reader `ClientAccessGate` | `0x757ce62`（prologue `55 56 57 53 48 83 ec 68 ...`；patch `B0 02 C3`） |
+| `desktop_access_gate_blocked` 字串 | RVA `0x13ad3248` |
+
+Layouts：HTTP request size `0x168`（body `+0x78`、url `+0xb0`、method `+0xf8`）；HTTP response `Streamed { status: 0x1c0 }`；`client_state` state arg 1、guild_versions `+0x88`；`ManaThemeLayout { theme_ref: 0, colors_ref: 0x10, pre_filter: 0x20, arc_theme_colors: 0x70, arc_colors_data: 0x10, base_theme: 0xb8, gradient_tag: 0xa0, gradient_none: 2 }`。
+
+### 3.2 設定嵌入（GPUI UI）結構定位 2.0.101652
+
+來自 `local/notes/phoecord-sigs-2.0.101652.txt`：
+
+- 結構化 locator 全部 found：`settings label`、`settings visibility`、`settings section`、`settings sidebar rows`、`settings sidebar group`、`settings title`、`settings page changed`、`settings layer`。
+- `settings page byte = 0x614`；`settings captures = none (arguments)`（Windows 以 arguments 傳遞）。
+- `sidebar captures = Captures { len: 0x60, weak: 0x38, page: 0x58, counted: [0x08, 0x20, 0x28], inlined: true, push_grows: true }`。
+- `sidebar list call`：VA `0x140157393`（RVA `0x157393`），在 render `0x14015341e` 內（inlined dyn call，最後 push 之後）。其餘 indirect calls：`0x140157214`、`0x140157280`、`0x140157393`、`0x140157509`、`0x1401575db`、`0x14015772c`、`0x140157885`。
+- `SwitchRow { len: 0x258, labelled: 0x1e8, on_change: 0x240 }`。
+- Signature-table 名稱（部分 RVA，完整清單見 `phoecord-sigs-2.0.101652.txt`）：
+  - `element_div 0x0a717920`、`element_into_any 0x0a7413f0`、`element_push_child 0x0a65bf20`、`element_style 0x0a72dc70`、`element_text 0x0a604820`、`element_group 0x0a72e8c0`、`element_style_default/element_layout 0x0a978da0`、`element_click 0x0a6bdd3f`、`element_id 0x0a6b7634`
+  - `element_input_bar 0x093fe600`、`element_input_into_any 0x09775a30`、`element_input_value 0x0a0e60d0`、`element_input_read 0x051dc738`、`element_input_new 0x100b12c6`
+  - `dismiss_build 0x000a7202`、`dismiss_register 0x0a372e00`、`frame_schedule 0x09100d30`、`app_notify 0x0a8f9b60`
+  - `layer_host_render 0x07a9598f`、`settings_header 0x07ec4ef4`、`settings_title 0x08ea3206`
+  - `settings_sidebar_push 0x0034f2f0`、`settings_sidebar_row 0x002a0592`、`settings_sidebar_row_vtable 0x130bd410`、`settings_sidebar_clone_weak 0x0a8d8bd0`
+  - `settings_sidebar_clone_context` missed（render 自己 clone）；`settings_sidebar_list` missed（render 自己做 dyn call）
+- 這些 structural locator 的 RVA 目前 oracle `sigs` 只印名稱/狀態，**尚未全部抽出確切函式 RVA**；需用 IDA DB（`local/ida/phoenix-2.0.101652.i64`，可用 `idat -A -S` 或 `idalib`/Python）或自有 scanner 依結構事實取得。
+
+### 3.3 上游 Vencord 設定設計（行為基準）
+
+- `src/plugins/_core/settings.tsx`：透過 `.buildLayout().map` patch 注入 `Vencord Settings` 側欄段落；`buildEntry` 建 panel -> category -> custom layout；預設位置 `aboveNitro`（插在 `billing_section` 前，fallback index 2）。
+- 預設項目：Vencord（panel title `Vencord Settings`）、Plugins、Themes、Updater（`Vencord Updater`）、Cloud（`Vencord Cloud`）、Backup & Restore、Patch Helper，及 customEntries。
+- Vencord 分頁：Support Project/Donations 卡片、Contributions 卡片、Quick Actions（Notification Log、Edit QuickCSS、Relaunch Discord、Open Settings Folder、View Source Code）與開關（Enable Custom CSS、Block Discord Analytics、Disable Background Optimization、nativeTitleBar、transparent、disableMinSize、winCtrlQ、enableReactDevtools）和平臺/通知區塊。
+- Plugins 分頁：重啟/資訊卡片、搜尋/狀態/標籤篩選、favorites 優先且字母排序、每列兩張 `AddonCard`（啟用開關 + 齒輪/資訊按鈕）；`PluginModal` 顯示描述、標籤、作者、設定、favorite、GitHub/website 連結。
+- 其他分頁（Themes、Updater、Cloud、Backup & Restore、Patch Helper）在上游皆有對應 UI。
+
+## 4. 已試過但失敗／不可行（避免重複）
+
+- PhoeCord typed locator `settings_page` 在 2.0.101652 missed：舊版 switch-row AOB 不匹配；但 structural settings locators 都找到了，應走結構/IDA 路線而非等 signature table。
+- PhoeCord `sigs` 印 structural locator 只給 found/missed，不給 RVA；需自行從 IDA DB/scanner 取。
+- IDA 不在 PATH、`C:\Program Files` 無 IDA；位置在 `%APPDATA%\Hex-Rays\IDA Pro\idat.exe`。
+- 全自動分析 534 MB binary 很慢（約 36 分鐘、1,957,876 functions），但 `.i64` 已建好，直接用 DB 查詢，不要重新全自動分析。
+- 算術式 `--start-minimized` 會讓初始視窗隱藏/透明，已從啟動腳本移除。
+- 不能用舊 `local/notes/phoenix-2.0.101652-native.md` 的「Wait for IDA database」當現狀：DB 已完成。
+- 動態驗證 access gate bypass/net hook 在 signed-out 複本沒有流量（0 hits）；別把「hook 安裝成功、process 存活」誤報為 bypass 成功。
+
+## 5. 下一步
+
+1. 從 `local/ida/phoenix-2.0.101652.i64`（或 scanner）抽出 2.0.101652 確切 RVA/ABI：settings section render、sidebar render/list/row/push、title/group/page-changed、switch row、GPUI element builders 與 layout offsets；hook 前驗證 prologue，不符就 fail closed。
+2. 在 `pv-loader` 新增獨立的原生 GPUI 設定模組：hook sidebar 加入 Vencord Settings 段落/項目，hook user settings section render 在選取 Vencord 頁時替換 carrier/developer 頁；維護自己的 selection/click/redraw 狀態與 vtable（保留 size/align/drop glue）。
+3. 依上游 `settings.tsx` 與 `src/components/settings/tabs/` 實作 Vencord 風格頁面（Vencord、Plugins、Themes 及適用的 Updater/Cloud/Backup/Patch Helper），接上 `pv-core`/`pv-plugins` 的設定存取與儲存；保留獨立 Win32 設定視窗作為 fallback。
+4. 檢查 `local/beta-test/screen-settings-check2.png` 的 Win32 靜態標籤繪製問題。
+5. 跑 `cargo test --workspace --offline`、release build、只在 `local/` 複本做 smoke test；更新 `HANDOFF.md`/README/notes；commit/push；重建 Beta 套件與 zip。
+
+## 6. 觀察／推論／未知分類
+
+- **觀察（已實測/讀到）**：上述 RVA 表、IDA 分析完成日誌、settings structural locator found 與 layouts、63 tests pass、release build pass、local smoke run、Win32 視窗與快捷鍵測試、`idat.exe` 存在位置。
+- **推論**：hook sidebar list 與 user settings section render 可依 PhoeCord reference 的機制獨立重實作；但 exact ABI/RVA 仍需以 2.0.101652 DB 驗證。
+- **未知/待驗證**：嵌入 GPUI 頁面的實際渲染、點擊與文字輸入在 2.0.101652 上是否運作（PhoeCord 部分機制在其註解中標為未在 Phoenix 實際跑過）；access gate bypass 的動態效果；本機複本登入狀態差異的根因。
