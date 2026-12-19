@@ -60,7 +60,7 @@ PhoenixVencord 以兩條路線重現 Vencord：
   4. 逐檔驗證 `delta_manifest.json` 的 `New.Sha256`、拒絕未列出的檔案／路徑穿越／symlink／重複或缺少檔案；檢查 `Discord.exe` 為 PE（`MZ`）且 `discord-packaging.json` 為 `version = 2`、`channel = stable`、`platform = win`、`runtime_executable = Discord.exe`。
   5. 先解到 `%LOCALAPPDATA%\Discord\.pv-staging-<version>-<pid>`，成功後原子改名為官方配置 `%LOCALAPPDATA%\Discord\phoenix-<version>\`，並更新 `install-state\phoenix.toml` 的 `next = "<version>"`（先保留 `.pv-backup`）。
 - 若使用者明確指定 `<exe>` 路徑，只驗證並使用該路徑，**不會觸發下載**；GUI 欄位為空時會先找官方既有安裝，再找隔離 `local/` 複本，都沒有才下載。GUI 的下載與安裝在背景執行緒執行，狀態列即時更新，不凍結視窗。
-- 下載器開發期間**沒有下載 231 MB 的完整套件**；官方 manifest 端點有實際唯讀抓取驗證，下載／續傳／重試／解壓／安裝皆以合成 `.distro` fixtures 與本機 HTTP server 測試（詳見 [`docs/technical/official-phoenix-downloader.md`](docs/technical/official-phoenix-downloader.md)）。清單中仍列為未知的項目包含：乾淨機器是否需要更新 `installer.db`、以及完整官方套件的端到端實機下載安裝。
+- 測試策略：下載器開發期間以官方 manifest 實抓、合成 `.distro` fixtures 與本機 HTTP server 測試；2026-12-19 使用者指示「開始測試」後，於隔離目錄 `local/e2e-official-download/`（覆寫 `LOCALAPPDATA`／`APPDATA`／`USERPROFILE`）實際下載官方 `full.distro`（231,400,509 bytes，約 6.1 秒）並完成安裝：SHA-256 `4872f0c8...` 驗證通過、解壓 26/26 並獨立重新計算 26 個檔案 SHA-256 全部吻合、無多餘／缺少檔案、`Discord.exe` SHA-256 `12419BC3...` 與官方一致、安裝樹 748,417,821 bytes、`install-state/phoenix.toml` 為 `next = "2.0.101989"`、重複 `install` 重用既有安裝不再下載、`setup` 建立 Installed 版與捷徑並設定 `distribution = "phoenix"`；正式 `%LOCALAPPDATA%\Discord\` 測試前後完全不變。未啟動隔離下載的 `Discord.exe`（Windows Known Folder API 不受環境變數覆寫影響），因此官方啟動器辨識與 `installer.db` 是否需要同步登錄仍屬未知；詳見 [`docs/technical/official-phoenix-downloader.md`](docs/technical/official-phoenix-downloader.md) §3.5。
 - 啟動時以 `pv-inject` 對該 `Discord.exe` 進行 suspended + APC 注入 `pv_loader.dll`，並帶入 `--multi-instance --no-store --secrets file`；啟動腳本**不包含** `--start-minimized`。
 - 產品允許的 Phoenix 路徑：
   - 既有官方安裝：`%LOCALAPPDATA%\Discord\phoenix-*\Discord.exe`
@@ -169,7 +169,8 @@ cargo build --workspace --release --offline
   - `pv-core` 9、`pv-inject` 2、`pv-launcher` 19（另 1 個 `#[ignore]` 是需要網路的 live manifest 測試）、`pv-loader` 30、`pv-plugins` 60、`pv-proxy` 4。
 - `cargo build --workspace --release --offline`：成功（exit 0）。
 - 官方 Phoenix 下載器：`cargo test -p pv-launcher --offline` 19 passed（合成 `.distro` fixtures + 本機 HTTP server 測試）＋ live manifest 測試 1 passed（`--ignored`，只抓小型 manifest，輸出 `version=2.0.101989`、`sha256=4872f0c8...`）。
-- 動態 smoke test 只使用 `local/phoenix-2.0.101652/Discord.exe` 複本；代理不曾注入、修改或終止正式安裝行程。
+- 官方 Phoenix 下載器隔離端到端（CLI，`local/e2e-official-download/`）：空白環境 `install` 下載 231,400,509 bytes、驗證並安裝 26/26 檔案；獨立核對安裝樹 26 檔案 / 748,417,821 bytes、0 雜湊不符、0 缺少、0 多餘；重複 `install` 不下載；`setup` 安裝 Installed 版、建立捷徑、設定 `distribution = "phoenix"`；正式安裝前後檔案數／大小／mtime 不變。GUI 完整下載點擊流程未執行。
+- 動態 smoke test 只使用 `local/phoenix-2.0.101652/Discord.exe` 複本；代理不曾注入、修改或終止正式安裝行程，也未啟動新下載的 `Discord.exe`（避免 Known Folder 指向正式資料）。
 - 最新封裝：`local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（2,328,498 bytes；已排除測試 log，詳細內容見 `HANDOFF.md`）。
 
 ## 7. 引用內容總表（主要引用了什麼）
@@ -212,7 +213,7 @@ cargo build --workspace --release --offline
 - 直接引用 experiment 字串的 2.0.101989 函式是否需要額外修補仍屬未知；目前依官方 slot-reference 規則只修補被 scan 到的 evaluator。
 - 登入狀態下的完整 REST/Gateway 改寫行為、本機複本登入狀態差異根因仍待釐清。
 - `Plugins` 搜尋輸入框 ABI、`settings_visibility`/`page_changed` RVA 與部分精細 UI 尚待研究。
-- 官方 Phoenix 自動下載器尚未在乾淨機器做完整 231 MB `full.distro` 端到端下載安裝（需使用者同意大型下載）；目前以官方小型 manifest 實抓 + 合成 fixtures + 本機 HTTP server 驗證。下載器也不寫入 `installer.db`，乾淨機器是否需要該 DB 記錄仍屬未知（詳見 [`docs/technical/official-phoenix-downloader.md`](docs/technical/official-phoenix-downloader.md)）。
+- 官方 Phoenix 自動下載器已在隔離環境完成完整 231 MB `full.distro` 的 CLI 端到端下載安裝（26/26 檔案逐一核對、重用既有安裝、`setup` 安裝 Installed 版）；尚未在乾淨機器啟動官方啟動器驗證是否辨識手動安裝的 `phoenix-<version>` 目錄，下載器也不寫入 `installer.db`。GUI 完整下載流程尚未實機點擊（底層由單元測試與 CLI 端到端覆蓋）。詳見 [`docs/technical/official-phoenix-downloader.md`](docs/technical/official-phoenix-downloader.md)。
 
 ## 9. 分階段計畫
 

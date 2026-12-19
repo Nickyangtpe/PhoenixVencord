@@ -28,7 +28,7 @@
 | 分析來源 | 官方 manifest HTTPS 唯讀請求、`%LOCALAPPDATA%\Discord\` 唯讀檢查、`local/notes/` 樣本 |
 | 實作位置 | `crates/pv-launcher/src/phoenix_download.rs`、`crates/pv-launcher/src/gui.rs`、`crates/pv-launcher/src/main.rs` |
 
-> **未下載完整套件**：開發期間依使用者要求不抓取 231 MB 的 `full.distro`；只請求過小型 manifest 端點，並以本機唯讀快取樣本與合成 `.distro` fixtures 驗證格式。端到端真實下載安裝仍標為未知／待驗證。
+> **觀察範圍**：開發與單元測試期間未下載完整套件；2026-12-19 使用者指示「開始測試」後，於隔離目錄 `local/e2e-official-download/`（覆寫 `LOCALAPPDATA`／`APPDATA`／`USERPROFILE`）實際下載官方 `full.distro`（231,400,509 bytes）並完成安裝，結果見 §3.5。正式 `%LOCALAPPDATA%\Discord\` 未被寫入或修改（前後檔案數／總大小／最新 mtime 完全相同）。
 
 ---
 
@@ -78,9 +78,14 @@
   - 成員 typeflag 只有 regular file（`0` 或 NUL）；結尾為兩個 512-byte 全零區塊。
   - delta 套件的 manifest 可能含 `Bsdiff`、`Existing` 等操作；full 套件觀察到的都是 `New`。
 
-**推論**：官方 full 套件即為「manifest + 一組 `New` 檔案」的完整快照；解壓後的相對路徑與 `delta_manifest.json` 的 key 一一對應。
+**觀察（2026-12-19 隔離端到端下載後以標準 Brotli 解碼器逐 header 掃描，原始清單 `local/notes/full_distro_tar_members.txt`）**：
 
-**未知**：`full.distro` 的完整 231 MB 內容未被實際下載；除了第一個 header、manifest 與其他本機套件樣本外，無法百分之百確認 `full.distro` 全部 26 個 member 的順序與 typeflag。下載器對 TAR 的處理同時接受 regular file 與目錄 entry（目錄 entry 路徑結尾 `/` 會先去除再安全檢查），但拒絕 symlink/hardlink/device/FIFO 等型別。
+- `full.distro` 解壓後共 27 個 TAR member：第 0 個是 `delta_manifest.json`（3,098 bytes），其後 26 個是 `files/<relative path>`；順序與 `delta_manifest.json` 的 key 排序一致（ASCII/字典序），例如 `files/Discord Helper (Crash Handler).exe`、`files/Discord.exe`、`files/DiscordHook.dll`、…、`files/video-codec-probe.exe`。
+- 全部 27 個 member 的 typeflag 都是 ASCII `'0'`（regular file）、mode `0000644`、magic `ustar  \0`；**沒有**目錄 entry、symlink、PAX/GNU longname 或其他型別。
+- TAR 結尾為 1024 bytes 全零（兩個 512-byte zero block），之後沒有其他資料。
+- 解壓器實際安裝的 26 個檔案與 manifest 26 筆一一對應，無缺少、無多餘；詳見 §3.5。
+
+**推論**：官方 full 套件即為「manifest + 一組 `New` 檔案」的完整快照。下載器對 TAR 仍保留 regular file 與目錄 entry 的支援及嚴格型別白名單（拒絕 symlink/hardlink/device/PAX 等），以因應其他版本可能的封裝差異。
 
 ### 1.4 官方安裝目錄與設定（唯讀觀察）
 
@@ -199,7 +204,7 @@ resolve_phoenix_for_install (CLI install/setup、GUI Install/Install Installed)
 
 ## 3. 實際執行過的測試與證據
 
-### 3.1 單元／整合測試（全部使用合成 fixtures 與本機 `TcpListener`，未下載真實套件）
+### 3.1 單元／整合測試（合成 fixtures 與本機 `TcpListener`；未在單元測試下載真實套件）
 
 指令：
 
@@ -285,17 +290,48 @@ python crates\pv-launcher\tests\fixtures\generate_fixtures.py
 - `local/notes/phoenix-manifest-latest.json`：官方 manifest 回應原文。
 - `local/notes/full_distro_delta_manifest.json`：full 套件的 26 筆 `New` manifest。
 - `local/notes/full_distro_first.tarheader.bin`：TAR 第一個 512-byte header（`delta_manifest.json`）。
+- `local/notes/full_distro_tar_members.txt`：實際 `full.distro` 解壓後 27 個 TAR member 的順序、大小、typeflag、mode、magic。
 - `local/notes/dmtbr_refs_2.0.101989.txt`：2.0.101989 更新器二進位內 `DMTBR001` 相關反組譯／字串節錄。
 - `%LOCALAPPDATA%\Discord\download-app\`：官方既有套件快取（唯讀檢查；未修改）。
+
+### 3.5 完整官方 `full.distro` 隔離端到端測試（2026-12-19）
+
+背景：使用者指示「開始測試」後執行；所有輸出限制在 `local/e2e-official-download/`，並以環境變數 `LOCALAPPDATA=<root>\AppData\Local`、`APPDATA=<root>\AppData\Roaming`、`USERPROFILE=<root>\profile` 隔離。使用的執行檔是 `cargo build --workspace --release --offline` 產出的 `pv-launcher.exe`（1,225,728 bytes）、`pv-inject.exe`、`pv_loader.dll` 複本。
+
+實際執行的指令與結果：
+
+1. **空白環境 CLI `install`**（目標 `local/e2e-official-download/dest`，`LOCALAPPDATA` 指向空的 `<root>\AppData\Local`）：
+   - 輸出先顯示 `No existing Phoenix install found; downloading official Discord Phoenix...`，抓取官方 manifest 得到 `Official Phoenix latest stable version: 2.0.101989`。
+   - 下載進度輸出 `220.7 MiB`（231,400,509 bytes），約 6.1 秒完成；`Verifying official package SHA-256...` → `Verified package SHA-256: 4872f0c8317f39320c6374387dd04417b77ea5ba38b9755d575bc2268393d9cb`。
+   - 解壓進度輸出到 `Verified and unpacked 26/26 Phoenix files...`；安裝到 `<root>\AppData\Local\Discord\phoenix-2.0.101989`。
+   - Portable bundle 安裝到 `dest`：5 個檔案（`pv-inject.exe`、`pv_loader.dll`、`pv-launcher.exe`、`config.toml`、`Launch-PhoenixVencord.cmd`）；啟動腳本內容包含 `--multi-instance --no-store --secrets file`，**不含** `--start-minimized`，且指向隔離 root 下的 `Discord.exe`。
+2. **獨立驗證安裝結果**（Python 重新計算 SHA-256，不依賴下載器自身輸出）：
+   - 套件快取 `download-app/4872f0c8...`：大小 `231,400,509`、SHA-256 與 manifest 一致。
+   - `phoenix-2.0.101989/Discord.exe`：大小 `569,340,856`、SHA-256 `12419BC30B7ED74ED5D02DBBF6DA0A9AE6DF7266C8D2153A9C93F461B2737085`（與先前唯讀觀察的正式安裝一致）。
+   - 安裝樹 26 個檔案逐一比對 `delta_manifest.json` 的 `New.Sha256`：0 個雜湊不符、0 個缺少、0 個多餘；目錄下無 `.pv-staging-*` 殘留。
+   - `discord-packaging.json` 欄位：`version=2`、`channel=stable`、`platform=win`、`runtime_executable=Discord.exe`。
+   - `install-state/phoenix.toml` 內容為 `next = "2.0.101989"\n`；此空白環境原本沒有該檔，因此沒有產生 `.pv-backup`（先前單元測試已覆蓋既有檔案時的備份行為）。
+   - 解壓後 TAR 掃描：27 member（`delta_manifest.json` + 26 `files/...`），全為 typeflag `'0'`、mode `0000644`、magic `ustar  \0`，結尾 1024 bytes 零，無其他資料；原始清單存於 `local/notes/full_distro_tar_members.txt`。
+3. **重複執行 CLI `install`（重用既有安裝，不再下載）**：
+   - 目標 `dest2`：成功安裝 5 檔案，log 中沒有 `Downloading Phoenix` 或 manifest／下載相關輸出。
+4. **`status`／`discover`**：顯示 `Official Phoenix installs (read-only): 1`，版本 `2.0.101989`，指向隔離 root 的 `Discord.exe`，並列出 44 個內建外掛。
+5. **Installed 版 `setup`**（在隔離 root 執行，`LOCALAPPDATA`／`APPDATA`／`USERPROFILE` 皆指向 root）：
+   - 重用既有 Phoenix（未下載），安裝 PhoenixVencord 到 `<root>\AppData\Local\PhoenixVencord`（6 個檔案，含 `pv-edition.txt` 內容 `installed`）。
+   - 輸出 `Discord default Phoenix setting: updated to distribution = "phoenix"`；`<root>\AppData\Local\Discord\launcher_settings.toml` 內容為 `distribution = "phoenix"`（此空白環境原本沒有該檔）。
+   - 在隔離 `profile\Desktop` 與 `AppData\Roaming\Microsoft\Windows\Start Menu\Programs` 建立 `PhoenixVencord.lnk`。
+6. **正式安裝未被觸碰**：測試前後遞迴統計正式 `%LOCALAPPDATA%\Discord\` 均為 `3415` 個檔案、總大小 `2,157,989,468` bytes、最新 mtime `1797690069.1912344`，完全相同。
+7. **未執行**：未啟動下載得到的 `Discord.exe`（`LOCALAPPDATA` 環境變數覆寫不會改動 Windows Known Folder API，直接啟動可能讀寫正式 `%APPDATA%\discord`／`%LOCALAPPDATA%\Discord` 資料），因此「官方啟動器辨識手動安裝目錄」與「`installer.db` 是否需要同步登錄」仍未實測；GUI 完整下載流程也未實際點擊（避免 GUI 指向正式設定目錄）。
+
+原始 log（`local/` 被 git 忽略）：`local/e2e-official-download/cli-install.log`、`cli-reuse.log`、`cli-setup.log`。
 
 ---
 
 ## 4. 尚未驗證 / 限制（未知）
 
-1. **真實 231 MB `full.distro` 端到端下載安裝未執行**：需使用者同意大型下載；目前以官方 manifest 實抓 + 合成 fixtures + 本機 HTTP server 測試下載、續傳、錯誤重試與安裝流程。
-2. **`full.distro` 全部成員 layout 未逐檔核對**：只觀察到第一個 TAR header、`delta_manifest.json` 與其他本機官方套件的 TAR 結構；解壓器採嚴格白名單與型別限制，若官方 full 套件包含目前未預期的 typeflag（例如 PAX header）會 fail-closed 而不是靜默跳過。
-3. **`installer.db` 未更新**：不確定乾淨機器官方啟動器是否需要 `installer.db` 的 phoenix key；目前只處理官方目錄配置與 `install-state/phoenix.toml`。未在無既有 phoenix 記錄的機器動態驗證。
-4. **不支援 delta 套件**：只使用 manifest 的 `full` 套件；`Bsdiff`／`Existing` 操作會被拒絕。
-5. **自動代理（PAC/WinHTTP automatic proxy）**：使用 `WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY`，不支援自訂 proxy 認證或手動指定 proxy；無法保證所有網路環境都能下載。
-6. **GUI 自動下載路徑的實機點擊測試未執行**：GUI 已編譯通過，但沒有在完整下載流程下實際點擊 `Install`（避免下載 231 MB）；底層解析與安裝邏輯已由單元測試覆蓋。
-7. **`download_to_part` 的 Content-Length 驗證**：伺服器若省略 `Content-Length` 且非 206，僅能以解壓／SHA-256 驗證完整性；現有官方 CDN 觀察有提供 `Content-Length` 與 `Accept-Ranges`。
+1. **`installer.db` 未更新**：不確定乾淨機器官方啟動器是否需要 `installer.db` 的 phoenix key；目前只處理官方目錄配置、`discord-packaging.json` 驗證與 `install-state/phoenix.toml`。未在無既有 phoenix 記錄的機器啟動官方啟動器動態驗證（端到端測試已確認下載器產生的目錄配置與官方既有安裝一致）。
+2. **官方啟動器辨識／啟動未實測**：隔離環境只用 CLI 驗證下載與安裝樹；因 Windows Known Folder API 不受環境變數覆寫影響，未在隔離環境啟動新的 `Discord.exe`，也未用真實帳號登入驗證。
+3. **不支援 delta 套件**：只使用 manifest 的 `full` 套件；`Bsdiff`／`Existing` 操作會被拒絕。
+4. **自動代理（PAC/WinHTTP automatic proxy）**：使用 `WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY`，不支援自訂 proxy 認證或手動指定 proxy；無法保證所有網路環境都能下載。
+5. **GUI 自動下載路徑的實機點擊測試未執行**：GUI 已編譯通過，底層解析、下載、安裝與 installed 流程已由單元測試與 CLI 端到端測試覆蓋，但未在 GUI 實際點擊 `Install`／`Install (Installed)`。
+6. **`download_to_part` 的 Content-Length 驗證**：伺服器若省略 `Content-Length` 且非 206，僅能以解壓／SHA-256 驗證完整性；現有官方 CDN 觀察有提供 `Content-Length` 與 `Accept-Ranges`。
+7. **端到端未涵蓋 Range 續傳與雜湊不符重試的真實 CDN 情境**：這兩條路徑由本機 HTTP server 單元測試覆蓋；端到端下載為一次成功。
