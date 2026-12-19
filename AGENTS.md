@@ -23,7 +23,8 @@
 3. **不得讀取或外流憑證**：不要開啟、複製或記錄 `%APPDATA%\discord\phoenix\session.json`、`accounts.json`、accounts/ 目錄或其他 token / cookie。`roaming_prefs.json` 只能摘錄與技術研究相關的結構，不得把帳號 ID 等個資寫進 repo。
    - 複本啟動時會從 **OS keychain（Windows 認證管理員）** 自動取得已登入帳號的 token；**絕不可對複本執行 `--logout` 或任何修改憑證的操作**，也絕不可在代理/擷取日誌中保留 `Authorization`、`Cookie`、token 等標頭，擷取後立即刪除或遮罩。若需要完全未登入的環境，使用獨立 Windows 帳戶或 VM。
 4. **Agent 通則**：安裝軟體、下載大型檔案、寫入專案工作區以外的位置、使用使用者帳號（Steam/Discord/GitHub）、對外聯絡或發佈任何東西之前，**先問使用者**。
-5. **不要在未經同意下建立 GitHub issue / PR** 或使用使用者帳號推送。
+5. **不要在未經同意下建立 GitHub issue / PR**。
+6. **Git 同步（使用者授權，2026-12-19）**：可自行執行 `git add` / `git commit` / `git push origin main` 同步進度，不需每次事先詢問使用者同意（但仍不可提交任何憑證、個資、遊戲/Discord 二進位或含使用者名稱的絕對路徑）。
 
 ## 研究與證據規則
 

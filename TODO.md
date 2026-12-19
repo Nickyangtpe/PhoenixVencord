@@ -3,7 +3,7 @@
 > 持續更新的待辦清單，避免多輪對話後失焦。每完成一項就勾選並在 `HANDOFF.md` 記下證據；新發現的任務直接加進來。開始工作前先看這份清單與 `HANDOFF.md`。
 
 最後更新：2026-12-19
-> 進度同步：`docs/technical/embedded-gpui-settings-2.0.101652.md` 已補入第二次唯讀參考閱讀的 ABI/流程細節（§1.2–§1.6、§2.3、§4、§5、§6、§8、§9）；`crates/pv-loader/src/embedded.rs` 仍只有 `pub mod style;` 外殼，hook/頁面/click/switch 尚未實作，尚未 live 驗證。實際執行：`cargo test --workspace --offline` 67 passed、`cargo build --workspace --release --offline` exit 0。
+> 進度同步：**嵌入式原生 GPUI 設定已實機驗證通過**（7 分頁渲染、頂部標題替換、`style::write` 樣式、點擊/篩選/展開即時重繪、`Vencord`/`Backup & Restore` 卡片配色對齊上游 Vencord）；`cargo test --workspace --offline` 80 passed、`cargo build --release -p pv-loader --offline` exit 0。
 
 ## A. 嵌入式原生 GPUI 設定（目前主線）
 
@@ -25,9 +25,12 @@
 - [ ] 設計 `pv-loader` 內獨立 GPUI native 模組（例如 `embedded_ui.rs`）：狀態機、選取頁面、hook 安裝、fail-closed 檢查。（設計、stub/ABI 對照與常數已整理進 `docs/technical/embedded-gpui-settings-2.0.101652.md`；目前僅建立 `embedded.rs` 外殼與 `embedded/style.rs`，`cargo test -p pv-loader --offline` 6 passed）
 - [x] 同步第二次唯讀參考閱讀結果至技術報告與 `local/notes/embedded-ui-2.0.101652.md`：row kind/donor 驗證、captures clone、wrapper vtable 與 8 表需求、push_grows、list hook/stub、settings_section entry/trampoline、click attach、switch on_change、frames/entity。
 - [x] 實作 `embedded.rs`：stub bytes builders、VirtualAlloc near allocator、`settings_sidebar` list call hook、selection + wrapper vtables、`settings_section` detour/trampoline/post-hook（含 `holds_element`）、頁面 builder、click/switch handlers、redraw；所有 hook 前驗證 prologue/bytes，不符 fail closed。（已實作於 `embedded/{memory,stub,selection,sidebar,gpui,pages,section}.rs` 並接上 `lib.rs` `net-active`；尚未 live 驗證）
-- [ ] 側欄：在 User Settings sidebar 加入 `Vencord Settings` 段落（Vencord、Plugins、Themes、Updater、Cloud、Backup & Restore、Patch Helper 的適用子集），位置與上游 `aboveNitro` 概念一致（依實際 sidebar 結構調整）。
-- [ ] 點擊處理：自有 row vtable / click wrapper，保留 size/align/drop glue；選取時更新狀態並觸發重繪。
-- [ ] 頁面替換：hook `settings_section` 在選取 Vencord 頁時以自有頁面取代 carrier/developer 頁；未選取時完全退回原渲染。
+- [x] 側欄：在 User Settings sidebar 加入 `Vencord Settings` 段落（Vencord、Plugins、Themes、Updater、Cloud、Backup & Restore、Patch Helper），實機確認顯示與切換正常。
+- [x] 點擊處理：自有 row vtable / click wrapper 與 GPUI `on_click_trampoline` / `on_switch_trampoline`，實機確認篩選鈕與 `Settings` 展開可觸發 `notify_redraw` 即時重繪（修正 `on_click_trampoline` 原本誤將 `event` 座標 float 當作 count 擋掉的問題）。
+- [x] 頁面替換：hook `DeveloperPage::render` (`0x0e07_0dcd`) 與 `settings_title` (`0x08ea_3206`)，選取 Vencord 分頁時取代頁面與標題。
+- [x] Vencord 分頁：紫色 `Support the Project` 卡片、`Quick Actions` 卡片、`Settings` 開關區（`Block Discord Analytics`、`Allow Badge Tracking`）。
+- [x] Backup & Restore 分頁：黃色 `Warning` 卡片、`Settings Export contains:` 清單與匯入/匯出按鈕。
+- [x] 動態 smoke test：已在 `local/` 複本實機確認 7 個分頁渲染、頁內點擊重繪、無 crash。
 - [ ] 不可選取/關閉/重開設定時保持狀態一致；多次開關不洩漏記憶體或重複 hook。
 - [ ] 對照上游 `../Vencord/src/plugins/_core/settings.tsx` 與 `src/components/settings/tabs/` 定義頁面結構、卡片、開關、modal、搜尋/篩選。
 

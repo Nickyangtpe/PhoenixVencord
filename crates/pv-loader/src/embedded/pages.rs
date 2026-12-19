@@ -17,6 +17,8 @@ use std::sync::Mutex;
 const KEY_TAB_BASE: u64 = 100; // + 1..=7
 const KEY_QUICK_LOG: u64 = 200;
 const KEY_QUICK_WIN32_UI: u64 = 201;
+const KEY_QUICK_ANALYTICS: u64 = 202;
+const KEY_QUICK_BADGE_TRACK: u64 = 203;
 const KEY_FILTER_ALL: u64 = 210;
 const KEY_FILTER_ENABLED: u64 = 211;
 const KEY_FILTER_DISABLED: u64 = 212;
@@ -130,6 +132,24 @@ fn handle_click(key: u64) {
 }
 
 fn handle_switch(key: u64, on: bool) {
+    if key == KEY_QUICK_ANALYTICS {
+        if let Ok(mut host) = host_state().lock() {
+            host.config
+                .set_setting("NoTrack", "disableAnalytics", SettingValue::Bool(on));
+        }
+        save_config_to_env();
+        notify_redraw();
+        return;
+    }
+    if key == KEY_QUICK_BADGE_TRACK {
+        if let Ok(mut host) = host_state().lock() {
+            host.config
+                .set_setting("NoTrack", "allowBadgeTracking", SettingValue::Bool(on));
+        }
+        save_config_to_env();
+        notify_redraw();
+        return;
+    }
     if (KEY_PLUGIN_TOGGLE_BASE..KEY_PLUGIN_TOGGLE_BASE + 512).contains(&key) {
         let idx = (key - KEY_PLUGIN_TOGGLE_BASE) as usize;
         let plugins = plugin_chain().plugins();
@@ -172,6 +192,10 @@ fn handle_switch(key: u64, on: bool) {
 // Color helpers (GPUI HSLA: h, s, l, a in 0.0..=1.0).
 const BG_SURFACE: Hsla = Hsla { h: 0.64, s: 0.10, l: 0.14, a: 1.0 };
 const BG_CARD: Hsla = Hsla { h: 0.64, s: 0.11, l: 0.18, a: 1.0 };
+const BG_SPECIAL: Hsla = Hsla { h: 0.78, s: 0.22, l: 0.22, a: 1.0 };
+const BORDER_SPECIAL: Hsla = Hsla { h: 0.78, s: 0.30, l: 0.42, a: 1.0 };
+const BG_WARN: Hsla = Hsla { h: 0.11, s: 0.45, l: 0.18, a: 1.0 };
+const BORDER_WARN: Hsla = Hsla { h: 0.11, s: 0.70, l: 0.45, a: 1.0 };
 const BG_ACCENT: Hsla = Hsla { h: 0.65, s: 0.68, l: 0.56, a: 1.0 };
 const BG_PILL: Hsla = Hsla { h: 0.64, s: 0.10, l: 0.24, a: 1.0 };
 const BORDER_SUBTLE: Hsla = Hsla { h: 0.64, s: 0.12, l: 0.28, a: 1.0 };
@@ -240,51 +264,125 @@ unsafe fn build_header(b: &Builders, active: VencordPage) -> AnySlot {
 }
 
 unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
-    let (enabled_count, total_count, theme_name) = host_state()
-        .lock()
-        .map(|h| {
-            let total = plugin_chain().plugins().len();
-            let en = plugin_chain()
-                .plugins()
-                .iter()
-                .filter(|p| h.config.is_enabled(p.meta().name, p.meta().required))
-                .count();
-            let th = h
-                .config
-                .theme
-                .base_theme
-                .clone()
-                .unwrap_or_else(|| "default".to_string());
-            (en, total, th)
-        })
-        .unwrap_or((0, 0, "default".to_string()));
+    let (enabled_count, total_count, theme_name, disable_analytics, allow_badge_tracking) =
+        host_state()
+            .lock()
+            .map(|h| {
+                let total = plugin_chain().plugins().len();
+                let en = plugin_chain()
+                    .plugins()
+                    .iter()
+                    .filter(|p| h.config.is_enabled(p.meta().name, p.meta().required))
+                    .count();
+                let th = h
+                    .config
+                    .theme
+                    .base_theme
+                    .clone()
+                    .unwrap_or_else(|| "default".to_string());
+                let da = h
+                    .config
+                    .plugins
+                    .get("NoTrack")
+                    .and_then(|p| p.settings.get("disableAnalytics"))
+                    .and_then(|v| match v {
+                        SettingValue::Bool(b) => Some(*b),
+                        _ => None,
+                    })
+                    .unwrap_or(true);
+                let bt = h
+                    .config
+                    .plugins
+                    .get("NoTrack")
+                    .and_then(|p| p.settings.get("allowBadgeTracking"))
+                    .and_then(|v| match v {
+                        SettingValue::Bool(b) => Some(*b),
+                        _ => None,
+                    })
+                    .unwrap_or(true);
+                (en, total, th, da, bt)
+            })
+            .unwrap_or((0, 0, "default".to_string(), true, true));
 
-    let summary = format!(
-        "Built-in plugins: {enabled_count}/{total_count} enabled | ManaTheme preset: {theme_name}"
-    );
-    let overview_card = build_card(
+    // SpecialCard matching upstream Vencord's "Support the Project" banner.
+    let support_card = build_colored_card(
         b,
-        "Vencord Settings",
-        Some(SharedString::from_owned(summary)),
+        "Support the Project",
+        Some(SharedString::of(
+            "PhoenixVencord is an independent native Rust/GPUI port of Vencord (GPL-3.0-or-later). Upstream baseline: Vendicated/Vencord.",
+        )),
+        BG_SPECIAL,
+        BORDER_SPECIAL,
+        Vec::new(),
+    );
+
+    // Quick Actions section matching upstream Vencord's QuickActionCard grid.
+    let quick_actions = build_card(
+        b,
+        "Quick Actions",
+        Some(SharedString::from_owned(format!(
+            "Built-in plugins: {enabled_count}/{total_count} enabled | ManaTheme preset: {theme_name}"
+        ))),
         vec![
-            build_button(
+            build_styled_button(
+                b,
+                "Notification Log",
+                KEY_QUICK_LOG,
+                "pv_btn_log_info",
+                BG_PILL,
+            ),
+            build_styled_button(
+                b,
+                "Edit QuickCSS (Win32)",
+                KEY_QUICK_WIN32_UI,
+                "pv_btn_quickcss",
+                BG_PILL,
+            ),
+            build_styled_button(
                 b,
                 "Open Full Win32 Settings (Ctrl+Shift+V)",
                 KEY_QUICK_WIN32_UI,
                 "pv_btn_win32_ui",
+                BG_ACCENT,
             ),
-            build_button(b, "Log Path Info", KEY_QUICK_LOG, "pv_btn_log_info"),
         ],
     );
 
-    let donate_card = build_card(
-        b,
-        "Support the Project & Contributions",
-        Some(SharedString::of(
-            "PhoenixVencord is an independent Rust/GPUI port of Vencord (GPL-3.0-or-later). Upstream baseline: Vendicated/Vencord.",
-        )),
-        Vec::new(),
+    // Settings switches section matching upstream Vencord's Settings switches.
+    let sw_analytics = b.switch_row(
+        "pv_notrack_analytics",
+        "Block Discord Analytics",
+        Some("Disable Discord's tracking (analytics /science) requests."),
+        disable_analytics,
+        KEY_QUICK_ANALYTICS,
     );
+    let sw_badge = b.switch_row(
+        "pv_notrack_badge",
+        "Allow Badge Tracking",
+        Some("Still send events needed for badges (hours played / streamed)."),
+        allow_badge_tracking,
+        KEY_QUICK_BADGE_TRACK,
+    );
+    let settings_card = {
+        let mut children = vec![
+            label_text(b, "Settings", 15.0, TEXT_PRIMARY),
+            label_text(
+                b,
+                "Hint: Changes are saved immediately to PV_CONFIG and applied to active hooks.",
+                12.0,
+                TEXT_MUTED,
+            ),
+            sw_analytics,
+            sw_badge,
+        ];
+        let mut card_st = Style::column();
+        card_st.gap = Some(8.0);
+        card_st.padding = Some([14.0, 14.0, 14.0, 14.0]);
+        card_st.radius = Some(8.0);
+        card_st.background = Some(BG_CARD);
+        card_st.border = Some((1.0, BORDER_SUBTLE));
+        b.div_box(Some(true), Some(&card_st), None, children.drain(..).collect())
+    };
 
     let mut col_st = Style::column();
     col_st.gap = Some(12.0);
@@ -292,7 +390,7 @@ unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
         Some(true),
         Some(&col_st),
         None,
-        vec![overview_card, donate_card],
+        vec![support_card, quick_actions, settings_card],
     )
 }
 
@@ -487,20 +585,43 @@ unsafe fn build_backup_tab(b: &Builders) -> AnySlot {
         .and_then(|h| serde_json::to_string(&h.config).ok())
         .map(|s| s.len())
         .unwrap_or(0);
-    let desc = format!(
-        "Current serialized PV_CONFIG size: {json_len} bytes. Use the Win32 Settings window to import/export JSON or edit paths."
+    let warn_card = build_colored_card(
+        b,
+        "Warning",
+        Some(SharedString::of(
+            "Importing a settings file will overwrite your current settings.",
+        )),
+        BG_WARN,
+        BORDER_WARN,
+        Vec::new(),
     );
-    build_card(
+    let desc = format!(
+        "You can import and export your PhoenixVencord settings as a JSON file. Current serialized PV_CONFIG size: {json_len} bytes.\n\nSettings Export contains:\n— Custom QuickCSS\n— Theme Overrides\n— Plugin Settings"
+    );
+    let main_card = build_card(
         b,
         "Backup & Restore",
         Some(SharedString::from_owned(desc)),
-        vec![build_button(
-            b,
-            "Open Win32 Settings",
-            KEY_QUICK_WIN32_UI,
-            "pv_backup_win32",
-        )],
-    )
+        vec![
+            build_styled_button(
+                b,
+                "Import Settings (Win32)",
+                KEY_QUICK_WIN32_UI,
+                "pv_backup_import",
+                BG_ACCENT,
+            ),
+            build_styled_button(
+                b,
+                "Export Settings (Win32)",
+                KEY_QUICK_WIN32_UI,
+                "pv_backup_export",
+                BG_PILL,
+            ),
+        ],
+    );
+    let mut col_st = Style::column();
+    col_st.gap = Some(12.0);
+    b.div_box(Some(true), Some(&col_st), None, vec![warn_card, main_card])
 }
 
 unsafe fn build_info_tab(b: &Builders, title: &'static str, body: &'static str) -> AnySlot {
@@ -511,6 +632,17 @@ unsafe fn build_card(
     b: &Builders,
     title: &'static str,
     body: Option<SharedString>,
+    extra: Vec<AnySlot>,
+) -> AnySlot {
+    build_colored_card(b, title, body, BG_CARD, BORDER_SUBTLE, extra)
+}
+
+unsafe fn build_colored_card(
+    b: &Builders,
+    title: &'static str,
+    body: Option<SharedString>,
+    bg: Hsla,
+    border: Hsla,
     extra: Vec<AnySlot>,
 ) -> AnySlot {
     let mut children = vec![label_text(b, title, 15.0, TEXT_PRIMARY)];
@@ -528,8 +660,8 @@ unsafe fn build_card(
     card_st.gap = Some(8.0);
     card_st.padding = Some([14.0, 14.0, 14.0, 14.0]);
     card_st.radius = Some(8.0);
-    card_st.background = Some(BG_CARD);
-    card_st.border = Some((1.0, BORDER_SUBTLE));
+    card_st.background = Some(bg);
+    card_st.border = Some((1.0, border));
     b.div_box(Some(true), Some(&card_st), None, children)
 }
 

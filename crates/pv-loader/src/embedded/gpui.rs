@@ -333,16 +333,12 @@ fn callback_rc_ptr(key: u64) -> usize {
 
 unsafe extern "C-unwind" fn on_click_trampoline(
     data: *const u64,
-    event: usize,
+    _event: usize,
     _window: usize,
     _app: usize,
 ) {
     let _ = std::panic::catch_unwind(|| {
         if data.is_null() {
-            return;
-        }
-        let count_valid = read_word(event).is_some_and(|c| (1..=64).contains(&c));
-        if !count_valid {
             return;
         }
         let key = *data;
