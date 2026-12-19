@@ -1,0 +1,18 @@
+[package]
+name = "pv-shim"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "PhoenixVencord auto-inject shim installed as Discord.exe with backup/restore"
+
+[lib]
+name = "pv_shim"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pv-shim"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+sha2 = "0.10"

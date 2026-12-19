@@ -8,6 +8,7 @@ description = "Phoenix installation discovery, version check, and isolated launc
 [dependencies]
 pv-core = { path = "../pv-core" }
 pv-plugins = { path = "../pv-plugins" }
+pv-shim = { path = "../pv-shim" }
 serde_json = "1"
 sha2 = "0.10"
 brotli-decompressor = "6.4.2"

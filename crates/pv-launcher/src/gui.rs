@@ -10,7 +10,7 @@
 use crate::{
     default_discord_dir, default_installed_dir, detect_edition, discover_phoenix_under,
     install_bundle, install_installed_edition, is_allowed_phoenix_exe, is_isolated_local_exe,
-    uninstall_bundle,
+    uninstall_bundle, Edition,
 };
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -640,10 +640,15 @@ unsafe extern "system" fn wnd_proc(
             let edition = detect_edition(&src_dir());
             let dest = src_dir();
             set_text(DEST_HWND, &dest.to_string_lossy());
+            let auto_note = default_installed_dir()
+                .map(|d| pv_shim::auto_inject_status(&d))
+                .filter(|s| *s != pv_shim::AutoInjectStatus::NotInstalled)
+                .map(|s| format!("\nAuto-inject (normal Discord.exe launch): {}", s.label()))
+                .unwrap_or_default();
             set_text(
                 STATUS_HWND,
                 &format!(
-                    "Edition: {}. Existing Phoenix is reused without re-downloading; if none exists, Install downloads official stable Phoenix automatically.",
+                    "Edition: {}. Existing Phoenix is reused without re-downloading; if none exists, Install downloads official stable Phoenix automatically.{auto_note}",
                     edition.label()
                 ),
             );
@@ -669,9 +674,17 @@ unsafe extern "system" fn wnd_proc(
                         let phoenix = resolve_phoenix_from_field(&phoenix_text, &mut progress)?;
                         progress("Installing PhoenixVencord bundle...");
                         let files = install_bundle(&src, &dest, &phoenix)?;
+                        let mut auto_note = String::new();
+                        if detect_edition(&dest) == Edition::Installed {
+                            if let Some(discord_dir) = default_discord_dir() {
+                                progress("Installing auto-inject for normal Discord launches...");
+                                let auto = pv_shim::install_auto_inject(&discord_dir, &dest)?;
+                                auto_note = format!(" Auto-inject: {}.", auto.label());
+                            }
+                        }
                         Ok((
                             format!(
-                                "Installed/updated {} files in {}. Click Launch. Inside the game, press Ctrl+Shift+V for settings.",
+                                "Installed/updated {} files in {}.{auto_note} Click Launch. Inside the game, press Ctrl+Shift+V for settings.",
                                 files.len(),
                                 dest.display()
                             ),
@@ -721,7 +734,7 @@ unsafe extern "system" fn wnd_proc(
                         Ok(n) => set_text(
                             STATUS_HWND,
                             &format!(
-                                "Removed {n} PhoenixVencord files (Phoenix install and config.toml kept)."
+                                "Removed {n} PhoenixVencord files (Phoenix install, config.toml, and official Discord.exe preserved/restored)."
                             ),
                         ),
                         Err(e) => set_text(STATUS_HWND, &format!("Uninstall failed: {e}")),
@@ -746,9 +759,14 @@ unsafe extern "system" fn wnd_proc(
                             discord_dir.as_deref(),
                             true,
                         )?;
+                        let auto_note = outcome
+                            .auto_inject
+                            .as_ref()
+                            .map(|a| format!(" Auto-inject: {}.", a.label()))
+                            .unwrap_or_default();
                         Ok((
                             format!(
-                                "Installed edition ready in {}. Discord default Phoenix: {}.",
+                                "Installed edition ready in {}. Discord default Phoenix: {}.{auto_note}",
                                 outcome.dest_dir.display(),
                                 if outcome.default_changed {
                                     "updated"

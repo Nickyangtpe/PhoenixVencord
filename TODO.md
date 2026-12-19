@@ -3,7 +3,17 @@
 > 持續更新的待辦清單，避免多輪對話後失焦。每完成一項就勾選並在 `HANDOFF.md` 記下證據；新發現的任務直接加進來。開始工作前先看這份清單與 `HANDOFF.md`。
 
 最後更新：2026-12-19
-> 進度同步（最新，2026-12-19）：**重啟仍見 No Access 修正（ClientAccessGate mapper patch）、`pv-launcher launch` 重啟安全啟動路徑、Known Folder 捷徑**
+> 進度同步（最新，2026-12-19）：**正常開啟 Discord 自動注入（`pv-shim` 檔案替換＋備份、無常駐、不碰 registry）、單元＋隔離端到端測試通過**
+> 1. **需求**：使用者要求直接正常開啟 Discord（不經 PhoenixVencord 捷徑）也要在 Phoenix 發行版自動注入；不要常駐背景、不要碰 registry，允許 Patch 但要有備份／還原或改檔案成自己的啟動器。
+> 2. **設計**：新增 `crates/pv-shim`（Windows GUI subsystem `pv-shim.exe`，標記 `PHOENIXVENCORD_AUTO_INJECT_SHIM_V1`）。安裝版由 `install_installed_edition`／Installed `install`／GUI `Install (Installed)`／`Install / Update` 呼叫 `pv_shim::install_auto_inject`：備份 `%LOCALAPPDATA%\Discord\Discord.exe` 為 `Discord.exe.pv-backup`，原子替換 root 為 shim，寫入 `%LOCALAPPDATA%\PhoenixVencord\auto-inject.json`（scheme 1、官方／shim SHA-256 與大小）。
+> 3. **Shim 執行行為**：一般啟動或 `--processStart Discord.exe [--process-start-args ...]` 且 `launcher_settings.toml` 唯一 `distribution = "phoenix"` 時，以 bundle 的 `pv-inject.exe` 注入最新官方 `phoenix-*\Discord.exe`（數字版本比較），環境變數 `PV_MODE=net-active`、`PV_CONFIG`、`PV_LOG`，基礎參數 `--multi-instance --no-store --secrets file`；過濾 `--start-minimized`。管理旗標（`--install`/`--uninstall`/`--download`/`--update`/`--check`/`--checkForUpdate`/`--updateSelf`/`--createShortcut`/`--removeShortcut`/`--releasify`/`--processStartAndWait`）、其他目標、未知參數或非 Phoenix distribution 則以 `CreateProcessW` 委派備份官方 launcher（不等待）。注入失敗寫 `pv-shim.log` 並 fallback 官方備份，備份缺失則直接啟動最新 Phoenix（未注入）。
+> 4. **還原與修復**：`uninstall_auto_inject` 在 root 仍是 shim 或不存在時以備份還原官方 `Discord.exe`、刪除備份與狀態；若 root 已被較新官方更新取代則保留新官方 root 只清過期備份／狀態；備份雜湊不符或無法還原時中止解除安裝並保留 bundle 檔案。缺備份時嘗試由最新 `app-*\updater_launcher.exe`（唯讀觀察與官方 root launcher 相同）修復。
+> 5. **Launcher 整合**：`install_bundle` 複製 `pv-shim.exe`（共 6 檔）；`uninstall_bundle` 先還原官方 root 再移除 `pv-shim.exe`／`auto-inject.json` 等；`status`／`discover`／GUI 初始狀態顯示 `Auto-inject (normal Discord.exe launch): …`；`discover_phoenix_under` 改為數字版本排序（修正純字串排序會讓 `2.0.99999` 排在 `2.0.101652` 之後的問題，測試新增 `2.0.99999` vs `2.0.101652`）。
+> 6. **測試**：`cargo test --workspace --offline` = **138 passed, 0 failed, 1 ignored**（9 pv-core + 2 pv-inject + 21 pv-launcher + 32 pv-loader + 60 pv-plugins + 4 pv-proxy + 10 pv-shim）；`cargo build --workspace --release --offline` exit 0。`local/e2e-auto-inject/run-auto-inject-e2e.ps1` exit 0：`ALL AUTO-INJECT E2E CHECKS PASSED`（一般啟動注入最新 Phoenix／base args／env、`--processStart` 與過濾 `--start-minimized`、非 Phoenix 與 `--update` 委派、注入失敗 fallback＋log、官方更新覆寫後重裝、解除安裝還原、缺備份直接 fallback、正式 root hash 不變）。
+> 7. **文件與封裝**：新增 `docs/technical/auto-inject.md` 與索引；更新 `README.md`、`TODO.md`、`HANDOFF.md`、`local/PhoenixVencord-Beta/README-BETA.txt`；重建 Beta 目錄與 zip（加入 `pv-shim.exe` 與最新 `pv-launcher.exe`）。
+> 8. **未驗證**：代理未在正式安裝部署 shim 或啟動正式 Discord；既有 Installed 版需使用者以新封裝重跑 `pv-launcher.exe setup`／GUI `Install (Installed)` 才會部署 `pv-shim.exe`、新 `pv_loader.dll` 與自動注入；官方更新是否覆寫 root／清除備份、重導向 `%LOCALAPPDATA%` 行為仍屬未知；2.0.101989 blocked 帳號的 mapper patch 效果仍待使用者重啟或隔離 Windows 帳戶／VM 驗證。
+>
+> 進度同步（前一波，2026-12-19）：**重啟仍見 No Access 修正（ClientAccessGate mapper patch）、`pv-launcher launch` 重啟安全啟動路徑、Known Folder 捷徑**
 > 1. **2.0.101989 重啟仍 No Access 根因**：使用者回報後唯讀檢查正式 `pv-loader.log` 確認兩個 evaluator 已修補為 `B0 01 C3`、`mode=net-active`，但 route handler 由 `ClientAccessGate` 元件位元組映射決定。靜態分析定位 leaf mapper `0x1508c419d`（原始 bytes `80 f9 ff 0f b6 c9 b8 02 00 00 00 0f 45 c1 c3`，全 `.text` 唯一命中、唯一 caller `0x146752658`，位於 `0x146752590`）。
 > 2. **Mapper patch**：`crates/pv-loader/src/access_gate.rs` 新增 `GATE_MAPPER_PATTERN`、`RETURN_NO_GATE`、`locate_gate_mapper()`（缺簽章或 >1 命中 fail-closed）、`apply_gate_mapper_bypass()`（先驗 15 bytes 再寫 6 bytes `B8 02 00 00 00 C3`，不覆寫 leaf 尾端）；`lib.rs::install_gate_bypass()` 在非 legacy 路徑先嘗試 evaluator 後嘗試 mapper，以 mapper 成功為新版成功條件。`0x146752590` 的 7 個 caller 都只判斷 `al == 2` 是否跳過 gate 分支（route handler 回傳 2 時走 `0x1467dc266` normal page）。
 > 3. **重啟啟動路徑**：`Launch-PhoenixVencord.cmd` 改為設定 `PV_MODE=net-active`、`PV_CONFIG`、`PV_LOG`、`PV_PHOENIX` 後執行 `"%~dp0pv-launcher.exe" launch %*`；`pv-launcher launch` 每次重新探索最新官方 `%LOCALAPPDATA%\Discord\phoenix-*\Discord.exe`，找不到才用 `PV_PHOENIX` 後備，再以 `pv-inject.exe --multi-instance --no-store --secrets file` 注入 `pv_loader.dll`。
@@ -64,11 +74,11 @@
 - [x] 右鍵選單與 Modal 外掛接線：`CopyUserURLs`、`ViewRaw`、`ViewIcons` 與 `MessageLogger` 原生功能運作。
 
 ### A4. 測試與驗證
-- [x] 單元測試：layout/state/頁面模型/設定序號化（不需 Phoenix）；包含 call patch、abs jmp、stub bytes、near allocator、selection、captures 驗證、wrapper vtable、style writer、`.text` 唯一簽章掃描。（最新 `cargo test --workspace --offline` = 127 passed, 0 failed, 1 ignored）
+- [x] 單元測試：layout/state/頁面模型/設定序號化（不需 Phoenix）；包含 call patch、abs jmp、stub bytes、near allocator、selection、captures 驗證、wrapper vtable、style writer、`.text` 唯一簽章掃描。（最新 `cargo test --workspace --offline` = 138 passed, 0 failed, 1 ignored）
 - [x] 動態 smoke test：已在 `local/` 複本實機確認全 7 個分頁渲染、頁內點擊重繪、無 crash，日誌只在 `%LOCALAPPDATA%\DiscordPhoenix\`。
 - [x] 確認不影響生產安裝、不讀取憑證、無 `--start-minimized`。
-- [x] 執行 `cargo test --workspace --offline`（最新 127 passed, 0 failed, 1 ignored）與 `cargo build --workspace --release --offline`（exit 0）。
-- [x] 重建 Beta 套件與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（2026-12-19 最新重建：2,532,730 bytes、SHA-256 `f902d250...`；含最新 `pv-launcher.exe` 1,225,728 bytes、`pv_loader.dll`、`pv-inject.exe`、`pv-proxy.exe`、更新後 `README-BETA.txt`；排除測試 log 與舊 `Launch-PhoenixVencord.cmd`）。
+- [x] 執行 `cargo test --workspace --offline`（最新 138 passed, 0 failed, 1 ignored）與 `cargo build --workspace --release --offline`（exit 0）。
+- [x] 重建 Beta 套件與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（2026-12-19 最新重建資訊見 HANDOFF 最新區塊；含 `pv-launcher.exe`、`pv-shim.exe`、`pv_loader.dll`、`pv-inject.exe`、`pv-proxy.exe`、更新後 `README-BETA.txt`；排除測試 log 與舊 `Launch-PhoenixVencord.cmd`）。
 
 ## B. 架構與功能主線（目前優先）
 - [x] **設定持久化與熱重載閉環**：`config_file_path()` 在未設 `PV_CONFIG` 時自動回落至 `%LOCALAPPDATA%\PhoenixVencord\config.toml` 並建立目錄；切換主題/預設時補上 `refresh_theme_overlay_from_host()`（修正先前只設 `THEME_DIRTY` 未重建 overlay 的 bug）。
@@ -138,3 +148,14 @@
 - [x] 將端到端測試證據同步寫入 `README.md`、`HANDOFF.md`、`TODO.md`、`docs/technical/official-phoenix-downloader.md`、`docs/technical/README.md`；以最新 release 建置重建 `local/PhoenixVencord-Beta/` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（2,532,730 bytes、SHA-256 `f902d250...`），並重新打包前驗證四個二進位與 `target/release` 一致。
 - [ ] 驗證官方啟動器是否辨識手動安裝的 `phoenix-<version>` 目錄，以及乾淨機器是否需要更新 `installer.db`（未啟動隔離新 `Discord.exe`，避免 Known Folder API 指向正式資料）。
 - [ ] 在 GUI 實際點擊完整下載安裝流程（CLI 端到端與底層單元測試已通過，GUI 僅編譯通過）。
+
+### D7. 正常開啟 Discord 自動注入（`pv-shim`）
+- [x] 新增 `crates/pv-shim`（Windows GUI subsystem）：`install_auto_inject`、`uninstall_auto_inject`、`auto_inject_status`、`plan_launch`、`run_shim`、`show_error_dialog`；10 個單元測試。
+- [x] 安裝：備份 root `Discord.exe` 為 `Discord.exe.pv-backup`（SHA-256 驗證、原子複製）、原子替換 root 為 `pv-shim.exe`（需含 `PHOENIXVENCORD_AUTO_INJECT_SHIM_V1` 標記）、寫入 `auto-inject.json`；冪等、官方更新覆寫後可重裝。
+- [x] Shim 行為：一般啟動／`--processStart Discord.exe [--process-start-args ...]` 以 bundle `pv-inject.exe` 注入最新官方 Phoenix（數字版本比較），設定 `PV_MODE=net-active`／`PV_CONFIG`／`PV_LOG`、base args、過濾 `--start-minimized`；管理旗標／其他目標／未知參數／非 Phoenix distribution 委派官方備份（不等待）；注入失敗寫 `pv-shim.log` 並 fallback 官方備份或直接啟動最新 Phoenix；不常駐、不碰 registry。
+- [x] 還原：解除安裝先還原官方 root（root 仍是 shim 或不存在時；保留較新官方更新），備份雜湊不符或無法還原時中止並保留 bundle；缺備份時可由最新 `app-*\updater_launcher.exe` 修復。
+- [x] Launcher 整合：`install_bundle` 複製 `pv-shim.exe`、`install_installed_edition`／Installed `install`／GUI `Install (Installed)` 與 `Install / Update` 套用 auto-inject、`uninstall_bundle` 先還原、`status`／GUI 顯示狀態、`discover_phoenix_under` 數字版本排序。
+- [x] 測試：`pv-shim` 10 passed；workspace **138 passed, 0 failed, 1 ignored**；release build exit 0；`local/e2e-auto-inject/run-auto-inject-e2e.ps1` exit 0。
+- [x] 技術報告 `docs/technical/auto-inject.md` 與文件／Beta 套件同步。
+- [ ] 使用者在正式安裝以新封裝重跑 `setup`／`Install (Installed)` 後，實測正常開啟官方捷徑自動注入。
+- [ ] 觀察官方更新對 root `Discord.exe`／`Discord.exe.pv-backup` 的實際行為，以及重導向 `%LOCALAPPDATA%` 環境。

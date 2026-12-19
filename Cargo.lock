@@ -260,6 +260,7 @@ dependencies = [
  "brotli-decompressor",
  "pv-core",
  "pv-plugins",
+ "pv-shim",
  "serde_json",
  "sha2",
 ]
@@ -295,6 +296,14 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "webpki-roots",
+]
+
+[[package]]
+name = "pv-shim"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

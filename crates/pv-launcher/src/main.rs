@@ -55,6 +55,30 @@ pub struct InstalledOutcome {
     pub files: Vec<PathBuf>,
     pub default_changed: bool,
     pub shortcuts: Vec<PathBuf>,
+    pub auto_inject: Option<pv_shim::AutoInjectOutcome>,
+}
+
+/// Compares dotted version strings numerically per segment so that
+/// `2.0.101989` sorts after `2.0.99999` (plain string order would not).
+pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut ai = a.split('.');
+    let mut bi = b.split('.');
+    loop {
+        match (ai.next(), bi.next()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(x), Some(y)) => {
+                let ord = match (x.parse::<u64>(), y.parse::<u64>()) {
+                    (Ok(xn), Ok(yn)) => xn.cmp(&yn),
+                    _ => x.cmp(y),
+                };
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
+    }
 }
 
 /// Scans `%LOCALAPPDATA%\Discord\phoenix-*` (read-only) and optional custom roots.
@@ -86,7 +110,7 @@ pub fn discover_phoenix_under(discord_dir: &Path) -> Vec<PhoenixInstall> {
             exe,
         });
     }
-    found.sort_by(|a, b| a.version.cmp(&b.version));
+    found.sort_by(|a, b| compare_versions(&a.version, &b.version));
     found
 }
 
@@ -188,7 +212,7 @@ pub fn install_bundle(
     }
     fs::create_dir_all(dest_dir).map_err(|e| format!("create_dir_all: {e}"))?;
     let mut copied = Vec::new();
-    for bin in ["pv-inject.exe", "pv_loader.dll", "pv-launcher.exe"] {
+    for bin in ["pv-inject.exe", "pv_loader.dll", "pv-launcher.exe", "pv-shim.exe"] {
         let from = src_dir.join(bin);
         if !from.is_file() {
             return Err(format!("missing build artifact: {}", from.display()));
@@ -489,6 +513,11 @@ pub fn install_installed_edition(
     } else {
         false
     };
+    let auto_inject = if let Some(discord_dir) = discord_dir {
+        Some(pv_shim::install_auto_inject(discord_dir, dest_dir)?)
+    } else {
+        None
+    };
     let mut shortcuts = Vec::new();
     if create_shortcuts {
         let target = dest_dir.join("Launch-PhoenixVencord.cmd");
@@ -502,6 +531,7 @@ pub fn install_installed_edition(
         files,
         default_changed,
         shortcuts,
+        auto_inject,
     })
 }
 
@@ -520,17 +550,23 @@ fn is_current_exe(path: &Path) -> bool {
 
 /// Removes only PhoenixVencord artifacts from `dest_dir` (and installed-edition
 /// shortcuts). Always preserves `config.toml` and the Phoenix installation.
+/// If the Installed edition replaced `<discord_dir>\Discord.exe` with the
+/// auto-inject shim, the official launcher is restored first; if restoration
+/// cannot be done safely, uninstall aborts before removing bundle files.
 pub fn uninstall_bundle(dest_dir: &Path) -> Result<usize, String> {
     if !dest_dir.exists() {
         return Ok(0);
     }
     let was_installed = detect_edition(dest_dir) == Edition::Installed;
+    pv_shim::uninstall_auto_inject(dest_dir)?;
     let mut removed = 0usize;
     for name in [
         "pv-inject.exe",
         "pv_loader.dll",
         "Launch-PhoenixVencord.cmd",
         "pv-launcher.exe",
+        "pv-shim.exe",
+        pv_shim::STATE_FILENAME,
         EDITION_MARKER,
     ] {
         let p = dest_dir.join(name);
@@ -640,6 +676,14 @@ fn main() {
                     }
                 }
             }
+            if let Some(dir) = default_installed_dir() {
+                if dir.is_dir() {
+                    println!(
+                        "Auto-inject (normal Discord.exe launch): {}",
+                        pv_shim::auto_inject_status(&dir).label()
+                    );
+                }
+            }
             let plugins = builtin_plugins();
             let cfg = pv_plugins::default_config();
             println!("Built-in plugins ({}):", plugins.len());
@@ -700,6 +744,20 @@ fn main() {
                     for f in files {
                         println!("  - {}", f.display());
                     }
+                    if edition == Edition::Installed {
+                        if let Some(discord_dir) = default_discord_dir() {
+                            match pv_shim::install_auto_inject(&discord_dir, &dest) {
+                                Ok(outcome) => println!(
+                                    "Auto-inject (normal Discord.exe launch): {}",
+                                    outcome.label()
+                                ),
+                                Err(e) => {
+                                    eprintln!("auto-inject failed: {e}");
+                                    std::process::exit(1);
+                                }
+                            }
+                        }
+                    }
                 }
                 Err(e) => {
                     eprintln!("install failed: {e}");
@@ -744,6 +802,12 @@ fn main() {
                             "already distribution = \"phoenix\""
                         }
                     );
+                    if let Some(auto) = &outcome.auto_inject {
+                        println!(
+                            "Auto-inject (normal Discord.exe launch): {}",
+                            auto.label()
+                        );
+                    }
                     for shortcut in outcome.shortcuts {
                         println!("  shortcut: {}", shortcut.display());
                     }
@@ -804,7 +868,7 @@ fn main() {
                 .unwrap_or_else(current_dir);
             match uninstall_bundle(&dest) {
                 Ok(n) => println!(
-                    "Uninstalled {n} PhoenixVencord files from {} (Phoenix installation and config.toml preserved)",
+                    "Uninstalled {n} PhoenixVencord files from {} (Phoenix installation, config.toml, and official Discord.exe preserved/restored)",
                     dest.display()
                 ),
                 Err(e) => {
@@ -823,6 +887,12 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_shim_bytes() -> Vec<u8> {
+        let mut v = b"MZ".to_vec();
+        v.extend_from_slice(pv_shim::SHIM_MARKER);
+        v
+    }
 
     #[test]
     fn allows_isolated_local_and_official_phoenix_paths() {
@@ -857,9 +927,14 @@ mod tests {
         fs::create_dir_all(&p).unwrap();
         fs::write(p.join("Discord.exe"), b"MZ").unwrap();
 
+        // "2.0.99999" is numerically older than "2.0.101989" even though it
+        // sorts later as a plain string.
+        fs::create_dir_all(tmp.join("phoenix-2.0.99999")).unwrap();
+        fs::write(tmp.join("phoenix-2.0.99999").join("Discord.exe"), b"MZ").unwrap();
         let found = discover_phoenix_under(&tmp);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].version, "2.0.101652");
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].version, "2.0.99999");
+        assert_eq!(found[1].version, "2.0.101652");
 
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -917,12 +992,13 @@ mod tests {
         fs::write(src.join("pv-inject.exe"), b"MZ").unwrap();
         fs::write(src.join("pv_loader.dll"), b"MZ").unwrap();
         fs::write(src.join("pv-launcher.exe"), b"MZ").unwrap();
+        fs::write(src.join("pv-shim.exe"), test_shim_bytes()).unwrap();
         let phoenix_exe = phoenix_dir.join("Discord.exe");
         fs::write(&phoenix_exe, b"MZ").unwrap();
 
         assert_eq!(detect_edition(&dst), Edition::Portable);
         let files = install_bundle(&src, &dst, &phoenix_exe).unwrap();
-        assert_eq!(files.len(), 5);
+        assert_eq!(files.len(), 6);
         assert!(dst.join("config.toml").is_file());
         let generated_cmd = fs::read_to_string(dst.join("Launch-PhoenixVencord.cmd")).unwrap();
         assert!(generated_cmd.contains("set \"PV_MODE=net-active\""));
@@ -965,12 +1041,13 @@ mod tests {
         assert!(is_allowed_phoenix_exe(&official_exe));
         let dst2 = base.join("dst2");
         let accepted = install_bundle(&src, &dst2, &official_exe).unwrap();
-        assert_eq!(accepted.len(), 5);
+        assert_eq!(accepted.len(), 6);
 
         let removed = uninstall_bundle(&dst).unwrap();
-        assert_eq!(removed, 4);
+        assert_eq!(removed, 5);
         assert!(dst.join("config.toml").is_file());
         assert!(!dst.join("pv-inject.exe").exists());
+        assert!(!dst.join("pv-shim.exe").exists());
         assert!(phoenix_exe.is_file());
 
         let _ = fs::remove_dir_all(&base);
@@ -993,8 +1070,11 @@ mod tests {
         fs::write(src.join("pv-inject.exe"), b"MZ").unwrap();
         fs::write(src.join("pv_loader.dll"), b"MZ").unwrap();
         fs::write(src.join("pv-launcher.exe"), b"MZ").unwrap();
+        fs::write(src.join("pv-shim.exe"), test_shim_bytes()).unwrap();
         let phoenix_exe = phoenix_dir.join("Discord.exe");
         fs::write(&phoenix_exe, b"MZ").unwrap();
+        let official_root = b"MZ official root launcher";
+        fs::write(discord_dir.join("Discord.exe"), official_root).unwrap();
         fs::write(
             discord_dir.join("launcher_settings.toml"),
             "distribution = \"app\"\r\n# keep me\r\nother = 1\r\n",
@@ -1011,6 +1091,19 @@ mod tests {
         .unwrap();
         assert!(outcome.default_changed);
         assert_eq!(detect_edition(&dst), Edition::Installed);
+        assert_eq!(outcome.auto_inject, Some(pv_shim::AutoInjectOutcome::Applied));
+        assert_eq!(
+            fs::read(discord_dir.join("Discord.exe")).unwrap(),
+            test_shim_bytes()
+        );
+        assert_eq!(
+            fs::read(discord_dir.join(pv_shim::BACKUP_FILENAME)).unwrap(),
+            official_root
+        );
+        assert_eq!(
+            pv_shim::auto_inject_status(&dst),
+            pv_shim::AutoInjectStatus::Active
+        );
         let settings = fs::read_to_string(discord_dir.join("launcher_settings.toml")).unwrap();
         assert!(settings.contains("distribution = \"phoenix\""));
         assert!(settings.contains("# keep me"));
@@ -1027,12 +1120,66 @@ mod tests {
         )
         .unwrap();
         assert!(!second.default_changed);
+        assert_eq!(
+            second.auto_inject,
+            Some(pv_shim::AutoInjectOutcome::AlreadyActive)
+        );
 
         let removed = uninstall_bundle(&dst).unwrap();
-        assert!(removed >= 4);
+        assert_eq!(removed, 6);
         assert!(dst.join("config.toml").is_file());
+        assert!(!dst.join("pv-shim.exe").exists());
+        assert!(!dst.join(pv_shim::STATE_FILENAME).exists());
         assert_eq!(detect_edition(&dst), Edition::Portable);
+        assert_eq!(
+            fs::read(discord_dir.join("Discord.exe")).unwrap(),
+            official_root
+        );
+        assert!(!discord_dir.join(pv_shim::BACKUP_FILENAME).exists());
         assert!(phoenix_exe.is_file());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn installed_edition_uninstall_preserves_newer_official_launcher() {
+        let base = std::env::temp_dir()
+            .join("PhoenixVencord")
+            .join("local")
+            .join("pv_launcher_test_installed_official_update");
+        let _ = fs::remove_dir_all(&base);
+        let src = base.join("src");
+        let dst = base.join("installed");
+        let phoenix_dir = base.join("phoenix-2.0.101652");
+        let discord_dir = base.join("discord-config");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&phoenix_dir).unwrap();
+        fs::create_dir_all(&discord_dir).unwrap();
+        fs::write(src.join("pv-inject.exe"), b"MZ").unwrap();
+        fs::write(src.join("pv_loader.dll"), b"MZ").unwrap();
+        fs::write(src.join("pv-launcher.exe"), b"MZ").unwrap();
+        fs::write(src.join("pv-shim.exe"), test_shim_bytes()).unwrap();
+        let phoenix_exe = phoenix_dir.join("Discord.exe");
+        fs::write(&phoenix_exe, b"MZ").unwrap();
+        fs::write(discord_dir.join("Discord.exe"), b"MZ official v1").unwrap();
+
+        install_installed_edition(&src, &dst, &phoenix_exe, Some(&discord_dir), false).unwrap();
+        // An official update replaces the shim before PhoenixVencord is uninstalled.
+        let official_v2 = b"MZ official v2 from update";
+        fs::write(discord_dir.join("Discord.exe"), official_v2).unwrap();
+        assert_eq!(
+            pv_shim::auto_inject_status(&dst),
+            pv_shim::AutoInjectStatus::OverwrittenByOfficialUpdate
+        );
+
+        let removed = uninstall_bundle(&dst).unwrap();
+        assert_eq!(removed, 6);
+        assert_eq!(
+            fs::read(discord_dir.join("Discord.exe")).unwrap(),
+            official_v2
+        );
+        assert!(!discord_dir.join(pv_shim::BACKUP_FILENAME).exists());
+        assert!(!dst.join(pv_shim::STATE_FILENAME).exists());
 
         let _ = fs::remove_dir_all(&base);
     }
