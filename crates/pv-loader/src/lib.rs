@@ -14,6 +14,7 @@
 //!
 //! Nothing here reads account data or tokens.
 
+mod access_gate;
 mod detour;
 mod embedded;
 mod sigscan;
@@ -1199,6 +1200,80 @@ pub extern "system" fn pv_access_gate_hook() -> u32 {
     2
 }
 
+fn log_sections(image: &Image) {
+    early_log(format!(
+        "sections: text={:#x}+{:#x} rdata={:#x}+{:#x} pdata={:#x}+{:#x}",
+        image.text.va,
+        image.text.size,
+        image.rdata.va,
+        image.rdata.size,
+        image.pdata.va,
+        image.pdata.size
+    ));
+}
+
+/// Applies the access-gate bypass for either the legacy 2.0.101652 anchor or
+/// newer experiment-evaluator builds. Fails closed when nothing usable exists.
+fn install_gate_bypass(image: &Image, mode: &str) -> Result<(), String> {
+    match locate_access_gate(image) {
+        Ok(reader_rva) => {
+            let base = image.base;
+            let target = base + reader_rva as usize;
+            early_log(format!("access_gate reader rva = {reader_rva:#x} va = {target:#x}"));
+            let bytes = unsafe { std::slice::from_raw_parts(target as *const u8, 16) };
+            early_log(format!("reader prologue: {}", hex(bytes)));
+
+            match mode {
+                "patch" | "net-active" => {
+                    apply_patch(target, &[0xB0, 0x02, 0xC3])?;
+                    early_log("patched entry to B0 02 C3 (mov al,2; ret)");
+                }
+                "hook" => {
+                    let hook_addr = pv_access_gate_hook as *const () as usize;
+                    let mut patch = Vec::with_capacity(14);
+                    patch.extend_from_slice(&[0xFF, 0x25, 0x00, 0x00, 0x00, 0x00]);
+                    patch.extend_from_slice(&(hook_addr as u64).to_le_bytes());
+                    apply_patch(target, &patch)?;
+                    early_log(format!("installed absolute jmp hook -> {hook_addr:#x}"));
+                }
+                _ => {
+                    early_log("probe mode: no patch written");
+                }
+            }
+            let after = unsafe { std::slice::from_raw_parts(target as *const u8, 16) };
+            early_log(format!("after: {}", hex(after)));
+            Ok(())
+        }
+        Err(legacy_err) => {
+            early_log(format!("legacy access-gate anchor not usable: {legacy_err}"));
+            if mode == "probe" {
+                let gate = access_gate::locate_experiment_evaluators(image)?;
+                early_log(format!(
+                    "access-gate experiments present: {}; candidate evaluators: {} (probe mode: no patch written)",
+                    gate.experiments.join(", "),
+                    gate.evaluators
+                        .iter()
+                        .map(|rva| format!("{rva:#x}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+                return Ok(());
+            }
+            let gate = access_gate::apply_experiment_bypass(image)?;
+            early_log(format!(
+                "access-gate experiments present: {}; patched evaluators {} -> B0 01 C3 (return Some(true))",
+                gate.experiments.join(", "),
+                gate.evaluators
+                    .iter()
+                    .map(|rva| format!("{rva:#x}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+            Ok(())
+        }
+    }
+}
+
 fn early_install(mode: &str) -> Result<(), String> {
     let base = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
     if base == 0 {
@@ -1247,6 +1322,22 @@ fn early_install(mode: &str) -> Result<(), String> {
         return Ok(());
     }
     if mode == "abi-probe" || mode == "net-active" {
+        let mut gate_result = Ok(());
+        if mode == "net-active" {
+            match Image::parse(base) {
+                Ok(image) => {
+                    log_sections(&image);
+                    if let Err(e) = install_gate_bypass(&image, "net-active") {
+                        early_log(format!("access-gate bypass failed (fail-closed): {e}"));
+                        gate_result = Err(format!("access-gate bypass failed: {e}"));
+                    }
+                }
+                Err(e) => {
+                    early_log(format!("access-gate PE parse failed (fail-closed): {e}"));
+                    gate_result = Err(format!("access-gate PE parse failed: {e}"));
+                }
+            }
+        }
         for (name, spec, obs) in [
             ("http_send", &TARGET_HTTP_SEND, observe_http_send as extern "C" fn(usize, usize, usize, usize)),
             (
@@ -1275,11 +1366,16 @@ fn early_install(mode: &str) -> Result<(), String> {
                 observe_mana_theme_sync as extern "C" fn(usize, usize, usize, usize),
             ),
         ] {
-            let (page, tramp) = install_observer_detour(base, spec, obs)?;
-            early_log(format!(
-                "installed {name} observer rva={:#x} page={page:#x} trampoline={tramp:#x}",
-                spec.rva
-            ));
+            match install_observer_detour(base, spec, obs) {
+                Ok((page, tramp)) => early_log(format!(
+                    "installed {name} observer rva={:#x} page={page:#x} trampoline={tramp:#x}",
+                    spec.rva
+                )),
+                Err(e) if mode == "net-active" => {
+                    early_log(format!("skipped {name} observer (fail-closed): {e}"));
+                }
+                Err(e) => return Err(e),
+            }
         }
         if mode == "net-active" && std::env::var_os("PV_NO_EMBEDDED_UI").is_none() {
             match embedded::install(base) {
@@ -1287,7 +1383,7 @@ fn early_install(mode: &str) -> Result<(), String> {
                 Err(e) => early_log(format!("embedded GPUI settings skipped (fail-closed): {e}")),
             }
         }
-        return Ok(());
+        return gate_result;
     }
     if mode == "alloc-hook" {
         let (page, tramp) = install_counting_detour(base, &TARGET_RUST_ALLOC, &ALLOC_HITS)?;
@@ -1298,36 +1394,8 @@ fn early_install(mode: &str) -> Result<(), String> {
         return Ok(());
     }
     let image = Image::parse(base)?;
-    early_log(format!(
-        "sections: text={:#x}+{:#x} rdata={:#x}+{:#x} pdata={:#x}+{:#x}",
-        image.text.va, image.text.size, image.rdata.va, image.rdata.size, image.pdata.va, image.pdata.size
-    ));
-    let reader_rva = locate_access_gate(&image)?;
-    let target = base + reader_rva as usize;
-    early_log(format!("access_gate reader rva = {reader_rva:#x} va = {target:#x}"));
-    let bytes = unsafe { std::slice::from_raw_parts(target as *const u8, 16) };
-    early_log(format!("reader prologue: {}", hex(bytes)));
-
-    match mode {
-        "patch" => {
-            apply_patch(target, &[0xB0, 0x02, 0xC3])?;
-            early_log("patched entry to B0 02 C3 (mov al,2; ret)");
-        }
-        "hook" => {
-            let hook_addr = pv_access_gate_hook as *const () as usize;
-            let mut patch = Vec::with_capacity(14);
-            patch.extend_from_slice(&[0xFF, 0x25, 0x00, 0x00, 0x00, 0x00]);
-            patch.extend_from_slice(&(hook_addr as u64).to_le_bytes());
-            apply_patch(target, &patch)?;
-            early_log(format!("installed absolute jmp hook -> {hook_addr:#x}"));
-        }
-        _ => {
-            early_log("probe mode: no patch written");
-        }
-    }
-    let after = unsafe { std::slice::from_raw_parts(target as *const u8, 16) };
-    early_log(format!("after: {}", hex(after)));
-    Ok(())
+    log_sections(&image);
+    install_gate_bypass(&image, mode)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -1338,6 +1406,7 @@ fn hex(bytes: &[u8]) -> String {
 struct Section {
     va: usize,
     size: usize,
+    executable: bool,
 }
 
 struct Image {
@@ -1345,7 +1414,9 @@ struct Image {
     text: Section,
     rdata: Section,
     pdata: Section,
+    sections: Vec<Section>,
     functions: Vec<(u32, u32)>,
+    pdata_functions: Vec<(u32, u32, u32)>,
 }
 
 impl Image {
@@ -1370,14 +1441,22 @@ impl Image {
             let mut text = None;
             let mut rdata = None;
             let mut pdata = None;
+            let mut sections = Vec::with_capacity(nsec);
             let sec_tab = opt + opt_size;
             for i in 0..nsec {
                 let o = sec_tab + i * 40;
                 let name = &nt[o..o + 8];
                 let vsize = u32::from_le_bytes(nt[o + 8..o + 12].try_into().unwrap()) as usize;
                 let va = u32::from_le_bytes(nt[o + 12..o + 16].try_into().unwrap()) as usize;
+                let raw_size = u32::from_le_bytes(nt[o + 16..o + 20].try_into().unwrap()) as usize;
+                let characteristics = u32::from_le_bytes(nt[o + 36..o + 40].try_into().unwrap());
                 let name_trimmed = name.split(|&b| b == 0).next().unwrap_or(name);
-                let sec = Section { va, size: vsize };
+                let sec = Section {
+                    va,
+                    size: vsize.min(raw_size),
+                    executable: characteristics & 0x2000_0000 != 0,
+                };
+                sections.push(sec);
                 match name_trimmed {
                     b".text" => text = Some(sec),
                     b".rdata" => rdata = Some(sec),
@@ -1391,19 +1470,50 @@ impl Image {
             let pdata_ptr = (base + pdata.va) as *const u8;
             let n = pdata.size / 12;
             let mut functions = Vec::with_capacity(n);
+            let mut pdata_functions = Vec::with_capacity(n);
             for i in 0..n {
                 let p = pdata_ptr.add(i * 12);
                 let begin = u32::from_le_bytes(std::slice::from_raw_parts(p, 4).try_into().unwrap());
                 let end = u32::from_le_bytes(std::slice::from_raw_parts(p.add(4), 4).try_into().unwrap());
+                let unwind = u32::from_le_bytes(std::slice::from_raw_parts(p.add(8), 4).try_into().unwrap());
                 if begin != 0 || end != 0 {
                     functions.push((begin, end));
+                    pdata_functions.push((begin, end, unwind));
                 }
             }
             if !functions.windows(2).all(|w| w[0].0 <= w[1].0) {
                 functions.sort_unstable_by_key(|f| f.0);
             }
-            Ok(Image { base, text, rdata, pdata, functions })
+            if !pdata_functions.windows(2).all(|w| w[0].0 <= w[1].0) {
+                pdata_functions.sort_unstable_by_key(|f| f.0);
+            }
+            Ok(Image {
+                base,
+                text,
+                rdata,
+                pdata,
+                sections,
+                functions,
+                pdata_functions,
+            })
         }
+    }
+
+    fn read_rva(&self, rva: u32, len: usize) -> Option<&[u8]> {
+        let rva = rva as usize;
+        let end = rva.checked_add(len)?;
+        let mapped = self
+            .sections
+            .iter()
+            .any(|section| rva >= section.va && end <= section.va.saturating_add(section.size));
+        if !mapped {
+            return None;
+        }
+        Some(unsafe { std::slice::from_raw_parts((self.base + rva) as *const u8, len) })
+    }
+
+    fn bytes_raw_base(&self, addr: usize, len: usize) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(addr as *const u8, len) }
     }
 
     fn func_of(&self, rva: u32) -> Option<(u32, u32)> {

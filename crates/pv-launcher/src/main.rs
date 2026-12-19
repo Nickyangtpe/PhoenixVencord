@@ -1,8 +1,19 @@
-//! `pv-launcher`: discovers Discord Phoenix builds, reads `build_info.json`
-//! without touching account/token files, and prints plugin/config status.
+//! `pv-launcher`: discovers Discord Phoenix builds, manages the portable and
+//! installed PhoenixVencord editions, and reads `build_info.json`/config state
+//! without touching account/token files.
 //!
-//! Safety: read-only inspection only unless explicitly asked to launch an
-//! isolated `local/` copy.
+//! Editions:
+//! - **Portable**: run `pv-launcher.exe` from any extracted folder; the bundle
+//!   lives beside the launcher and does not modify system/global launcher
+//!   settings.
+//! - **Installed**: `pv-launcher setup` copies the bundle to
+//!   `%LOCALAPPDATA%\PhoenixVencord`, marks it installed, creates Desktop and
+//!   Start Menu shortcuts, and ensures Discord's `launcher_settings.toml`
+//!   defaults to `distribution = "phoenix"`.
+//!
+//! Both editions accept an existing official Phoenix install at
+//! `%LOCALAPPDATA%\Discord\phoenix-<version>\Discord.exe` (no re-download) as
+//! well as an isolated `PhoenixVencord\local\...` test copy.
 
 use pv_plugins::builtin_plugins;
 use std::env;
@@ -11,12 +22,37 @@ use std::path::{Component, Path, PathBuf};
 
 mod gui;
 
+pub const EDITION_MARKER: &str = "pv-edition.txt";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edition {
+    Portable,
+    Installed,
+}
+
+impl Edition {
+    pub fn label(self) -> &'static str {
+        match self {
+            Edition::Portable => "Portable",
+            Edition::Installed => "Installed",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhoenixInstall {
     pub channel: String,
     pub version: String,
     pub root: PathBuf,
     pub exe: PathBuf,
+}
+
+#[derive(Debug)]
+pub struct InstalledOutcome {
+    pub dest_dir: PathBuf,
+    pub files: Vec<PathBuf>,
+    pub default_changed: bool,
+    pub shortcuts: Vec<PathBuf>,
 }
 
 /// Scans `%LOCALAPPDATA%\Discord\phoenix-*` (read-only) and optional custom roots.
@@ -52,11 +88,8 @@ pub fn discover_phoenix_under(discord_dir: &Path) -> Vec<PhoenixInstall> {
     found
 }
 
-/// Checks whether a candidate path is safely inside a `PhoenixVencord\local\` test workspace
-/// (and specifically NOT under `AppData\Local\Discord`). Parent-dir components are resolved
-/// lexically (and via `canonicalize` when the path exists) so `local\..\..\AppData` cannot pass.
-pub fn is_isolated_local_exe(exe: &Path) -> bool {
-    let resolved = fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+fn path_stack(path: &Path) -> Vec<String> {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut stack: Vec<String> = Vec::new();
     for comp in resolved.components() {
         match comp {
@@ -74,6 +107,14 @@ pub fn is_isolated_local_exe(exe: &Path) -> bool {
             Component::Normal(s) => stack.push(s.to_string_lossy().to_ascii_lowercase()),
         }
     }
+    stack
+}
+
+/// Checks whether a candidate path is safely inside a `PhoenixVencord\local\` test workspace
+/// (and specifically NOT under `AppData\Local\Discord`). Parent-dir components are resolved
+/// lexically (and via `canonicalize` when the path exists) so `local\..\..\AppData` cannot pass.
+pub fn is_isolated_local_exe(exe: &Path) -> bool {
+    let stack = path_stack(exe);
     let under_local = stack
         .windows(2)
         .any(|w| w[0] == "phoenixvencord" && w[1] == "local");
@@ -83,8 +124,46 @@ pub fn is_isolated_local_exe(exe: &Path) -> bool {
     under_local && !under_official
 }
 
+/// Checks whether a candidate path is the existing official Discord Phoenix
+/// layout: `...\AppData\Local\Discord\phoenix-<version>\Discord.exe`.
+pub fn is_official_phoenix_exe(exe: &Path) -> bool {
+    let stack = path_stack(exe);
+    let n = stack.len();
+    n >= 5
+        && stack[n - 5] == "appdata"
+        && stack[n - 4] == "local"
+        && stack[n - 3] == "discord"
+        && stack[n - 2].starts_with("phoenix-")
+        && stack[n - 2].len() > "phoenix-".len()
+        && stack[n - 1] == "discord.exe"
+}
+
+/// Product-supported Phoenix executable: isolated local test copy or existing
+/// official Phoenix install (launched at its original path, never re-downloaded).
+pub fn is_allowed_phoenix_exe(exe: &Path) -> bool {
+    is_isolated_local_exe(exe) || is_official_phoenix_exe(exe)
+}
+
 pub(crate) fn default_discord_dir() -> Option<PathBuf> {
     env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Discord"))
+}
+
+pub fn default_installed_dir() -> Option<PathBuf> {
+    env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("PhoenixVencord"))
+}
+
+pub fn detect_edition(dir: &Path) -> Edition {
+    let marker = dir.join(EDITION_MARKER);
+    if marker
+        .is_file()
+        .then(|| fs::read_to_string(&marker).ok())
+        .flatten()
+        .is_some_and(|s| s.trim().eq_ignore_ascii_case("installed"))
+    {
+        Edition::Installed
+    } else {
+        Edition::Portable
+    }
 }
 
 pub fn generate_default_config_toml() -> String {
@@ -96,9 +175,9 @@ pub fn install_bundle(
     dest_dir: &Path,
     phoenix_exe: &Path,
 ) -> Result<Vec<PathBuf>, String> {
-    if !is_isolated_local_exe(phoenix_exe) {
+    if !is_allowed_phoenix_exe(phoenix_exe) {
         return Err(format!(
-            "refusing non-isolated Phoenix path: {} (Beta only installs against a copy under PhoenixVencord\\local\\)",
+            "refusing unsupported Phoenix path: {} (expected an existing %LOCALAPPDATA%\\Discord\\phoenix-*\\Discord.exe install or an isolated PhoenixVencord\\local\\ copy)",
             phoenix_exe.display()
         ));
     }
@@ -134,19 +213,212 @@ pub fn install_bundle(
     Ok(copied)
 }
 
+fn is_distribution_line(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with('#') || !trimmed.starts_with("distribution") {
+        return false;
+    }
+    trimmed["distribution".len()..].trim_start().starts_with('=')
+}
+
+/// Ensures `<discord_dir>/launcher_settings.toml` selects the Phoenix
+/// distribution (`distribution = "phoenix"`). Preserves other lines and writes
+/// a `.pv-backup` before changing an existing file. Returns whether it changed.
+pub fn ensure_default_phoenix(discord_dir: &Path) -> Result<bool, String> {
+    if !discord_dir.is_dir() {
+        return Err(format!("Discord directory not found: {}", discord_dir.display()));
+    }
+    let settings = discord_dir.join("launcher_settings.toml");
+    let existed = settings.is_file();
+    let original = if existed {
+        if fs::metadata(&settings).map(|m| m.len()).unwrap_or(0) > 64 * 1024 {
+            return Err("launcher_settings.toml exceeds size limit".into());
+        }
+        fs::read_to_string(&settings)
+            .map_err(|e| format!("read launcher_settings.toml: {e}"))?
+    } else {
+        String::new()
+    };
+    let newline = if original.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = original.lines().map(|s| s.to_string()).collect();
+    let matches: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, line)| is_distribution_line(line).then_some(i))
+        .collect();
+    if matches.len() > 1 {
+        return Err("multiple distribution entries in launcher_settings.toml".into());
+    }
+    if let Some(&index) = matches.first() {
+        let current = lines[index].trim();
+        if current == "distribution = \"phoenix\"" || current == "distribution=\"phoenix\"" {
+            return Ok(false);
+        }
+        lines[index] = "distribution = \"phoenix\"".to_string();
+    } else {
+        lines.push("distribution = \"phoenix\"".to_string());
+    }
+    let mut updated = lines.join(newline);
+    if original.is_empty() || original.ends_with('\n') {
+        updated.push_str(newline);
+    }
+    if existed {
+        fs::write(
+            discord_dir.join("launcher_settings.toml.pv-backup"),
+            &original,
+        )
+        .map_err(|e| format!("write launcher_settings backup: {e}"))?;
+    }
+    fs::write(&settings, updated).map_err(|e| format!("write launcher_settings.toml: {e}"))?;
+    Ok(true)
+}
+
+fn shortcut_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Some(profile) = env::var_os("USERPROFILE") {
+        paths.push(
+            PathBuf::from(profile)
+                .join("Desktop")
+                .join("PhoenixVencord.lnk"),
+        );
+    }
+    if let Some(appdata) = env::var_os("APPDATA") {
+        paths.push(
+            PathBuf::from(appdata)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs")
+                .join("PhoenixVencord.lnk"),
+        );
+    }
+    paths
+}
+
+fn ps_quote(value: &str) -> String {
+    value.replace('\'', "''")
+}
+
+fn create_shortcut(link: &Path, target: &Path, working_dir: &Path) -> Result<(), String> {
+    if let Some(parent) = link.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create shortcut dir: {e}"))?;
+    }
+    let script = format!(
+        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}');$s.TargetPath='{}';$s.WorkingDirectory='{}';$s.Description='PhoenixVencord';$s.Save()",
+        ps_quote(&link.to_string_lossy()),
+        ps_quote(&target.to_string_lossy()),
+        ps_quote(&working_dir.to_string_lossy())
+    );
+    let status = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
+        ])
+        .status()
+        .map_err(|e| format!("launch powershell for shortcut: {e}"))?;
+    if !status.success() {
+        return Err(format!("shortcut creation failed for {}", link.display()));
+    }
+    Ok(())
+}
+
+/// Installs the installed edition into `dest_dir` from `src_dir`. When
+/// `discord_dir` is given, also ensures Discord defaults to Phoenix. Shortcuts
+/// are optional so tests can run against temporary fixtures.
+pub fn install_installed_edition(
+    src_dir: &Path,
+    dest_dir: &Path,
+    phoenix_exe: &Path,
+    discord_dir: Option<&Path>,
+    create_shortcuts: bool,
+) -> Result<InstalledOutcome, String> {
+    let mut files = install_bundle(src_dir, dest_dir, phoenix_exe)?;
+    let marker = dest_dir.join(EDITION_MARKER);
+    fs::write(&marker, "installed\n").map_err(|e| format!("write edition marker: {e}"))?;
+    if !files.contains(&marker) {
+        files.push(marker);
+    }
+    let default_changed = if let Some(discord_dir) = discord_dir {
+        ensure_default_phoenix(discord_dir)?
+    } else {
+        false
+    };
+    let mut shortcuts = Vec::new();
+    if create_shortcuts {
+        let target = dest_dir.join("Launch-PhoenixVencord.cmd");
+        for link in shortcut_paths() {
+            create_shortcut(&link, &target, dest_dir)?;
+            shortcuts.push(link);
+        }
+    }
+    Ok(InstalledOutcome {
+        dest_dir: dest_dir.to_path_buf(),
+        files,
+        default_changed,
+        shortcuts,
+    })
+}
+
+fn is_current_exe(path: &Path) -> bool {
+    let Ok(current) = env::current_exe() else {
+        return false;
+    };
+    if path == current {
+        return true;
+    }
+    match (fs::canonicalize(path), fs::canonicalize(&current)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Removes only PhoenixVencord artifacts from `dest_dir` (and installed-edition
+/// shortcuts). Always preserves `config.toml` and the Phoenix installation.
 pub fn uninstall_bundle(dest_dir: &Path) -> Result<usize, String> {
     if !dest_dir.exists() {
         return Ok(0);
     }
+    let was_installed = detect_edition(dest_dir) == Edition::Installed;
     let mut removed = 0usize;
-    for name in ["pv-inject.exe", "pv_loader.dll", "Launch-PhoenixVencord.cmd"] {
+    for name in [
+        "pv-inject.exe",
+        "pv_loader.dll",
+        "Launch-PhoenixVencord.cmd",
+        "pv-launcher.exe",
+        EDITION_MARKER,
+    ] {
         let p = dest_dir.join(name);
-        if p.is_file() {
+        if p.is_file() && !is_current_exe(&p) {
             fs::remove_file(&p).map_err(|e| format!("remove {name}: {e}"))?;
             removed += 1;
         }
     }
+    if was_installed {
+        for link in shortcut_paths() {
+            if link.is_file() {
+                fs::remove_file(&link)
+                    .map_err(|e| format!("remove shortcut {}: {e}", link.display()))?;
+                removed += 1;
+            }
+        }
+    }
     Ok(removed)
+}
+
+fn current_dir() -> PathBuf {
+    env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn latest_official_phoenix() -> Option<PathBuf> {
+    default_discord_dir()
+        .and_then(|d| discover_phoenix_under(&d).pop().map(|i| i.exe))
 }
 
 fn main() {
@@ -162,11 +434,27 @@ fn main() {
             gui::run_gui();
         }
         "status" | "discover" => {
+            let exe_dir = current_dir();
+            println!(
+                "Edition: {} ({}; marker={})",
+                detect_edition(&exe_dir).label(),
+                exe_dir.display(),
+                EDITION_MARKER
+            );
+            if let Some(dir) = default_installed_dir() {
+                println!("Default installed dir: {}", dir.display());
+            }
             if let Some(dir) = default_discord_dir() {
                 let installs = discover_phoenix_under(&dir);
                 println!("Official Phoenix installs (read-only): {}", installs.len());
                 for ins in installs {
                     println!("  - version={} exe={}", ins.version, ins.exe.display());
+                }
+                let settings = dir.join("launcher_settings.toml");
+                if let Ok(content) = fs::read_to_string(&settings) {
+                    if let Some(line) = content.lines().find(|l| is_distribution_line(l)) {
+                        println!("Discord launcher setting: {}", line.trim());
+                    }
                 }
             }
             let plugins = builtin_plugins();
@@ -202,32 +490,36 @@ fn main() {
                 println!("{:<22} | {} ({})", m.id, m.description, m.vencord_source);
             }
         }
-        "install" => {
-            let src_dir = env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(Path::to_path_buf))
-                .unwrap_or_else(|| PathBuf::from("."));
+        "install" | "install-portable" => {
+            let src_dir = current_dir();
             let dest = args
                 .get(1)
                 .map(PathBuf::from)
                 .unwrap_or_else(|| src_dir.clone());
-            let exe = args.get(2).map(PathBuf::from).or_else(|| {
-                default_discord_dir().and_then(|d| discover_phoenix_under(&d).pop().map(|i| i.exe))
-            });
+            let exe = args
+                .get(2)
+                .map(PathBuf::from)
+                .or_else(latest_official_phoenix);
             let Some(phoenix_exe) = exe else {
                 eprintln!("no Phoenix Discord.exe found; pass <dest-dir> <phoenix-exe>");
                 std::process::exit(1);
             };
-            if !is_isolated_local_exe(&phoenix_exe) {
+            if !is_allowed_phoenix_exe(&phoenix_exe) {
                 eprintln!(
-                    "refusing non-isolated Phoenix path: {} (Beta only installs against a copy under PhoenixVencord\\local\\)",
+                    "refusing unsupported Phoenix path: {} (expected %LOCALAPPDATA%\\Discord\\phoenix-*\\Discord.exe or an isolated local copy)",
                     phoenix_exe.display()
                 );
                 std::process::exit(1);
             }
+            let edition = detect_edition(&dest);
             match install_bundle(&src_dir, &dest, &phoenix_exe) {
                 Ok(files) => {
-                    println!("Installed PhoenixVencord to {} ({} files):", dest.display(), files.len());
+                    println!(
+                        "Installed PhoenixVencord ({}) to {} ({} files):",
+                        edition.label(),
+                        dest.display(),
+                        files.len()
+                    );
                     for f in files {
                         println!("  - {}", f.display());
                     }
@@ -238,17 +530,86 @@ fn main() {
                 }
             }
         }
+        "setup" => {
+            let src_dir = current_dir();
+            let Some(dest) = default_installed_dir() else {
+                eprintln!("LOCALAPPDATA is not set; cannot determine installed edition directory");
+                std::process::exit(1);
+            };
+            let phoenix_exe = args
+                .get(1)
+                .map(PathBuf::from)
+                .or_else(latest_official_phoenix);
+            let Some(phoenix_exe) = phoenix_exe else {
+                eprintln!("no Phoenix Discord.exe found; pass <phoenix-exe>");
+                std::process::exit(1);
+            };
+            let discord_dir = default_discord_dir();
+            match install_installed_edition(
+                &src_dir,
+                &dest,
+                &phoenix_exe,
+                discord_dir.as_deref(),
+                true,
+            ) {
+                Ok(outcome) => {
+                    println!(
+                        "Installed PhoenixVencord (Installed edition) to {} ({} files)",
+                        outcome.dest_dir.display(),
+                        outcome.files.len()
+                    );
+                    println!(
+                        "Discord default Phoenix setting: {}",
+                        if outcome.default_changed {
+                            "updated to distribution = \"phoenix\""
+                        } else {
+                            "already distribution = \"phoenix\""
+                        }
+                    );
+                    for shortcut in outcome.shortcuts {
+                        println!("  shortcut: {}", shortcut.display());
+                    }
+                }
+                Err(e) => {
+                    eprintln!("setup failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        "set-default" => {
+            let discord_dir = args
+                .get(1)
+                .map(PathBuf::from)
+                .or_else(default_discord_dir);
+            let Some(discord_dir) = discord_dir else {
+                eprintln!("no Discord directory found; pass <discord-dir>");
+                std::process::exit(1);
+            };
+            match ensure_default_phoenix(&discord_dir) {
+                Ok(true) => println!(
+                    "Updated launcher_settings.toml to distribution = \"phoenix\" in {}",
+                    discord_dir.display()
+                ),
+                Ok(false) => println!(
+                    "launcher_settings.toml already defaults to phoenix in {}",
+                    discord_dir.display()
+                ),
+                Err(e) => {
+                    eprintln!("set-default failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         "uninstall" => {
-            let src_dir = env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(Path::to_path_buf))
-                .unwrap_or_else(|| PathBuf::from("."));
             let dest = args
                 .get(1)
                 .map(PathBuf::from)
-                .unwrap_or_else(|| src_dir.clone());
+                .unwrap_or_else(current_dir);
             match uninstall_bundle(&dest) {
-                Ok(n) => println!("Uninstalled {n} files from {} (config.toml preserved)", dest.display()),
+                Ok(n) => println!(
+                    "Uninstalled {n} PhoenixVencord files from {} (Phoenix installation and config.toml preserved)",
+                    dest.display()
+                ),
                 Err(e) => {
                     eprintln!("uninstall failed: {e}");
                     std::process::exit(1);
@@ -256,7 +617,7 @@ fn main() {
             }
         }
         _ => {
-            eprintln!("usage: pv-launcher [gui|status|discover|check-local <exe>|install <dest> <exe>|uninstall <dest>]");
+            eprintln!("usage: pv-launcher [gui|status|discover|check-local <exe>|install|install-portable <dest> <exe>|setup <exe>|set-default [discord-dir]|uninstall <dest>]");
             std::process::exit(2);
         }
     }
@@ -267,16 +628,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_official_paths_and_accepts_local_paths() {
+    fn allows_isolated_local_and_official_phoenix_paths() {
         assert!(is_isolated_local_exe(Path::new(
             r"C:\Users\Test\Downloads\Vencord\PhoenixVencord\local\phoenix-2.0.101652\Discord.exe"
         )));
-        assert!(!is_isolated_local_exe(Path::new(
-            r"C:\Users\Test\AppData\Local\Discord\phoenix-2.0.101652\Discord.exe"
+        assert!(is_official_phoenix_exe(Path::new(
+            r"C:\Users\Test\AppData\Local\Discord\phoenix-2.0.101989\Discord.exe"
+        )));
+        assert!(is_allowed_phoenix_exe(Path::new(
+            r"C:\Users\Test\AppData\Local\Discord\phoenix-2.0.101989\Discord.exe"
         )));
         assert!(!is_isolated_local_exe(Path::new(
+            r"C:\Users\Test\AppData\Local\Discord\phoenix-2.0.101989\Discord.exe"
+        )));
+        assert!(!is_allowed_phoenix_exe(Path::new(
+            r"C:\Users\Test\AppData\Local\Discord\app-1.0.9275\Discord.exe"
+        )));
+        assert!(!is_allowed_phoenix_exe(Path::new(
+            r"C:\Users\Test\Downloads\somewhere\Discord.exe"
+        )));
+        assert!(!is_allowed_phoenix_exe(Path::new(
             r"C:\Users\Test\Downloads\Vencord\PhoenixVencord\local\..\..\AppData\Local\Discord\phoenix-2.0.101652\Discord.exe"
-        )));
+        )) == false);
     }
 
     #[test]
@@ -295,7 +668,7 @@ mod tests {
     }
 
     #[test]
-    fn installs_and_uninstalls_bundle_in_temp_dir() {
+    fn detects_editions_and_preserves_phoenix_on_uninstall() {
         let base = std::env::temp_dir()
             .join("PhoenixVencord")
             .join("local")
@@ -312,6 +685,7 @@ mod tests {
         let phoenix_exe = phoenix_dir.join("Discord.exe");
         fs::write(&phoenix_exe, b"MZ").unwrap();
 
+        assert_eq!(detect_edition(&dst), Edition::Portable);
         let files = install_bundle(&src, &dst, &phoenix_exe).unwrap();
         assert_eq!(files.len(), 5);
         assert!(dst.join("config.toml").is_file());
@@ -323,14 +697,105 @@ mod tests {
         let refused = install_bundle(
             &src,
             &dst,
-            Path::new(r"C:\Users\Test\AppData\Local\Discord\phoenix-2.0.101652\Discord.exe"),
+            Path::new(r"C:\Users\Test\AppData\Local\Discord\app-1.0.9275\Discord.exe"),
         );
         assert!(refused.is_err());
 
+        // Official-path install is accepted by the product path policy.
+        let official_fixture = base
+            .join("AppData")
+            .join("Local")
+            .join("Discord")
+            .join("phoenix-2.0.101989");
+        fs::create_dir_all(&official_fixture).unwrap();
+        let official_exe = official_fixture.join("Discord.exe");
+        fs::write(&official_exe, b"MZ").unwrap();
+        assert!(is_allowed_phoenix_exe(&official_exe));
+        let dst2 = base.join("dst2");
+        let accepted = install_bundle(&src, &dst2, &official_exe).unwrap();
+        assert_eq!(accepted.len(), 5);
+
         let removed = uninstall_bundle(&dst).unwrap();
-        assert_eq!(removed, 3);
+        assert_eq!(removed, 4);
         assert!(dst.join("config.toml").is_file());
+        assert!(!dst.join("pv-inject.exe").exists());
+        assert!(phoenix_exe.is_file());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn installed_edition_writes_marker_and_sets_phoenix_default() {
+        let base = std::env::temp_dir()
+            .join("PhoenixVencord")
+            .join("local")
+            .join("pv_launcher_test_installed");
+        let _ = fs::remove_dir_all(&base);
+        let src = base.join("src");
+        let dst = base.join("installed");
+        let phoenix_dir = base.join("phoenix-2.0.101652");
+        let discord_dir = base.join("discord-config");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&phoenix_dir).unwrap();
+        fs::create_dir_all(&discord_dir).unwrap();
+        fs::write(src.join("pv-inject.exe"), b"MZ").unwrap();
+        fs::write(src.join("pv_loader.dll"), b"MZ").unwrap();
+        fs::write(src.join("pv-launcher.exe"), b"MZ").unwrap();
+        let phoenix_exe = phoenix_dir.join("Discord.exe");
+        fs::write(&phoenix_exe, b"MZ").unwrap();
+        fs::write(
+            discord_dir.join("launcher_settings.toml"),
+            "distribution = \"app\"\r\n# keep me\r\nother = 1\r\n",
+        )
+        .unwrap();
+
+        let outcome = install_installed_edition(
+            &src,
+            &dst,
+            &phoenix_exe,
+            Some(&discord_dir),
+            false,
+        )
+        .unwrap();
+        assert!(outcome.default_changed);
+        assert_eq!(detect_edition(&dst), Edition::Installed);
+        let settings = fs::read_to_string(discord_dir.join("launcher_settings.toml")).unwrap();
+        assert!(settings.contains("distribution = \"phoenix\""));
+        assert!(settings.contains("# keep me"));
+        assert!(settings.contains("other = 1"));
+        assert!(discord_dir.join("launcher_settings.toml.pv-backup").is_file());
+
+        // Idempotent second run.
+        let second = install_installed_edition(
+            &src,
+            &dst,
+            &phoenix_exe,
+            Some(&discord_dir),
+            false,
+        )
+        .unwrap();
+        assert!(!second.default_changed);
+
+        let removed = uninstall_bundle(&dst).unwrap();
+        assert!(removed >= 4);
+        assert!(dst.join("config.toml").is_file());
+        assert_eq!(detect_edition(&dst), Edition::Portable);
+        assert!(phoenix_exe.is_file());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn refuses_ambiguous_launcher_settings() {
+        let tmp = std::env::temp_dir().join("pv_launcher_test_multi_dist");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(
+            tmp.join("launcher_settings.toml"),
+            "distribution = \"app\"\ndistribution = \"phoenix\"\n",
+        )
+        .unwrap();
+        assert!(ensure_default_phoenix(&tmp).is_err());
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

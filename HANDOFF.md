@@ -7,7 +7,15 @@
 ## 1. 目前狀態
 
 - 目標：從零以 Rust 移植 Vencord（GPL-3.0-or-later，上游在 `../Vencord/`）到 Discord Phoenix（Rust + GPUI）。使用者強調核心是盡量還原 Vencord 的原始設計與 UX，包括把 Vencord 設定**嵌入 Discord 原生設定側欄與頁面**。
-- 已提交並推送（`origin/main`）：
+- 最新工作（2026-12-19，接續 `31bb394`）：
+  - **跨版本 access-gate bypass**：新增 `crates/pv-loader/src/access_gate.rs`（9 個 Phoenix app-access experiment 名稱、非可執行 section 8-byte 對齊 `{ptr,len,0}` slot 掃描、前置 slice 候選 `-2*width`/`-4*width`、一層指標表、x64 RIP-relative reference 掃描、`.pdata` + `primaryX64` chained unwind + tiny-leaf `0xcc` fallback、`B0 01 C3` evaluator patch），整合進 `PV_MODE=net-active` 與 legacy 模式；2.0.101652 維持 `ClientAccessGate` reader `RVA 0x757ce62` → `B0 02 C3`。失敗只寫 log、fail-closed 不 panic。
+  - **Launcher 分移動版（Portable）與安裝版（Installed）**：`crates/pv-launcher/src/main.rs` 新增 `Edition`、`pv-edition.txt`、`setup`、`set-default`、`install-portable`；Portable 在所在資料夾運作，Installed 裝到 `%LOCALAPPDATA%\PhoenixVencord`、建立桌面／開始功能表捷徑並呼叫 `ensure_default_phoenix`。GUI 同步更新並新增 `Install (Installed)`。
+  - **使用既有 Phoenix 安裝**：`pv-launcher`（`is_allowed_phoenix_exe`）與 `pv-inject` 允許 `%LOCALAPPDATA%\Discord\phoenix-*\Discord.exe` 原路徑，不重新下載、不改 Phoenix 本體；保留 `is_isolated_local_exe` 與 `..` escape 拒絕測試。
+  - **預設 Phoenix**：`ensure_default_phoenix(discord_dir)` 將 `launcher_settings.toml` 的 `distribution` 改為 `"phoenix"`，保留其他行、先寫 `.pv-backup`、重複設定 fail-closed、冪等。只在 temp fixture 測試，未修改正式安裝設定。
+  - **解除安裝**：`uninstall_bundle` 只移除 PhoenixVencord 檔案（`pv-inject.exe`、`pv_loader.dll`、`Launch-PhoenixVencord.cmd`、非執行中 `pv-launcher.exe`、`pv-edition.txt`、安裝版捷徑），保留 `config.toml`、Phoenix 與 Discord 設定／`.pv-backup`。
+  - **參考授權與文件**：新增 `licenses/`（Vencord、PhoeCord + NOTICE、Sunbird、Ashcord、cinder、phoenix-themes 的授權全文與 `licenses/README.md`，註明 DiscordPhoenixPatcher 查無 LICENSE、僅行為參考）；完整重整 `README.md` 並加入「引用內容總表（主要引用了什麼）」；更新 `TODO.md`。
+  - **本輪實際執行檢查**：`cargo test --workspace --offline` = **110 passed, 0 failed**（9 pv-core + 2 pv-inject + 5 pv-launcher + 30 pv-loader + 60 pv-plugins + 4 pv-proxy）；`cargo build --workspace --release --offline` 成功；`local/PhoenixVencord-Beta-v0.1.0-beta.2.zip` 重建為 **2,328,498 bytes**（不含測試 log）。本輪未對正式安裝做任何寫入或動態注入。
+- 更早已提交並推送（`origin/main`）：
   - `5aa105b` AGENTS：要求交接報告與重要資源記錄
   - `e0e4c10` 產生之啟動腳本移除 `--start-minimized`
   - `78f93ba` 修正 Win32 launcher/settings 視窗背景繪製問題（使用者確認正常）
@@ -56,8 +64,11 @@
       - `crates/pv-plugins/src/message_logger.rs`（`MessageLogger`）：整合訊息與頻道右鍵選單「Clear Message History」與「Clear Message Log」原生確認彈窗。
   - 更早：網路 hook、主題 `mana_theme_sync` reload、`pv-proxy`、`pv-core`、`pv-plugins` 等
 - 已驗證（實際跑過）：
-  - `cargo test --workspace --offline`：exit 0，合計 **103 tests passed**（9 pv-core + 1 pv-inject + 3 pv-launcher + 26 pv-loader + 60 pv-plugins + 4 pv-proxy，0 failed）
-  - `cargo build --workspace --release --offline`：exit 0，已更新 `local/PhoenixVencord-Beta/{pv_loader.dll,pv-launcher.exe,pv-inject.exe,pv-proxy.exe}` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（2,303,011 bytes）
+  - **本輪（2026-12-19，最新）**：
+    - `cargo test --workspace --offline`：exit 0，合計 **110 tests passed**（9 pv-core + 2 pv-inject + 5 pv-launcher + 30 pv-loader + 60 pv-plugins + 4 pv-proxy，0 failed）
+    - `cargo build --workspace --release --offline`：exit 0；已更新 `local/PhoenixVencord-Beta/{pv_loader.dll,pv-launcher.exe,pv-inject.exe,pv-proxy.exe}` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（2,328,498 bytes，已排除 `pv-loader.log`）
+    - `pv-launcher.exe status`（唯讀）：Edition=Portable、探索到正式 Phoenix `2.0.101989`、`distribution = "app"`（僅唯讀、未修改）、Built-in plugins 44
+  - 先前輪次（保留歷史證據）：
   - 實機 smoke test（`local/phoenix-2.0.101652/Discord.exe`，PID `30100`）：實機無 crash，啟動後結束行程，未觸碰生產環境或憑證。
   - **嵌入式 GPUI 設定 1:1 視覺對齊實機驗證（`local/phoenix-2.0.101652/Discord.exe`，只用 `local/` 複本，PID `16480`）**：
     - `exact-1-vencord.png`、`exact-2-plugins.png`、`exact-3-themes.png`、`exact-5-cloud.png`、`exact-6-backup.png` 全部渲染正常、無閃退
@@ -78,7 +89,7 @@
     - `crates/pv-loader/src/embedded/pages.rs`（7 個 Vencord 分頁：Vencord / Plugins / Themes / Updater / Cloud / Backup & Restore / Patch Helper，接 `host_state()` / `plugin_chain()` / `save_config_to_env()` / `mark_theme_dirty()`）
     - `crates/pv-loader/src/embedded/section.rs`（`0x128bb8` detour/trampoline/post-hook，`holds_element` 驗證後覆寫 `AnyElement`）
     - `crates/pv-loader/src/embedded.rs` 與 `crates/pv-loader/src/lib.rs`：`net-active` 模式自動呼叫 `embedded::install(base)`（可設 `PV_NO_EMBEDDED_UI=1` 關閉；任一 bytes/prologue 不符 fail-closed）
-  - `ClientAccessGate` bypass（RVA `0x757ce62`，patch `B0 02 C3`）與即時已登入 REST 改寫無法安全動態驗證（需隔離測試帳號/VM；不得動用正式帳號或憑證）。
+  - **Access-gate bypass**：2.0.101652 的 `ClientAccessGate` reader（RVA `0x757ce62`，`B0 02 C3`）與 2.0.101989 的 experiment-slot evaluator patch（`access_gate.rs`，`B0 01 C3`）均已實作並通過單元測試；但 2.0.101989 在 blocked 帳號下的實際效果與即時已登入 REST 改寫仍無法安全動態驗證（需隔離測試帳號／VM；不得動用正式帳號或憑證）。
   - 本地複本可能共用 OS keychain session；避免讀取憑證與 `--logout`。
   - Win32 設定視窗靜態標籤繪製問題待檢查（截圖 `local/beta-test/screen-settings-check2.png`）。
 
@@ -115,6 +126,9 @@
 ### 2.3 Oracle / 參考資料（只讀，不複製程式碼）
 
 - 本專案技術報告（可提交）：`docs/technical/embedded-gpui-settings-2.0.101652.md`（索引 `docs/technical/README.md`）。
+- 參考專案授權與引用說明：`licenses/README.md`（含 Vencord、PhoeCord、Sunbird、Ashcord、cinder、phoenix-themes 授權全文；DiscordPhoenixPatcher 查無 LICENSE）。
+- 跨版本 access-gate 研究筆記與工具：`local/tools/exp_slots_debug.py`、`local/tools/dis_gate.py`、`local/tools/scan_refs.py`、`local/notes/exp_evals_2.0.101989.txt`、`local/notes/exp_ptr_refs_2.0.101989.txt`、`local/notes/gate_funcs_2.0.101989.txt`、`local/notes/gate_page_2.0.101989.txt`、`local/notes/dis_gate_callers.txt`、`local/notes/dis_1508e838f.txt`。
+- DiscordPhoenixPatcher（<https://github.com/Vendicated/DiscordPhoenixPatcher>，查無 LICENSE）官方參考檔案曾以唯讀方式取得（`host.ts`/`pe.ts`/`references.ts`），僅供行為規則比對；本 repo 的 `crates/pv-loader/src/access_gate.rs` 為獨立 Rust 重寫。
 - PhoeCord v1.3.8 下載與原始碼：`local/refs/phoecord-downloads/`
   - 可執行檔 `local/refs/phoecord-downloads/bin/phoecord.exe`（只作唯讀 oracle；釋放檔 SHA-256 已驗證，見 `local/notes/phoenix-2.0.101652-native.md`）。
   - 原始碼（參考用）：`local/refs/phoecord-downloads/src/phoecord-1.3.8/crates/...`
@@ -190,7 +204,22 @@ Layouts：HTTP request size `0x168`（body `+0x78`、url `+0xb0`、method `+0xf8
     - Switch：`switch_new`→`switch_label`（SharedString@row+0x98、複製 0x1e8 prefix）→回寫 prefix→自寫 `row+0x240` Rc pointer 與 `row+0x248` static vtable→`switch_into_any`；`on_change(data,value,window,app)` key=`*data`, `on = value&0xff !=0`。`switch_on_change 0x14005ca88` 是 zero-sized closure 單型化，不能拿來寫自訂回呼。
     - Frames：`cx` app@+0、entity u64@+8（version high32 !=0）；`entity_of`/`notify` 走 `app_notify(app, index, version)` (`0x0a8f9b60`)；reference next-frame push 以 `frame_schedule` 推 16B box 再換 vtable；2.0.101652 oracle 的 Window callbacks offset 為 `0x3830`（reference 測試用 0x3558/0x3070，需 live 驗證）。
 
-### 3.3 上游 Vencord 設定設計（行為基準）
+### 3.3 2.0.101989 正式安裝唯讀觀察與 access-gate 靜態分析
+
+- 正式安裝路徑（唯讀分析，代理未寫入／注入／啟動）：`%LOCALAPPDATA%\Discord\phoenix-2.0.101989\Discord.exe`。
+  - `launcher_settings.toml` 觀察為 `distribution = "app"`。
+  - `install-state/app.toml`：`next = "1.0.9275"`；`install-state/phoenix.toml`：`next = "2.0.101989"`；`install-state/handoff.toml`：`from="phoenix"`、`to="app"`、`trigger="settings_switch_back"`、`from_version="2.0.101652"`、`settings_written=1`。
+  - 安裝器 `ensure_default_phoenix` 只改 `launcher_settings.toml` 並保留 `.pv-backup`，不刪除 install-state；未在正式安裝上執行。
+- 2.0.101989 PE 主要 section（觀察）：`.text 0x1000+0x1410b6f6`、`.rdata 0x1410d000+0xc43866c`、`.data 0x20546000+0x12c538`、`.pdata 0x20673000+0x16e73f8`、`.eh_fram`、`.fptable`、`.tls`、`_RDATA`、`.rsrc`、`.reloc`。
+- 2.0.101989 沒有 `desktop_access_gate_blocked` 字串；改用 experiment 評估：
+  - 出現的 app-access experiment：`2026-11-phoenix-app-access`（strings `0x1597bccf0`, `0x157e93047`；raw slots `0x157e93e60`, `0x1597c0a30`；final slots `0x157e93e60`, `0x1597c0a20`, `0x1597c0a30`）、`2026-12-phoenix-app-access-desktop`（strings `0x1597c0940`, `0x157e931c4`；raw slots `0x157e94018`, `0x1597c0978`；final slots `0x157e94018`, `0x1597c0968`, `0x1597c0978`）；`2026-12-phoenix-app-access` 不存在。
+  - 官方規則掃描到的 slot-ref evaluator：`0x15085bd71`（`0x15085bd71..0x15085bf57`）、`0x1508c426c`（`0x1508c426c..0x1508c442a`）；`access_gate.rs` 會將兩者入口寫入 `B0 01 C3`。
+  - 直接引用 experiment 字串但不引用 slot 的函式：`0x1508a2391`、`0x1508c4162`、`0x1508c46a1`；依官方規則不列入 patch（是否仍需處理為未知）。
+  - 相關 call graph：`0x1508c4162 -> 0x15085d30f -> 0x1508c426c`；`0x1508c41ac` 依 `[rcx+0x3870]==2`／`[rcx+0xbbe0]==-1`／`[rcx+0xd45]!=0` 回傳 `al=2`，否則呼叫 `0x1508c426c`；`0x15085bd71` 呼叫 `0x1508c41ac` 後評估 rollout/access experiments（回傳 `dil` 0..5/0xff）。
+  - Gate page `0x1467e76f0..0x1467e78292` 依 `dl`/`dil` 顯示 "This account does not have access to Phoenix..." 等訊息。
+- 尚未動態驗證：blocked／非 Nitro 帳號下的 bypass 實際效果（需隔離 Windows 帳戶或 VM）。`access_gate.rs` 的合成 PE 單元測試已通過（slot/pointer table、chained unwind、fail-closed、patch）。
+
+### 3.4 上游 Vencord 設定設計（行為基準）
 
 - `src/plugins/_core/settings.tsx`：透過 `.buildLayout().map` patch 注入 `Vencord Settings` 側欄段落；`buildEntry` 建 panel -> category -> custom layout；預設位置 `aboveNitro`（插在 `billing_section` 前，fallback index 2）。
 - 預設項目：Vencord（panel title `Vencord Settings`）、Plugins、Themes、Updater（`Vencord Updater`）、Cloud（`Vencord Cloud`）、Backup & Restore、Patch Helper，及 customEntries。
@@ -210,20 +239,23 @@ Layouts：HTTP request size `0x168`（body `+0x78`、url `+0xb0`、method `+0xf8
 
 ## 5. 目前進度與下一步
 
-1. **已完成：架構與功能閉環**：
+1. **已完成：架構、功能閉環與跨版本安裝／Access-gate**：
    - 設定持久化自動回落 `%LOCALAPPDATA%\PhoenixVencord\config.toml`。
    - Themes 本地實檔掃描（`.theme.css`）、QuickCSS 即時讀寫與熱套用。
    - Backup & Restore JSON 匯出/匯入實作，並接上原生 Confirm 與 Alert 彈窗。
    - 外掛稽核與兩輪深度升級，擴充至 **44 個內建外掛**。
    - 原生右鍵選單 Hook（`0x0549_781d`）與自訂 GPUI Modal 覆蓋層實作完畢。
-   - Beta 套件與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip` 刷新完成（2,303,011 bytes）。
+   - **跨版本 access-gate bypass**：2.0.101652 legacy patch + 2.0.101989 experiment-slot evaluator patch（`access_gate.rs`，`net-active` 整合）。
+   - **Launcher 雙版本**：Portable 與 Installed（`pv-edition.txt`、`setup`、捷徑、`set-default`）；使用既有 `%LOCALAPPDATA%\Discord\phoenix-*\Discord.exe`、不重新下載；解除安裝只移除 PhoenixVencord 檔案並保留 Phoenix/`config.toml`。
+   - **參考授權**：`licenses/` 與 README「引用內容總表」完成；Beta 套件與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip` 刷新完成（2,328,498 bytes）。
 2. **下一步工作清單**：
+   - 在隔離 Windows 帳戶／VM 以 blocked／非 Nitro 帳號動態驗證 2.0.101989 access-gate bypass。
+   - 為 2.0.101989 移植嵌入式 GPUI 設定、右鍵選單與網路 hook 的跨版本定位器（目前完整動態基準仍為 2.0.101652）。
    - 繼續針對其餘上游外掛擴充右鍵選單功能（例如身分組、連結等 context menu hooks）。
    - 逆向搜尋輸入框（`element_input_*` ABI）與下拉標籤篩選。
-   - 補齊 access gate / net hook 隔離動態測試方案（需使用者同意隔離帳號或 VM）。
 
 ## 6. 觀察／推論／未知分類
 
-- **觀察（已實測/讀到）**：上述 RVA 表、IDA 分析完成日誌、settings structural locator found 與 layouts、**103 tests pass**、release build pass、local smoke run（含嵌入式 GPUI 全 7 頁渲染、點擊重繪、原生選單與 Modal 驗證）、Win32 視窗與快捷鍵測試、`idat.exe` 存在位置。
-- **推論**：原生右鍵選單以 `MenuItem` ABI 模板複製與自訂 closure trampoline，能以最小代價安全動態擴充任何 Discord 原生選單。
-- **未知/待驗證**：`Plugins` 文字輸入框（`element_input_*` ABI）、`settings_visibility`/`page_changed` RVA、access gate bypass 的動態效果、本機複本登入狀態差異的根因。
+- **觀察（已實測/讀到）**：上述 RVA 表、IDA 分析完成日誌、settings structural locator found 與 layouts、**110 tests pass**（本輪最新；先前 103）、release build pass、`pv-launcher status` 唯讀結果、local smoke run（先前輪次；含嵌入式 GPUI 全 7 頁渲染、點擊重繪、原生選單與 Modal 驗證）、Win32 視窗與快捷鍵測試、`idat.exe` 存在位置、2.0.101989 靜態 experiment/evaluator 掃描結果。
+- **推論**：原生右鍵選單以 `MenuItem` ABI 模板複製與自訂 closure trampoline，能以最小代價安全動態擴充任何 Discord 原生選單。2.0.101989 patch 兩個 slot-ref evaluator 入口應使 app-access 實驗回傳 `Some(true)`（依官方規則推論，尚未以 blocked 帳號實測）。
+- **未知/待驗證**：`Plugins` 文字輸入框（`element_input_*` ABI）、`settings_visibility`/`page_changed` RVA、2.0.101989 access gate bypass 的動態效果、2.0.101989 其他原生 hook 的 RVA、本機複本登入狀態差異的根因。

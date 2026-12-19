@@ -6,8 +6,9 @@
 //! documented by Sunbird and PhoeCord for Phoenix (both GPL-compatible /
 //! reference projects; see README).
 //!
-//! For isolated Phoenix testing only. The launch path must be a copy under
-//! `local/`.
+//! Starts an existing Discord Phoenix executable at its original path (or an
+//! isolated `local/` test copy) by injecting the loader DLL. Both the portable
+//! and installed PhoenixVencord editions use this launcher.
 
 use std::env;
 use std::ffi::{c_void, OsStr};
@@ -116,10 +117,7 @@ extern "system" {
     fn GetLastError() -> u32;
 }
 
-/// Beta safety guard: only allow launching a Phoenix copy whose canonical path
-/// lives under a `PhoenixVencord\local\` workspace. Never touch the official
-/// `%LOCALAPPDATA%\Discord\` install from this research Beta.
-fn is_isolated_local_exe(exe: &std::path::Path) -> bool {
+fn path_stack(exe: &std::path::Path) -> Vec<String> {
     use std::path::Component;
     let resolved = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
     let mut stack: Vec<String> = Vec::new();
@@ -138,6 +136,13 @@ fn is_isolated_local_exe(exe: &std::path::Path) -> bool {
             Component::Normal(s) => stack.push(s.to_string_lossy().to_ascii_lowercase()),
         }
     }
+    stack
+}
+
+/// Isolated development/test copy under `PhoenixVencord\local\` (never the
+/// official `%LOCALAPPDATA%\Discord\` directory).
+fn is_isolated_local_exe(exe: &std::path::Path) -> bool {
+    let stack = path_stack(exe);
     let under_local = stack
         .windows(2)
         .any(|w| w[0] == "phoenixvencord" && w[1] == "local");
@@ -145,6 +150,24 @@ fn is_isolated_local_exe(exe: &std::path::Path) -> bool {
         .windows(3)
         .any(|w| w[0] == "appdata" && w[1] == "local" && w[2] == "discord");
     under_local && !under_official
+}
+
+/// Existing official Phoenix install at its original path:
+/// `...\AppData\Local\Discord\phoenix-<version>\Discord.exe`.
+fn is_official_phoenix_exe(exe: &std::path::Path) -> bool {
+    let stack = path_stack(exe);
+    let n = stack.len();
+    n >= 5
+        && stack[n - 5] == "appdata"
+        && stack[n - 4] == "local"
+        && stack[n - 3] == "discord"
+        && stack[n - 2].starts_with("phoenix-")
+        && stack[n - 2].len() > "phoenix-".len()
+        && stack[n - 1] == "discord.exe"
+}
+
+fn is_allowed_phoenix_exe(exe: &std::path::Path) -> bool {
+    is_isolated_local_exe(exe) || is_official_phoenix_exe(exe)
 }
 
 fn wide(s: &OsStr) -> Vec<u16> {
@@ -191,9 +214,9 @@ fn main() {
     }
     let exe = &args[0];
     let dll = &args[1];
-    if !is_isolated_local_exe(std::path::Path::new(exe)) {
+    if !is_allowed_phoenix_exe(std::path::Path::new(exe)) {
         eprintln!(
-            "refusing to inject non-isolated executable: {exe}\nBeta builds only launch copies under PhoenixVencord\\local\\. Copy the Phoenix directory into local\\ first."
+            "refusing to inject unsupported executable: {exe}\nExpected an existing %LOCALAPPDATA%\\Discord\\phoenix-*\\Discord.exe install or an isolated PhoenixVencord\\local\\ copy."
         );
         std::process::exit(1);
     }
@@ -325,7 +348,7 @@ fn cleanup(pi: &ProcessInformation, terminate: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::is_isolated_local_exe;
+    use super::{is_allowed_phoenix_exe, is_isolated_local_exe};
     use std::path::Path;
 
     #[test]
@@ -338,6 +361,25 @@ mod tests {
         )));
         assert!(!is_isolated_local_exe(Path::new(
             r"C:\Users\Test\Downloads\Vencord\PhoenixVencord\local\..\..\AppData\Local\Discord\phoenix-2.0.101652\Discord.exe"
+        )));
+    }
+
+    #[test]
+    fn product_guard_accepts_existing_official_phoenix_only() {
+        assert!(is_allowed_phoenix_exe(Path::new(
+            r"C:\Users\Test\AppData\Local\Discord\phoenix-2.0.101989\Discord.exe"
+        )));
+        assert!(is_allowed_phoenix_exe(Path::new(
+            r"C:\Users\Test\Downloads\Vencord\PhoenixVencord\local\phoenix-2.0.101652\Discord.exe"
+        )));
+        assert!(!is_allowed_phoenix_exe(Path::new(
+            r"C:\Users\Test\AppData\Local\Discord\app-1.0.9275\Discord.exe"
+        )));
+        assert!(!is_allowed_phoenix_exe(Path::new(
+            r"C:\Users\Test\AppData\Local\Discord\Discord.exe"
+        )));
+        assert!(!is_allowed_phoenix_exe(Path::new(
+            r"C:\Users\Test\Downloads\other\Discord.exe"
         )));
     }
 }

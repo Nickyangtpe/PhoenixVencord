@@ -3,17 +3,15 @@
 > 持續更新的待辦清單，避免多輪對話後失焦。每完成一項就勾選並在 `HANDOFF.md` 記下證據；新發現的任務直接加進來。開始工作前先看這份清單與 `HANDOFF.md`。
 
 最後更新：2026-12-19
-> 進度同步（`c29aaa1` + 本輪）：**原生 UI 修改能力突破與外掛全面接線！**
-> 1. **右鍵選單修改（Context Menu Hook）**：逆向定位 Phoenix 2.0.101652 原生 `open_context_menu`（`RVA 0x0549_781d`）與 `Vec<MenuItem>::grow_one`（`RVA 0x07c5_5c1b`）；掌握 `MenuItem` 二進位規格（大小 `0x218`，tag 2=Action，label 位於 `+0xb0`，variant 位於 `+0x206`）；實作 `crates/pv-loader/src/embedded/context_menu.rs` 攔截選單建構、自動分類選單情境（Message / User / Channel / Server / Attachment）並動態注入外掛項目與點擊回調。
-> 2. **自訂彈窗與 MessageBox（Modal / Dialog Engine）**：實作 `crates/pv-core/src/ui.rs` 與 `crates/pv-loader/src/embedded/modal.rs`，提供完整 GPUI 原生 Modal 對話框（半透明遮罩 scrim、圓角卡片、標題、內文、核取方塊、多樣式操作按鈕 Primary/Secondary/Critical 與 Escape/遮罩關閉），以及跨執行緒 Win32 `MessageBoxW` fallback 與系統剪貼簿複製 `copy_to_clipboard`。
-> 3. **新增 3 個原生 UI 外掛與外掛右鍵選單整合**：
->    - `CopyUserURLs`（使用者右鍵選單）
->    - `ViewRaw`（訊息/使用者/頻道/伺服器右鍵選單「View Raw」+ 原生 Modal 展示完整 JSON 與一鍵複製）
->    - `ViewIcons`（使用者/伺服器/頻道右鍵選單「View Avatar/Banner/Icon」+ 預覽 Modal 與複製連結）
->    - `MessageLogger`（整合訊息「Clear Message History」與頻道「Clear Message Log」原生確認彈窗）
->    - 累計 **44 個內建外掛**。
-> 4. **Backup & Restore 彈窗整合**：匯出與還原設定完整串接原生確認對話框（`show_confirm_dialog`）與提示訊息（`show_message_box`）。
-> 5. `cargo test --workspace --offline` **103 passed（0 failed）**；`cargo build --workspace --release --offline` exit 0；已刷新 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（2,303,011 bytes）。
+> 進度同步（`31bb394` 後本輪）：**跨版本 access-gate bypass、Portable/Installed Launcher、既有 Phoenix 安裝支援、預設 Phoenix、解除安裝與授權／README 整理**
+> 1. **跨版本 access-gate bypass**：新增 `crates/pv-loader/src/access_gate.rs`，對 2.0.101652 保留 `ClientAccessGate` reader `RVA 0x757ce62` → `B0 02 C3`；對 2.0.101989 依 Vendicated/DiscordPhoenixPatcher 行為規則以 Rust 重寫 experiment-slot / RIP-reference / `.pdata`（含 chained unwind、tiny-leaf `0xcc` fallback）定位 evaluator 並以 `B0 01 C3` 修補，整合進 `PV_MODE=net-active` 與 legacy 模式，fail-closed 並加合成 PE 單元測試 4 個。
+>    - 靜態結果（2.0.101989）：slot-ref evaluators `0x15085bd71`、`0x1508c426c`；實際 blocked 帳號動態效果尚未驗證（需隔離帳號／VM）。
+> 2. **Launcher 分移動版（Portable）與安裝版（Installed）**：`crates/pv-launcher/src/main.rs` 新增 `Edition`、`pv-edition.txt` 標記、`setup`、`set-default`；Portable 在原資料夾運作，Installed 安裝到 `%LOCALAPPDATA%\PhoenixVencord`、建立捷徑並設定 Discord 預設 Phoenix；GUI 同步更新。
+> 3. **使用既有 Phoenix 安裝**：`pv-launcher` 與 `pv-inject` 產品模式接受 `%LOCALAPPDATA%\Discord\phoenix-*\Discord.exe` 原路徑，不重新下載、不動 Phoenix 本體；保留 `local/` 隔離檢查供開發測試。
+> 4. **讓 Discord 預設使用 Phoenix**：`ensure_default_phoenix()` 修改 `launcher_settings.toml` 的 `distribution = "phoenix"`，先備份 `.pv-backup`、保留其他設定、重複 `distribution` fail-closed、冪等；只在 temp fixture 測試，未修改正式安裝設定。
+> 5. **解除安裝只移除 PhoenixVencord 檔案**：保留 `config.toml`、Phoenix 安裝與 Discord 設定；已加測試。
+> 6. **文件與授權**：新增 `licenses/` 專門資料夾與 `licenses/README.md`（Vencord、PhoeCord、Sunbird、Ashcord、cinder、phoenix-themes；記載 DiscordPhoenixPatcher 無 LICENSE、僅行為參考）；完整重整 `README.md` 並加入「引用內容總表（主要引用了什麼）」；更新 `HANDOFF.md`。
+> 7. `cargo test --workspace --offline` **110 passed（0 failed）**；`cargo build --workspace --release --offline` 成功；封裝資訊見 HANDOFF。
 
 ## A. 嵌入式原生 GPUI 設定與 UI 修改（目前主線）
 
@@ -48,10 +46,10 @@
 - [x] 右鍵選單與 Modal 外掛接線：`CopyUserURLs`、`ViewRaw`、`ViewIcons` 與 `MessageLogger` 原生功能運作。
 
 ### A4. 測試與驗證
-- [x] 單元測試：layout/state/頁面模型/設定序號化（不需 Phoenix）；包含 call patch、abs jmp、stub bytes、near allocator、selection、captures 驗證、wrapper vtable、style writer、`.text` 唯一簽章掃描。（`cargo test --workspace --offline` 103 passed）
+- [x] 單元測試：layout/state/頁面模型/設定序號化（不需 Phoenix）；包含 call patch、abs jmp、stub bytes、near allocator、selection、captures 驗證、wrapper vtable、style writer、`.text` 唯一簽章掃描。（`cargo test --workspace --offline` 110 passed）
 - [x] 動態 smoke test：已在 `local/` 複本實機確認全 7 個分頁渲染、頁內點擊重繪、無 crash，日誌只在 `%LOCALAPPDATA%\DiscordPhoenix\`。
 - [x] 確認不影響生產安裝、不讀取憑證、無 `--start-minimized`。
-- [x] 執行 `cargo test --workspace --offline`（103 passed）與 `cargo build --workspace --release --offline`（exit 0）。
+- [x] 執行 `cargo test --workspace --offline`（110 passed）與 `cargo build --workspace --release --offline`（exit 0）。
 - [x] 重建 Beta 套件與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（含最新 `pv_loader.dll`、`pv-launcher.exe`、`pv-inject.exe`）。
 
 ## B. 架構與功能主線（目前優先）
@@ -64,8 +62,38 @@
 - [x] **跨版本韌性 / 簽章掃描基礎**：新增 `crates/pv-loader/src/sigscan.rs` 與 `detour::resolve_hook_target`，保留 O(1) RVA 快速路徑並支援 `.text` 唯一簽章 fallback（0 或 >1 筆皆 fail-closed），後續可依需求為各 hook target 補上實測唯一簽章。
 - [x] 檢查 `local/beta-test/screen-settings-check2.png`：已確認透明效果來自使用者系統插件；同時於 `crates/pv-loader/src/ui.rs` `WM_CTLCOLORSTATIC` 補上 `SetTextColor(0x001E_1F22)` 與 `SetBkColor(BG_COLOR_REF)` 確保 `STATIC` 標籤清晰可讀。
 - [ ] 補齊 access gate / net hook 的隔離動態測試方案（需使用者同意隔離帳號或 VM）。
+- [ ] **2.0.101989 原生 hook 移植**：將嵌入式 GPUI 設定、右鍵選單、網路 hook 的 2.0.101652 RVA 對應到新版本或補上跨版本定位器（目前 access-gate 已支援跨版本；其他 hook 仍以 2.0.101652 動態驗證）。
 
 ## C. UI 精細還原（暫緩，待 B 完成後推進）
 - [ ] 側邊欄位置（移至 `通知` 下方、`帳單` 上方）與對應圖示（齒輪/插頭/畫筆等）。
 - [ ] `Plugins` 搜尋輸入框（`element_input_*` ABI 逆向）與 Tag 下拉篩選。
 - [ ] Plugin 詳細設定 Modal 與更多 `Vencord` 分頁原生元件。
+
+## D. 本輪新增：Access-gate、Launcher 雙版本、安裝／解除安裝與文件（已完成）
+### D1. 跨版本 Access-gate Bypass
+- [x] 新增 `crates/pv-loader/src/access_gate.rs`：9 個 Phoenix app-access experiment 名稱、`.rdata` 字串搜尋、非可執行資料 section 的 8-byte 對齊 slot 掃描、前置 slice 候選（`-2*width`、`-4*width`，`0<len<=256`、inline data pointer）、一層指標表追蹤。
+- [x] x64 RIP-relative 參考掃描（opcode `0x8b`/`0x8d`、prefix `0x48`/`0x4c`、`modrm & 0xc7 == 5`）與 `.pdata` function lookup（`primaryX64` chained unwind、循環偵測、tiny-leaf `0xcc` padding fallback）。
+- [x] 每個唯一 evaluator 入口寫入 `B0 01 C3`（`Some(true)`）；至少需存在 1 個 experiment 與 1 個 evaluator，否則 fail-closed；拒絕可疑 `0x00`/`0xcc` 入口。
+- [x] 保留 2.0.101652 legacy 路徑：`ClientAccessGate` reader `RVA 0x757ce62` → `B0 02 C3`；`PV_MODE=net-active` 整合兩種版本，錯誤只記錄 log 不 panic。
+- [x] 單元測試 4 個：合成 PE 的 slot + 指標表定位、x64 chained unwind 追蹤、無 experiment fail-closed、evaluator patch 驗證。
+- [x] 對 2.0.101989 唯讀靜態分析確認 slot-ref evaluators：`0x15085bd71`、`0x1508c426c`；直接字串引用函式不列入 patch（除非也經 slot scan 命中）。
+- [ ] 2.0.101989 blocked 帳號的實際 bypass 動態驗證（需隔離 Windows 帳戶／VM；目前沒有 blocked 帳號）。
+
+### D2. Launcher 移動版／安裝版與既有 Phoenix 支援
+- [x] `crates/pv-launcher/src/main.rs`：新增 `Edition`（Portable / Installed）、`EDITION_MARKER = "pv-edition.txt"`、`detect_edition`、`install_installed_edition`、`setup`、`set-default`、`install-portable` 指令與使用說明。
+- [x] 產品路徑政策：`is_allowed_phoenix_exe` 接受既有 `%LOCALAPPDATA%\Discord\phoenix-*\Discord.exe` 與隔離 `PhoenixVencord\local\` 複本；`pv-inject` 同步允許原路徑，保留 `is_isolated_local_exe` 拒絕正式路徑與 `..` 逃逸。
+- [x] 使用既有 Phoenix 原路徑啟動／安裝，不重新下載、不修改 Phoenix 本體；產生的 `Launch-PhoenixVencord.cmd` 維持 `PV_MODE=net-active`、`--multi-instance --no-store --secrets file`，不加 `--start-minimized`。
+- [x] `crates/pv-launcher/src/gui.rs`：更新為 Portable/Installed 標題與狀態、既有 Phoenix 優先自動探索、Browse/Install 驗證放寬至產品允許路徑、新增 `Install (Installed)` 按鈕（建立安裝版、捷徑與預設 Phoenix）。
+- [x] 單元測試：路徑政策（含拒絕 `app-*` 與任意路徑）、Phoenix 探索、Portable 安裝／卸載、Installed 版本標記＋捷徑邏輯＋預設 Phoenix 設定（暫存 fixture）、注入器隔離與產品路徑守衛。
+
+### D3. 預設 Phoenix 與解除安裝
+- [x] `ensure_default_phoenix(discord_dir)`：改寫 `launcher_settings.toml` 為 `distribution = "phoenix"`；保留其他行與換行；先寫入 `launcher_settings.toml.pv-backup`；多個 `distribution` 或過大檔案 fail-closed；重複執行冪等。
+- [x] `uninstall_bundle`：只移除 `pv-inject.exe`、`pv_loader.dll`、`Launch-PhoenixVencord.cmd`、`pv-launcher.exe`（非執行中自身）、`pv-edition.txt` 與安裝版捷徑；保留 `config.toml`、Phoenix 安裝、`launcher_settings.toml` 與 `.pv-backup`。
+- [x] 暫存 fixture 測試通過；代理未修改、未注入、未終止正式安裝或讀取憑證。
+- [x] 在 `README.md` 記錄 Portable/Installed、既有 Phoenix 原路徑、預設 Phoenix、解除安裝與安全邊界。
+
+### D4. 文件與參考授權
+- [x] 新增 `licenses/`：`Vencord-GPL-3.0-or-later.txt`、`PhoeCord-GPL-3.0-or-later.txt`、`PhoeCord-NOTICE.txt`、`Sunbird-EUPL-1.2.txt`、`Ashcord-MIT.txt`、`cinder-Apache-2.0.txt`、`phoenix-themes-MIT.txt` 與 `licenses/README.md`（含 DiscordPhoenixPatcher 查無 LICENSE、僅行為參考的說明）。
+- [x] 完整重整 `README.md` 章節結構（功能、Launcher 雙版本、Access-gate、架構、建置測試、引用內容總表、環境觀察、計畫、風險、相關文件）。
+- [x] `README.md` 加入「引用內容總表（主要引用了什麼）」與 `licenses/` 連結。
+- [x] 更新 `TODO.md` 與 `HANDOFF.md` 記錄本輪實作、靜態證據與測試結果。

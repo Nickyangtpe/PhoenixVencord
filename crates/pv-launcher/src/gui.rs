@@ -1,12 +1,16 @@
-//! Native Win32 Beta launcher window for PhoenixVencord.
+//! Native Win32 launcher window for PhoenixVencord (Portable and Installed).
 //!
-//! Lets the user install/update the loader bundle next to an isolated
-//! `PhoenixVencord\local\...` Phoenix copy, launch it, open the config folder,
-//! or uninstall. The isolation guard in `install_bundle` and `pv-inject` still
-//! rejects any path outside `PhoenixVencord\local\`.
+//! Detects its edition from the `pv-edition.txt` marker: Portable runs beside
+//! its extracted folder without changing global settings; Installed lives in
+//! `%LOCALAPPDATA%\PhoenixVencord`. Both can launch an existing official
+//! Phoenix install at its original path or an isolated `local/` copy, and the
+//! "Install (Installed)" action sets up the installed edition, shortcuts and
+//! Discord's default Phoenix distribution.
 
 use crate::{
-    discover_phoenix_under, install_bundle, is_isolated_local_exe, uninstall_bundle,
+    default_discord_dir, default_installed_dir, detect_edition, discover_phoenix_under,
+    install_bundle, install_installed_edition, is_allowed_phoenix_exe, is_isolated_local_exe,
+    uninstall_bundle,
 };
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -49,6 +53,7 @@ const ID_LAUNCH_BTN: usize = 205;
 const ID_FOLDER_BTN: usize = 206;
 const ID_UNINSTALL_BTN: usize = 207;
 const ID_STATUS: usize = 208;
+const ID_INSTALLED_BTN: usize = 209;
 
 const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
 const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
@@ -238,6 +243,22 @@ fn find_local_phoenix() -> Option<PathBuf> {
     None
 }
 
+/// Prefers the existing official Phoenix install (no re-download), then falls
+/// back to an isolated local test copy.
+fn find_preferred_phoenix() -> Option<PathBuf> {
+    if let Some(discord_dir) = default_discord_dir() {
+        let installs = discover_phoenix_under(&discord_dir);
+        if let Some(ins) = installs
+            .into_iter()
+            .rev()
+            .find(|i| is_allowed_phoenix_exe(&i.exe))
+        {
+            return Some(ins.exe);
+        }
+    }
+    find_local_phoenix()
+}
+
 unsafe fn browse_phoenix(owner: Hwnd) {
     let mut file_buf = [0u16; 1024];
     let current = get_text(PHOENIX_HWND, 1020);
@@ -249,7 +270,7 @@ unsafe fn browse_phoenix(owner: Hwnd) {
     let filter: Vec<u16> = "Phoenix Discord.exe (Discord.exe)\0Discord.exe\0All files (*.*)\0*.*\0\0"
         .encode_utf16()
         .collect();
-    let title = wide("Select an isolated local copy of Phoenix Discord.exe");
+    let title = wide("Select an existing Phoenix Discord.exe or an isolated local copy");
     let mut ofn = OpenFileNameW {
         l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
         hwnd_owner: owner,
@@ -281,16 +302,16 @@ unsafe fn browse_phoenix(owner: Hwnd) {
             .position(|&c| c == 0)
             .unwrap_or(file_buf.len());
         let path = String::from_utf16_lossy(&file_buf[..end]);
-        if is_isolated_local_exe(Path::new(&path)) {
+        if is_allowed_phoenix_exe(Path::new(&path)) {
             set_text(PHOENIX_HWND, &path);
             set_text(
                 STATUS_HWND,
-                "Selected isolated local Phoenix copy. Click Install / Update.",
+                "Selected Phoenix Discord.exe (existing install or local copy). Click Install / Update.",
             );
         } else {
             set_text(
                 STATUS_HWND,
-                "Refused: Beta only allows copies under PhoenixVencord\\local\\. Copy the Phoenix folder there first.",
+                "Refused: select %LOCALAPPDATA%\\Discord\\phoenix-*\\Discord.exe or a PhoenixVencord\\local\\ copy.",
             );
         }
     }
@@ -351,7 +372,7 @@ unsafe extern "system" fn wnd_proc(
             let lbl1 = CreateWindowExW(
                 0,
                 cls_static.as_ptr(),
-                wide("Phoenix local copy (Discord.exe):").as_ptr(),
+                wide("Phoenix (Discord.exe, existing install or local copy):").as_ptr(),
                 WS_CHILD | WS_VISIBLE,
                 14,
                 14,
@@ -476,16 +497,30 @@ unsafe extern "system" fn wnd_proc(
                 hinst,
                 std::ptr::null_mut(),
             );
+            let installed_btn = CreateWindowExW(
+                0,
+                cls_btn.as_ptr(),
+                wide("Install (Installed)").as_ptr(),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                14,
+                170,
+                160,
+                30,
+                hwnd,
+                ID_INSTALLED_BTN as Hmenu,
+                hinst,
+                std::ptr::null_mut(),
+            );
 
             STATUS_HWND = CreateWindowExW(
                 0,
                 cls_static.as_ptr(),
-                wide("Beta: only isolated copies under PhoenixVencord\\local\\ are allowed.").as_ptr(),
+                wide("Ready. Select an existing Phoenix install or isolated local copy.").as_ptr(),
                 WS_CHILD | WS_VISIBLE,
                 14,
-                176,
+                212,
                 584,
-                66,
+                56,
                 hwnd,
                 ID_STATUS as Hmenu,
                 hinst,
@@ -502,6 +537,7 @@ unsafe extern "system" fn wnd_proc(
                 launch_btn,
                 folder_btn,
                 uninstall_btn,
+                installed_btn,
                 STATUS_HWND,
             ] {
                 if !w.is_null() && !font.is_null() {
@@ -509,9 +545,17 @@ unsafe extern "system" fn wnd_proc(
                 }
             }
 
+            let edition = detect_edition(&src_dir());
             let dest = src_dir();
             set_text(DEST_HWND, &dest.to_string_lossy());
-            if let Some(phoenix) = find_local_phoenix() {
+            set_text(
+                STATUS_HWND,
+                &format!(
+                    "Edition: {}. Select an existing Phoenix Discord.exe (no re-download) or a local copy.",
+                    edition.label()
+                ),
+            );
+            if let Some(phoenix) = find_preferred_phoenix() {
                 set_text(PHOENIX_HWND, &phoenix.to_string_lossy());
             }
             0
@@ -523,10 +567,10 @@ unsafe extern "system" fn wnd_proc(
                 ID_INSTALL_BTN => {
                     let phoenix = PathBuf::from(get_text(PHOENIX_HWND, 1020).trim());
                     let dest = PathBuf::from(get_text(DEST_HWND, 1020).trim());
-                    if phoenix.as_os_str().is_empty() || !is_isolated_local_exe(&phoenix) {
+                    if phoenix.as_os_str().is_empty() || !is_allowed_phoenix_exe(&phoenix) {
                         set_text(
                             STATUS_HWND,
-                            "Refused: select a Phoenix Discord.exe under PhoenixVencord\\local\\.",
+                            "Refused: select %LOCALAPPDATA%\\Discord\\phoenix-*\\Discord.exe or a PhoenixVencord\\local\\ copy.",
                         );
                         return 0;
                     }
@@ -565,7 +609,7 @@ unsafe extern "system" fn wnd_proc(
                         Ok(child) => set_text(
                             STATUS_HWND,
                             &format!(
-                                "Launched isolated Phoenix (pid {}). In-game settings: Ctrl+Shift+V.",
+                                "Launched Phoenix (pid {}). In-game settings: Ctrl+Shift+V.",
                                 child.id()
                             ),
                         ),
@@ -587,9 +631,47 @@ unsafe extern "system" fn wnd_proc(
                     match uninstall_bundle(&dest) {
                         Ok(n) => set_text(
                             STATUS_HWND,
-                            &format!("Removed {n} loader files (config.toml kept)."),
+                            &format!(
+                                "Removed {n} PhoenixVencord files (Phoenix install and config.toml kept)."
+                            ),
                         ),
                         Err(e) => set_text(STATUS_HWND, &format!("Uninstall failed: {e}")),
+                    }
+                }
+                ID_INSTALLED_BTN => {
+                    let phoenix = PathBuf::from(get_text(PHOENIX_HWND, 1020).trim());
+                    if phoenix.as_os_str().is_empty() || !is_allowed_phoenix_exe(&phoenix) {
+                        set_text(
+                            STATUS_HWND,
+                            "Refused: select %LOCALAPPDATA%\\Discord\\phoenix-*\\Discord.exe or a PhoenixVencord\\local\\ copy.",
+                        );
+                        return 0;
+                    }
+                    let Some(dest) = default_installed_dir() else {
+                        set_text(STATUS_HWND, "LOCALAPPDATA is not set.");
+                        return 0;
+                    };
+                    let discord_dir = default_discord_dir();
+                    match install_installed_edition(
+                        &src_dir(),
+                        &dest,
+                        &phoenix,
+                        discord_dir.as_deref(),
+                        true,
+                    ) {
+                        Ok(outcome) => set_text(
+                            STATUS_HWND,
+                            &format!(
+                                "Installed edition ready in {}. Discord default Phoenix: {}.",
+                                outcome.dest_dir.display(),
+                                if outcome.default_changed {
+                                    "updated"
+                                } else {
+                                    "already set"
+                                }
+                            ),
+                        ),
+                        Err(e) => set_text(STATUS_HWND, &format!("Installed edition setup failed: {e}")),
                     }
                 }
                 _ => {}
@@ -610,7 +692,7 @@ pub fn run_gui() {
         if BG_BRUSH.is_null() {
             BG_BRUSH = CreateSolidBrush(BG_COLOR_REF);
         }
-        let cls = wide("PhoenixVencordBetaLauncher");
+        let cls = wide("PhoenixVencordLauncher");
         let wc = WndClassExW {
             cb_size: std::mem::size_of::<WndClassExW>() as u32,
             style: 0x0003, // CS_VREDRAW | CS_HREDRAW
@@ -626,7 +708,7 @@ pub fn run_gui() {
             h_icon_sm: std::ptr::null_mut(),
         };
         RegisterClassExW(&wc);
-        let title = wide("PhoenixVencord Beta Launcher");
+        let title = wide("PhoenixVencord Launcher");
         let hwnd = CreateWindowExW(
             0,
             cls.as_ptr(),
@@ -635,7 +717,7 @@ pub fn run_gui() {
             120,
             120,
             640,
-            300,
+            340,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             hinst,
