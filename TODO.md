@@ -42,14 +42,14 @@
 - [x] Plugins 分頁基礎版面與開關/篩選接線（35 個外掛雙欄 `AddonCard`、啟用開關、展開設定；搜尋欄與 Modal 移至 §C）。
 - [x] Themes 分頁：本地 `.theme.css` 目錄掃描、啟用/停用、QuickCSS 檔案存取（接 `pv-core`）。
 - [x] Updater / Cloud / Backup & Restore / Patch Helper 頁面功能接線（已實作 Backup & Restore JSON 匯出/匯入；Cloud / Updater 基礎按鈕與狀態已接線）。
-- [x] 所有設定變更實際寫回持久化設定檔（不只 `PV_CONFIG` env）並即時生效；外掛清單與 39 個外掛一致。
+- [x] 所有設定變更實際寫回持久化設定檔（不只 `PV_CONFIG` env）並即時生效；外掛清單與 41 個外掛一致。
 - [ ] 文字輸入/對話框 ABI（若 GPUI 原生不可用則持續保留獨立 Win32 設定視窗 fallback）。
 
 ### A4. 測試與驗證
-- [x] 單元測試：layout/state/頁面模型/設定序號化（不需 Phoenix）；包含 call patch、abs jmp、stub bytes、near allocator、selection、captures 驗證、wrapper vtable、style writer。（`cargo test --workspace --offline` 86 passed）
+- [x] 單元測試：layout/state/頁面模型/設定序號化（不需 Phoenix）；包含 call patch、abs jmp、stub bytes、near allocator、selection、captures 驗證、wrapper vtable、style writer、`.text` 唯一簽章掃描。（`cargo test --workspace --offline` 91 passed）
 - [x] 動態 smoke test：已在 `local/` 複本實機確認全 7 個分頁渲染、頁內點擊重繪、無 crash，日誌只在 `%LOCALAPPDATA%\DiscordPhoenix\`。
 - [x] 確認不影響生產安裝、不讀取憑證、無 `--start-minimized`。
-- [x] 執行 `cargo test --workspace --offline`（86 passed）與 `cargo build --workspace --release --offline`（exit 0）。
+- [x] 執行 `cargo test --workspace --offline`（91 passed）與 `cargo build --workspace --release --offline`（exit 0）。
 - [x] 重建 Beta 套件與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（含最新 `pv_loader.dll`、`pv-launcher.exe`、`pv-inject.exe`）。
 
 ## B. 架構與功能主線（目前優先）
@@ -57,9 +57,9 @@
 - [x] **Themes 實檔掃描與套用**：實作 `list_local_themes()`（掃描 `themes/*.theme.css`）、`ensure_quickcss_file()`、`reload_quickcss()`，並接上嵌入式 `Themes` 分頁按鈕（單擊切換啟用/停用並立即刷新 overlay）。
 - [x] **Backup & Restore 實作**：`pv-core` 新增 `Config::from_json` / `to_json_pretty`；`pv-loader` 實作 `export_settings_json()` / `import_settings_json()`（`vencord-backup.json`），已接上嵌入式按鈕並附單元測試。
 - [x] **Quick Actions 實際接線**：`Open Settings Folder`、`Open Themes Folder`、`Edit QuickCSS` 透過 `explorer` 開啟實際路徑。
-- [ ] **Plugins 行為深化與擴充**：已新增第 36～39 個外掛（`CustomIdle`、`NewGuildSettings`、`ForceOwnerCrown`、`PauseInvitesForever`），持續檢視其餘可於網路/Gateway 層直接運作的上游外掛 (`../Vencord/src/plugins/`)。
-- [ ] **跨版本韌性 / 簽章掃描**：檢視 `pv-loader` 內硬編碼 RVA 的 fallback 與 prologue 檢查，降低未來 Phoenix 小改版失效風險。
-- [x] 檢查 `local/beta-test/screen-settings-check2.png`：確認 Win32 設定視窗 `STATIC` 標籤文字因 `WM_CTLCOLORSTATIC` 未設 `SetTextColor` / `SetBkColor` 而呈現白字淺底幾乎不可見，已於 `crates/pv-loader/src/ui.rs` 補上深色文字 (`0x001E_1F22`) 與底色對齊。
+- [ ] **Plugins 行為深化與擴充**：已新增第 36～41 個外掛（`CustomIdle`、`NewGuildSettings`、`ForceOwnerCrown`、`PauseInvitesForever`、`SpotifyCrack`、`StreamerModeOnStream`），持續檢視其餘可於網路/Gateway 層直接運作的上游外掛 (`../Vencord/src/plugins/`)。
+- [x] **跨版本韌性 / 簽章掃描基礎**：新增 `crates/pv-loader/src/sigscan.rs` 與 `detour::resolve_hook_target`，保留 O(1) RVA 快速路徑並支援 `.text` 唯一簽章 fallback（0 或 >1 筆皆 fail-closed），後續可依需求為各 hook target 補上實測唯一簽章。
+- [x] 檢查 `local/beta-test/screen-settings-check2.png`：已確認透明效果來自使用者系統插件；同時於 `crates/pv-loader/src/ui.rs` `WM_CTLCOLORSTATIC` 補上 `SetTextColor(0x001E_1F22)` 與 `SetBkColor(BG_COLOR_REF)` 確保 `STATIC` 標籤清晰可讀。
 - [ ] 補齊 access gate / net hook 的隔離動態測試方案（需使用者同意隔離帳號或 VM）。
 
 ## C. UI 精細還原（暫緩，待 B 完成後推進）

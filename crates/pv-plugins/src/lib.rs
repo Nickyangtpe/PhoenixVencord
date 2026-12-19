@@ -36,6 +36,8 @@ pub mod send_timestamps;
 pub mod show_hidden_channels;
 pub mod silent_message_toggle;
 pub mod silent_typing;
+pub mod spotify_crack;
+pub mod streamer_mode_on_stream;
 pub mod super_reaction_tweaks;
 pub mod text_replace;
 pub mod unindent;
@@ -85,6 +87,8 @@ pub fn builtin_plugins() -> Vec<Box<dyn Plugin>> {
         Box::new(new_guild_settings::NewGuildSettings),
         Box::new(force_owner_crown::ForceOwnerCrown),
         Box::new(pause_invites_forever::PauseInvitesForever),
+        Box::new(spotify_crack::SpotifyCrack),
+        Box::new(streamer_mode_on_stream::StreamerModeOnStream),
     ]
 }
 

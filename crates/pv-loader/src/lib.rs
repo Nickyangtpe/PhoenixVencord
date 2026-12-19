@@ -16,6 +16,7 @@
 
 mod detour;
 mod embedded;
+mod sigscan;
 mod ui;
 
 use detour::{apply_patch, install_counting_detour, install_observer_detour, HookTarget};
@@ -63,16 +64,19 @@ const TARGET_HTTP_SEND: HookTarget = HookTarget {
     name: "http_send",
     rva: 0x0e982640,
     expected_prologue: &[0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53],
+    fallback_sig: None,
 };
 const TARGET_HTTP_POLL: HookTarget = HookTarget {
     name: "http_poll",
     rva: 0x0e9a1940,
     expected_prologue: &[0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53],
+    fallback_sig: None,
 };
 const TARGET_GATEWAY_SEND_TEXT: HookTarget = HookTarget {
     name: "gateway_send_text",
     rva: 0x0e8bbb20,
     expected_prologue: &[0x55, 0x56, 0x57, 0x48, 0x83, 0xec, 0x70, 0x48, 0x8d, 0x6c, 0x24, 0x70],
+    fallback_sig: None,
 };
 const TARGET_GATEWAY_INFLATE: HookTarget = HookTarget {
     name: "gateway_inflate",
@@ -81,11 +85,13 @@ const TARGET_GATEWAY_INFLATE: HookTarget = HookTarget {
         0x55, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xc8, 0x00, 0x00, 0x00, 0x48, 0x8d, 0xac, 0x24,
         0x80, 0x00, 0x00, 0x00,
     ],
+    fallback_sig: None,
 };
 const TARGET_GATEWAY_FRAME: HookTarget = HookTarget {
     name: "gateway_frame",
     rva: 0x0e8b2020,
     expected_prologue: &[0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53],
+    fallback_sig: None,
 };
 const TARGET_MANA_SET_GLOBAL: HookTarget = HookTarget {
     name: "mana_set_global",
@@ -94,11 +100,13 @@ const TARGET_MANA_SET_GLOBAL: HookTarget = HookTarget {
         0x55, 0x56, 0x57, 0x48, 0x81, 0xec, 0xa0, 0x00, 0x00, 0x00, 0x48, 0x8d, 0xac, 0x24, 0x80,
         0x00, 0x00, 0x00,
     ],
+    fallback_sig: None,
 };
 const TARGET_MANA_THEME_SYNC: HookTarget = HookTarget {
     name: "mana_theme_sync",
     rva: 0x0a12f600,
     expected_prologue: &[0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53],
+    fallback_sig: None,
 };
 const TARGET_OVERLAY_RENDER: HookTarget = HookTarget {
     name: "overlay_render",
@@ -106,11 +114,13 @@ const TARGET_OVERLAY_RENDER: HookTarget = HookTarget {
     expected_prologue: &[
         0x56, 0x48, 0x83, 0xec, 0x30, 0x48, 0x89, 0xce, 0x48, 0x8b, 0x44, 0x24, 0x60,
     ],
+    fallback_sig: None,
 };
 const TARGET_RUST_ALLOC: HookTarget = HookTarget {
     name: "rust_alloc",
     rva: 0x075653b0,
     expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xec, 0x28, 0x48, 0x89, 0xd7, 0x48, 0x89, 0xce],
+    fallback_sig: None,
 };
 
 #[link(name = "kernel32")]

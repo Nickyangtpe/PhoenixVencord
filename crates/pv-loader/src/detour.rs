@@ -44,6 +44,36 @@ pub struct HookTarget {
     pub name: &'static str,
     pub rva: usize,
     pub expected_prologue: &'static [u8],
+    pub fallback_sig: Option<&'static str>,
+}
+
+/// Resolves `spec` to a validated target address, trying the fast O(1) RVA
+/// first and falling back to `.text` unique-signature scan if `fallback_sig` is set.
+pub fn resolve_hook_target(base: usize, spec: &HookTarget) -> Result<usize, String> {
+    if spec.expected_prologue.len() < 12 {
+        return Err(format!("{}: prologue shorter than 12 bytes", spec.name));
+    }
+
+    let target = base + spec.rva;
+    if crate::embedded::memory::is_readable(target, spec.expected_prologue.len()) {
+        let original = unsafe {
+            std::slice::from_raw_parts(target as *const u8, spec.expected_prologue.len())
+        };
+        if original == spec.expected_prologue {
+            return Ok(target);
+        }
+    }
+
+    if let Some(sig) = spec.fallback_sig {
+        if let Ok(addr) = crate::sigscan::scan_text_unique(base, sig, spec.expected_prologue) {
+            return Ok(addr);
+        }
+    }
+
+    Err(format!(
+        "{}: prologue mismatch at {:#x}; refusing to patch",
+        spec.name, spec.rva
+    ))
 }
 
 /// Builds the 12-byte absolute jump sequence: `mov rax, addr; jmp rax`.
@@ -113,20 +143,7 @@ pub fn install_observer_detour(
     spec: &HookTarget,
     observer: extern "C" fn(usize, usize, usize, usize),
 ) -> Result<(usize, usize), String> {
-    if spec.expected_prologue.len() < 12 {
-        return Err(format!("{}: prologue shorter than 12 bytes", spec.name));
-    }
-
-    let target = base + spec.rva;
-    let original = unsafe {
-        std::slice::from_raw_parts(target as *const u8, spec.expected_prologue.len())
-    };
-    if original != spec.expected_prologue {
-        return Err(format!(
-            "{}: prologue mismatch at {:#x}; refusing to patch",
-            spec.name, spec.rva
-        ));
-    }
+    let target = resolve_hook_target(base, spec)?;
 
     let page = unsafe {
         VirtualAlloc(
@@ -210,20 +227,7 @@ pub fn install_counting_detour(
     spec: &HookTarget,
     counter: &AtomicU64,
 ) -> Result<(usize, usize), String> {
-    if spec.expected_prologue.len() < 12 {
-        return Err(format!("{}: prologue shorter than 12 bytes", spec.name));
-    }
-
-    let target = base + spec.rva;
-    let original = unsafe {
-        std::slice::from_raw_parts(target as *const u8, spec.expected_prologue.len())
-    };
-    if original != spec.expected_prologue {
-        return Err(format!(
-            "{}: prologue mismatch at {:#x}; refusing to patch",
-            spec.name, spec.rva
-        ));
-    }
+    let target = resolve_hook_target(base, spec)?;
 
     let page = unsafe {
         VirtualAlloc(

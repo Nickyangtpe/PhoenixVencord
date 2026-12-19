@@ -27,12 +27,13 @@
     - `config_file_path()`（未設 `PV_CONFIG` 時回落 `%LOCALAPPDATA%\PhoenixVencord\config.toml`）、`themes_dir()` / `list_local_themes()`、`ensure_quickcss_file()` / `reload_quickcss()`、`open_path_in_shell()`、`export_settings_json()` / `import_settings_json()`
     - 修正 `pages.rs` 切換主題預設 / 清除主題時漏呼叫 `refresh_theme_overlay_from_host()` 的 bug
     - 嵌入式 `Vencord` / `Themes` / `Backup & Restore` 按鈕已接上真實檔案系統與 JSON 匯出/匯入動作（`866f795`）
-  - 新增第 36～39 個外掛與 Win32 設定視窗文字修復：
-    - `crates/pv-plugins/src/{custom_idle,new_guild_settings,force_owner_crown,pause_invites_forever}.rs`（累計 **39 個內建外掛**）
-    - `crates/pv-loader/src/ui.rs`：`WM_CTLCOLORSTATIC` 補上 `SetTextColor(0x001E_1F22)` 與 `SetBkColor(BG_COLOR_REF)`，修正 `screen-settings-check2.png` 觀察到的 `STATIC` 標籤白字淺底不可見問題
+  - 新增第 36～41 個外掛、Win32 設定文字修復與跨版本簽章掃描基礎：
+    - `crates/pv-plugins/src/{custom_idle,new_guild_settings,force_owner_crown,pause_invites_forever,spotify_crack,streamer_mode_on_stream}.rs`（累計 **41 個內建外掛**）
+    - `crates/pv-loader/src/sigscan.rs` + `detour::resolve_hook_target`：支援 IDA 風格 wildcard `.text` 唯一簽章掃描 fallback（0 或多筆皆 fail-closed）
+    - `crates/pv-loader/src/ui.rs`：`WM_CTLCOLORSTATIC` 補上 `SetTextColor(0x001E_1F22)` 與 `SetBkColor(BG_COLOR_REF)`（`screen-settings-check2.png` 透明效果已確認來自使用者系統插件）
   - 更早：網路 hook、主題 `mana_theme_sync` reload、`pv-proxy`、`pv-core`、`pv-plugins` 等
 - 已驗證（實際跑過）：
-  - `cargo test --workspace --offline`：exit 0，合計 **86 tests passed**（7 pv-core + 1 pv-inject + 3 pv-launcher + 20 pv-loader + 51 pv-plugins + 4 pv-proxy）
+  - `cargo test --workspace --offline`：exit 0，合計 **91 tests passed**（7 pv-core + 1 pv-inject + 3 pv-launcher + 22 pv-loader + 54 pv-plugins + 4 pv-proxy）
   - `cargo build --workspace --release --offline`：exit 0，已更新 `local/PhoenixVencord-Beta/{pv_loader.dll,pv-launcher.exe,pv-inject.exe}` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（約 910 KB）
   - **嵌入式 GPUI 設定 1:1 視覺對齊實機驗證（`local/phoenix-2.0.101652/Discord.exe`，只用 `local/` 複本，PID `16480`）**：
     - `exact-1-vencord.png`、`exact-2-plugins.png`、`exact-3-themes.png`、`exact-5-cloud.png`、`exact-6-backup.png` 全部渲染正常、無閃退
