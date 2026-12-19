@@ -230,7 +230,7 @@ Vencord 等外掛體驗需要先繞過這層 client-side access gate，讓沒有
 - `pv-launcher launch` 每次啟動都重新探索 `%LOCALAPPDATA%\Discord\phoenix-*` 並選擇最新版本（`discover_phoenix_under` 排序後取最後一個），找不到才用 `PV_PHOENIX`；隨後以 `pv-inject.exe <Discord.exe> <pv_loader.dll> -- --multi-instance --no-store --secrets file ...` 注入，並設定 `PV_MODE=net-active`、`PV_CONFIG`、`PV_LOG`。因此 Phoenix 更新到新 `phoenix-<version>` 後，舊捷徑仍會啟動最新版並載入最新 `pv_loader.dll`。
 - `shortcut_paths()` 改用 `SHGetKnownFolderPath` 取得 `FOLDERID_Desktop` 與 `FOLDERID_Programs`（`shell32`／`ole32` FFI），失敗才退回 `%USERPROFILE%\Desktop`、`%APPDATA%\Microsoft\Windows\Start Menu\Programs`；桌面被 OneDrive 重導向時仍可建立捷徑。
 - 注意（推論／限制）：直接執行官方 `%LOCALAPPDATA%\Discord\phoenix-*\Discord.exe` 或官方啟動器不會經過 `pv-inject.exe`，因此不會載入 `pv_loader.dll` 與 gate patch；重啟 Phoenix 必須使用 PhoenixVencord 捷徑／`Launch-PhoenixVencord.cmd`／Launcher 的 Launch 按鈕。代理不修改官方 Phoenix 檔案或系統啟動項目。
-- 既有 Installed 版需以新封裝重新執行 `pv-launcher.exe setup` 或 GUI `Install (Installed)`（會覆寫 `%LOCALAPPDATA%\PhoenixVencord` 內二進位與重新產生 `.cmd`）；代理依安全規則不直接更新正式安裝。
+- 既有 Installed 版需以新封裝重新執行 `pv-launcher.exe install`（或 `setup`／GUI `Install`）（會覆寫 `%LOCALAPPDATA%\PhoenixVencord` 內二進位與重新產生 `.cmd`）；代理依安全規則不直接更新正式安裝。
 
 `Image`（`lib.rs`）在 PE parse 時擴充記錄：所有 section 的 `executable` 旗標、`.pdata` function table（`pdata_functions: Vec<(begin,end,unwind)>`）、`read_rva()` 與 raw bytes 存取；`log_sections()` 將 `.text/.rdata/.pdata` RVA/大小寫入 `PV_LOG`。
 
@@ -314,5 +314,5 @@ print(hits)
 - 2.0.101652 的 legacy `ClientAccessGate` reader patch（RVA `0x757ce62` → `B0 02 C3`）已保留並整合。
 - 2.0.101989 的跨版本 experiment-slot／RIP-reference／`.pdata` evaluator patch（`B0 01 C3`）已以 Rust 獨立實作，對 2.0.101989 靜態定位到 `0x15085bd71` 與 `0x1508c426c`；但實際 blocked 帳號重啟仍會因 `ClientAccessGate` 元件位元組（0/1）進入 gate 頁。
 - 新增 mapper patch：以唯一 15-byte 簽章定位 `0x1508c419d`，改寫為 `B8 02 00 00 00 C3`（`mov eax, 2; ret`），使 `0x146752590` 的所有 7 個 caller（route handler、observer 等）都看到「無閘門」；route handler 因此走 `0x1467dc266` normal page。mapper patch 為新版成功必要條件，失敗時 fail-closed 回報錯誤。
-- Launcher 重啟路徑改為每次透過 `pv-launcher launch` 重新探索最新官方 Phoenix 後注入；捷徑改用 Windows Known Folder API。既有 Installed 版需以新封裝重新 `setup`／`Install (Installed)` 更新，重啟時使用 PhoenixVencord 捷徑（直接開官方 Phoenix 不經注入）。
+- Launcher 重啟路徑改為每次透過 `pv-launcher launch` 重新探索最新官方 Phoenix 後注入；捷徑改用 Windows Known Folder API。既有 Installed 版需以新封裝重新 `install`／`setup`／GUI `Install` 更新，重啟時使用 PhoenixVencord 捷徑（直接開官方 Phoenix 不經注入）。
 - 真正「無 Nitro 進入 Phoenix」的動態驗證仍需在隔離 blocked 帳號／VM 或由使用者更新後重啟驗證；在那之前只能標示為「靜態分析、單元測試與 release build 通過，更新後動態效果待驗證」。

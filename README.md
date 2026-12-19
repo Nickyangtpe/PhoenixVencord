@@ -3,9 +3,9 @@
 > 把 Vencord 的外掛能力與原生設定體驗帶到 **Discord Phoenix**（Rust + GPUI）的獨立移植專案。
 > 目標：用 Rust 從零重現實用的 Vencord 外掛、原生 UI 修改（右鍵選單、Modal/MessageBox、嵌入式設定頁），並提供可安裝在既有 Discord Phoenix 上的啟動器與安裝器。
 
-目前版本：**v0.1.0-beta.2 開發中**（44 個內建外掛、跨版本 access-gate bypass（含 2.0.101989 元件 mapper patch）、嵌入式 GPUI 設定 7 頁、原生右鍵選單 Hook、原生 Modal/MessageBox、移動版／安裝版 Launcher、沒有既有 Phoenix 時自動下載並安裝官方 Phoenix、安裝版正常開啟 Discord 自動注入 `pv-shim`）。
+目前版本：**v0.1.0-beta.2 開發中**（44 個內建外掛、跨版本 access-gate bypass（含 2.0.101989 元件 mapper patch）、嵌入式 GPUI 設定 7 頁、原生右鍵選單 Hook、原生 Modal/MessageBox、Launcher（GUI 單一 `Install` 安裝／更新 Installed 版）、沒有既有 Phoenix 時自動下載並安裝官方 Phoenix、Installed 版正常開啟 Discord 自動注入 `pv-shim`）。
 
-本文件最後更新：**2026-12-19**。文件中「觀察」代表實際唯讀檢查或執行過的結果；尚未動態驗證的項目會明確標示。
+本文件最後更新：**2026-12-20**。文件中「觀察」代表實際唯讀檢查或執行過的結果；尚未動態驗證的項目會明確標示。
 
 ---
 
@@ -43,17 +43,19 @@ PhoenixVencord 以兩條路線重現 Vencord：
 
 ## 3. Launcher、安裝與解除安裝
 
-`pv-launcher` 分成兩個版本，使用同一份 `pv-launcher.exe`：
+`pv-launcher` 使用同一份 `pv-launcher.exe`，GUI 只有一個 `Install` 按鈕：
 
-| 版本 | 位置與行為 |
+| 模式 | 位置與行為 |
 |---|---|
-| **移動版（Portable）** | 解壓縮或放在任意資料夾，直接執行 `pv-launcher.exe`；預設在啟動器所在資料夾安裝／啟動 bundle，設定標記 `pv-edition.txt` 不存在時即視為 Portable。不建立捷徑、不改 Discord 預設發行版。 |
-| **安裝版（Installed）** | 執行 `pv-launcher setup` 或 GUI 的 `Install (Installed)`：複製 bundle 到 `%LOCALAPPDATA%\PhoenixVencord`、寫入 `pv-edition.txt`（`installed`）、以 Windows Known Folder API（`SHGetKnownFolderPath`）解析桌面與開始功能表位置並建立捷徑，確保 Discord 預設使用 Phoenix，並安裝 `pv-shim` 自動注入（見 §3.2）。 |
+| **Install（安裝版；GUI 與 CLI 預設）** | 執行 `pv-launcher install [exe]`（`setup [exe]` 為相容別名）或 GUI 唯一的 `Install`：複製 bundle 到 `%LOCALAPPDATA%\PhoenixVencord`、寫入 `pv-edition.txt`（`installed`）、以 Windows Known Folder API（`SHGetKnownFolderPath`）解析桌面與開始功能表位置並建立捷徑，確保 Discord 預設使用 Phoenix，並安裝 `pv-shim` 自動注入（見 §3.2）。原本 GUI 的 `Install`／`Install / Update` 與 `Install (Installed)` 已合併為單一 `Install`，每次都安裝／更新 Installed 版。 |
+| **Portable（開發／隔離用）** | `pv-launcher install-portable [dest] [exe]` 只把 bundle 複製到 `dest`，不建立捷徑、不改 Discord 預設發行版，適合隔離測試；直接執行解壓縮資料夾中的 `pv-launcher.exe` 開啟 GUI 時，按 `Install` 仍會安裝到 `%LOCALAPPDATA%\PhoenixVencord`。 |
+
+> 封裝產物只放在 `local/PhoenixVencord-Beta/` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（`local/` 由 git 忽略）；repo 根目錄不放置 release 二進位或安裝時產生的 `Launch-PhoenixVencord.cmd`／`config.toml`。
 
 ### 3.1 使用既有 Phoenix 安裝或自動下載官方 Phoenix
 
 - 產品模式會自動探索 `%LOCALAPPDATA%\Discord\phoenix-<version>\Discord.exe`，直接使用既有安裝，**不會重新下載 Phoenix，也不會修改 Phoenix 本體檔案**。
-- **若電腦上完全沒有 Phoenix 安裝**，當使用者執行 `pv-launcher install`／`setup` 或在 GUI 按 `Install`／`Install (Installed)` 時，Launcher 會自動下載並安裝官方 stable Phoenix：
+- **若電腦上完全沒有 Phoenix 安裝**，當使用者執行 `pv-launcher install`／`setup` 或在 GUI 按 `Install` 時，Launcher 會自動下載並安裝官方 stable Phoenix：
   1. 抓取官方 manifest：`https://discord.com/api/updates/distributions/phoenix/manifests/latest?channel=stable&platform=win&arch=x64`（本機觀察版本 `2.0.101989`）。
   2. 下載 manifest 指定的 `full.distro` 官方套件，暫存於 `%LOCALAPPDATA%\Discord\download-app\<sha256>`（部分下載為 `.part`，支援 HTTP Range 續傳；下載或驗證失敗會自動重試一次）。
   3. 驗證套件的 SHA-256，再以標準 Brotli 解壓（開頭 `DMTBR001` metadata meta-block 由標準解碼器處理），讀取 ustar TAR：`delta_manifest.json` + `files/...`。
@@ -63,7 +65,7 @@ PhoenixVencord 以兩條路線重現 Vencord：
 - 測試策略：下載器開發期間以官方 manifest 實抓、合成 `.distro` fixtures 與本機 HTTP server 測試；2026-12-19 使用者指示「開始測試」後，於隔離目錄 `local/e2e-official-download/`（覆寫 `LOCALAPPDATA`／`APPDATA`／`USERPROFILE`）實際下載官方 `full.distro`（231,400,509 bytes，約 6.1 秒）並完成安裝：SHA-256 `4872f0c8...` 驗證通過、解壓 26/26 並獨立重新計算 26 個檔案 SHA-256 全部吻合、無多餘／缺少檔案、`Discord.exe` SHA-256 `12419BC3...` 與官方一致、安裝樹 748,417,821 bytes、`install-state/phoenix.toml` 為 `next = "2.0.101989"`、重複 `install` 重用既有安裝不再下載、`setup` 建立 Installed 版與捷徑並設定 `distribution = "phoenix"`（當時版本尚未包含 `pv-shim` 自動注入）；正式 `%LOCALAPPDATA%\Discord\` 測試前後完全不變。未啟動隔離下載的 `Discord.exe`（Windows Known Folder API 不受環境變數覆寫影響），因此官方啟動器辨識與 `installer.db` 是否需要同步登錄仍屬未知；詳見 [`docs/technical/official-phoenix-downloader.md`](docs/technical/official-phoenix-downloader.md) §3.5。
 - 啟動時 `Launch-PhoenixVencord.cmd` 設定 `PV_MODE=net-active`、`PV_CONFIG`、`PV_LOG`、`PV_PHOENIX` 後呼叫 `pv-launcher.exe launch %*`；`pv-launcher launch` 每次重新探索 `%LOCALAPPDATA%\Discord\phoenix-*` 並選擇最新版本，再以 `pv-inject` 對該 `Discord.exe` 進行 suspended + APC 注入 `pv_loader.dll`，帶入 `--multi-instance --no-store --secrets file`；啟動腳本**不包含** `--start-minimized`。Phoenix 更新到新 `phoenix-<version>` 後不需重新產生捷徑。
 - **重啟需求**：關閉後重新開啟時，Portable 版請使用 PhoenixVencord 的桌面／開始功能表捷徑、`Launch-PhoenixVencord.cmd` 或 Launcher 的 Launch 按鈕；直接執行官方 Phoenix `Discord.exe` 或官方啟動器不會經過 `pv-inject.exe`，因此不會載入 `pv_loader.dll`。**Installed 版**在部署 `pv-shim`（見 §3.2）後，直接正常開啟 Discord（官方捷徑／`Discord.exe`）也會自動注入。本專案不修改官方 Phoenix 版本目錄內的檔案，也不寫入 registry 或系統啟動項目。
-- **更新既有 Installed 版**：以新封裝重新執行 `pv-launcher.exe setup`（或 GUI `Install (Installed)`）會覆寫 `%LOCALAPPDATA%\PhoenixVencord` 內的二進位、重新產生 `Launch-PhoenixVencord.cmd` 與捷徑、更新 `pv-shim` 並重新套用自動注入；`config.toml` 會保留。更新前請先關閉 Phoenix。若官方更新把 root `Discord.exe` 換回官方版本，`pv-launcher status` 會顯示 `OverwrittenByOfficialUpdate`，重跑 `setup`／`Install (Installed)` 即可重新套用。
+- **更新既有 Installed 版**：以新封裝重新執行 `pv-launcher.exe install`（或 `setup`／GUI `Install`）會覆寫 `%LOCALAPPDATA%\PhoenixVencord` 內的二進位、重新產生 `Launch-PhoenixVencord.cmd` 與捷徑、更新 `pv-shim` 並重新套用自動注入；`config.toml` 會保留。更新前請先關閉 Phoenix。若官方更新把 root `Discord.exe` 換回官方版本，`pv-launcher status` 會顯示 `OverwrittenByOfficialUpdate`，重跑 `install`／`setup`／GUI `Install` 即可重新套用。
 - 產品允許的 Phoenix 路徑：
   - 既有官方安裝：`%LOCALAPPDATA%\Discord\phoenix-*\Discord.exe`
   - 隔離測試複本：`PhoenixVencord\local\...\Discord.exe`（僅供開發／測試）
@@ -75,8 +77,9 @@ PhoenixVencord 以兩條路線重現 Vencord：
 pv-launcher                      # 開啟 GUI
 pv-launcher status               # 顯示版本、Phoenix 探索結果與外掛清單
 pv-launcher discover             # 同 status：探索既有 Phoenix 與 launcher 設定
-pv-launcher install [dest] [exe] # 安裝／更新 Portable bundle（預設目前在的資料夾與既有 Phoenix）
-pv-launcher setup [exe]          # 安裝 Installed 版（%LOCALAPPDATA%\PhoenixVencord）與捷徑
+pv-launcher install [exe]         # 安裝／更新 Installed 版（%LOCALAPPDATA%\PhoenixVencord）、捷徑、預設 Phoenix 與自動注入
+pv-launcher setup [exe]           # 同 install（相容別名）
+pv-launcher install-portable [dest] [exe] # 只複製 bundle 到 dest（開發／隔離用）
 pv-launcher set-default [dir]    # 確保 Discord launcher 預設使用 Phoenix
 pv-launcher launch [args...]     # 解析最新官方 Phoenix 並以 pv-inject 注入 pv_loader.dll 啟動
 pv-launcher uninstall [dir]      # 還原官方 Discord.exe 並只移除 PhoenixVencord 檔案（保留 config.toml 與 Phoenix）
@@ -86,7 +89,7 @@ pv-launcher uninstall [dir]      # 還原官方 Discord.exe 並只移除 Phoenix
 
 使用者要求「直接開啟 Discord 也要自動注入」，且不要常駐背景、不要碰 registry，因此採用**檔案替換＋備份**：
 
-- `pv-launcher setup`／GUI `Install (Installed)`／Installed 版 `Install / Update` 會呼叫 `pv_shim::install_auto_inject`：
+- `pv-launcher install`／`setup`／GUI `Install` 會呼叫 `pv_shim::install_auto_inject`：
   1. 將 `%LOCALAPPDATA%\Discord\Discord.exe`（官方 root updater launcher，2.0.101989 安裝觀察為 677,304 bytes，SHA-256 `46b25d30…`，與 `app-*\updater_launcher.exe` 相同）以 SHA-256 驗證複製到 `Discord.exe.pv-backup`。
   2. 以原子 rename 把 root `Discord.exe` 換成 PhoenixVencord 的 `pv-shim.exe`，並寫入 `%LOCALAPPDATA%\PhoenixVencord\auto-inject.json`（記錄官方與 shim 的 SHA-256／大小）。
   3. 重複執行具冪等性；若官方更新已把 root 換回官方 launcher，會把新的官方 root 備份為 `Discord.exe.pv-backup` 後重新安裝 shim。
@@ -96,7 +99,7 @@ pv-launcher uninstall [dir]      # 還原官方 Discord.exe 並只移除 Phoenix
   - **Fallback**：注入失敗會寫入 `%LOCALAPPDATA%\PhoenixVencord\pv-shim.log`，改為啟動官方備份；若備份也不存在，一般 Phoenix 啟動會直接啟動最新 Phoenix（未注入），避免 Discord 無法開啟。
   - **缺備份修復**：若 root 已是 shim 但 `Discord.exe.pv-backup` 遺失／損壞，會嘗試從最新 `app-*\updater_launcher.exe`（觀察與官方 root launcher 位元組相同）複製還原檔。
 - **解除安裝**：`pv-launcher uninstall`／GUI `Uninstall` 會先把 `Discord.exe.pv-backup` 還原成 root `Discord.exe`（僅在 root 仍是 shim 或不存在時；若 root 已被較新的官方版本取代則保留官方版本），再移除 bundle 內的 `pv-shim.exe`、`auto-inject.json` 等 PhoenixVencord 檔案。若備份無法還原，會中止並保留 PhoenixVencord 檔案，不讓 Discord 留下壞掉的 root。
-- **狀態檢查**：`pv-launcher status` 與 GUI 初始狀態會顯示 `Auto-inject (normal Discord.exe launch): …`（`active`、`not installed`、`inactive (Discord.exe was replaced by an official update; run setup to reapply)`、`backup missing`、`state unreadable`）。
+- **狀態檢查**：`pv-launcher status` 與 GUI 初始狀態會顯示 `Auto-inject (normal Discord.exe launch): …`（`active`、`not installed`、`inactive (Discord.exe was replaced by an official update; run Install or setup to reapply)`、`backup missing`、`state unreadable`）。
 - **已知限制**：尚未在正式安裝實際部署或啟動驗證；官方更新是否會覆寫 root 並清除備份仍未觀察；非預設／重導向 `%LOCALAPPDATA%` 路徑下的行為亦未驗證。詳細設計、觀察與測試見 [`docs/technical/auto-inject.md`](docs/technical/auto-inject.md)。
 
 ### 3.3 讓 Discord 預設使用 Phoenix
@@ -185,7 +188,7 @@ PhoenixVencord/
 │   ├── pv-loader/             # DLL：PE 解析、detour/patch、access-gate、嵌入式 GPUI 設定、右鍵選單、Modal
 │   ├── pv-inject/             # suspended CreateProcessW + APC LoadLibraryW 注入器
 │   ├── pv-shim/               # 安裝版 root Discord.exe shim：正常開啟自動注入、備份／還原、fallback
-│   ├── pv-launcher/           # Portable / Installed 兩版 Launcher、安裝器、官方 Phoenix 自動下載、預設 Phoenix、解除安裝
+│   ├── pv-launcher/           # Launcher、安裝器（GUI 單一 Install）、Portable 開發指令、官方 Phoenix 自動下載、預設 Phoenix、解除安裝
 │   └── pv-proxy/              # 可選本地 CONNECT + TLS MITM proxy（ring/rustls/tokio）
 └── local/                     # gitignore：測試複本、profile、日誌、研究筆記、參考下載
 ```
@@ -202,12 +205,13 @@ cargo build --workspace --release --offline
 - `cargo test --workspace --offline`：**138 tests passed（0 failed，另 1 ignored）**
   - `pv-core` 9、`pv-inject` 2、`pv-launcher` 21（另 1 個 `#[ignore]` 是需要網路的 live manifest 測試）、`pv-loader` 32、`pv-plugins` 60、`pv-proxy` 4、`pv-shim` 10。
 - `cargo build --workspace --release --offline`：成功（exit 0）。
-- `pv-shim` release：`pv-shim.exe` 326,144 bytes，SHA-256 `b576d2a7190701b7…`，PE subsystem 2（GUI），含 `PHOENIXVENCORD_AUTO_INJECT_SHIM_V1` 標記；單元測試 10 passed；`local/e2e-auto-inject/run-auto-inject-e2e.ps1` 隔離端到端全部通過（一般啟動、`--processStart` + 過濾 `--start-minimized`、非 Phoenix／管理旗標委派、注入失敗 fallback 與 log、官方更新覆寫後重裝、解除安裝還原、缺備份直接 fallback、正式 root hash 前後不變）。
+- `pv-launcher` release：`pv-launcher.exe` 1,319,936 bytes，SHA-256 `f63d0298ab89bb9d…`；GUI 已合併為單一 `Install`（安裝／更新 Installed 版），CLI `install`／`setup` 同步安裝 Installed 版，`install-portable` 保留為開發／隔離指令。
+- `pv-shim` release：`pv-shim.exe` 326,144 bytes，SHA-256 `8cc1e9aa6a130ccc…`，PE subsystem 2（GUI），含 `PHOENIXVENCORD_AUTO_INJECT_SHIM_V1` 標記（offset 246000）；單元測試 10 passed；`local/e2e-auto-inject/run-auto-inject-e2e.ps1` 隔離端到端全部通過（一般啟動、`--processStart` + 過濾 `--start-minimized`、非 Phoenix／管理旗標委派、注入失敗 fallback 與 log、官方更新覆寫後重裝、解除安裝還原、缺備份直接 fallback、正式 root hash 前後不變）。
 - 官方 Phoenix 下載器：`cargo test -p pv-launcher --offline` 20 passed, 1 ignored（合成 `.distro` fixtures + 本機 HTTP server 測試）＋ live manifest 測試 1 passed（`--ignored`，只抓小型 manifest，輸出 `version=2.0.101989`、`sha256=4872f0c8...`）。
 - Access-gate 新增測試：`access_gate::tests::patches_unique_gate_mapper_to_return_no_gate`、`fails_closed_on_missing_or_ambiguous_gate_mapper`；launcher 新增 `launch_prefers_newest_official_and_falls_back_to_env_hint` 與 `.cmd` 內容測試（皆通過）。
 - 官方 Phoenix 下載器隔離端到端（CLI，`local/e2e-official-download/`）：空白環境 `install` 下載 231,400,509 bytes、驗證並安裝 26/26 檔案；獨立核對安裝樹 26 檔案 / 748,417,821 bytes、0 雜湊不符、0 缺少、0 多餘；重複 `install` 不下載；`setup` 安裝 Installed 版、建立捷徑、設定 `distribution = "phoenix"`；正式安裝前後檔案數／大小／mtime 不變。GUI 完整下載點擊流程未執行。
 - 動態 smoke test 只使用 `local/phoenix-2.0.101652/Discord.exe` 複本；代理不曾注入、修改或終止正式安裝行程，也未啟動新下載的 `Discord.exe`（避免 Known Folder 指向正式資料）。
-- 最新封裝（2026-12-19 重建）：`local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（2,729,148 bytes，SHA-256 `9790ad2c79e3aa32d9d0400d494cb0c0dff26a03103ff7ba68f4fed5111a3c9d`；已排除測試 log 與指向本機測試複本的舊 `Launch-PhoenixVencord.cmd`，該檔由 Install/Update 自動產生；內含最新 `pv-launcher.exe` 1,331,200 bytes、`pv-shim.exe` 326,144 bytes、`pv-inject.exe`、`pv_loader.dll`、`pv-proxy.exe`、`config.toml`、`themes/example.theme.css`、`README-BETA.txt`，打包後解壓檢查各檔 SHA-256 與 `target/release` 一致；詳細內容見 `HANDOFF.md`）。
+- 最新封裝（2026-12-20 重建，只放 `local/`、不放在 repo 根目錄）：`local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（2,724,923 bytes，SHA-256 `e977ed81a093a4b443d5bd5a41b7b7ae95f96b2f8cb9410628972bcedf720334`；已排除測試 log 與指向本機測試複本的舊 `Launch-PhoenixVencord.cmd`，該檔由單一 `Install` 自動產生；內含最新 `pv-launcher.exe` 1,319,936 bytes SHA-256 `f63d0298…`、`pv-shim.exe` 326,144 bytes SHA-256 `8cc1e9aa…`、`pv-inject.exe`、`pv_loader.dll`、`pv-proxy.exe`、`config.toml`、`themes/example.theme.css`、`README-BETA.txt`，打包後解壓檢查各檔 SHA-256 與 `target/release` 一致；詳細內容見 `HANDOFF.md`）。
 
 ## 7. 引用內容總表（主要引用了什麼）
 
@@ -250,7 +254,7 @@ cargo build --workspace --release --offline
 - 登入狀態下的完整 REST/Gateway 改寫行為、本機複本登入狀態差異根因仍待釐清。
 - `Plugins` 搜尋輸入框 ABI、`settings_visibility`/`page_changed` RVA 與部分精細 UI 尚待研究。
 - 官方 Phoenix 自動下載器已在隔離環境完成完整 231 MB `full.distro` 的 CLI 端到端下載安裝（26/26 檔案逐一核對、重用既有安裝、`setup` 安裝 Installed 版）；尚未在乾淨機器啟動官方啟動器驗證是否辨識手動安裝的 `phoenix-<version>` 目錄，下載器也不寫入 `installer.db`。GUI 完整下載流程尚未實機點擊（底層由單元測試與 CLI 端到端覆蓋）。詳見 [`docs/technical/official-phoenix-downloader.md`](docs/technical/official-phoenix-downloader.md)。
-- 正常開啟自動注入（`pv-shim`）已在 `local/` 隔離 fixture 通過單元與端到端測試，但代理依安全規則未在正式安裝部署或啟動正式 Discord；官方更新是否會覆寫 root `Discord.exe`、以及重導向 `%LOCALAPPDATA%` 下的行為仍屬未知。既有 Installed 版使用者需以新封裝重跑 `pv-launcher.exe setup`／GUI `Install (Installed)` 才會部署 `pv-shim.exe`、新版 `pv_loader.dll` 與自動注入。詳見 [`docs/technical/auto-inject.md`](docs/technical/auto-inject.md)。
+- 正常開啟自動注入（`pv-shim`）已在 `local/` 隔離 fixture 通過單元與端到端測試，但代理依安全規則未在正式安裝部署或啟動正式 Discord；官方更新是否會覆寫 root `Discord.exe`、以及重導向 `%LOCALAPPDATA%` 下的行為仍屬未知。既有 Installed 版使用者需以新封裝重跑 `pv-launcher.exe install`（或 `setup`／GUI `Install`）才會部署 `pv-shim.exe`、新版 `pv_loader.dll` 與自動注入。詳見 [`docs/technical/auto-inject.md`](docs/technical/auto-inject.md)。
 
 ## 9. 分階段計畫
 

@@ -190,11 +190,11 @@ resolve_phoenix_for_install (CLI install/setup、GUI Install/Install Installed)
 ### 2.5 CLI 與 GUI 整合
 
 - CLI：
-  - `pv-launcher install [dest] [exe]`、`pv-launcher install-portable [dest] [exe]`：`[exe]` 省略時呼叫 `resolve_phoenix_for_install`；找不到既有安裝才下載。
-  - `pv-launcher setup [exe]`：同上，安裝 Installed 版並設定 Discord 預設 Phoenix。
+  - `pv-launcher install [exe]`（`setup [exe]` 為相容別名）：`[exe]` 省略時呼叫 `resolve_phoenix_for_install`；找不到既有安裝才下載。安裝／更新 Installed 版到 `%LOCALAPPDATA%\PhoenixVencord`、建立捷徑、設定 Discord 預設 Phoenix 並套用自動注入。
+  - `pv-launcher install-portable [dest] [exe]`：開發／隔離用，只把 bundle 複製到 `dest`，不建立捷徑、不改預設發行版。
   - 明確提供 `exe` 時只驗證 `is_allowed_phoenix_exe` 與存在性，**不觸發下載**。
 - GUI（`crates/pv-launcher/src/gui.rs`）：
-  - `Install`／`Install (Installed)` 改由 worker thread 執行，避免下載期間凍結視窗。
+  - GUI 已將原本的 `Install`／`Install / Update` 與 `Install (Installed)` 合併為單一 `Install`，按下後安裝／更新 Installed 版（`%LOCALAPPDATA%\PhoenixVencord`、捷徑、預設 Phoenix、自動注入），改由 worker thread 執行，避免下載期間凍結視窗。
   - worker 透過 `PostMessageW` 發送 `WM_APP_STATUS (0x8001)` 更新狀態列、`WM_APP_DONE (0x8002)` 標示完成並回填 Phoenix 路徑；全域 `WORKER_BUSY` 防止重複啟動。
   - 狀態／結果以 `Mutex` 保護的 slot 傳遞（`OnceLock<Mutex<...>>`）；`WM_APP_DONE` 會重設 `WORKER_BUSY`。
   - 欄位為空時：先找官方既有安裝 → 再找 GUI 的隔離 local 複本 → 都沒有才呼叫 `ensure_or_download_phoenix`。
@@ -332,6 +332,6 @@ python crates\pv-launcher\tests\fixtures\generate_fixtures.py
 2. **官方啟動器辨識／啟動未實測**：隔離環境只用 CLI 驗證下載與安裝樹；因 Windows Known Folder API 不受環境變數覆寫影響，未在隔離環境啟動新的 `Discord.exe`，也未用真實帳號登入驗證。
 3. **不支援 delta 套件**：只使用 manifest 的 `full` 套件；`Bsdiff`／`Existing` 操作會被拒絕。
 4. **自動代理（PAC/WinHTTP automatic proxy）**：使用 `WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY`，不支援自訂 proxy 認證或手動指定 proxy；無法保證所有網路環境都能下載。
-5. **GUI 自動下載路徑的實機點擊測試未執行**：GUI 已編譯通過，底層解析、下載、安裝與 installed 流程已由單元測試與 CLI 端到端測試覆蓋，但未在 GUI 實際點擊 `Install`／`Install (Installed)`。
+5. **GUI 自動下載路徑的實機點擊測試未執行**：GUI 已編譯通過，底層解析、下載、安裝與 installed 流程已由單元測試與 CLI 端到端測試覆蓋，但未在 GUI 實際點擊單一 `Install`。
 6. **`download_to_part` 的 Content-Length 驗證**：伺服器若省略 `Content-Length` 且非 206，僅能以解壓／SHA-256 驗證完整性；現有官方 CDN 觀察有提供 `Content-Length` 與 `Accept-Ranges`。
 7. **端到端未涵蓋 Range 續傳與雜湊不符重試的真實 CDN 情境**：這兩條路徑由本機 HTTP server 單元測試覆蓋；端到端下載為一次成功。

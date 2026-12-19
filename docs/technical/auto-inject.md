@@ -43,7 +43,7 @@
 
 ### 3.1 檔案與狀態
 
-安裝版（Installed edition，`%LOCALAPPDATA%\PhoenixVencord`）由 `pv-launcher setup`／GUI `Install (Installed)`／`Install / Update` 部署：
+安裝版（Installed edition，`%LOCALAPPDATA%\PhoenixVencord`）由 `pv-launcher install`／`setup`／GUI 單一 `Install` 部署：
 
 1. 先確保 `launcher_settings.toml` 為 `distribution = "phoenix"`（既有行為，`.pv-backup`）。
 2. `pv_shim::install_auto_inject(discord_dir, bundle_dir)`：
@@ -83,7 +83,7 @@
 - `auto_inject_status(bundle_dir)`（`pv-launcher status`／GUI 初始狀態會顯示）：
   - `NotInstalled`：沒有 `auto-inject.json`。
   - `Active`：備份存在且 root 含 shim 標記。
-  - `OverwrittenByOfficialUpdate`：備份存在但 root 已不是 shim（例如官方更新覆寫了 root `Discord.exe`）→ 提示重跑 `setup`／`Install (Installed)`。
+  - `OverwrittenByOfficialUpdate`：備份存在但 root 已不是 shim（例如官方更新覆寫了 root `Discord.exe`）→ 提示重跑 `install`／`setup`／GUI `Install`。
   - `BackupMissing`：狀態存在但備份檔不存在。
   - `StateUnreadable`：狀態檔無法解析。
 - `pv-shim.log` 只會附加記錄注入失敗與 fallback 失敗；解除安裝不刪除（與 `pv-loader.log` 相同）。
@@ -114,11 +114,11 @@
 
 - `cargo test -p pv-shim --offline`：**10 passed, 0 failed**。覆蓋：參數分類（一般／`--processStart`／管理旗標／非 Discord 目標）、distribution 解析（唯一 phoenix／其他／缺少／重複）、`plan_launch`（正常注入、非 Phoenix 委派、缺 Phoenix 委派、缺 bundle 委派）、injector 參數（順序、base args、過濾 `--start-minimized`）、安裝（備份＋替換＋狀態）、冪等重複安裝、官方更新覆寫後重新安裝、解除安裝還原、解除安裝保留較新官方 launcher、缺少備份時從 `app-*\updater_launcher.exe` 還原、非 PE 守衛、以 `Command` 啟動 `.pv-backup` PE（`cmd.exe.pv-backup` 經 `cmd /c echo` 觀察）、版本數字比較、損壞備份修復與狀態不可讀時解除安裝。
 - `cargo test --workspace --offline`：見 `HANDOFF.md` 最新數字（包含 `pv-shim` 10 tests 與 `pv-launcher` 更新後的測試）。
-- release `target/release/pv-shim.exe`：326,144 bytes，SHA-256 `b576d2a7190701b7…`；PE subsystem 2（GUI）、machine `0x8664`；`SHIM_MARKER` 在檔案 offset 246000 唯一出現一次。
+- release `target/release/pv-shim.exe`：326,144 bytes，SHA-256 `8cc1e9aa6a130ccc…`；PE subsystem 2（GUI）、machine `0x8664`；`SHIM_MARKER` 在檔案 offset 246000 唯一出現一次。
 
 ### 4.2 隔離端到端測試（`local/e2e-auto-inject/run-auto-inject-e2e.ps1`）
 
-測試在 `local/e2e-auto-inject/fixture/` 建立假的 `AppData\Local\Discord` 與 `AppData\Local\PhoenixVencord`，以 `LOCALAPPDATA` 指向 fixture 執行 `pv-launcher.exe install`，再把 `pv-inject.exe`／`pv_loader.dll` 換成只記錄呼叫的 `local/tools/fake_helper.exe`（記錄 argv、cwd、`PV_MODE`／`PV_CONFIG`／`PV_LOG`；`PV_FAKE_EXIT` 控制退出碼）。這是因為 `pv-shim` 只檢查注入器存在，實際注入邏輯只在 `local/` 外的真正 `pv-inject.exe`。
+測試在 `local/e2e-auto-inject/fixture/` 建立假的 `AppData\Local\Discord` 與 `AppData\Local\PhoenixVencord`，以 `LOCALAPPDATA` 指向 fixture 執行 `pv-launcher.exe install-portable`（fixture 預先寫入 `pv-edition.txt=installed` 以觸發 auto-inject；`uninstall` 時設定 `PV_SKIP_SHORTCUTS=1` 避免碰到真實桌面／開始功能表捷徑），再把 `pv-inject.exe`／`pv_loader.dll` 換成只記錄呼叫的 `local/tools/fake_helper.exe`（記錄 argv、cwd、`PV_MODE`／`PV_CONFIG`／`PV_LOG`；`PV_FAKE_EXIT` 控制退出碼）。這是因為 `pv-shim` 只檢查注入器存在，實際注入邏輯只在 `local/` 外的真正 `pv-inject.exe`。
 
 實際結果（exit 0，`local/e2e-auto-inject/run.log`）：**ALL AUTO-INJECT E2E CHECKS PASSED**
 
@@ -152,11 +152,11 @@
 
 ### 未知／待驗證
 
-- **官方更新是否會覆寫 root `Discord.exe` 及其流程**：若官方更新把 root `Discord.exe` 換回官方版本，`auto-inject` 會變成「被官方更新覆寫」狀態（`pv-launcher status` 可偵測），正常開啟將不再注入，需重跑 `setup`／`Install (Installed)`。官方更新是否會在未經 shim 管理命令的情況下發生、以及是否會保留／處理 `Discord.exe.pv-backup`，尚未在真實更新中觀察。
+- **官方更新是否會覆寫 root `Discord.exe` 及其流程**：若官方更新把 root `Discord.exe` 換回官方版本，`auto-inject` 會變成「被官方更新覆寫」狀態（`pv-launcher status` 可偵測），正常開啟將不再注入，需重跑 `install`／`setup`／GUI `Install`。官方更新是否會在未經 shim 管理命令的情況下發生、以及是否會保留／處理 `Discord.exe.pv-backup`，尚未在真實更新中觀察。
 - **正式安裝的實際部署與啟動**：依安全規則代理不修改正式安裝、也不啟動正式 Discord；shim 攔截真實官方捷徑、`updater_bootstrap.exe` 與真正的 `pv-inject.exe` 注入組合仍需使用者更新 Installed 版後實際測試。
 - **非預設 `LOCALAPPDATA`／重導向 Known Folder**：`pv-shim` 以 `current_exe().parent()` 取得 Discord 目錄，bundle 假設為 sibling `PhoenixVencord`；`is_official_phoenix_exe` 也以路徑結尾 `AppData\Local\Discord\phoenix-*` 判斷。若 Windows 使用者設定檔重導向（例如部分 OneDrive／企業環境）使路徑不含 `AppData\Local\Discord` 字面，shim 將不視為官方 Phoenix 而改為委派備份（fail-safe 但不注入）。尚未在重導向環境驗證。
 - **`updater_bootstrap.exe` 直接更新 root 的行為**、以及 root shim 被官方安裝器／`--updateSelf` 處理時的互動，仍屬未知；shim 對這些管理旗標一律委派備份官方 launcher。
-- 正式安裝目前已部署的 shim 尚不存在；需使用者以新封裝執行 `pv-launcher.exe setup` 或 GUI `Install (Installed)` 才會部署。
+- 正式安裝目前已部署的 shim 尚不存在；需使用者以新封裝執行 `pv-launcher.exe install`（或 `setup`／GUI `Install`）才會部署。
 
 ## 6. 工具與可重現指令
 

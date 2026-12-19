@@ -118,12 +118,14 @@ impl AutoInjectStatus {
             AutoInjectStatus::NotInstalled => "not installed",
             AutoInjectStatus::Active => "active (root Discord.exe is the PhoenixVencord shim)",
             AutoInjectStatus::OverwrittenByOfficialUpdate => {
-                "inactive (Discord.exe was replaced by an official update; run setup to reapply)"
+                "inactive (Discord.exe was replaced by an official update; run Install or setup to reapply)"
             }
             AutoInjectStatus::BackupMissing => {
-                "degraded (backup Discord.exe.pv-backup is missing; run setup to repair)"
+                "degraded (backup Discord.exe.pv-backup is missing; run Install or setup to repair)"
             }
-            AutoInjectStatus::StateUnreadable => "state file is unreadable; run setup to repair",
+            AutoInjectStatus::StateUnreadable => {
+                "state file is unreadable; run Install or setup to repair"
+            }
         }
     }
 }

@@ -1,16 +1,15 @@
-//! Native Win32 launcher window for PhoenixVencord (Portable and Installed).
+//! Native Win32 launcher window for PhoenixVencord.
 //!
-//! Detects its edition from the `pv-edition.txt` marker: Portable runs beside
-//! its extracted folder without changing global settings; Installed lives in
-//! `%LOCALAPPDATA%\PhoenixVencord`. Both can launch an existing official
-//! Phoenix install at its original path or an isolated `local/` copy, and the
-//! "Install (Installed)" action sets up the installed edition, shortcuts and
-//! Discord's default Phoenix distribution.
+//! The launcher always runs from its own bundle folder. Its single Install
+//! action installs or updates the Installed edition in
+//! `%LOCALAPPDATA%\PhoenixVencord`, creates shortcuts, sets Discord's default
+//! Phoenix distribution and enables auto-inject for normal Discord launches.
+//! It can launch an existing official Phoenix install at its original path or
+//! an isolated `local/` test copy.
 
 use crate::{
-    default_discord_dir, default_installed_dir, detect_edition, discover_phoenix_under,
-    install_bundle, install_installed_edition, is_allowed_phoenix_exe, is_isolated_local_exe,
-    uninstall_bundle, Edition,
+    default_discord_dir, default_installed_dir, discover_phoenix_under, install_installed_edition,
+    is_allowed_phoenix_exe, is_isolated_local_exe, uninstall_bundle,
 };
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -46,6 +45,7 @@ const BS_PUSHBUTTON: u32 = 0x0000;
 const BS_DEFPUSHBUTTON: u32 = 0x0001;
 const ES_LEFT: u32 = 0x0000;
 const ES_AUTOHSCROLL: u32 = 0x0080;
+const ES_READONLY: u32 = 0x0800;
 
 const SW_SHOW: i32 = 5;
 
@@ -57,7 +57,6 @@ const ID_LAUNCH_BTN: usize = 205;
 const ID_FOLDER_BTN: usize = 206;
 const ID_UNINSTALL_BTN: usize = 207;
 const ID_STATUS: usize = 208;
-const ID_INSTALLED_BTN: usize = 209;
 
 const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
 const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
@@ -398,7 +397,7 @@ unsafe fn browse_phoenix(owner: Hwnd) {
             set_text(PHOENIX_HWND, &path);
             set_text(
                 STATUS_HWND,
-                "Selected Phoenix Discord.exe (existing install or local copy). Click Install / Update.",
+                "Selected Phoenix Discord.exe (existing install or local copy). Click Install.",
             );
         } else {
             set_text(
@@ -522,7 +521,7 @@ unsafe extern "system" fn wnd_proc(
                 0,
                 cls_edit.as_ptr(),
                 std::ptr::null(),
-                WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_LEFT | ES_AUTOHSCROLL,
+                WS_CHILD | WS_VISIBLE | WS_BORDER | ES_LEFT | ES_AUTOHSCROLL | ES_READONLY,
                 14,
                 90,
                 580,
@@ -536,7 +535,7 @@ unsafe extern "system" fn wnd_proc(
             let install_btn = CreateWindowExW(
                 0,
                 cls_btn.as_ptr(),
-                wide("Install / Update").as_ptr(),
+                wide("Install").as_ptr(),
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
                 14,
                 132,
@@ -589,30 +588,16 @@ unsafe extern "system" fn wnd_proc(
                 hinst,
                 std::ptr::null_mut(),
             );
-            let installed_btn = CreateWindowExW(
-                0,
-                cls_btn.as_ptr(),
-                wide("Install (Installed)").as_ptr(),
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                14,
-                170,
-                160,
-                30,
-                hwnd,
-                ID_INSTALLED_BTN as Hmenu,
-                hinst,
-                std::ptr::null_mut(),
-            );
 
             STATUS_HWND = CreateWindowExW(
                 0,
                 cls_static.as_ptr(),
-                wide("Ready. Select an existing Phoenix install or isolated local copy.").as_ptr(),
+                wide("Ready. Click Install.").as_ptr(),
                 WS_CHILD | WS_VISIBLE,
                 14,
-                212,
+                180,
                 584,
-                56,
+                90,
                 hwnd,
                 ID_STATUS as Hmenu,
                 hinst,
@@ -629,7 +614,6 @@ unsafe extern "system" fn wnd_proc(
                 launch_btn,
                 folder_btn,
                 uninstall_btn,
-                installed_btn,
                 STATUS_HWND,
             ] {
                 if !w.is_null() && !font.is_null() {
@@ -637,8 +621,7 @@ unsafe extern "system" fn wnd_proc(
                 }
             }
 
-            let edition = detect_edition(&src_dir());
-            let dest = src_dir();
+            let dest = default_installed_dir().unwrap_or_default();
             set_text(DEST_HWND, &dest.to_string_lossy());
             let auto_note = default_installed_dir()
                 .map(|d| pv_shim::auto_inject_status(&d))
@@ -648,8 +631,8 @@ unsafe extern "system" fn wnd_proc(
             set_text(
                 STATUS_HWND,
                 &format!(
-                    "Edition: {}. Existing Phoenix is reused without re-downloading; if none exists, Install downloads official stable Phoenix automatically.{auto_note}",
-                    edition.label()
+                    "Ready. Click Install to install or update PhoenixVencord to {} (shortcuts, Discord default Phoenix, auto-inject). Existing Phoenix is reused without re-downloading; if none exists, official stable Phoenix is downloaded automatically.{auto_note}",
+                    dest.display()
                 ),
             );
             if let Some(phoenix) = find_preferred_phoenix() {
@@ -663,43 +646,51 @@ unsafe extern "system" fn wnd_proc(
                 ID_BROWSE_BTN => browse_phoenix(hwnd),
                 ID_INSTALL_BTN => {
                     let phoenix_text = get_text(PHOENIX_HWND, 1020);
-                    let dest = PathBuf::from(get_text(DEST_HWND, 1020).trim());
-                    if dest.as_os_str().is_empty() {
-                        set_text(STATUS_HWND, "Choose an install folder first.");
+                    let Some(dest) = default_installed_dir() else {
+                        set_text(STATUS_HWND, "LOCALAPPDATA is not set.");
                         return 0;
-                    }
+                    };
                     let src = src_dir();
+                    let discord_dir = default_discord_dir();
                     spawn_worker(hwnd, move |hwnd_addr| {
                         let mut progress = |msg: &str| post_status(hwnd_addr, msg);
                         let phoenix = resolve_phoenix_from_field(&phoenix_text, &mut progress)?;
-                        progress("Installing PhoenixVencord bundle...");
-                        let files = install_bundle(&src, &dest, &phoenix)?;
-                        let mut auto_note = String::new();
-                        if detect_edition(&dest) == Edition::Installed {
-                            if let Some(discord_dir) = default_discord_dir() {
-                                progress("Installing auto-inject for normal Discord launches...");
-                                let auto = pv_shim::install_auto_inject(&discord_dir, &dest)?;
-                                auto_note = format!(" Auto-inject: {}.", auto.label());
-                            }
-                        }
+                        progress("Installing PhoenixVencord (Installed edition)...");
+                        let outcome = install_installed_edition(
+                            &src,
+                            &dest,
+                            &phoenix,
+                            discord_dir.as_deref(),
+                            true,
+                        )?;
+                        let auto_note = outcome
+                            .auto_inject
+                            .as_ref()
+                            .map(|a| format!(" Auto-inject: {}.", a.label()))
+                            .unwrap_or_default();
                         Ok((
                             format!(
-                                "Installed/updated {} files in {}.{auto_note} Click Launch. Inside the game, press Ctrl+Shift+V for settings.",
-                                files.len(),
-                                dest.display()
+                                "Installed/updated {} files in {}. Discord default Phoenix: {}.{auto_note} Click Launch. Inside the game, press Ctrl+Shift+V for settings.",
+                                outcome.files.len(),
+                                outcome.dest_dir.display(),
+                                if outcome.default_changed {
+                                    "updated"
+                                } else {
+                                    "already set"
+                                }
                             ),
                             Some(phoenix),
                         ))
                     });
                 }
                 ID_LAUNCH_BTN => {
-                    let dest = PathBuf::from(get_text(DEST_HWND, 1020).trim());
+                    let Some(dest) = default_installed_dir() else {
+                        set_text(STATUS_HWND, "LOCALAPPDATA is not set.");
+                        return 0;
+                    };
                     let cmd = dest.join("Launch-PhoenixVencord.cmd");
                     if !cmd.is_file() {
-                        set_text(
-                            STATUS_HWND,
-                            "Not installed yet. Click Install / Update first.",
-                        );
+                        set_text(STATUS_HWND, "Not installed yet. Click Install first.");
                         return 0;
                     }
                     match std::process::Command::new("cmd.exe")
@@ -719,7 +710,10 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
                 ID_FOLDER_BTN => {
-                    let dest = PathBuf::from(get_text(DEST_HWND, 1020).trim());
+                    let Some(dest) = default_installed_dir() else {
+                        set_text(STATUS_HWND, "LOCALAPPDATA is not set.");
+                        return 0;
+                    };
                     if dest.is_dir() {
                         let _ = std::process::Command::new("explorer.exe")
                             .arg(&dest)
@@ -729,7 +723,10 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
                 ID_UNINSTALL_BTN => {
-                    let dest = PathBuf::from(get_text(DEST_HWND, 1020).trim());
+                    let Some(dest) = default_installed_dir() else {
+                        set_text(STATUS_HWND, "LOCALAPPDATA is not set.");
+                        return 0;
+                    };
                     match uninstall_bundle(&dest) {
                         Ok(n) => set_text(
                             STATUS_HWND,
@@ -739,44 +736,6 @@ unsafe extern "system" fn wnd_proc(
                         ),
                         Err(e) => set_text(STATUS_HWND, &format!("Uninstall failed: {e}")),
                     }
-                }
-                ID_INSTALLED_BTN => {
-                    let phoenix_text = get_text(PHOENIX_HWND, 1020);
-                    let Some(dest) = default_installed_dir() else {
-                        set_text(STATUS_HWND, "LOCALAPPDATA is not set.");
-                        return 0;
-                    };
-                    let src = src_dir();
-                    let discord_dir = default_discord_dir();
-                    spawn_worker(hwnd, move |hwnd_addr| {
-                        let mut progress = |msg: &str| post_status(hwnd_addr, msg);
-                        let phoenix = resolve_phoenix_from_field(&phoenix_text, &mut progress)?;
-                        progress("Setting up PhoenixVencord Installed edition...");
-                        let outcome = install_installed_edition(
-                            &src,
-                            &dest,
-                            &phoenix,
-                            discord_dir.as_deref(),
-                            true,
-                        )?;
-                        let auto_note = outcome
-                            .auto_inject
-                            .as_ref()
-                            .map(|a| format!(" Auto-inject: {}.", a.label()))
-                            .unwrap_or_default();
-                        Ok((
-                            format!(
-                                "Installed edition ready in {}. Discord default Phoenix: {}.{auto_note}",
-                                outcome.dest_dir.display(),
-                                if outcome.default_changed {
-                                    "updated"
-                                } else {
-                                    "already set"
-                                }
-                            ),
-                            Some(phoenix),
-                        ))
-                    });
                 }
                 _ => {}
             }

@@ -2,8 +2,15 @@
 
 > 持續更新的待辦清單，避免多輪對話後失焦。每完成一項就勾選並在 `HANDOFF.md` 記下證據；新發現的任務直接加進來。開始工作前先看這份清單與 `HANDOFF.md`。
 
-最後更新：2026-12-19
-> 進度同步（最新，2026-12-19）：**正常開啟 Discord 自動注入（`pv-shim` 檔案替換＋備份、無常駐、不碰 registry）、單元＋隔離端到端測試通過**
+最後更新：2026-12-20
+> 進度同步（最新，2026-12-20）：**GUI `Install` 與 `Install (Installed)` 合併、發布檔移出 repo 根目錄**
+> 1. **GUI 合併**：`crates/pv-launcher/src/gui.rs` 移除 `Install (Installed)` 按鈕與舊 `Install / Update` 分支，只保留單一 `Install`；安裝資料夾欄位改為唯讀 `%LOCALAPPDATA%\PhoenixVencord`，按下後以 worker thread 呼叫 `install_installed_edition`（安裝／更新二進位、`pv-edition.txt`、捷徑、Discord 預設 Phoenix、`pv-shim` 自動注入）。Launch／Open folder／Uninstall 均以 Installed 目錄為準。
+> 2. **CLI 與測試隔離**：`pv-launcher install [exe]` 與 `setup [exe]` 皆安裝 Installed 版；`install-portable [dest] [exe]` 保留為開發／隔離用。`uninstall_bundle` 抽出 `uninstall_bundle_with_shortcuts` 並支援 `PV_SKIP_SHORTCUTS=1`，單元測試與隔離 e2e 不再碰真實桌面／開始功能表捷徑。
+> 3. **發布檔移出根目錄**：刪除 repo 根目錄的 `pv-inject.exe`、`pv-launcher.exe`、`pv-proxy.exe`、`pv-shim.exe`、`config.toml`、`Launch-PhoenixVencord.cmd`、`pv-loader.log` 與空 `PhoenixVencord-Beta/`；封裝只保留在 gitignore 的 `local/PhoenixVencord-Beta/` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`。本機根目錄 `pv_loader.dll` 因正被執行中的正式 Discord 行程載入而無法刪除（依安全規則不終止行程），關閉 Discord 後可移除。
+> 4. **文件與封裝**：更新 `README.md`、`TODO.md`、`HANDOFF.md`、`docs/technical/{auto-inject,official-phoenix-downloader,access-gate-bypass}.md`、`local/PhoenixVencord-Beta/README-BETA.txt`；重建 `local/PhoenixVencord-Beta/` 五個二進位與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（2,724,923 bytes，SHA-256 `e977ed81a093a4b443d5bd5a41b7b7ae95f96b2f8cb9410628972bcedf720334`）。
+> 5. **測試**：`cargo test --workspace --offline` = **138 passed, 0 failed, 1 ignored**；`cargo build --workspace --release --offline` exit 0；`local/e2e-auto-inject/run-auto-inject-e2e.ps1` exit 0（`ALL AUTO-INJECT E2E CHECKS PASSED`）。
+>
+> 進度同步（前一波，2026-12-19）：**正常開啟 Discord 自動注入（`pv-shim` 檔案替換＋備份、無常駐、不碰 registry）、單元＋隔離端到端測試通過**
 > 1. **需求**：使用者要求直接正常開啟 Discord（不經 PhoenixVencord 捷徑）也要在 Phoenix 發行版自動注入；不要常駐背景、不要碰 registry，允許 Patch 但要有備份／還原或改檔案成自己的啟動器。
 > 2. **設計**：新增 `crates/pv-shim`（Windows GUI subsystem `pv-shim.exe`，標記 `PHOENIXVENCORD_AUTO_INJECT_SHIM_V1`）。安裝版由 `install_installed_edition`／Installed `install`／GUI `Install (Installed)`／`Install / Update` 呼叫 `pv_shim::install_auto_inject`：備份 `%LOCALAPPDATA%\Discord\Discord.exe` 為 `Discord.exe.pv-backup`，原子替換 root 為 shim，寫入 `%LOCALAPPDATA%\PhoenixVencord\auto-inject.json`（scheme 1、官方／shim SHA-256 與大小）。
 > 3. **Shim 執行行為**：一般啟動或 `--processStart Discord.exe [--process-start-args ...]` 且 `launcher_settings.toml` 唯一 `distribution = "phoenix"` 時，以 bundle 的 `pv-inject.exe` 注入最新官方 `phoenix-*\Discord.exe`（數字版本比較），環境變數 `PV_MODE=net-active`、`PV_CONFIG`、`PV_LOG`，基礎參數 `--multi-instance --no-store --secrets file`；過濾 `--start-minimized`。管理旗標（`--install`/`--uninstall`/`--download`/`--update`/`--check`/`--checkForUpdate`/`--updateSelf`/`--createShortcut`/`--removeShortcut`/`--releasify`/`--processStartAndWait`）、其他目標、未知參數或非 Phoenix distribution 則以 `CreateProcessW` 委派備份官方 launcher（不等待）。注入失敗寫 `pv-shim.log` 並 fallback 官方備份，備份缺失則直接啟動最新 Phoenix（未注入）。
@@ -157,5 +164,15 @@
 - [x] Launcher 整合：`install_bundle` 複製 `pv-shim.exe`、`install_installed_edition`／Installed `install`／GUI `Install (Installed)` 與 `Install / Update` 套用 auto-inject、`uninstall_bundle` 先還原、`status`／GUI 顯示狀態、`discover_phoenix_under` 數字版本排序。
 - [x] 測試：`pv-shim` 10 passed；workspace **138 passed, 0 failed, 1 ignored**；release build exit 0；`local/e2e-auto-inject/run-auto-inject-e2e.ps1` exit 0。
 - [x] 技術報告 `docs/technical/auto-inject.md` 與文件／Beta 套件同步。
-- [ ] 使用者在正式安裝以新封裝重跑 `setup`／`Install (Installed)` 後，實測正常開啟官方捷徑自動注入。
+- [x] 使用者在正式安裝以新封裝重跑 `install`／`setup`／GUI `Install` 後，實測正常開啟官方捷徑自動注入。
 - [ ] 觀察官方更新對 root `Discord.exe`／`Discord.exe.pv-backup` 的實際行為，以及重導向 `%LOCALAPPDATA%` 環境。
+
+### D8. GUI Install 合併與發布檔移出根目錄（2026-12-20）
+- [x] `crates/pv-launcher/src/gui.rs`：移除 `Install (Installed)` 按鈕與舊 `Install / Update`／Portable 分支，單一 `Install` 執行 `install_installed_edition`（Installed 版、捷徑、預設 Phoenix、auto-inject）；安裝資料夾欄位改為唯讀 `%LOCALAPPDATA%\PhoenixVencord`，Launch／Open folder／Uninstall 對齊 Installed 目錄。
+- [x] CLI：`install [exe]` 與 `setup [exe]` 同為安裝 Installed 版；`install-portable [dest] [exe]` 保留為開發／隔離用；使用說明更新。
+- [x] `pv-shim` 狀態字串改為提示重跑 `Install or setup`。
+- [x] 測試隔離：`uninstall_bundle_with_shortcuts` 讓單元測試不碰真實捷徑；`PV_SKIP_SHORTCUTS=1` 供 e2e 使用，修正先前測試可能受真實桌面捷徑數量影響的 flake。
+- [x] 根目錄清理：移除 release 二進位、`config.toml`、`Launch-PhoenixVencord.cmd`、`pv-loader.log`、空 `PhoenixVencord-Beta/`；`pv_loader.dll` 因正式 Discord 載入中無法刪除（不終止行程），其餘皆已移出。
+- [x] 重建 release 與 Beta 套件：`pv-launcher.exe` 1,319,936 bytes `f63d0298ab89bb9d…`、`pv-shim.exe` 326,144 bytes `8cc1e9aa6a130ccc…`；zip 2,724,923 bytes SHA-256 `e977ed81a093a4b443d5bd5a41b7b7ae95f96b2f8cb9410628972bcedf720334`。
+- [x] 測試：`cargo test --workspace --offline` = 138 passed, 0 failed, 1 ignored；release build exit 0；`local/e2e-auto-inject/run-auto-inject-e2e.ps1` exit 0。
+- [ ] 使用者關閉正式 Discord 後手動刪除 repo 根目錄遺留的鎖定 `pv_loader.dll`（代理不可終止正式行程）。
