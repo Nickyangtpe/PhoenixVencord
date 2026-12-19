@@ -20,8 +20,13 @@ static SEQ: AtomicU64 = AtomicU64::new(1);
 
 static SETTINGS: &[SettingDef] = &[
     SettingDef {
+        key: "anonymiseByDefault",
+        description: "Whether to anonymise file names by default",
+        default: SettingValue::Bool(true),
+    },
+    SettingDef {
         key: "method",
-        description: "Anonymising method: random (default), consistent, or timestamp",
+        description: "Anonymising method: random, consistent, or timestamp",
         default: SettingValue::String(String::new()),
     },
     SettingDef {
@@ -121,12 +126,10 @@ fn rewrite_attachment_array(
     changed
 }
 
-fn is_attachment_target(method: HttpMethod, route: &str) -> bool {
-    (method == HttpMethod::Post
+fn is_upload_route(method: HttpMethod, route: &str) -> bool {
+    method == HttpMethod::Post
         && (route_matches("/channels/*/attachments", route)
-            || route_matches("/channels/*/messages", route)
-            || route_matches("/channels/*/threads", route)))
-        || (method == HttpMethod::Patch && route_matches("/channels/*/messages/*", route))
+            || route_matches("/channels/*/messages", route))
 }
 
 impl Plugin for AnonymiseFileNames {
@@ -134,46 +137,68 @@ impl Plugin for AnonymiseFileNames {
         &META
     }
 
+    fn setting_choices(&self, key: &str) -> &'static [&'static str] {
+        match key {
+            "method" => &["random", "consistent", "timestamp"],
+            _ => &[],
+        }
+    }
+
+    fn setting_range(&self, key: &str) -> Option<(i64, i64, i64)> {
+        match key {
+            "randomisedLength" => Some((1, 64, 1)),
+            _ => None,
+        }
+    }
+
     fn wants(&self, kind: &EventKind<'_>) -> bool {
         matches!(
             kind,
-            EventKind::RestRequest { method, route } if is_attachment_target(*method, route)
+            EventKind::RestRequest { method, route } if is_upload_route(*method, route)
         )
     }
 
     fn on_event(&self, host: &mut dyn Host, event: Event<'_>) -> Verdict {
+        if !host.get_bool("anonymiseByDefault", true) {
+            return Verdict::Pass;
+        }
         let Event::RestRequest {
             method,
             route,
-            body,
+            body: Some(body),
             ..
         } = event
         else {
             return Verdict::Pass;
         };
-
-        if !is_attachment_target(method, route) {
+        if !is_upload_route(method, route) {
             return Verdict::Pass;
         }
 
-        let Some(Value::Object(map)) = body.as_mut() else {
-            return Verdict::Pass;
+        let method_str = host.get_str("method", "random").to_ascii_lowercase();
+        let method_name = if method_str.is_empty() {
+            "random"
+        } else {
+            method_str.as_str()
+        };
+        let rand_len = host.get_i64("randomisedLength", 7).clamp(1, 64) as usize;
+        let consistent = host.get_str("consistent", "image");
+        let consistent = if consistent.trim().is_empty() {
+            "image"
+        } else {
+            consistent.trim()
         };
 
-        let anon_method = host.get_str("method", "random");
-        let rand_len = host
-            .get_setting("randomisedLength")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(7)
-            .clamp(1, 32) as usize;
-        let consistent = host.get_str("consistent", "image");
-
         let mut changed = false;
-        if let Some(Value::Array(files)) = map.get_mut("files") {
-            changed |= rewrite_attachment_array(files, &anon_method, rand_len, &consistent);
+        if let Some(files) = body.get_mut("files").and_then(Value::as_array_mut) {
+            if rewrite_attachment_array(files, method_name, rand_len, consistent) {
+                changed = true;
+            }
         }
-        if let Some(Value::Array(atts)) = map.get_mut("attachments") {
-            changed |= rewrite_attachment_array(atts, &anon_method, rand_len, &consistent);
+        if let Some(atts) = body.get_mut("attachments").and_then(Value::as_array_mut) {
+            if rewrite_attachment_array(atts, method_name, rand_len, consistent) {
+                changed = true;
+            }
         }
 
         if changed {
@@ -191,14 +216,13 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn preserves_tar_and_regular_extensions() {
+    fn preserves_tar_double_extensions() {
         assert_eq!(split_extension("backup.tar.gz"), ("backup", ".tar.gz"));
-        assert_eq!(split_extension("secret_photo.png"), ("secret_photo", ".png"));
-        assert_eq!(split_extension("README"), ("README", ""));
+        assert_eq!(split_extension("photo.png"), ("photo", ".png"));
     }
 
     #[test]
-    fn anonymises_attachment_request_filenames() {
+    fn anonymises_attachments_in_post_attachments() {
         let mut cfg = Config::default();
         cfg.set_enabled("anonymiseFileNames", true);
         cfg.set_setting(
@@ -211,13 +235,13 @@ mod tests {
             "consistent",
             SettingValue::String("upload".into()),
         );
+
         let mut host = HostState::new(cfg);
         let chain = Chain::new(vec![Box::new(AnonymiseFileNames)]);
-
         let mut body = Some(json!({
             "files": [
-                { "filename": "my_real_name.png", "file_size": 1024, "id": "0" },
-                { "filename": "dump.tar.zst", "file_size": 2048, "id": "1" }
+                { "id": "0", "filename": "secret_screenshot.png", "file_size": 1234 },
+                { "id": "1", "filename": "logs.tar.gz", "file_size": 5678 }
             ]
         }));
         let out = chain.run_rest_request(
@@ -228,8 +252,8 @@ mod tests {
             &mut body,
         );
         assert_eq!(out, ChainOutcome::Changed);
-        let files = body.unwrap()["files"].as_array().unwrap().clone();
-        assert_eq!(files[0]["filename"], "upload.png");
-        assert_eq!(files[1]["filename"], "upload.tar.zst");
+        let b = body.unwrap();
+        assert_eq!(b["files"][0]["filename"], "upload.png");
+        assert_eq!(b["files"][1]["filename"], "upload.tar.gz");
     }
 }

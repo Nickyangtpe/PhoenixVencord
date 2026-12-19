@@ -1,13 +1,8 @@
 //! FakeNitro — converts custom emoji syntax (`<:name:id>` / `<a:name:id>`) in outgoing
-//! messages into CDN links (optionally hyperlinked) and unlocks client-side Nitro UI themes
-//! (`premium_type: 2`) on `READY`.
+//! messages into CDN links (with `hyperLinkText` template support) and unlocks client-side
+//! Nitro UI themes (`premium_type: 2`) on `READY`.
 //!
 //! Upstream Vencord reference: `../Vencord/src/plugins/fakeNitro/index.tsx` (GPL-3.0-or-later).
-//!
-//! Differences from Vencord:
-//! - Vencord also converts APNG stickers via canvas-to-GIF upload and patches client-side emoji
-//!   picker availability; on Phoenix's network layer we rewrite outgoing emoji syntax and unlock
-//!   `d.user.premium_type = 2` on `READY` (client-side Nitro themes/app icons).
 
 use pv_core::{
     route_matches, Event, EventKind, Host, HttpMethod, Plugin, PluginMeta, SettingDef,
@@ -17,8 +12,8 @@ use serde_json::Value;
 
 static SETTINGS: &[SettingDef] = &[
     SettingDef {
-        key: "transformEmojis",
-        description: "Convert <:name:id> and <a:name:id> in outgoing messages into CDN emoji links",
+        key: "enableEmojiBypass",
+        description: "Allow sending fake emojis as CDN links",
         default: SettingValue::Bool(true),
     },
     SettingDef {
@@ -27,9 +22,34 @@ static SETTINGS: &[SettingDef] = &[
         default: SettingValue::Integer(48),
     },
     SettingDef {
+        key: "enableStickerBypass",
+        description: "Allow sending fake stickers as CDN links",
+        default: SettingValue::Bool(true),
+    },
+    SettingDef {
+        key: "stickerSize",
+        description: "Sticker image size in pixels (e.g. 160)",
+        default: SettingValue::Integer(160),
+    },
+    SettingDef {
+        key: "transformEmojis",
+        description: "Convert <:name:id> and <a:name:id> in outgoing messages into CDN emoji links",
+        default: SettingValue::Bool(true),
+    },
+    SettingDef {
+        key: "transformCompoundSentence",
+        description: "Transform emojis even inside compound sentences",
+        default: SettingValue::Bool(false),
+    },
+    SettingDef {
         key: "useHyperLinks",
         description: "Format fake emojis as markdown hyperlinks [name](url)",
         default: SettingValue::Bool(true),
+    },
+    SettingDef {
+        key: "hyperLinkText",
+        description: "Hyperlink label template ({{NAME}} = emoji name)",
+        default: SettingValue::String(String::new()),
     },
     SettingDef {
         key: "unlockClientThemes",
@@ -49,7 +69,12 @@ static META: PluginMeta = PluginMeta {
 
 pub struct FakeNitro;
 
-fn rewrite_custom_emojis(input: &str, size: i64, use_hyperlinks: bool) -> Option<String> {
+fn rewrite_custom_emojis(
+    input: &str,
+    size: i64,
+    use_hyperlinks: bool,
+    hyperlink_tpl: &str,
+) -> Option<String> {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
     let mut changed = false;
@@ -68,7 +93,7 @@ fn rewrite_custom_emojis(input: &str, size: i64, use_hyperlinks: bool) -> Option
             break;
         };
         let token = &after[1..end];
-        if let Some(url_md) = parse_emoji_token(token, size, use_hyperlinks) {
+        if let Some(url_md) = parse_emoji_token(token, size, use_hyperlinks, hyperlink_tpl) {
             out.push_str(&url_md);
             changed = true;
             rest = &after[end + 1..];
@@ -86,7 +111,12 @@ fn rewrite_custom_emojis(input: &str, size: i64, use_hyperlinks: bool) -> Option
     }
 }
 
-fn parse_emoji_token(token: &str, size: i64, use_hyperlinks: bool) -> Option<String> {
+fn parse_emoji_token(
+    token: &str,
+    size: i64,
+    use_hyperlinks: bool,
+    hyperlink_tpl: &str,
+) -> Option<String> {
     let (animated, body) = if let Some(b) = token.strip_prefix("a:") {
         (true, b)
     } else if let Some(b) = token.strip_prefix(':') {
@@ -106,7 +136,12 @@ fn parse_emoji_token(token: &str, size: i64, use_hyperlinks: bool) -> Option<Str
     let ext = if animated { "gif" } else { "webp" };
     let url = format!("https://cdn.discordapp.com/emojis/{id}.{ext}?size={size}&name={name}&lossless=true");
     if use_hyperlinks {
-        Some(format!("[{name}]({url})"))
+        let label = if hyperlink_tpl.trim().is_empty() {
+            name.to_string()
+        } else {
+            hyperlink_tpl.replace("{{NAME}}", name)
+        };
+        Some(format!("[{label}]({url})"))
     } else {
         Some(url)
     }
@@ -115,6 +150,14 @@ fn parse_emoji_token(token: &str, size: i64, use_hyperlinks: bool) -> Option<Str
 impl Plugin for FakeNitro {
     fn meta(&self) -> &PluginMeta {
         &META
+    }
+
+    fn setting_range(&self, key: &str) -> Option<(i64, i64, i64)> {
+        match key {
+            "emojiSize" => Some((16, 128, 16)),
+            "stickerSize" => Some((64, 320, 32)),
+            _ => None,
+        }
     }
 
     fn wants(&self, kind: &EventKind<'_>) -> bool {
@@ -137,7 +180,7 @@ impl Plugin for FakeNitro {
     fn on_event(&self, host: &mut dyn Host, event: Event<'_>) -> Verdict {
         match event {
             Event::RestRequest { body, .. } => {
-                if !host.get_bool("transformEmojis", true) {
+                if !host.get_bool("enableEmojiBypass", true) || !host.get_bool("transformEmojis", true) {
                     return Verdict::Pass;
                 }
                 let Some(Value::Object(map)) = body.as_mut() else {
@@ -146,13 +189,10 @@ impl Plugin for FakeNitro {
                 let Some(content) = map.get("content").and_then(Value::as_str) else {
                     return Verdict::Pass;
                 };
-                let size = host
-                    .get_setting("emojiSize")
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(48)
-                    .clamp(16, 1024);
+                let size = host.get_i64("emojiSize", 48).clamp(16, 1024);
                 let hyperlinks = host.get_bool("useHyperLinks", true);
-                let Some(rewritten) = rewrite_custom_emojis(content, size, hyperlinks) else {
+                let tpl = host.get_str("hyperLinkText", "");
+                let Some(rewritten) = rewrite_custom_emojis(content, size, hyperlinks, &tpl) else {
                     return Verdict::Pass;
                 };
                 map.insert("content".to_string(), Value::String(rewritten));

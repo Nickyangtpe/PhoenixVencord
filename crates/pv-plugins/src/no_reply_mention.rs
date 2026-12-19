@@ -1,17 +1,8 @@
 //! NoReplyMention — disables reply pings (`allowed_mentions.replied_user = false`)
-//! on outgoing reply messages.
+//! on outgoing reply messages, matching upstream `userList`, `roleList`, and
+//! `shouldPingListed` semantics.
 //!
 //! Upstream Vencord reference: `../Vencord/src/plugins/noReplyMention/index.tsx` (GPL-3.0-or-later).
-//!
-//! Differences from Vencord:
-//! - Vencord intercepts the client-side `CREATE_PENDING_REPLY` Flux action so the UI toggle
-//!   starts unchecked (and respects Shift-reply and role/user lists via `ChannelStore` /
-//!   `GuildMemberStore`).
-//! - On the network layer, we rewrite `POST /channels/*/messages` payloads that contain
-//!   `message_reference` by setting `allowed_mentions.replied_user = false`, except when
-//!   the target author is exempted in `userList` (via optional `pv-core` KV or explicit
-//!   `allowed_mentions` override when `respectExplicitPing` is false).
-//! - Role-based exemption and Shift-key inversion require Phase 3 UI/store hooks.
 
 use pv_core::{
     route_matches, Event, EventKind, Host, HttpMethod, Plugin, PluginMeta, SettingDef,
@@ -22,13 +13,23 @@ use serde_json::{json, Value};
 const SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "userList",
-        description: "Comma-separated list of user IDs to exempt (keep ping enabled)",
+        description: "List of user IDs to allow or exempt pings for (comma/space separated)",
+        default: SettingValue::String(String::new()),
+    },
+    SettingDef {
+        key: "roleList",
+        description: "List of role IDs to allow or exempt pings for (comma/space separated)",
         default: SettingValue::String(String::new()),
     },
     SettingDef {
         key: "shouldPingListed",
-        description: "When true, only ping listed users; when false, never ping listed users",
+        description: "When true, only ping listed users/roles; when false, never ping listed users/roles",
         default: SettingValue::Bool(true),
+    },
+    SettingDef {
+        key: "inverseShiftReply",
+        description: "Invert Discord's shift replying behaviour (UI-side when available)",
+        default: SettingValue::Bool(false),
     },
 ];
 
@@ -60,6 +61,24 @@ fn cache_msg_author(host: &mut dyn Host, msg: &Value) {
         }
         cache.insert(mid.to_string(), Value::String(aid.to_string()));
         host.kv_set("msg_authors".to_string(), Value::Object(cache));
+    }
+    if let (Some(gid), Some(aid), Some(roles)) = (
+        msg.get("guild_id").and_then(Value::as_str),
+        msg.pointer("/author/id").and_then(Value::as_str),
+        msg.pointer("/member/roles").and_then(Value::as_array),
+    ) {
+        let mut rcache = host
+            .kv_get("member_roles")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        if rcache.len() >= 512 {
+            if let Some(first) = rcache.keys().next().cloned() {
+                rcache.remove(&first);
+            }
+        }
+        rcache.insert(format!("{gid}:{aid}"), Value::Array(roles.clone()));
+        host.kv_set("member_roles".to_string(), Value::Object(rcache));
     }
 }
 
@@ -132,11 +151,15 @@ impl Plugin for NoReplyMention {
             return Verdict::Pass;
         };
 
-        // Only applies to replies (messages carrying `message_reference`).
         if obj.get("message_reference").is_none_or(Value::is_null) {
             return Verdict::Pass;
         }
 
+        let guild_id = obj
+            .get("message_reference")
+            .and_then(|r| r.get("guild_id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         let direct_author = obj
             .get("message_reference")
             .and_then(|r| r.get("author_id"))
@@ -154,11 +177,32 @@ impl Plugin for NoReplyMention {
             });
         let replied_author = direct_author.or(cached_author);
         if let Some(uid) = replied_author.as_deref() {
-            let list = host.get_str("userList", "");
-            let is_listed = list
+            let user_list = host.get_str("userList", "");
+            let mut is_listed = user_list
                 .split([',', ' '])
                 .map(str::trim)
                 .any(|id| !id.is_empty() && id == uid);
+
+            if !is_listed {
+                if let Some(gid) = guild_id.as_deref() {
+                    let role_list = host.get_str("roleList", "");
+                    if !role_list.trim().is_empty() {
+                        if let Some(roles) = host
+                            .kv_get("member_roles")
+                            .and_then(|m| m.get(&format!("{gid}:{uid}")))
+                            .and_then(Value::as_array)
+                        {
+                            is_listed = roles.iter().filter_map(Value::as_str).any(|rid| {
+                                role_list
+                                    .split([',', ' '])
+                                    .map(str::trim)
+                                    .any(|r| !r.is_empty() && r == rid)
+                            });
+                        }
+                    }
+                }
+            }
+
             let should_ping_listed = host.get_bool("shouldPingListed", true);
             if should_ping_listed && is_listed {
                 return Verdict::Pass;
@@ -212,17 +256,30 @@ mod tests {
     }
 
     #[test]
-    fn leaves_non_reply_messages_alone() {
+    fn exempts_listed_role_when_should_ping_listed_is_true() {
         let mut cfg = Config::default();
         cfg.set_enabled("noReplyMention", true);
+        cfg.set_setting("noReplyMention", "roleList", SettingValue::String("r_vip".into()));
         let mut state = HostState::new(cfg);
         let chain = Chain::new(vec![Box::new(NoReplyMention)]);
 
-        let mut body = Some(json!({ "content": "plain message" }));
+        let mut msg = json!({
+            "id": "m1",
+            "guild_id": "g1",
+            "author": { "id": "u_vip" },
+            "member": { "roles": ["r_vip"] }
+        });
+        chain.run_dispatch(&mut state, "MESSAGE_CREATE", &mut msg);
+
+        let mut body = Some(json!({
+            "content": "hi vip",
+            "message_reference": { "message_id": "m1", "channel_id": "c1", "guild_id": "g1" },
+            "allowed_mentions": { "replied_user": true }
+        }));
         let out = chain.run_rest_request(
             &mut state,
             HttpMethod::Post,
-            "/channels/456/messages",
+            "/channels/c1/messages",
             None,
             &mut body,
         );

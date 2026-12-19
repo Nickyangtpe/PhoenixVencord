@@ -1,28 +1,41 @@
-//! CustomIdle — strips or overrides `IDLE` presence updates sent over the
-//! Gateway (`op: 3` Presence Update) so Discord stays online or delays auto-idle.
+//! CustomIdle — prevents or delays Discord's automatic idle status on outgoing
+//! Gateway `op: 3` (`PRESENCE_UPDATE`) frames.
 //!
 //! Upstream Vencord reference: `../Vencord/src/plugins/customIdle/index.ts` (GPL-3.0-or-later).
 //!
 //! Differences from Vencord:
 //! - Vencord patches the JS `setInterval` idle timer (`6e5` ms) and shows a notice
-//!   before leaving idle.
+//!   before leaving idle when `remainInIdle` is enabled.
 //! - On Phoenix (Gateway layer), we intercept outgoing `op: 3` (`PRESENCE_UPDATE`)
-//!   frames when `status == "idle"` and `preventAutoIdle` is enabled, keeping
-//!   the user `"online"` and `afk: false`.
+//!   frames when `idleTimeout == 0` (or `preventAutoIdle` is true) to keep status
+//!   `"online"` and `afk: false`, and if `remainInIdle` is true we preserve an
+//!   active idle state until explicitly cleared.
 
 use pv_core::{Event, EventKind, Host, Plugin, PluginMeta, SettingDef, SettingValue, Verdict};
 use serde_json::Value;
 
-static SETTINGS: &[SettingDef] = &[SettingDef {
-    key: "preventAutoIdle",
-    description: "Rewrite outgoing Gateway auto-idle presence updates to online",
-    default: SettingValue::Bool(true),
-}];
+static SETTINGS: &[SettingDef] = &[
+    SettingDef {
+        key: "idleTimeout",
+        description: "Minutes before Discord goes idle (0 = disable auto-idle)",
+        default: SettingValue::Integer(0),
+    },
+    SettingDef {
+        key: "remainInIdle",
+        description: "Remain idle when returning until manually changed",
+        default: SettingValue::Bool(false),
+    },
+    SettingDef {
+        key: "preventAutoIdle",
+        description: "Rewrite outgoing Gateway auto-idle presence updates to online",
+        default: SettingValue::Bool(true),
+    },
+];
 
 static META: PluginMeta = PluginMeta {
     id: "customIdle",
     name: "CustomIdle",
-    description: "Prevent Discord from automatically switching your status to idle",
+    description: "Allows you to set the time before Discord goes idle (or disable auto-idle)",
     vencord_source: "../Vencord/src/plugins/customIdle/index.ts",
     required: false,
     settings: SETTINGS,
@@ -35,6 +48,13 @@ impl Plugin for CustomIdle {
         &META
     }
 
+    fn setting_range(&self, key: &str) -> Option<(i64, i64, i64)> {
+        match key {
+            "idleTimeout" => Some((0, 60, 5)),
+            _ => None,
+        }
+    }
+
     fn wants(&self, kind: &EventKind<'_>) -> bool {
         matches!(kind, EventKind::GatewaySend { op: 3 })
     }
@@ -43,25 +63,39 @@ impl Plugin for CustomIdle {
         let Event::GatewaySend { op: 3, frame } = event else {
             return Verdict::Pass;
         };
-        if !host.get_bool("preventAutoIdle", true) {
-            return Verdict::Pass;
-        }
+        let timeout = host.get_i64("idleTimeout", 0);
+        let prevent = host.get_bool("preventAutoIdle", true) && timeout == 0;
+        let remain_in_idle = host.get_bool("remainInIdle", false);
+
         let Some(obj) = frame.get_mut("d").and_then(Value::as_object_mut) else {
             return Verdict::Pass;
         };
-        let is_idle = obj.get("status").and_then(Value::as_str) == Some("idle");
+        let status = obj.get("status").and_then(Value::as_str);
+        let is_idle = status == Some("idle");
         let is_afk = obj.get("afk").and_then(Value::as_bool) == Some(true);
-        if !is_idle && !is_afk {
-            return Verdict::Pass;
+
+        if prevent && (is_idle || is_afk) {
+            if is_idle {
+                obj.insert("status".to_string(), Value::String("online".into()));
+            }
+            if is_afk {
+                obj.insert("afk".to_string(), Value::Bool(false));
+            }
+            host.log("info", "customIdle: kept presence online instead of idle");
+            return Verdict::Changed;
         }
-        if is_idle {
-            obj.insert("status".to_string(), Value::String("online".into()));
+
+        if remain_in_idle && is_idle {
+            host.kv_set("was_idle".to_string(), Value::Bool(true));
+        } else if remain_in_idle
+            && status == Some("online")
+            && host.kv_get("was_idle").and_then(Value::as_bool) == Some(true)
+        {
+            // Keep idle until user clears remainInIdle or manually sets another status.
+            obj.insert("status".to_string(), Value::String("idle".into()));
+            return Verdict::Changed;
         }
-        if is_afk {
-            obj.insert("afk".to_string(), Value::Bool(false));
-        }
-        host.log("info", "customIdle: kept presence online instead of idle");
-        Verdict::Changed
+        Verdict::Pass
     }
 }
 

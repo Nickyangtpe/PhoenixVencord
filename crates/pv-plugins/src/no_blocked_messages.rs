@@ -2,26 +2,27 @@
 //! blocked (and optionally ignored) users tracked from `READY` / `RELATIONSHIP_ADD` / `RELATIONSHIP_REMOVE`.
 //!
 //! Upstream Vencord reference: `../Vencord/src/plugins/noBlockedMessages/index.ts` (GPL-3.0-or-later).
-//!
-//! Differences from Vencord:
-//! - Vencord hides the "N blocked messages" collapsed divider in React and optionally ignores
-//!   incoming messages in `MessageStore`.
-//! - Here we track `type == 2` (Blocked) relationships from Gateway dispatches and drop
-//!   `MESSAGE_CREATE` / `MESSAGE_UPDATE` from blocked authors when `ignoreMessages` is enabled.
 
 use pv_core::{Event, EventKind, Host, Plugin, PluginMeta, SettingDef, SettingValue, Verdict};
 use serde_json::{json, Value};
 
-static SETTINGS: &[SettingDef] = &[SettingDef {
-    key: "ignoreMessages",
-    description: "Completely ignore incoming messages from blocked users",
-    default: SettingValue::Bool(false),
-}];
+static SETTINGS: &[SettingDef] = &[
+    SettingDef {
+        key: "ignoreMessages",
+        description: "Completely ignore incoming messages from blocked and ignored users",
+        default: SettingValue::Bool(false),
+    },
+    SettingDef {
+        key: "applyToIgnoredUsers",
+        description: "Additionally apply to 'ignored' users",
+        default: SettingValue::Bool(true),
+    },
+];
 
 static META: PluginMeta = PluginMeta {
     id: "noBlockedMessages",
     name: "NoBlockedMessages",
-    description: "Hide all messages from blocked users",
+    description: "Hide all messages from blocked/ignored users",
     vencord_source: "../Vencord/src/plugins/noBlockedMessages/index.ts",
     required: false,
     settings: SETTINGS,
@@ -29,15 +30,15 @@ static META: PluginMeta = PluginMeta {
 
 pub struct NoBlockedMessages;
 
-fn is_blocked(host: &dyn Host, user_id: &str) -> bool {
-    host.kv_get("blocked_ids")
+fn in_list(host: &dyn Host, bucket: &str, user_id: &str) -> bool {
+    host.kv_get(bucket)
         .and_then(Value::as_array)
         .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(user_id)))
 }
 
-fn set_blocked(host: &mut dyn Host, user_id: &str, blocked: bool) {
+fn set_in_list(host: &mut dyn Host, bucket: &str, user_id: &str, present: bool) {
     let mut list: Vec<String> = host
-        .kv_get("blocked_ids")
+        .kv_get(bucket)
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
@@ -46,14 +47,14 @@ fn set_blocked(host: &mut dyn Host, user_id: &str, blocked: bool) {
                 .collect()
         })
         .unwrap_or_default();
-    if blocked {
+    if present {
         if !list.iter().any(|id| id == user_id) {
             list.push(user_id.to_string());
         }
     } else {
         list.retain(|id| id != user_id);
     }
-    host.kv_set("blocked_ids".to_string(), json!(list));
+    host.kv_set(bucket.to_string(), json!(list));
 }
 
 impl Plugin for NoBlockedMessages {
@@ -81,20 +82,27 @@ impl Plugin for NoBlockedMessages {
         match event_name {
             "READY" => {
                 if let Some(rels) = d.get("relationships").and_then(Value::as_array) {
-                    let blocked: Vec<String> = rels
-                        .iter()
-                        .filter(|r| {
-                            r.get("type").and_then(Value::as_u64) == Some(2)
-                                || r.get("user_ignored").and_then(Value::as_bool) == Some(true)
-                        })
-                        .filter_map(|r| {
-                            r.get("id")
-                                .or_else(|| r.get("user").and_then(|u| u.get("id")))
-                                .and_then(Value::as_str)
-                                .map(str::to_string)
-                        })
-                        .collect();
+                    let mut blocked = Vec::new();
+                    let mut ignored = Vec::new();
+                    for r in rels {
+                        let Some(id) = r
+                            .get("id")
+                            .or_else(|| r.get("user").and_then(|u| u.get("id")))
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                        else {
+                            continue;
+                        };
+                        let rtype = r.get("type").and_then(Value::as_u64);
+                        if rtype == Some(2) {
+                            blocked.push(id.clone());
+                        }
+                        if rtype == Some(6) || r.get("user_ignored").and_then(Value::as_bool) == Some(true) {
+                            ignored.push(id);
+                        }
+                    }
                     host.kv_set("blocked_ids".to_string(), json!(blocked));
+                    host.kv_set("ignored_ids".to_string(), json!(ignored));
                 }
                 Verdict::Pass
             }
@@ -104,9 +112,11 @@ impl Plugin for NoBlockedMessages {
                     .or_else(|| d.get("user").and_then(|u| u.get("id")))
                     .and_then(Value::as_str)
                 {
-                    let is_blk = d.get("type").and_then(Value::as_u64) == Some(2)
+                    let rtype = d.get("type").and_then(Value::as_u64);
+                    set_in_list(host, "blocked_ids", id, rtype == Some(2));
+                    let is_ign = rtype == Some(6)
                         || d.get("user_ignored").and_then(Value::as_bool) == Some(true);
-                    set_blocked(host, id, is_blk);
+                    set_in_list(host, "ignored_ids", id, is_ign);
                 }
                 Verdict::Pass
             }
@@ -116,7 +126,8 @@ impl Plugin for NoBlockedMessages {
                     .or_else(|| d.get("user").and_then(|u| u.get("id")))
                     .and_then(Value::as_str)
                 {
-                    set_blocked(host, id, false);
+                    set_in_list(host, "blocked_ids", id, false);
+                    set_in_list(host, "ignored_ids", id, false);
                 }
                 Verdict::Pass
             }
@@ -124,18 +135,16 @@ impl Plugin for NoBlockedMessages {
                 if !host.get_bool("ignoreMessages", false) {
                     return Verdict::Pass;
                 }
-                let Some(author_id) = d
-                    .get("author")
-                    .and_then(|a| a.get("id"))
-                    .and_then(Value::as_str)
-                else {
+                let Some(author_id) = d.pointer("/author/id").and_then(Value::as_str) else {
                     return Verdict::Pass;
                 };
-                if is_blocked(host, author_id) {
-                    Verdict::Drop
-                } else {
-                    Verdict::Pass
+                if in_list(host, "blocked_ids", author_id)
+                    || (host.get_bool("applyToIgnoredUsers", true)
+                        && in_list(host, "ignored_ids", author_id))
+                {
+                    return Verdict::Drop;
                 }
+                Verdict::Pass
             }
             _ => Verdict::Pass,
         }
@@ -149,38 +158,29 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn drops_messages_from_blocked_users() {
+    fn drops_messages_from_blocked_and_ignored_users_when_enabled() {
         let mut cfg = Config::default();
         cfg.set_enabled("noBlockedMessages", true);
-        cfg.set_setting(
-            "noBlockedMessages",
-            "ignoreMessages",
-            SettingValue::Bool(true),
-        );
+        cfg.set_setting("noBlockedMessages", "ignoreMessages", SettingValue::Bool(true));
         let mut host = HostState::new(cfg);
         let chain = Chain::new(vec![Box::new(NoBlockedMessages)]);
 
         let mut ready = json!({
             "relationships": [
-                { "id": "999", "type": 2 },
-                { "id": "111", "type": 1 }
+                { "id": "u_blocked", "type": 2 },
+                { "id": "u_ignored", "type": 6, "user_ignored": true },
+                { "id": "u_friend", "type": 1 }
             ]
         });
-        assert_eq!(
-            chain.run_dispatch(&mut host, "READY", &mut ready),
-            ChainOutcome::Pass
-        );
+        chain.run_dispatch(&mut host, "READY", &mut ready);
 
-        let mut blocked_msg = json!({ "author": { "id": "999" }, "content": "spam" });
-        assert_eq!(
-            chain.run_dispatch(&mut host, "MESSAGE_CREATE", &mut blocked_msg),
-            ChainOutcome::Drop
-        );
+        let mut msg_blk = json!({ "id": "m1", "author": { "id": "u_blocked" } });
+        assert_eq!(chain.run_dispatch(&mut host, "MESSAGE_CREATE", &mut msg_blk), ChainOutcome::Drop);
 
-        let mut friend_msg = json!({ "author": { "id": "111" }, "content": "hi" });
-        assert_eq!(
-            chain.run_dispatch(&mut host, "MESSAGE_CREATE", &mut friend_msg),
-            ChainOutcome::Pass
-        );
+        let mut msg_ign = json!({ "id": "m2", "author": { "id": "u_ignored" } });
+        assert_eq!(chain.run_dispatch(&mut host, "MESSAGE_CREATE", &mut msg_ign), ChainOutcome::Drop);
+
+        let mut msg_ok = json!({ "id": "m3", "author": { "id": "u_friend" } });
+        assert_eq!(chain.run_dispatch(&mut host, "MESSAGE_CREATE", &mut msg_ok), ChainOutcome::Pass);
     }
 }

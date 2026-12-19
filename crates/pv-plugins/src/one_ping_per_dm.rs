@@ -1,5 +1,6 @@
 //! OnePingPerDM — suppresses duplicate mention/notification triggers for consecutive
-//! unread DMs in the same channel until a `MESSAGE_ACK` is sent for that channel.
+//! unread DMs in the same channel until a `MESSAGE_ACK` is sent for that channel,
+//! matching upstream `channelToAffect`, `allowMentions`, and `allowEveryone` options.
 //!
 //! Upstream Vencord reference: `../Vencord/src/plugins/onePingPerDM/index.ts` (GPL-3.0-or-later).
 
@@ -8,11 +9,23 @@ use pv_core::{
 };
 use serde_json::{json, Value};
 
-static SETTINGS: &[SettingDef] = &[SettingDef {
-    key: "allowMentions",
-    description: "Still allow pings when explicitly mentioned",
-    default: SettingValue::Bool(false),
-}];
+static SETTINGS: &[SettingDef] = &[
+    SettingDef {
+        key: "channelToAffect",
+        description: "DM types to affect: both_dms, user_dm, or group_dm",
+        default: SettingValue::String(String::new()),
+    },
+    SettingDef {
+        key: "allowMentions",
+        description: "Receive audio pings for @mentions",
+        default: SettingValue::Bool(false),
+    },
+    SettingDef {
+        key: "allowEveryone",
+        description: "Receive audio pings for @everyone and @here in group DMs",
+        default: SettingValue::Bool(false),
+    },
+];
 
 static META: PluginMeta = PluginMeta {
     id: "onePingPerDM",
@@ -52,16 +65,41 @@ fn set_pinged_channel(host: &mut dyn Host, ch_id: &str, pinged: bool) {
     host.kv_set("pinged_dms".to_string(), json!(list));
 }
 
+fn record_dm_channel_type(host: &mut dyn Host, ch: &Value) {
+    let Some(id) = ch.get("id").and_then(Value::as_str) else {
+        return;
+    };
+    let Some(ctype) = ch.get("type").and_then(Value::as_u64) else {
+        return;
+    };
+    if ctype == 1 || ctype == 3 {
+        let mut map = host
+            .kv_get("dm_types")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        map.insert(id.to_string(), Value::from(ctype));
+        host.kv_set("dm_types".to_string(), Value::Object(map));
+    }
+}
+
 impl Plugin for OnePingPerDM {
     fn meta(&self) -> &PluginMeta {
         &META
+    }
+
+    fn setting_choices(&self, key: &str) -> &'static [&'static str] {
+        match key {
+            "channelToAffect" => &["both_dms", "user_dm", "group_dm"],
+            _ => &[],
+        }
     }
 
     fn wants(&self, kind: &EventKind<'_>) -> bool {
         matches!(
             kind,
             EventKind::GatewayDispatch {
-                event_name: "READY" | "MESSAGE_CREATE" | "MESSAGE_ACK"
+                event_name: "READY" | "CHANNEL_CREATE" | "MESSAGE_CREATE" | "MESSAGE_ACK"
             } | EventKind::RestRequest {
                 method: HttpMethod::Post,
                 ..
@@ -78,6 +116,18 @@ impl Plugin for OnePingPerDM {
                 if let Some(uid) = d.pointer("/user/id").and_then(Value::as_str) {
                     host.kv_set("self_id".to_string(), Value::String(uid.to_string()));
                 }
+                if let Some(pcs) = d.get("private_channels").and_then(Value::as_array) {
+                    for ch in pcs {
+                        record_dm_channel_type(host, ch);
+                    }
+                }
+                Verdict::Pass
+            }
+            Event::GatewayDispatch {
+                event_name: "CHANNEL_CREATE",
+                d,
+            } => {
+                record_dm_channel_type(host, d);
                 Verdict::Pass
             }
             Event::GatewayDispatch {
@@ -107,7 +157,6 @@ impl Plugin for OnePingPerDM {
                 event_name: "MESSAGE_CREATE",
                 d,
             } => {
-                // Only affect DM messages (no guild_id).
                 if d.get("guild_id").is_some_and(|v| !v.is_null()) {
                     return Verdict::Pass;
                 }
@@ -115,7 +164,6 @@ impl Plugin for OnePingPerDM {
                     .kv_get("self_id")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
-                // Skip own messages.
                 if let (Some(sid), Some(aid)) = (
                     self_id.as_deref(),
                     d.pointer("/author/id").and_then(Value::as_str),
@@ -127,6 +175,17 @@ impl Plugin for OnePingPerDM {
                 let Some(ch) = d.get("channel_id").and_then(Value::as_str).map(str::to_owned) else {
                     return Verdict::Pass;
                 };
+                let ctype = host
+                    .kv_get("dm_types")
+                    .and_then(|m| m.get(&ch))
+                    .and_then(Value::as_u64);
+                let affect = host.get_str("channelToAffect", "both_dms");
+                if (affect == "group_dm" && ctype == Some(1))
+                    || (affect == "user_dm" && ctype == Some(3))
+                {
+                    return Verdict::Pass;
+                }
+
                 if is_pinged_channel(host, &ch) {
                     if host.get_bool("allowMentions", false) {
                         let mentioned_me = d
@@ -142,13 +201,17 @@ impl Plugin for OnePingPerDM {
                             return Verdict::Pass;
                         }
                     }
+                    if host.get_bool("allowEveryone", false)
+                        && d.get("mention_everyone").and_then(Value::as_bool) == Some(true)
+                    {
+                        return Verdict::Pass;
+                    }
                     if let Some(obj) = d.as_object_mut() {
                         let mut changed = false;
                         if obj.get("mention_everyone").and_then(Value::as_bool) != Some(false) {
                             obj.insert("mention_everyone".to_string(), Value::Bool(false));
                             changed = true;
                         }
-                        // Mark message flags with SUPPRESS_NOTIFICATIONS (1 << 12 = 4096)
                         let flags = obj.get("flags").and_then(Value::as_u64).unwrap_or(0);
                         if flags & (1 << 12) == 0 {
                             obj.insert("flags".to_string(), Value::from(flags | (1 << 12)));

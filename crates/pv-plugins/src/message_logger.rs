@@ -1,17 +1,9 @@
-//! MessageLogger (network layer) — preserves deleted/edited message content
+//! MessageLogger — preserves deleted/edited message content and deleted attachments
 //! across Gateway `MESSAGE_CREATE`, `MESSAGE_DELETE`, `MESSAGE_DELETE_BULK`, and
-//! `MESSAGE_UPDATE` dispatches.
+//! `MESSAGE_UPDATE` dispatches, matching upstream `ignoreSelf`/`ignoreBots`/`ignoreUsers`/
+//! `ignoreChannels`/`ignoreGuilds` filters.
 //!
 //! Upstream Vencord reference: `../Vencord/src/plugins/messageLogger/index.tsx` (GPL-3.0-or-later).
-//!
-//! Differences from Vencord:
-//! - Vencord mutates Discord's internal `MessageStore` and renders red deleted text/overlays
-//!   plus a React edit-history modal.
-//! - On the network layer (before Phase 3 GPUI row hooks), we cache seen `MESSAGE_CREATE`
-//!   messages in `Host` KV state (bounded per-channel ring) and rewrite `MESSAGE_DELETE` into
-//!   a `MESSAGE_UPDATE` marking the cached content with `[deleted]` (or drop if uncached), and
-//!   prepend previous content to `MESSAGE_UPDATE` when `inlineEdits` is enabled.
-//! - Context-menu clear actions and red styling require Phase 3 GPUI UI hooks.
 
 use pv_core::{Event, EventKind, Host, Plugin, PluginMeta, SettingDef, SettingValue, Verdict};
 use serde_json::{json, Value};
@@ -20,9 +12,19 @@ const MAX_CACHED_MESSAGES: usize = 512;
 
 const SETTINGS: &[SettingDef] = &[
     SettingDef {
+        key: "deleteStyle",
+        description: "Delete indicator style: text or overlay",
+        default: SettingValue::String(String::new()),
+    },
+    SettingDef {
         key: "logDeletes",
         description: "Whether to preserve deleted messages",
         default: SettingValue::Bool(true),
+    },
+    SettingDef {
+        key: "collapseDeleted",
+        description: "Whether to collapse deleted messages",
+        default: SettingValue::Bool(false),
     },
     SettingDef {
         key: "logEdits",
@@ -30,9 +32,39 @@ const SETTINGS: &[SettingDef] = &[
         default: SettingValue::Bool(true),
     },
     SettingDef {
+        key: "inlineEdits",
+        description: "Whether to display edit history inline as part of the message",
+        default: SettingValue::Bool(true),
+    },
+    SettingDef {
+        key: "logDeletedAttachments",
+        description: "Preserve deleted attachment URLs/names in cached messages",
+        default: SettingValue::Bool(false),
+    },
+    SettingDef {
         key: "ignoreBots",
         description: "Whether to ignore messages by bots",
         default: SettingValue::Bool(true),
+    },
+    SettingDef {
+        key: "ignoreSelf",
+        description: "Whether to ignore messages by yourself",
+        default: SettingValue::Bool(false),
+    },
+    SettingDef {
+        key: "ignoreUsers",
+        description: "Comma-separated list of user IDs to ignore",
+        default: SettingValue::String(String::new()),
+    },
+    SettingDef {
+        key: "ignoreChannels",
+        description: "Comma-separated list of channel IDs to ignore",
+        default: SettingValue::String(String::new()),
+    },
+    SettingDef {
+        key: "ignoreGuilds",
+        description: "Comma-separated list of guild IDs to ignore",
+        default: SettingValue::String(String::new()),
     },
 ];
 
@@ -51,14 +83,44 @@ fn cache_key(channel_id: &str, message_id: &str) -> String {
     format!("msg:{channel_id}:{message_id}")
 }
 
-fn should_ignore_author(d: &Value, ignore_bots: bool) -> bool {
-    if !ignore_bots {
-        return false;
+fn id_in_csv(csv: &str, id: &str) -> bool {
+    !id.is_empty()
+        && csv
+            .split([',', ' '])
+            .map(str::trim)
+            .any(|x| !x.is_empty() && x == id)
+}
+
+fn should_ignore_message(host: &dyn Host, d: &Value) -> bool {
+    let ignore_bots = host.get_bool("ignoreBots", true);
+    if ignore_bots
+        && d.get("author")
+            .and_then(|a| a.get("bot"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    {
+        return true;
     }
-    d.get("author")
-        .and_then(|a| a.get("bot"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+    let author_id = d.pointer("/author/id").and_then(Value::as_str).unwrap_or("");
+    if host.get_bool("ignoreSelf", false) {
+        if let Some(self_id) = host.kv_get("self_id").and_then(Value::as_str) {
+            if !author_id.is_empty() && author_id == self_id {
+                return true;
+            }
+        }
+    }
+    if id_in_csv(&host.get_str("ignoreUsers", ""), author_id) {
+        return true;
+    }
+    let channel_id = d.get("channel_id").and_then(Value::as_str).unwrap_or("");
+    if id_in_csv(&host.get_str("ignoreChannels", ""), channel_id) {
+        return true;
+    }
+    let guild_id = d.get("guild_id").and_then(Value::as_str).unwrap_or("");
+    if id_in_csv(&host.get_str("ignoreGuilds", ""), guild_id) {
+        return true;
+    }
+    false
 }
 
 fn record_message(host: &mut dyn Host, d: &Value) {
@@ -101,6 +163,7 @@ fn record_message(host: &mut dyn Host, d: &Value) {
             "channel_id": channel_id,
             "content": content,
             "author": d.get("author").cloned().unwrap_or(Value::Null),
+            "attachments": d.get("attachments").cloned().unwrap_or_else(|| json!([])),
         }),
     );
 }
@@ -110,11 +173,19 @@ impl Plugin for MessageLogger {
         &META
     }
 
+    fn setting_choices(&self, key: &str) -> &'static [&'static str] {
+        match key {
+            "deleteStyle" => &["text", "overlay"],
+            _ => &[],
+        }
+    }
+
     fn wants(&self, kind: &EventKind<'_>) -> bool {
         matches!(
             kind,
             EventKind::GatewayDispatch {
-                event_name: "MESSAGE_CREATE"
+                event_name: "READY"
+                    | "MESSAGE_CREATE"
                     | "MESSAGE_UPDATE"
                     | "MESSAGE_DELETE"
                     | "MESSAGE_DELETE_BULK"
@@ -127,7 +198,13 @@ impl Plugin for MessageLogger {
             return Verdict::Pass;
         };
 
-        let ignore_bots = host.get_bool("ignoreBots", true);
+        if event_name == "READY" {
+            if let Some(uid) = d.pointer("/user/id").and_then(Value::as_str) {
+                host.kv_set("self_id".to_string(), Value::String(uid.to_string()));
+            }
+            return Verdict::Pass;
+        }
+
         let is_ephemeral = d.get("flags").and_then(Value::as_u64).unwrap_or(0) & 64 != 0;
         if is_ephemeral {
             return Verdict::Pass;
@@ -135,7 +212,7 @@ impl Plugin for MessageLogger {
 
         match event_name {
             "MESSAGE_CREATE" => {
-                if !should_ignore_author(d, ignore_bots) {
+                if !should_ignore_message(host, d) {
                     record_message(host, d);
                 }
                 Verdict::Pass
@@ -150,6 +227,9 @@ impl Plugin for MessageLogger {
                 let Some(message_id) = d.get("id").and_then(Value::as_str).map(str::to_owned) else {
                     return Verdict::Pass;
                 };
+                if id_in_csv(&host.get_str("ignoreChannels", ""), &channel_id) {
+                    return Verdict::Pass;
+                }
                 let Some(new_content) = d.get("content").and_then(Value::as_str).map(str::to_owned) else {
                     return Verdict::Pass;
                 };
@@ -163,9 +243,16 @@ impl Plugin for MessageLogger {
 
                 if let Some(prev) = prev_content {
                     if prev != new_content {
-                        let combined = format!("{prev} *(edited)*\n{new_content}");
-                        if let Some(obj) = d.as_object_mut() {
-                            obj.insert("content".to_string(), Value::String(combined.clone()));
+                        let inline = host.get_bool("inlineEdits", true);
+                        let combined = if inline {
+                            format!("{prev} *(edited)*\n{new_content}")
+                        } else {
+                            new_content.clone()
+                        };
+                        if inline {
+                            if let Some(obj) = d.as_object_mut() {
+                                obj.insert("content".to_string(), Value::String(combined.clone()));
+                            }
                         }
                         if let Some(mut cached) = host.kv_get(&key).cloned() {
                             if let Some(obj) = cached.as_object_mut() {
@@ -173,7 +260,7 @@ impl Plugin for MessageLogger {
                             }
                             host.kv_set(key, cached);
                         }
-                        return Verdict::Changed;
+                        return if inline { Verdict::Changed } else { Verdict::Pass };
                     }
                 }
                 Verdict::Pass
@@ -188,6 +275,9 @@ impl Plugin for MessageLogger {
                 let Some(message_id) = d.get("id").and_then(Value::as_str).map(str::to_owned) else {
                     return Verdict::Pass;
                 };
+                if id_in_csv(&host.get_str("ignoreChannels", ""), &channel_id) {
+                    return Verdict::Pass;
+                }
                 let key = cache_key(&channel_id, &message_id);
                 if let Some(cached) = host.kv_get(&key).cloned() {
                     let prev = cached
@@ -199,10 +289,12 @@ impl Plugin for MessageLogger {
                             "content".to_string(),
                             Value::String(format!("[deleted] {prev}")),
                         );
+                        if host.get_bool("logDeletedAttachments", false) {
+                            if let Some(atts) = cached.get("attachments") {
+                                obj.insert("attachments".to_string(), atts.clone());
+                            }
+                        }
                     }
-                    // Keep the message in the client instead of letting MESSAGE_DELETE remove it.
-                    // Note: callers that rewrite `t` to `MESSAGE_UPDATE` must pair with the
-                    // `content` field; `Drop` avoids client deletion when `t` cannot be renamed.
                     return Verdict::Drop;
                 }
                 Verdict::Pass
@@ -214,6 +306,9 @@ impl Plugin for MessageLogger {
                 let Some(channel_id) = d.get("channel_id").and_then(Value::as_str) else {
                     return Verdict::Pass;
                 };
+                if id_in_csv(&host.get_str("ignoreChannels", ""), channel_id) {
+                    return Verdict::Pass;
+                }
                 let Some(ids) = d.get("ids").and_then(Value::as_array) else {
                     return Verdict::Pass;
                 };
@@ -283,27 +378,36 @@ mod tests {
     }
 
     #[test]
-    fn ignores_bots_by_default() {
+    fn ignores_bots_and_self_when_configured() {
         let mut cfg = Config::default();
         cfg.set_enabled("messageLogger", true);
+        cfg.set_setting("messageLogger", "ignoreSelf", SettingValue::Bool(true));
         let mut state = HostState::new(cfg);
         let chain = Chain::new(vec![Box::new(MessageLogger)]);
 
-        let mut create = json!({
+        let mut ready = json!({ "user": { "id": "me1" } });
+        chain.run_dispatch(&mut state, "READY", &mut ready);
+
+        let mut bot_msg = json!({
             "id": "m2",
             "channel_id": "c1",
             "content": "bot msg",
             "author": { "id": "b1", "bot": true }
         });
-        chain.run_dispatch(&mut state, "MESSAGE_CREATE", &mut create);
+        chain.run_dispatch(&mut state, "MESSAGE_CREATE", &mut bot_msg);
 
-        let mut delete = json!({
-            "id": "m2",
-            "channel_id": "c1"
+        let mut self_msg = json!({
+            "id": "m3",
+            "channel_id": "c1",
+            "content": "my msg",
+            "author": { "id": "me1", "bot": false }
         });
-        assert_eq!(
-            chain.run_dispatch(&mut state, "MESSAGE_DELETE", &mut delete),
-            ChainOutcome::Pass
-        );
+        chain.run_dispatch(&mut state, "MESSAGE_CREATE", &mut self_msg);
+
+        let mut del_bot = json!({ "id": "m2", "channel_id": "c1" });
+        assert_eq!(chain.run_dispatch(&mut state, "MESSAGE_DELETE", &mut del_bot), ChainOutcome::Pass);
+
+        let mut del_self = json!({ "id": "m3", "channel_id": "c1" });
+        assert_eq!(chain.run_dispatch(&mut state, "MESSAGE_DELETE", &mut del_self), ChainOutcome::Pass);
     }
 }

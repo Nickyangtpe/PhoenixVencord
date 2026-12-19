@@ -1,24 +1,55 @@
-//! IgnoreActivities — filters specific games/apps from outgoing Gateway `op: 3` (`PRESENCE_UPDATE`).
+//! IgnoreActivities — filters specific games/apps and activity types from outgoing
+//! Gateway `op: 3` (`PRESENCE_UPDATE`).
 //!
 //! Upstream Vencord reference: `../Vencord/src/plugins/ignoreActivities/index.tsx` (GPL-3.0-or-later).
-//!
-//! Differences from Vencord:
-//! - Vencord adds toggle icons to the game activity settings UI and supports whitelist/blacklist modes.
-//! - Here we filter `d.activities` on outgoing `op: 3` frames by comma-separated `ignoredNames`
-//!   (or `ignoredIds`), supporting blacklist (default) and whitelist modes.
 
 use pv_core::{Event, EventKind, Host, Plugin, PluginMeta, SettingDef, SettingValue, Verdict};
 use serde_json::Value;
 
 static SETTINGS: &[SettingDef] = &[
     SettingDef {
+        key: "listMode",
+        description: "Filter mode: Blacklist (hide listed) or Whitelist (only keep listed)",
+        default: SettingValue::String(String::new()),
+    },
+    SettingDef {
+        key: "idsList",
+        description: "Comma-separated application IDs to filter",
+        default: SettingValue::String(String::new()),
+    },
+    SettingDef {
         key: "ignoredNames",
-        description: "Comma-separated activity names to ignore (case-insensitive)",
+        description: "Comma-separated activity names to filter (case-insensitive)",
         default: SettingValue::String(String::new()),
     },
     SettingDef {
         key: "whitelistMode",
-        description: "If true, only keep activities matching ignoredNames",
+        description: "Legacy alias for listMode=Whitelist",
+        default: SettingValue::Bool(false),
+    },
+    SettingDef {
+        key: "ignorePlaying",
+        description: "Ignore all Playing (type 0) activities",
+        default: SettingValue::Bool(false),
+    },
+    SettingDef {
+        key: "ignoreStreaming",
+        description: "Ignore all Streaming (type 1) activities",
+        default: SettingValue::Bool(false),
+    },
+    SettingDef {
+        key: "ignoreListening",
+        description: "Ignore all Listening (type 2) activities",
+        default: SettingValue::Bool(false),
+    },
+    SettingDef {
+        key: "ignoreWatching",
+        description: "Ignore all Watching (type 3) activities",
+        default: SettingValue::Bool(false),
+    },
+    SettingDef {
+        key: "ignoreCompeting",
+        description: "Ignore all Competing (type 5) activities",
         default: SettingValue::Bool(false),
     },
 ];
@@ -26,7 +57,7 @@ static SETTINGS: &[SettingDef] = &[
 static META: PluginMeta = PluginMeta {
     id: "ignoreActivities",
     name: "IgnoreActivities",
-    description: "Hide specific games or activities from your Discord status",
+    description: "Hide specific games, apps, or activity types from your Discord status",
     vencord_source: "../Vencord/src/plugins/ignoreActivities/index.tsx",
     required: false,
     settings: SETTINGS,
@@ -39,6 +70,13 @@ impl Plugin for IgnoreActivities {
         &META
     }
 
+    fn setting_choices(&self, key: &str) -> &'static [&'static str] {
+        match key {
+            "listMode" => &["Blacklist", "Whitelist"],
+            _ => &[],
+        }
+    }
+
     fn wants(&self, kind: &EventKind<'_>) -> bool {
         matches!(kind, EventKind::GatewaySend { op: 3 })
     }
@@ -47,31 +85,30 @@ impl Plugin for IgnoreActivities {
         let Event::GatewaySend { op: 3, frame } = event else {
             return Verdict::Pass;
         };
-        let raw_list = host
-            .get_setting("ignoredNames")
-            .and_then(|v| v.as_str().map(str::to_owned))
-            .unwrap_or_default();
-        if raw_list.trim().is_empty() {
-            if host.get_bool("whitelistMode", false) {
-                if let Some(arr) = frame
-                    .get_mut("d")
-                    .and_then(|d| d.get_mut("activities"))
-                    .and_then(Value::as_array_mut)
-                {
-                    if !arr.is_empty() {
-                        arr.clear();
-                        return Verdict::Changed;
-                    }
-                }
-            }
-            return Verdict::Pass;
-        }
-        let names: Vec<String> = raw_list
+
+        let mode_str = host.get_str("listMode", "");
+        let whitelist = if mode_str.eq_ignore_ascii_case("Whitelist") {
+            true
+        } else if mode_str.eq_ignore_ascii_case("Blacklist") {
+            false
+        } else {
+            host.get_bool("whitelistMode", false)
+        };
+
+        let ignore_playing = host.get_bool("ignorePlaying", false);
+        let ignore_streaming = host.get_bool("ignoreStreaming", false);
+        let ignore_listening = host.get_bool("ignoreListening", false);
+        let ignore_watching = host.get_bool("ignoreWatching", false);
+        let ignore_competing = host.get_bool("ignoreCompeting", false);
+
+        let raw_names = host.get_str("ignoredNames", "");
+        let raw_ids = host.get_str("idsList", "");
+        let filters: Vec<String> = raw_names
             .split(',')
+            .chain(raw_ids.split(','))
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty())
             .collect();
-        let whitelist = host.get_bool("whitelistMode", false);
 
         let Some(arr) = frame
             .get_mut("d")
@@ -83,6 +120,21 @@ impl Plugin for IgnoreActivities {
 
         let before = arr.len();
         arr.retain(|act| {
+            let act_type = act.get("type").and_then(Value::as_u64).unwrap_or(0);
+            let type_ignored = match act_type {
+                0 => ignore_playing,
+                1 => ignore_streaming,
+                2 => ignore_listening,
+                3 => ignore_watching,
+                5 => ignore_competing,
+                _ => false,
+            };
+            if type_ignored {
+                return false;
+            }
+            if filters.is_empty() {
+                return !whitelist;
+            }
             let act_name = act
                 .get("name")
                 .and_then(Value::as_str)
@@ -93,7 +145,9 @@ impl Plugin for IgnoreActivities {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            let matched = names.iter().any(|n| n == &act_name || (!act_id.is_empty() && n == &act_id));
+            let matched = filters
+                .iter()
+                .any(|n| n == &act_name || (!act_id.is_empty() && n == &act_id));
             if whitelist {
                 matched
             } else {
@@ -115,7 +169,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn filters_ignored_activities_in_blacklist_and_whitelist_modes() {
+    fn filters_ignored_activities_by_name_id_and_type() {
         let mut cfg = Config::default();
         cfg.set_enabled("ignoreActivities", true);
         cfg.set_setting(
@@ -123,17 +177,26 @@ mod tests {
             "ignoredNames",
             SettingValue::String("SecretGame".into()),
         );
+        cfg.set_setting(
+            "ignoreActivities",
+            "ignoreListening",
+            SettingValue::Bool(true),
+        );
         let mut host = HostState::new(cfg);
         let chain = Chain::new(vec![Box::new(IgnoreActivities)]);
 
         let mut payload = json!({
             "op": 3,
-            "d": { "activities": [{ "name": "SecretGame" }, { "name": "PublicGame" }] }
+            "d": {
+                "activities": [
+                    { "name": "SecretGame", "type": 0 },
+                    { "name": "Spotify", "type": 2 },
+                    { "name": "AllowedGame", "type": 0 }
+                ]
+            }
         });
-        let out = chain.run_send(&mut host, 3, &mut payload);
-        assert_eq!(out, ChainOutcome::Changed);
-        let arr = payload["d"]["activities"].as_array().unwrap();
-        assert_eq!(arr.len(), 1);
-        assert_eq!(arr[0]["name"], "PublicGame");
+        assert_eq!(chain.run_send(&mut host, 3, &mut payload), ChainOutcome::Changed);
+        assert_eq!(payload["d"]["activities"].as_array().unwrap().len(), 1);
+        assert_eq!(payload["d"]["activities"][0]["name"], "AllowedGame");
     }
 }

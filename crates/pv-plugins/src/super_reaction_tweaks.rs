@@ -7,16 +7,33 @@
 use pv_core::{Event, EventKind, Host, Plugin, PluginMeta, SettingDef, SettingValue, Verdict};
 use serde_json::Value;
 
-static SETTINGS: &[SettingDef] = &[SettingDef {
-    key: "disableSuperReactions",
-    description: "Strip super reaction burst metadata from incoming messages/reactions",
-    default: SettingValue::Bool(true),
-}];
+static SETTINGS: &[SettingDef] = &[
+    SettingDef {
+        key: "disableSuperReactions",
+        description: "Strip super reaction burst metadata from incoming messages/reactions",
+        default: SettingValue::Bool(true),
+    },
+    SettingDef {
+        key: "superReactByDefault",
+        description: "Reaction picker defaults to Super Reactions",
+        default: SettingValue::Bool(true),
+    },
+    SettingDef {
+        key: "unlimitedSuperReactionPlaying",
+        description: "Remove the limit on simultaneously playing super reactions",
+        default: SettingValue::Bool(false),
+    },
+    SettingDef {
+        key: "superReactionPlayingLimit",
+        description: "Max simultaneously playing super reactions (0..=20)",
+        default: SettingValue::Integer(20),
+    },
+];
 
 static META: PluginMeta = PluginMeta {
     id: "superReactionTweaks",
     name: "SuperReactionTweaks",
-    description: "Disable super reaction animations and burst effects",
+    description: "Customize super reaction animations, limits, and burst effects",
     vencord_source: "../Vencord/src/plugins/superReactionTweaks/index.ts",
     required: false,
     settings: SETTINGS,
@@ -61,6 +78,13 @@ impl Plugin for SuperReactionTweaks {
         &META
     }
 
+    fn setting_range(&self, key: &str) -> Option<(i64, i64, i64)> {
+        match key {
+            "superReactionPlayingLimit" => Some((0, 20, 1)),
+            _ => None,
+        }
+    }
+
     fn wants(&self, kind: &EventKind<'_>) -> bool {
         matches!(
             kind,
@@ -78,7 +102,10 @@ impl Plugin for SuperReactionTweaks {
     }
 
     fn on_event(&self, host: &mut dyn Host, event: Event<'_>) -> Verdict {
-        if !host.get_bool("disableSuperReactions", true) {
+        let limit = host.get_i64("superReactionPlayingLimit", 20);
+        let strip = host.get_bool("disableSuperReactions", true)
+            || (!host.get_bool("unlimitedSuperReactionPlaying", false) && limit == 0);
+        if !strip {
             return Verdict::Pass;
         }
         let changed = match event {
@@ -135,16 +162,27 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn strips_burst_metadata_from_reaction_add() {
+    fn strips_burst_fields_from_reactions() {
         let mut cfg = Config::default();
         cfg.set_enabled("superReactionTweaks", true);
         let mut host = HostState::new(cfg);
         let chain = Chain::new(vec![Box::new(SuperReactionTweaks)]);
 
-        let mut d = json!({ "burst": true, "burst_colors": ["#ff0000"] });
-        let out = chain.run_dispatch(&mut host, "MESSAGE_REACTION_ADD", &mut d);
+        let mut msg = json!({
+            "id": "m1",
+            "reactions": [{
+                "count": 3,
+                "burst_count": 2,
+                "burst_me": true,
+                "burst_colors": ["#ff0000"],
+                "count_details": { "burst": 2, "normal": 1 }
+            }]
+        });
+        let out = chain.run_dispatch(&mut host, "MESSAGE_CREATE", &mut msg);
         assert_eq!(out, ChainOutcome::Changed);
-        assert_eq!(d["burst"], false);
-        assert!(d.get("burst_colors").is_none());
+        assert_eq!(msg["reactions"][0]["burst_count"], 0);
+        assert_eq!(msg["reactions"][0]["burst_me"], false);
+        assert_eq!(msg["reactions"][0]["count_details"]["burst"], 0);
+        assert!(msg["reactions"][0].get("burst_colors").is_none());
     }
 }

@@ -40,6 +40,9 @@ const KEY_THEME_FILE_BASE: u64 = 400; // + idx in list_local_themes()
 const KEY_PLUGIN_TOGGLE_BASE: u64 = 1000; // + plugin index
 const KEY_PLUGIN_SELECT_BASE: u64 = 2000; // + plugin index
 const KEY_SETTING_TOGGLE_BASE: u64 = 3000; // + setting idx for selected plugin
+const KEY_SETTING_INT_DEC_BASE: u64 = 3200; // + setting idx
+const KEY_SETTING_INT_INC_BASE: u64 = 3300; // + setting idx
+const KEY_SETTING_CHOICE_BASE: u64 = 3400; // + setting_idx * 16 + choice_idx (max 32 settings * 16 choices)
 
 const THEME_PRESETS: [&str; 4] = ["Default (None)", "Dark", "Light", "Midnight"];
 
@@ -221,6 +224,74 @@ fn handle_click(key: u64) {
                 *sel = if *sel == Some(idx) { None } else { Some(idx) };
             }
             notify_redraw();
+        }
+        k if (KEY_SETTING_INT_DEC_BASE..KEY_SETTING_INT_DEC_BASE + 100).contains(&k)
+            || (KEY_SETTING_INT_INC_BASE..KEY_SETTING_INT_INC_BASE + 100).contains(&k) =>
+        {
+            let is_inc = k >= KEY_SETTING_INT_INC_BASE;
+            let s_idx = if is_inc {
+                (k - KEY_SETTING_INT_INC_BASE) as usize
+            } else {
+                (k - KEY_SETTING_INT_DEC_BASE) as usize
+            };
+            let sel_idx = SELECTED_PLUGIN.lock().ok().and_then(|g| *g);
+            if let Some(p_idx) = sel_idx {
+                let plugins = plugin_chain().plugins();
+                if let Some(plugin) = plugins.get(p_idx) {
+                    let meta = plugin.meta();
+                    if let Some(def) = meta.settings.get(s_idx) {
+                        if let SettingValue::Integer(default_i) = def.default {
+                            let (min_v, max_v, step) =
+                                plugin.setting_range(def.key).unwrap_or((i64::MIN, i64::MAX, 1));
+                            if let Ok(mut host) = host_state().lock() {
+                                let cur = host
+                                    .config
+                                    .plugins
+                                    .get(meta.id)
+                                    .and_then(|p| p.settings.get(def.key))
+                                    .and_then(|v| v.as_i64())
+                                    .unwrap_or(default_i);
+                                let next = if is_inc {
+                                    cur.saturating_add(step).clamp(min_v, max_v)
+                                } else {
+                                    cur.saturating_sub(step).clamp(min_v, max_v)
+                                };
+                                host.config
+                                    .set_setting(meta.id, def.key, SettingValue::Integer(next));
+                            }
+                            save_config_to_env();
+                            notify_redraw();
+                        }
+                    }
+                }
+            }
+        }
+        k if (KEY_SETTING_CHOICE_BASE..KEY_SETTING_CHOICE_BASE + 512).contains(&k) => {
+            let rel = (k - KEY_SETTING_CHOICE_BASE) as usize;
+            let s_idx = rel / 16;
+            let c_idx = rel % 16;
+            let sel_idx = SELECTED_PLUGIN.lock().ok().and_then(|g| *g);
+            if let Some(p_idx) = sel_idx {
+                let plugins = plugin_chain().plugins();
+                if let Some(plugin) = plugins.get(p_idx) {
+                    let meta = plugin.meta();
+                    if let Some(def) = meta.settings.get(s_idx) {
+                        let choices = plugin.setting_choices(def.key);
+                        if let Some(&choice) = choices.get(c_idx) {
+                            if let Ok(mut host) = host_state().lock() {
+                                host.config.set_setting(
+                                    meta.id,
+                                    def.key,
+                                    SettingValue::String(choice.to_string()),
+                                );
+                            }
+                            save_config_to_env();
+                            set_status(format!("{}.{}: {choice}", meta.name, def.key));
+                            notify_redraw();
+                        }
+                    }
+                }
+            }
         }
         _ => {}
     }
@@ -703,23 +774,139 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
 
         if selected_idx == Some(idx) {
             for (s_idx, def) in meta.settings.iter().enumerate() {
-                if let SettingValue::Bool(default_b) = def.default {
-                    let cur = config_snap
-                        .plugins
-                        .get(meta.id)
-                        .and_then(|p| p.settings.get(def.key))
-                        .and_then(|v| match v {
-                            SettingValue::Bool(b) => Some(*b),
-                            _ => None,
-                        })
-                        .unwrap_or(default_b);
-                    card_children.push(b.switch_row(
-                        def.key,
-                        def.key,
-                        Some(def.description),
-                        cur,
-                        KEY_SETTING_TOGGLE_BASE + s_idx as u64,
-                    ));
+                let stored = config_snap
+                    .plugins
+                    .get(meta.id)
+                    .and_then(|p| p.settings.get(def.key));
+                match &def.default {
+                    SettingValue::Bool(default_b) => {
+                        let cur = stored.and_then(|v| v.as_bool()).unwrap_or(*default_b);
+                        card_children.push(b.switch_row(
+                            def.key,
+                            def.key,
+                            Some(def.description),
+                            cur,
+                            KEY_SETTING_TOGGLE_BASE + s_idx as u64,
+                        ));
+                    }
+                    SettingValue::Integer(default_i) => {
+                        let cur = stored.and_then(|v| v.as_i64()).unwrap_or(*default_i);
+                        let mut left_col = Style::column();
+                        left_col.gap = Some(2.0);
+                        left_col.grow = Some(1.0);
+                        let left = b.div_box(
+                            Some(true),
+                            Some(&left_col),
+                            None,
+                            vec![
+                                label_text(b, def.key, 12.0, TEXT_PRIMARY),
+                                label_text(b, def.description, 11.0, TEXT_MUTED),
+                            ],
+                        );
+                        let mut ctrl_st = Style::row();
+                        ctrl_st.align = Some(ALIGN_CENTER);
+                        ctrl_st.gap = Some(6.0);
+                        let ctrls = b.div_box(
+                            Some(false),
+                            Some(&ctrl_st),
+                            None,
+                            vec![
+                                build_styled_button(
+                                    b,
+                                    "-",
+                                    KEY_SETTING_INT_DEC_BASE + s_idx as u64,
+                                    "pv_int_dec",
+                                    BG_PILL,
+                                ),
+                                styled_text(
+                                    b,
+                                    SharedString::from_owned(cur.to_string()),
+                                    12.0,
+                                    TEXT_PRIMARY,
+                                ),
+                                build_styled_button(
+                                    b,
+                                    "+",
+                                    KEY_SETTING_INT_INC_BASE + s_idx as u64,
+                                    "pv_int_inc",
+                                    BG_PILL,
+                                ),
+                            ],
+                        );
+                        let mut row_st = Style::row();
+                        row_st.align = Some(ALIGN_CENTER);
+                        row_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+                        row_st.gap = Some(8.0);
+                        row_st.padding = Some([4.0, 0.0, 4.0, 0.0]);
+                        card_children.push(b.div_box(
+                            Some(false),
+                            Some(&row_st),
+                            None,
+                            vec![left, ctrls],
+                        ));
+                    }
+                    SettingValue::String(default_s) => {
+                        let cur = stored
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(default_s.as_str());
+                        let choices = plugin.setting_choices(def.key);
+                        let mut box_st = Style::column();
+                        box_st.gap = Some(4.0);
+                        box_st.padding = Some([4.0, 0.0, 4.0, 0.0]);
+                        let mut inner = vec![
+                            label_text(b, def.key, 12.0, TEXT_PRIMARY),
+                            label_text(b, def.description, 11.0, TEXT_MUTED),
+                        ];
+                        if !choices.is_empty() && s_idx < 32 {
+                            let mut pill_row = Style::row();
+                            pill_row.wrap = true;
+                            pill_row.gap = Some(6.0);
+                            let mut pills = Vec::new();
+                            for (c_idx, &choice) in choices.iter().take(16).enumerate() {
+                                let active = cur.eq_ignore_ascii_case(choice);
+                                let bg = if active { BG_ACCENT } else { BG_PILL };
+                                pills.push(build_styled_button(
+                                    b,
+                                    choice,
+                                    KEY_SETTING_CHOICE_BASE + (s_idx * 16 + c_idx) as u64,
+                                    "pv_choice_pill",
+                                    bg,
+                                ));
+                            }
+                            inner.push(b.div_box(Some(false), Some(&pill_row), None, pills));
+                        } else {
+                            let display_val = if cur.is_empty() {
+                                "(empty — edit via Ctrl+Shift+V)".to_string()
+                            } else {
+                                format!("Value: {cur}")
+                            };
+                            let mut val_row = Style::row();
+                            val_row.align = Some(ALIGN_CENTER);
+                            val_row.justify = Some(JUSTIFY_SPACE_BETWEEN);
+                            val_row.gap = Some(8.0);
+                            inner.push(b.div_box(
+                                Some(false),
+                                Some(&val_row),
+                                None,
+                                vec![
+                                    styled_text(
+                                        b,
+                                        SharedString::from_owned(display_val),
+                                        11.0,
+                                        TEXT_LINK,
+                                    ),
+                                    build_styled_button(
+                                        b,
+                                        "Edit",
+                                        KEY_QUICK_WIN32_UI,
+                                        "pv_edit_str_win32",
+                                        BG_PILL,
+                                    ),
+                                ],
+                            ));
+                        }
+                        card_children.push(b.div_box(Some(true), Some(&box_st), None, inner));
+                    }
                 }
             }
         }

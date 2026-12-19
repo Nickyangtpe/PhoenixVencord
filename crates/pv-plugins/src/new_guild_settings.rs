@@ -1,14 +1,7 @@
 //! NewGuildSettings — automatically applies default notification/mute
-//! preferences when joining a new guild (`GUILD_CREATE` / `POST /guilds`).
+//! preferences when joining a new guild (`PATCH /users/@me/guilds/*/settings`).
 //!
 //! Upstream Vencord reference: `../Vencord/src/plugins/newGuildSettings/index.tsx` (GPL-3.0-or-later).
-//!
-//! Differences from Vencord:
-//! - Vencord hooks the guild context menu and `inviteActions` to call
-//!   `updateGuildNotificationSettings` upon joining a server.
-//! - On Phoenix (network/dispatch layer), we rewrite outgoing
-//!   `PATCH /users/@me/guilds/*/settings` defaults when present and strip
-//!   auto-unmuted defaults or record newly joined guilds for settings sync.
 
 use pv_core::{
     route_matches, Event, EventKind, Host, HttpMethod, Plugin, PluginMeta, SettingDef,
@@ -23,6 +16,11 @@ static SETTINGS: &[SettingDef] = &[
         default: SettingValue::Bool(true),
     },
     SettingDef {
+        key: "messages",
+        description: "Default message notifications (0=All, 1=Only @mentions, 2=Nothing, 3=Server Default)",
+        default: SettingValue::Integer(3),
+    },
+    SettingDef {
         key: "everyone",
         description: "Suppress @everyone and @here by default",
         default: SettingValue::Bool(true),
@@ -33,9 +31,19 @@ static SETTINGS: &[SettingDef] = &[
         default: SettingValue::Bool(true),
     },
     SettingDef {
+        key: "highlights",
+        description: "Mute highlights automatically",
+        default: SettingValue::Bool(true),
+    },
+    SettingDef {
         key: "events",
         description: "Mute new events automatically",
         default: SettingValue::Bool(true),
+    },
+    SettingDef {
+        key: "showAllChannels",
+        description: "Automatically enable Show All Channels when joining",
+        default: SettingValue::Bool(false),
     },
 ];
 
@@ -53,6 +61,13 @@ pub struct NewGuildSettings;
 impl Plugin for NewGuildSettings {
     fn meta(&self) -> &PluginMeta {
         &META
+    }
+
+    fn setting_range(&self, key: &str) -> Option<(i64, i64, i64)> {
+        match key {
+            "messages" => Some((0, 3, 1)),
+            _ => None,
+        }
     }
 
     fn wants(&self, kind: &EventKind<'_>) -> bool {
@@ -96,6 +111,16 @@ impl Plugin for NewGuildSettings {
             obj.insert("mute_scheduled_events".to_string(), Value::Bool(true));
             changed = true;
         }
+        if !obj.contains_key("notify_highlights") {
+            let hl = if host.get_bool("highlights", true) { 1 } else { 0 };
+            obj.insert("notify_highlights".to_string(), Value::from(hl));
+            changed = true;
+        }
+        let msg_notif = host.get_i64("messages", 3);
+        if (0..=2).contains(&msg_notif) && !obj.contains_key("message_notifications") {
+            obj.insert("message_notifications".to_string(), Value::from(msg_notif));
+            changed = true;
+        }
         if changed {
             host.log("info", "newGuildSettings: applied default guild notification flags");
             Verdict::Changed
@@ -115,21 +140,24 @@ mod tests {
     fn injects_default_mute_and_suppress_flags_on_guild_settings_patch() {
         let mut cfg = Config::default();
         cfg.set_enabled("newGuildSettings", true);
+        cfg.set_setting("newGuildSettings", "messages", SettingValue::Integer(1));
         let mut state = HostState::new(cfg);
         let chain = Chain::new(vec![Box::new(NewGuildSettings)]);
-        let mut body = Some(json!({ "message_notifications": 1 }));
-        let outcome = chain.run_rest_request(
+        let mut body = Some(json!({}));
+        let out = chain.run_rest_request(
             &mut state,
             HttpMethod::Patch,
             "/users/@me/guilds/999/settings",
             None,
             &mut body,
         );
-        assert_eq!(outcome, ChainOutcome::Changed);
-        let obj = body.unwrap();
-        assert_eq!(obj["muted"], Value::Bool(true));
-        assert_eq!(obj["suppress_everyone"], Value::Bool(true));
-        assert_eq!(obj["suppress_roles"], Value::Bool(true));
-        assert_eq!(obj["mute_scheduled_events"], Value::Bool(true));
+        assert_eq!(out, ChainOutcome::Changed);
+        let b = body.unwrap();
+        assert_eq!(b["muted"], true);
+        assert_eq!(b["suppress_everyone"], true);
+        assert_eq!(b["suppress_roles"], true);
+        assert_eq!(b["mute_scheduled_events"], true);
+        assert_eq!(b["notify_highlights"], 1);
+        assert_eq!(b["message_notifications"], 1);
     }
 }

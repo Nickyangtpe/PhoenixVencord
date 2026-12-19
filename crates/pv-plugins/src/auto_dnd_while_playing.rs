@@ -1,14 +1,14 @@
 //! AutoDndWhilePlaying — automatically sets your Discord status to `dnd` on outgoing
 //! Gateway `op: 3` (`PRESENCE_UPDATE`) while an activity/game is active.
 //!
-//! Upstream Vencord reference: `../Vencord/src/plugins/autoDndWhilePlaying/index.ts` (GPL-3.0-or-later).
+//! Upstream Vencord reference: `../Vencord/src/plugins/autoDndWhilePlaying.discordDesktop/index.ts` (GPL-3.0-or-later).
 
 use pv_core::{Event, EventKind, Host, Plugin, PluginMeta, SettingDef, SettingValue, Verdict};
 use serde_json::Value;
 
 static SETTINGS: &[SettingDef] = &[SettingDef {
     key: "statusToSet",
-    description: "Status to set while playing a game (dnd [default], idle, invisible)",
+    description: "Status to set while playing a game (dnd, idle, invisible, online)",
     default: SettingValue::String(String::new()),
 }];
 
@@ -26,6 +26,13 @@ pub struct AutoDndWhilePlaying;
 impl Plugin for AutoDndWhilePlaying {
     fn meta(&self) -> &PluginMeta {
         &META
+    }
+
+    fn setting_choices(&self, key: &str) -> &'static [&'static str] {
+        match key {
+            "statusToSet" => &["dnd", "idle", "invisible", "online"],
+            _ => &[],
+        }
     }
 
     fn wants(&self, kind: &EventKind<'_>) -> bool {
