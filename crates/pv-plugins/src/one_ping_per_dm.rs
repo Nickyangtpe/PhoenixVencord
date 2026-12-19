@@ -61,7 +61,7 @@ impl Plugin for OnePingPerDM {
         matches!(
             kind,
             EventKind::GatewayDispatch {
-                event_name: "MESSAGE_CREATE" | "MESSAGE_ACK"
+                event_name: "READY" | "MESSAGE_CREATE" | "MESSAGE_ACK"
             } | EventKind::RestRequest {
                 method: HttpMethod::Post,
                 ..
@@ -71,6 +71,15 @@ impl Plugin for OnePingPerDM {
 
     fn on_event(&self, host: &mut dyn Host, event: Event<'_>) -> Verdict {
         match event {
+            Event::GatewayDispatch {
+                event_name: "READY",
+                d,
+            } => {
+                if let Some(uid) = d.pointer("/user/id").and_then(Value::as_str) {
+                    host.kv_set("self_id".to_string(), Value::String(uid.to_string()));
+                }
+                Verdict::Pass
+            }
             Event::GatewayDispatch {
                 event_name: "MESSAGE_ACK",
                 d,
@@ -102,25 +111,50 @@ impl Plugin for OnePingPerDM {
                 if d.get("guild_id").is_some_and(|v| !v.is_null()) {
                     return Verdict::Pass;
                 }
+                let self_id = host
+                    .kv_get("self_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                // Skip own messages.
+                if let (Some(sid), Some(aid)) = (
+                    self_id.as_deref(),
+                    d.pointer("/author/id").and_then(Value::as_str),
+                ) {
+                    if sid == aid {
+                        return Verdict::Pass;
+                    }
+                }
                 let Some(ch) = d.get("channel_id").and_then(Value::as_str).map(str::to_owned) else {
                     return Verdict::Pass;
                 };
                 if is_pinged_channel(host, &ch) {
-                    if host.get_bool("allowMentions", false)
-                        && d.get("mentions")
+                    if host.get_bool("allowMentions", false) {
+                        let mentioned_me = d
+                            .get("mentions")
                             .and_then(Value::as_array)
-                            .is_some_and(|m| !m.is_empty())
-                    {
-                        return Verdict::Pass;
+                            .is_some_and(|m| match self_id.as_deref() {
+                                Some(sid) => m
+                                    .iter()
+                                    .any(|u| u.get("id").and_then(Value::as_str) == Some(sid)),
+                                None => !m.is_empty(),
+                            });
+                        if mentioned_me {
+                            return Verdict::Pass;
+                        }
                     }
                     if let Some(obj) = d.as_object_mut() {
+                        let mut changed = false;
                         if obj.get("mention_everyone").and_then(Value::as_bool) != Some(false) {
                             obj.insert("mention_everyone".to_string(), Value::Bool(false));
+                            changed = true;
                         }
                         // Mark message flags with SUPPRESS_NOTIFICATIONS (1 << 12 = 4096)
                         let flags = obj.get("flags").and_then(Value::as_u64).unwrap_or(0);
                         if flags & (1 << 12) == 0 {
                             obj.insert("flags".to_string(), Value::from(flags | (1 << 12)));
+                            changed = true;
+                        }
+                        if changed {
                             return Verdict::Changed;
                         }
                     }

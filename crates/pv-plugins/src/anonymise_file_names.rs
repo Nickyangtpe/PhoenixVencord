@@ -21,7 +21,7 @@ static SEQ: AtomicU64 = AtomicU64::new(1);
 static SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "method",
-        description: "Anonymising method: random, consistent, or timestamp",
+        description: "Anonymising method: random (default), consistent, or timestamp",
         default: SettingValue::String(String::new()),
     },
     SettingDef {
@@ -31,7 +31,7 @@ static SETTINGS: &[SettingDef] = &[
     },
     SettingDef {
         key: "consistent",
-        description: "Filename stem when method=consistent",
+        description: "Filename stem when method=consistent (default: image)",
         default: SettingValue::String(String::new()),
     },
 ];
@@ -122,9 +122,11 @@ fn rewrite_attachment_array(
 }
 
 fn is_attachment_target(method: HttpMethod, route: &str) -> bool {
-    method == HttpMethod::Post
+    (method == HttpMethod::Post
         && (route_matches("/channels/*/attachments", route)
-            || route_matches("/channels/*/messages", route))
+            || route_matches("/channels/*/messages", route)
+            || route_matches("/channels/*/threads", route)))
+        || (method == HttpMethod::Patch && route_matches("/channels/*/messages/*", route))
 }
 
 impl Plugin for AnonymiseFileNames {

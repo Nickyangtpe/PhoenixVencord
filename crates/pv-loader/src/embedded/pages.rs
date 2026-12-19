@@ -230,7 +230,7 @@ fn handle_switch(key: u64, on: bool) {
     if key == KEY_QUICK_ANALYTICS {
         if let Ok(mut host) = host_state().lock() {
             host.config
-                .set_setting("NoTrack", "disableAnalytics", SettingValue::Bool(on));
+                .set_setting("noTrack", "disableAnalytics", SettingValue::Bool(on));
         }
         save_config_to_env();
         notify_redraw();
@@ -239,7 +239,7 @@ fn handle_switch(key: u64, on: bool) {
     if key == KEY_QUICK_BADGE_TRACK {
         if let Ok(mut host) = host_state().lock() {
             host.config
-                .set_setting("NoTrack", "allowBadgeTracking", SettingValue::Bool(on));
+                .set_setting("noTrack", "allowBadgeTracking", SettingValue::Bool(on));
         }
         save_config_to_env();
         notify_redraw();
@@ -249,9 +249,10 @@ fn handle_switch(key: u64, on: bool) {
         let idx = (key - KEY_PLUGIN_TOGGLE_BASE) as usize;
         let plugins = plugin_chain().plugins();
         if let Some(plugin) = plugins.get(idx) {
+            let id = plugin.meta().id.to_string();
             let name = plugin.meta().name.to_string();
             if let Ok(mut host) = host_state().lock() {
-                host.config.set_enabled(&name, on);
+                host.config.set_enabled(&id, on);
             }
             save_config_to_env();
             set_status(format!(
@@ -274,7 +275,7 @@ fn handle_switch(key: u64, on: bool) {
                 if let Some(def) = meta.settings.get(s_idx) {
                     if let Ok(mut host) = host_state().lock() {
                         host.config
-                            .set_setting(meta.name, def.key, SettingValue::Bool(on));
+                            .set_setting(meta.id, def.key, SettingValue::Bool(on));
                     }
                     save_config_to_env();
                     notify_redraw();
@@ -348,7 +349,7 @@ unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
                 let en = plugin_chain()
                     .plugins()
                     .iter()
-                    .filter(|p| h.config.is_enabled(p.meta().name, p.meta().required))
+                    .filter(|p| h.config.is_enabled(p.meta().id, p.meta().required))
                     .count();
                 let th = h
                     .config
@@ -359,7 +360,7 @@ unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
                 let da = h
                     .config
                     .plugins
-                    .get("NoTrack")
+                    .get("noTrack")
                     .and_then(|p| p.settings.get("disableAnalytics"))
                     .and_then(|v| match v {
                         SettingValue::Bool(b) => Some(*b),
@@ -369,7 +370,7 @@ unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
                 let bt = h
                     .config
                     .plugins
-                    .get("NoTrack")
+                    .get("noTrack")
                     .and_then(|p| p.settings.get("allowBadgeTracking"))
                     .and_then(|v| match v {
                         SettingValue::Bool(b) => Some(*b),
@@ -647,7 +648,7 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
     let mut cards = Vec::new();
     for (idx, plugin) in plugins.iter().enumerate() {
         let meta = plugin.meta();
-        let enabled = config_snap.is_enabled(meta.name, meta.required);
+        let enabled = config_snap.is_enabled(meta.id, meta.required);
         match filter {
             PluginFilter::Enabled if !enabled => continue,
             PluginFilter::Disabled if enabled => continue,
@@ -705,7 +706,7 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
                 if let SettingValue::Bool(default_b) = def.default {
                     let cur = config_snap
                         .plugins
-                        .get(meta.name)
+                        .get(meta.id)
                         .and_then(|p| p.settings.get(def.key))
                         .and_then(|v| match v {
                             SettingValue::Bool(b) => Some(*b),

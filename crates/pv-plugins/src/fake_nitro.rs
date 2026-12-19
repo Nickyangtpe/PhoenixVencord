@@ -55,6 +55,11 @@ fn rewrite_custom_emojis(input: &str, size: i64, use_hyperlinks: bool) -> Option
     let mut changed = false;
 
     while let Some(start) = rest.find('<') {
+        if rest[..start].ends_with('\\') {
+            out.push_str(&rest[..start + 1]);
+            rest = &rest[start + 1..];
+            continue;
+        }
         out.push_str(&rest[..start]);
         let after = &rest[start..];
         let Some(end) = after.find('>') else {
@@ -99,7 +104,7 @@ fn parse_emoji_token(token: &str, size: i64, use_hyperlinks: bool) -> Option<Str
         return None;
     }
     let ext = if animated { "gif" } else { "webp" };
-    let url = format!("https://cdn.discordapp.com/emojis/{id}.{ext}?size={size}");
+    let url = format!("https://cdn.discordapp.com/emojis/{id}.{ext}?size={size}&name={name}&lossless=true");
     if use_hyperlinks {
         Some(format!("[{name}]({url})"))
     } else {
@@ -145,7 +150,7 @@ impl Plugin for FakeNitro {
                     .get_setting("emojiSize")
                     .and_then(|v| v.as_i64())
                     .unwrap_or(48)
-                    .clamp(16, 128);
+                    .clamp(16, 1024);
                 let hyperlinks = host.get_bool("useHyperLinks", true);
                 let Some(rewritten) = rewrite_custom_emojis(content, size, hyperlinks) else {
                     return Verdict::Pass;
@@ -188,7 +193,7 @@ mod tests {
         let mut host = HostState::new(cfg);
         let chain = Chain::new(vec![Box::new(FakeNitro)]);
 
-        let mut body = Some(json!({ "content": "hi <a:dance:123456> and <:ok:789>" }));
+        let mut body = Some(json!({ "content": "hi <a:dance:123456> and <:ok:789> \\<:esc:111>" }));
         let out = chain.run_rest_request(
             &mut host,
             HttpMethod::Post,
@@ -199,7 +204,7 @@ mod tests {
         assert_eq!(out, ChainOutcome::Changed);
         assert_eq!(
             body.unwrap()["content"],
-            "hi [dance](https://cdn.discordapp.com/emojis/123456.gif?size=48) and [ok](https://cdn.discordapp.com/emojis/789.webp?size=48)"
+            "hi [dance](https://cdn.discordapp.com/emojis/123456.gif?size=48&name=dance&lossless=true) and [ok](https://cdn.discordapp.com/emojis/789.webp?size=48&name=ok&lossless=true) \\<:esc:111>"
         );
     }
 

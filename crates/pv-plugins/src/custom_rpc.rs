@@ -70,24 +70,27 @@ impl Plugin for CustomRpc {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "PhoenixVencord".to_string());
 
-        let activity_type = host
+        let mut activity_type = host
             .get_setting("type")
             .and_then(|v| v.as_i64())
             .unwrap_or(0)
             .clamp(0, 5);
+        if activity_type == 4 {
+            activity_type = 0;
+        }
 
         let mut act = serde_json::Map::new();
         act.insert("name".to_string(), Value::String(app_name));
         act.insert("type".to_string(), Value::from(activity_type));
+        act.insert("flags".to_string(), Value::from(1));
 
-        if let Some(id) = host
+        let app_id = host
             .get_setting("appID")
             .and_then(|v| v.as_str().map(str::to_owned))
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-        {
-            act.insert("application_id".to_string(), Value::String(id));
-        }
+            .unwrap_or_else(|| "0".to_string());
+        act.insert("application_id".to_string(), Value::String(app_id));
         if let Some(details) = host
             .get_setting("details")
             .and_then(|v| v.as_str().map(str::to_owned))

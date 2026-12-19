@@ -61,6 +61,13 @@ impl Plugin for SilentMessageToggle {
             return Verdict::Pass;
         }
 
+        let auto_disable = host.get_bool("autoDisable", true);
+        if auto_disable && host.kv_get("auto_disabled").and_then(Value::as_bool) == Some(true) {
+            return Verdict::Pass;
+        } else if !auto_disable {
+            host.kv_remove("auto_disabled");
+        }
+
         let Some(Value::Object(map)) = body.as_mut() else {
             return Verdict::Pass;
         };
@@ -73,8 +80,12 @@ impl Plugin for SilentMessageToggle {
             "flags".to_string(),
             Value::from(cur | SUPPRESS_NOTIFICATIONS),
         );
-        if host.get_bool("autoDisable", true) {
-            host.log("info", "silentMessageToggle: applied flags|=4096 (autoDisable=true)");
+        if auto_disable {
+            host.kv_set("auto_disabled".to_string(), Value::Bool(true));
+            host.log(
+                "info",
+                "silentMessageToggle: applied flags|=4096 and auto-disabled for subsequent messages",
+            );
         }
         Verdict::Changed
     }

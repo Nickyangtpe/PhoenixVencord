@@ -135,10 +135,7 @@ impl Plugin for SpotifyCrack {
                     return Verdict::Pass;
                 }
                 let mut changed = false;
-                if d.get("status").and_then(Value::as_str) == Some("idle") {
-                    d.insert("status".into(), Value::String("online".into()));
-                    changed = true;
-                }
+                // Upstream keeps Spotify activity visible while idle without forcing status back to online.
                 if d.get("afk").and_then(Value::as_bool) == Some(true) {
                     d.insert("afk".into(), Value::Bool(false));
                     changed = true;
@@ -204,7 +201,7 @@ mod tests {
         });
         let outcome = chain.run_send(&mut state, 3, &mut frame);
         assert_eq!(outcome, ChainOutcome::Changed);
-        assert_eq!(frame["d"]["status"], Value::String("online".into()));
+        assert_eq!(frame["d"]["status"], Value::String("idle".into()));
         assert_eq!(frame["d"]["afk"], Value::Bool(false));
     }
 }

@@ -83,39 +83,48 @@ impl Plugin for ShowHiddenChannels {
             EventKind::GatewayDispatch {
                 event_name: "READY" | "GUILD_CREATE" | "CHANNEL_CREATE" | "CHANNEL_UPDATE"
             }
+        ) || matches!(
+            kind,
+            EventKind::RestResponse {
+                method: pv_core::HttpMethod::Get,
+                route,
+                ..
+            } if pv_core::route_matches("/guilds/*/channels", route)
         )
     }
 
     fn on_event(&self, host: &mut dyn Host, event: Event<'_>) -> Verdict {
-        let Event::GatewayDispatch { event_name, d } = event else {
-            return Verdict::Pass;
-        };
         if !host.get_bool("showInReady", true) {
             return Verdict::Pass;
         }
 
-        let changed = match event_name {
-            "READY" => {
-                let Some(guilds) = d.get_mut("guilds").and_then(Value::as_array_mut) else {
-                    return Verdict::Pass;
-                };
-                let mut any = false;
-                for g in guilds {
-                    if let Some(chs) = g.get_mut("channels") {
-                        if clear_in_channels_array(chs) {
-                            any = true;
+        let changed = match event {
+            Event::RestResponse {
+                body: Some(body), ..
+            } => clear_in_channels_array(body),
+            Event::GatewayDispatch { event_name, d } => match event_name {
+                "READY" => {
+                    let Some(guilds) = d.get_mut("guilds").and_then(Value::as_array_mut) else {
+                        return Verdict::Pass;
+                    };
+                    let mut any = false;
+                    for g in guilds {
+                        if let Some(chs) = g.get_mut("channels") {
+                            if clear_in_channels_array(chs) {
+                                any = true;
+                            }
                         }
                     }
+                    any
                 }
-                any
-            }
-            "GUILD_CREATE" => d
-                .get_mut("channels")
-                .is_some_and(clear_in_channels_array),
-            "CHANNEL_CREATE" | "CHANNEL_UPDATE" => clear_view_deny_in_channel(d),
+                "GUILD_CREATE" => d
+                    .get_mut("channels")
+                    .is_some_and(clear_in_channels_array),
+                "CHANNEL_CREATE" | "CHANNEL_UPDATE" => clear_view_deny_in_channel(d),
+                _ => false,
+            },
             _ => false,
         };
-
         if changed {
             Verdict::Changed
         } else {

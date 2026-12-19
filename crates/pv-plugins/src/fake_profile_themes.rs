@@ -34,9 +34,11 @@ pub fn decode_profile_theme(bio: &str) -> Option<(String, [u32; 2])> {
     let mut stripped = String::with_capacity(bio.len());
     for ch in bio.chars() {
         let cp = ch as u32;
-        if (0xE0020..=0xE007F).contains(&cp) {
-            if let Some(c) = char::from_u32(cp - 0xE0000) {
-                ascii.push(c);
+        if (0xE0000..=0xE007F).contains(&cp) {
+            if cp >= 0xE0020 {
+                if let Some(c) = char::from_u32(cp - 0xE0000) {
+                    ascii.push(c);
+                }
             }
         } else {
             stripped.push(ch);
@@ -62,19 +64,29 @@ impl Plugin for FakeProfileThemes {
             EventKind::GatewayDispatch {
                 event_name: "USER_PROFILE_UPDATE"
             }
+        ) || matches!(
+            kind,
+            EventKind::RestResponse {
+                method: pv_core::HttpMethod::Get,
+                route,
+                ..
+            } if pv_core::route_matches("/users/*/profile", route)
         )
     }
 
     fn on_event(&self, host: &mut dyn Host, event: Event<'_>) -> Verdict {
-        let Event::GatewayDispatch {
-            event_name: "USER_PROFILE_UPDATE",
-            d,
-        } = event
-        else {
-            return Verdict::Pass;
+        let root = match event {
+            Event::GatewayDispatch {
+                event_name: "USER_PROFILE_UPDATE",
+                d,
+            } => d,
+            Event::RestResponse {
+                body: Some(body), ..
+            } => body,
+            _ => return Verdict::Pass,
         };
         let nitro_first = host.get_bool("nitroFirst", true);
-        let Some(profile) = d.get_mut("user_profile").and_then(Value::as_object_mut) else {
+        let Some(profile) = root.get_mut("user_profile").and_then(Value::as_object_mut) else {
             return Verdict::Pass;
         };
         if nitro_first && profile.get("theme_colors").is_some_and(|v| !v.is_null()) {

@@ -64,7 +64,7 @@ impl Plugin for StreamerModeOnStream {
                 else {
                     return Verdict::Pass;
                 };
-                if !stream_key.ends_with(&self_id) {
+                if stream_key.rsplit(':').next() != Some(self_id.as_str()) {
                     return Verdict::Pass;
                 }
                 let active = event_name == "STREAM_CREATE";

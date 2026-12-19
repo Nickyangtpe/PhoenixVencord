@@ -11,7 +11,8 @@
 //!   and emit host log entries (toast/OS notification UI is Phase 3).
 
 use pv_core::{
-    Event, EventKind, Host, Plugin, PluginMeta, SettingDef, SettingValue, Verdict,
+    route_matches, Event, EventKind, Host, HttpMethod, Plugin, PluginMeta, SettingDef,
+    SettingValue, Verdict,
 };
 use serde_json::{json, Value};
 
@@ -81,12 +82,38 @@ impl Plugin for RelationshipNotifier {
                         | "CHANNEL_CREATE"
                         | "CHANNEL_DELETE"
                         | "RELATIONSHIP_ADD"
+                        | "RELATIONSHIP_UPDATE"
                         | "RELATIONSHIP_REMOVE"
                 )
+        ) || matches!(
+            kind,
+            EventKind::RestRequest {
+                method: HttpMethod::Delete,
+                route,
+            } if route_matches("/users/@me/relationships/*", route)
+                || route_matches("/users/@me/guilds/*", route)
+                || route_matches("/channels/*", route)
         )
     }
 
     fn on_event(&self, host: &mut dyn Host, event: Event<'_>) -> Verdict {
+        if let Event::RestRequest {
+            method: HttpMethod::Delete,
+            route,
+            ..
+        } = event
+        {
+            if let Some(id) = route.rsplit('/').next() {
+                if route_matches("/users/@me/relationships/*", route) {
+                    take_name(host, KEY_FRIENDS, id);
+                } else if route_matches("/users/@me/guilds/*", route) {
+                    take_name(host, KEY_GUILDS, id);
+                } else if route_matches("/channels/*", route) {
+                    take_name(host, KEY_GROUPS, id);
+                }
+            }
+            return Verdict::Pass;
+        }
         let Event::GatewayDispatch { event_name, d: data } = event else {
             return Verdict::Pass;
         };
@@ -119,6 +146,18 @@ impl Plugin for RelationshipNotifier {
                         }
                     }
                     host.kv_set(KEY_FRIENDS.to_string(), Value::Object(map));
+                }
+                if let Some(pcs) = data.get("private_channels").and_then(Value::as_array) {
+                    let mut map = serde_json::Map::new();
+                    for ch in pcs {
+                        if ch.get("type").and_then(Value::as_u64) == Some(3) {
+                            if let Some(id) = ch.get("id").and_then(Value::as_str) {
+                                let name = ch.get("name").and_then(Value::as_str).unwrap_or("Group DM");
+                                map.insert(id.to_string(), Value::String(name.to_string()));
+                            }
+                        }
+                    }
+                    host.kv_set(KEY_GROUPS.to_string(), Value::Object(map));
                 }
             }
             "GUILD_CREATE" => {
@@ -162,7 +201,7 @@ impl Plugin for RelationshipNotifier {
                     }
                 }
             }
-            "RELATIONSHIP_ADD" => {
+            "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => {
                 if data.get("type").and_then(Value::as_u64) == Some(1) {
                     if let Some(id) = data.get("id").and_then(Value::as_str) {
                         let name = r_username(data, id);

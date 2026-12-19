@@ -27,6 +27,10 @@
     - `config_file_path()`（未設 `PV_CONFIG` 時回落 `%LOCALAPPDATA%\PhoenixVencord\config.toml`）、`themes_dir()` / `list_local_themes()`、`ensure_quickcss_file()` / `reload_quickcss()`、`open_path_in_shell()`、`export_settings_json()` / `import_settings_json()`
     - 修正 `pages.rs` 切換主題預設 / 清除主題時漏呼叫 `refresh_theme_overlay_from_host()` 的 bug
     - 嵌入式 `Vencord` / `Themes` / `Backup & Restore` 按鈕已接上真實檔案系統與 JSON 匯出/匯入動作（`866f795`）
+  - 全量 41 個外掛對照上游 `../Vencord/src/plugins/` 稽核與修復 + 執行期接線修正：
+    - `crates/pv-loader/src/embedded/pages.rs`：修正設定讀寫誤用 `meta.name` / `"NoTrack"` 問題，改為統一使用 `meta.id` / `"noTrack"`，確保嵌入式 GPUI 切換即時對應 `Chain`
+    - `crates/pv-proxy/src/main.rs`：補上 `run_rest_response` 接線，讓 `FixImagesQuality`、`SpotifyCrack`、`FakeProfileThemes`、`NoProfileThemes`、`ShowHiddenChannels`、`ValidReply`、`SuperReactionTweaks` 等 REST 回應改寫生效
+    - 修正 20+ 個外掛與原版 Vencord 的行為/設定差異（含 `FixImagesQuality` 保留 `?ex=&is=&hm=` 簽章與預設值 `false`、`NoReplyMention` 快取 `message_id -> author_id`、`OnePingPerDM` 比對 `self_id`、`MessageLogger` `MESSAGE_DELETE_BULK`/ephemeral 過濾、`RelationshipNotifier` 忽略主動刪除與補齊群組 DM、`SilentMessageToggle` `autoDisable` 狀態、以及 `FakeNitro` / `AutoDndWhilePlaying` / `GameActivityToggle` / `SpotifyCrack` / `SendTimestamps` / `TextReplace` / `ValidReply` 等）
   - 新增第 36～41 個外掛、Win32 設定文字修復與跨版本簽章掃描基礎：
     - `crates/pv-plugins/src/{custom_idle,new_guild_settings,force_owner_crown,pause_invites_forever,spotify_crack,streamer_mode_on_stream}.rs`（累計 **41 個內建外掛**）
     - `crates/pv-loader/src/sigscan.rs` + `detour::resolve_hook_target`：支援 IDA 風格 wildcard `.text` 唯一簽章掃描 fallback（0 或多筆皆 fail-closed）

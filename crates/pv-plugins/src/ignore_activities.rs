@@ -51,14 +51,26 @@ impl Plugin for IgnoreActivities {
             .get_setting("ignoredNames")
             .and_then(|v| v.as_str().map(str::to_owned))
             .unwrap_or_default();
+        if raw_list.trim().is_empty() {
+            if host.get_bool("whitelistMode", false) {
+                if let Some(arr) = frame
+                    .get_mut("d")
+                    .and_then(|d| d.get_mut("activities"))
+                    .and_then(Value::as_array_mut)
+                {
+                    if !arr.is_empty() {
+                        arr.clear();
+                        return Verdict::Changed;
+                    }
+                }
+            }
+            return Verdict::Pass;
+        }
         let names: Vec<String> = raw_list
             .split(',')
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty())
             .collect();
-        if names.is_empty() {
-            return Verdict::Pass;
-        }
         let whitelist = host.get_bool("whitelistMode", false);
 
         let Some(arr) = frame
@@ -76,7 +88,12 @@ impl Plugin for IgnoreActivities {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            let matched = names.iter().any(|n| n == &act_name);
+            let act_id = act
+                .get("application_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let matched = names.iter().any(|n| n == &act_name || (!act_id.is_empty() && n == &act_id));
             if whitelist {
                 matched
             } else {

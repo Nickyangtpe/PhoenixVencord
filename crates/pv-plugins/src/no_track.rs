@@ -69,8 +69,8 @@ fn is_badge_event(ev: &Value) -> bool {
 }
 
 fn is_tracking_route(route: &str) -> bool {
-    route == "/science"
-        || route == "/metrics"
+    route_matches("/science", route)
+        || route_matches("/metrics", route)
         || route_matches("/error-reporting-proxy*", route)
 }
 
@@ -104,7 +104,7 @@ impl Plugin for NoTrack {
             return Verdict::Pass;
         }
 
-        if route == "/science" && host.get_bool("allowBadgeTracking", true) {
+        if route_matches("/science", route) && host.get_bool("allowBadgeTracking", true) {
             if let Some(Value::Object(obj)) = body.as_mut() {
                 if let Some(Value::Array(events)) = obj.get_mut("events") {
                     let before = events.len();

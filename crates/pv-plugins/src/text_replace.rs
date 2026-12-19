@@ -44,9 +44,9 @@ pub fn apply_string_rules(input: &str, rules_spec: &str) -> String {
         if find.is_empty() {
             continue;
         }
-        out = out.replace(find, replace);
+        out = out.replace(find, &replace.replace("\\n", "\n"));
     }
-    out
+    out.trim().to_string()
 }
 
 fn is_message_mutation(method: HttpMethod, route: &str) -> bool {
@@ -78,6 +78,10 @@ impl Plugin for TextReplace {
         };
 
         if !is_message_mutation(method, route) {
+            return Verdict::Pass;
+        }
+        // Upstream skips the TextReplace rules sharing channel.
+        if route.contains("1102784112584040479") {
             return Verdict::Pass;
         }
 

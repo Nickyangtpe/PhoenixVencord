@@ -63,15 +63,19 @@ impl Plugin for Experiments {
         };
 
         let cur = user.get("flags").and_then(Value::as_u64).unwrap_or(0);
-        if cur & STAFF_FLAG != 0 {
+        let cur_pub = user.get("public_flags").and_then(Value::as_u64).unwrap_or(0);
+        if (cur & STAFF_FLAG != 0) && (cur_pub & STAFF_FLAG != 0) {
             return Verdict::Pass;
         }
-        user.insert("flags".to_string(), Value::from(cur | STAFF_FLAG));
-        let cur_pub = user.get("public_flags").and_then(Value::as_u64).unwrap_or(0);
-        user.insert(
-            "public_flags".to_string(),
-            Value::from(cur_pub | STAFF_FLAG),
-        );
+        if cur & STAFF_FLAG == 0 {
+            user.insert("flags".to_string(), Value::from(cur | STAFF_FLAG));
+        }
+        if cur_pub & STAFF_FLAG == 0 {
+            user.insert(
+                "public_flags".to_string(),
+                Value::from(cur_pub | STAFF_FLAG),
+            );
+        }
         host.log("info", "experiments: enabled STAFF flag on READY user");
         Verdict::Changed
     }

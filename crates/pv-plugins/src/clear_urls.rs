@@ -39,6 +39,7 @@ const TRACKING_PARAMS: &[&str] = &[
     "igshid",
     "igsh",
     "si",
+    "feature",
     "yclid",
     "rb_clickid",
     "s_kwcid",
@@ -92,9 +93,17 @@ pub fn clean_message_urls(content: &str) -> String {
     while i < bytes.len() {
         let rest = &content[i..];
         if rest.starts_with("https://") || rest.starts_with("http://") {
-            let end_rel = rest
+            let mut end_rel = rest
                 .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | ')' | ']'))
                 .unwrap_or(rest.len());
+            while end_rel > 0
+                && matches!(
+                    rest.as_bytes()[end_rel - 1],
+                    b'.' | b',' | b';' | b':' | b'!' | b'?'
+                )
+            {
+                end_rel -= 1;
+            }
             let url = &rest[..end_rel];
             out.push_str(&clean_url(url));
             i += end_rel;

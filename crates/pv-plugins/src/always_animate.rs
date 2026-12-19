@@ -28,20 +28,25 @@ impl Plugin for AlwaysAnimate {
         matches!(
             kind,
             EventKind::GatewayDispatch {
-                event_name: "READY"
+                event_name: "READY" | "USER_SETTINGS_UPDATE"
             }
         )
     }
 
     fn on_event(&self, _host: &mut dyn Host, event: Event<'_>) -> Verdict {
         let Event::GatewayDispatch {
-            event_name: "READY",
+            event_name: "READY" | "USER_SETTINGS_UPDATE",
             d,
         } = event
         else {
             return Verdict::Pass;
         };
-        if let Some(us) = d.get_mut("user_settings").and_then(Value::as_object_mut) {
+        let target = if d.get("user_settings").is_some() {
+            d.get_mut("user_settings")
+        } else {
+            Some(d)
+        };
+        if let Some(us) = target.and_then(Value::as_object_mut) {
             let mut changed = false;
             if us.get("animate_emoji").and_then(Value::as_bool) != Some(true) {
                 us.insert("animate_emoji".to_string(), Value::Bool(true));

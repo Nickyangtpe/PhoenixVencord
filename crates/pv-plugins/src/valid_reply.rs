@@ -3,7 +3,7 @@
 //!
 //! Upstream Vencord reference: `../Vencord/src/plugins/validReply/index.ts` (GPL-3.0-or-later).
 
-use pv_core::{Event, EventKind, Host, Plugin, PluginMeta, SettingDef, Verdict};
+use pv_core::{route_matches, Event, EventKind, Host, HttpMethod, Plugin, PluginMeta, SettingDef, Verdict};
 use serde_json::{json, Value};
 
 static SETTINGS: &[SettingDef] = &[];
@@ -19,6 +19,66 @@ static META: PluginMeta = PluginMeta {
 
 pub struct ValidReply;
 
+fn cache_message(host: &mut dyn Host, msg: &Value, is_update: bool) {
+    let Some(id) = msg.get("id").and_then(Value::as_str) else {
+        return;
+    };
+    let mut map = host
+        .kv_get("msg_cache")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if is_update {
+        if let Some(Value::Object(existing)) = map.get_mut(id) {
+            if let Some(patch) = msg.as_object() {
+                for (k, v) in patch {
+                    existing.insert(k.clone(), v.clone());
+                }
+            }
+            host.kv_set("msg_cache".to_string(), Value::Object(map));
+            return;
+        }
+        // Don't insert partial MESSAGE_UPDATE without author/content as a fresh full message.
+        if msg.get("author").is_none() {
+            return;
+        }
+    }
+    if map.len() > 500 {
+        if let Some(first_key) = map.keys().next().cloned() {
+            map.remove(&first_key);
+        }
+    }
+    map.insert(id.to_string(), msg.clone());
+    host.kv_set("msg_cache".to_string(), Value::Object(map));
+}
+
+fn fill_reply(host: &dyn Host, msg: &mut Value) -> bool {
+    let needs_fill = msg.get("message_reference").is_some()
+        && msg.get("referenced_message").is_none_or(Value::is_null);
+    if !needs_fill {
+        return false;
+    }
+    let Some(ref_id) = msg
+        .get("message_reference")
+        .and_then(|r| r.get("message_id"))
+        .and_then(Value::as_str)
+    else {
+        return false;
+    };
+    let Some(cached) = host
+        .kv_get("msg_cache")
+        .and_then(|m| m.get(ref_id))
+        .cloned()
+    else {
+        return false;
+    };
+    if let Some(obj) = msg.as_object_mut() {
+        obj.insert("referenced_message".to_string(), json!(cached));
+        return true;
+    }
+    false
+}
+
 impl Plugin for ValidReply {
     fn meta(&self) -> &PluginMeta {
         &META
@@ -30,52 +90,51 @@ impl Plugin for ValidReply {
             EventKind::GatewayDispatch {
                 event_name: "MESSAGE_CREATE" | "MESSAGE_UPDATE"
             }
+        ) || matches!(
+            kind,
+            EventKind::RestResponse {
+                method: HttpMethod::Get,
+                route,
+                ..
+            } if route_matches("/channels/*/messages", route)
         )
     }
 
     fn on_event(&self, host: &mut dyn Host, event: Event<'_>) -> Verdict {
-        let Event::GatewayDispatch { d, .. } = event else {
-            return Verdict::Pass;
-        };
-        if let Some(id) = d.get("id").and_then(Value::as_str) {
-            let mut map = host
-                .kv_get("msg_cache")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
-            if map.len() > 500 {
-                if let Some(first_key) = map.keys().next().cloned() {
-                    map.remove(&first_key);
+        match event {
+            Event::GatewayDispatch { event_name, d } => {
+                cache_message(host, d, event_name == "MESSAGE_UPDATE");
+                if fill_reply(host, d) {
+                    Verdict::Changed
+                } else {
+                    Verdict::Pass
                 }
             }
-            map.insert(id.to_string(), d.clone());
-            host.kv_set("msg_cache".to_string(), Value::Object(map));
+            Event::RestResponse {
+                body: Some(body), ..
+            } => {
+                let mut changed = false;
+                if let Some(arr) = body.as_array_mut() {
+                    for m in arr.iter() {
+                        cache_message(host, m, false);
+                    }
+                    for m in arr.iter_mut() {
+                        if fill_reply(host, m) {
+                            changed = true;
+                        }
+                    }
+                } else {
+                    cache_message(host, body, false);
+                    changed = fill_reply(host, body);
+                }
+                if changed {
+                    Verdict::Changed
+                } else {
+                    Verdict::Pass
+                }
+            }
+            _ => Verdict::Pass,
         }
-
-        let needs_fill = d.get("message_reference").is_some()
-            && d.get("referenced_message").is_none_or(Value::is_null);
-        if !needs_fill {
-            return Verdict::Pass;
-        }
-        let Some(ref_id) = d
-            .get("message_reference")
-            .and_then(|r| r.get("message_id"))
-            .and_then(Value::as_str)
-        else {
-            return Verdict::Pass;
-        };
-        let Some(cached) = host
-            .kv_get("msg_cache")
-            .and_then(|m| m.get(ref_id))
-            .cloned()
-        else {
-            return Verdict::Pass;
-        };
-        if let Some(obj) = d.as_object_mut() {
-            obj.insert("referenced_message".to_string(), json!(cached));
-            return Verdict::Changed;
-        }
-        Verdict::Pass
     }
 }
 

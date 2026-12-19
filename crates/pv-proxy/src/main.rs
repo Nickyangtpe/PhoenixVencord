@@ -262,14 +262,52 @@ async fn handle_client(mut client: TcpStream, state: AppState) -> Result<(), Str
         let Some((raw_resp_head, resp_body)) = read_http_message(&mut tls_upstream).await? else {
             break;
         };
-        tls_client
-            .write_all(raw_resp_head.as_bytes())
-            .await
-            .map_err(|e| e.to_string())?;
-        tls_client
-            .write_all(&resp_body)
-            .await
-            .map_err(|e| e.to_string())?;
+
+        let status_code = parse_status_code(&raw_resp_head).unwrap_or(200);
+        let is_compressed = raw_resp_head
+            .to_ascii_lowercase()
+            .contains("\r\ncontent-encoding:");
+        let mut resp_json: Option<Value> = if !is_compressed && !resp_body.is_empty() {
+            serde_json::from_slice(&resp_body).ok()
+        } else {
+            None
+        };
+
+        let resp_outcome = if resp_json.is_some() {
+            let mut hs = state.host_state.lock().map_err(|_| "host lock poisoned")?;
+            state
+                .chain
+                .run_rest_response(&mut hs, method, &route, status_code, &mut resp_json)
+        } else {
+            ChainOutcome::Pass
+        };
+
+        match resp_outcome {
+            ChainOutcome::Changed => {
+                let new_body = resp_json
+                    .map(|v| serde_json::to_vec(&v).unwrap_or_default())
+                    .unwrap_or_default();
+                let rewritten_head = replace_content_length(&raw_resp_head, new_body.len());
+                tls_client
+                    .write_all(rewritten_head.as_bytes())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                tls_client
+                    .write_all(&new_body)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            _ => {
+                tls_client
+                    .write_all(raw_resp_head.as_bytes())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                tls_client
+                    .write_all(&resp_body)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+        }
     }
 
     Ok(())
@@ -337,6 +375,13 @@ async fn read_http_message<S: AsyncReadExt + Unpin>(
     }
     body.truncate(content_len);
     Ok(Some((head, body)))
+}
+
+fn parse_status_code(head: &str) -> Option<u16> {
+    let first = head.split("\r\n").next()?;
+    let mut parts = first.split_whitespace();
+    let _proto = parts.next()?;
+    parts.next()?.parse::<u16>().ok()
 }
 
 fn find_content_length(head: &str) -> usize {

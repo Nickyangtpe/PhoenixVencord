@@ -57,7 +57,8 @@
 - [x] **Themes 實檔掃描與套用**：實作 `list_local_themes()`（掃描 `themes/*.theme.css`）、`ensure_quickcss_file()`、`reload_quickcss()`，並接上嵌入式 `Themes` 分頁按鈕（單擊切換啟用/停用並立即刷新 overlay）。
 - [x] **Backup & Restore 實作**：`pv-core` 新增 `Config::from_json` / `to_json_pretty`；`pv-loader` 實作 `export_settings_json()` / `import_settings_json()`（`vencord-backup.json`），已接上嵌入式按鈕並附單元測試。
 - [x] **Quick Actions 實際接線**：`Open Settings Folder`、`Open Themes Folder`、`Edit QuickCSS` 透過 `explorer` 開啟實際路徑。
-- [ ] **Plugins 行為深化與擴充**：已新增第 36～41 個外掛（`CustomIdle`、`NewGuildSettings`、`ForceOwnerCrown`、`PauseInvitesForever`、`SpotifyCrack`、`StreamerModeOnStream`），持續檢視其餘可於網路/Gateway 層直接運作的上游外掛 (`../Vencord/src/plugins/`)。
+- [x] **Plugins 行為稽核與原版對齊（41/41）**：已逐一比對全部 41 個外掛與上游 `../Vencord/src/plugins/`，修正設定鍵一致性（`embedded/pages.rs` 改用 `meta.id`）、`pv-proxy` 補接 `run_rest_response`，並修復 `FixImagesQuality` 簽章保留、`NoReplyMention` 作者快取、`OnePingPerDM` `self_id` 比對、`MessageLogger` `MESSAGE_DELETE_BULK`、`RelationshipNotifier` 主動刪除忽略、`SilentMessageToggle` `autoDisable` 等 20+ 項行為差異。
+- [ ] **Plugins 持續擴充**：持續檢視其餘可於網路/Gateway 層直接運作的上游外掛 (`../Vencord/src/plugins/`)。
 - [x] **跨版本韌性 / 簽章掃描基礎**：新增 `crates/pv-loader/src/sigscan.rs` 與 `detour::resolve_hook_target`，保留 O(1) RVA 快速路徑並支援 `.text` 唯一簽章 fallback（0 或 >1 筆皆 fail-closed），後續可依需求為各 hook target 補上實測唯一簽章。
 - [x] 檢查 `local/beta-test/screen-settings-check2.png`：已確認透明效果來自使用者系統插件；同時於 `crates/pv-loader/src/ui.rs` `WM_CTLCOLORSTATIC` 補上 `SetTextColor(0x001E_1F22)` 與 `SetBkColor(BG_COLOR_REF)` 確保 `STATIC` 標籤清晰可讀。
 - [ ] 補齊 access gate / net hook 的隔離動態測試方案（需使用者同意隔離帳號或 VM）。

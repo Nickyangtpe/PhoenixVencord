@@ -55,11 +55,14 @@ impl Plugin for GameActivityToggle {
             return Verdict::Pass;
         };
 
-        if activities.is_empty() {
-            return Verdict::Pass;
+        let before = activities.len();
+        // Only strip game activities (type == 0); preserve Custom Status (4), Listening (2), etc.
+        activities.retain(|act| act.get("type").and_then(Value::as_u64) != Some(0));
+        if activities.len() != before {
+            Verdict::Changed
+        } else {
+            Verdict::Pass
         }
-        activities.clear();
-        Verdict::Changed
     }
 }
 

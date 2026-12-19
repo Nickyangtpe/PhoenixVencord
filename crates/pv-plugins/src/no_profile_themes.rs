@@ -34,10 +34,33 @@ impl Plugin for NoProfileThemes {
             EventKind::GatewayDispatch {
                 event_name: "READY" | "USER_PROFILE_UPDATE"
             }
+        ) || matches!(
+            kind,
+            EventKind::RestResponse {
+                method: pv_core::HttpMethod::Get,
+                route,
+                ..
+            } if pv_core::route_matches("/users/*/profile", route)
         )
     }
 
     fn on_event(&self, host: &mut dyn Host, event: Event<'_>) -> Verdict {
+        if let Event::RestResponse {
+            body: Some(body), ..
+        } = event
+        {
+            let self_id = host.kv_get("self_id").and_then(Value::as_str);
+            let uid = body.pointer("/user/id").and_then(Value::as_str);
+            if uid.is_some() && uid == self_id {
+                return Verdict::Pass;
+            }
+            if let Some(prof) = body.get_mut("user_profile").and_then(Value::as_object_mut) {
+                if prof.remove("theme_colors").is_some() {
+                    return Verdict::Changed;
+                }
+            }
+            return Verdict::Pass;
+        }
         let Event::GatewayDispatch { event_name, d } = event else {
             return Verdict::Pass;
         };
@@ -80,12 +103,22 @@ impl Plugin for NoProfileThemes {
                 if uid.is_some() && uid == self_id {
                     return Verdict::Pass;
                 }
+                let mut changed = false;
                 if let Some(obj) = d.as_object_mut() {
                     if obj.remove("theme_colors").is_some() {
-                        return Verdict::Changed;
+                        changed = true;
+                    }
+                    if let Some(prof) = obj.get_mut("user_profile").and_then(Value::as_object_mut) {
+                        if prof.remove("theme_colors").is_some() {
+                            changed = true;
+                        }
                     }
                 }
-                Verdict::Pass
+                if changed {
+                    Verdict::Changed
+                } else {
+                    Verdict::Pass
+                }
             }
             _ => Verdict::Pass,
         }

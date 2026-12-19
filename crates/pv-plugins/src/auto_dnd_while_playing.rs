@@ -8,15 +8,15 @@ use serde_json::Value;
 
 static SETTINGS: &[SettingDef] = &[SettingDef {
     key: "statusToSet",
-    description: "Status to set while playing a game (dnd, idle, invisible)",
+    description: "Status to set while playing a game (dnd [default], idle, invisible)",
     default: SettingValue::String(String::new()),
 }];
 
 static META: PluginMeta = PluginMeta {
     id: "autoDndWhilePlaying",
-    name: "AutoDndWhilePlaying",
+    name: "AutoDNDWhilePlaying",
     description: "Automatically set your status to Do Not Disturb while playing a game",
-    vencord_source: "../Vencord/src/plugins/autoDndWhilePlaying/index.ts",
+    vencord_source: "../Vencord/src/plugins/autoDndWhilePlaying.discordDesktop/index.ts",
     required: false,
     settings: SETTINGS,
 };
@@ -39,11 +39,21 @@ impl Plugin for AutoDndWhilePlaying {
         let Some(d) = frame.get_mut("d").and_then(Value::as_object_mut) else {
             return Verdict::Pass;
         };
+        let status = d.get("status").and_then(Value::as_str);
+        if status == Some("invisible") {
+            return Verdict::Pass;
+        }
         let has_activity = d
             .get("activities")
             .and_then(Value::as_array)
-            .is_some_and(|a| !a.is_empty());
+            .is_some_and(|a| a.iter().any(|act| act.get("type").and_then(Value::as_u64) == Some(0)));
         if !has_activity {
+            if let Some(prev) = host.kv_remove("prev_status").and_then(|v| v.as_str().map(str::to_owned)) {
+                if status != Some(prev.as_str()) {
+                    d.insert("status".to_string(), Value::String(prev));
+                    return Verdict::Changed;
+                }
+            }
             return Verdict::Pass;
         }
 
@@ -54,8 +64,13 @@ impl Plugin for AutoDndWhilePlaying {
             .filter(|s| matches!(s.as_str(), "dnd" | "idle" | "invisible" | "online"))
             .unwrap_or_else(|| "dnd".to_string());
 
-        if d.get("status").and_then(Value::as_str) == Some(target.as_str()) {
+        if status == Some(target.as_str()) {
             return Verdict::Pass;
+        }
+        if let Some(cur) = status {
+            if host.kv_get("prev_status").is_none() {
+                host.kv_set("prev_status".to_string(), Value::String(cur.to_string()));
+            }
         }
         d.insert("status".to_string(), Value::String(target));
         Verdict::Changed

@@ -43,6 +43,12 @@ fn strip_burst_in_reactions(reactions: &mut Value) -> bool {
             obj.insert("burst_me".to_string(), Value::Bool(false));
             changed = true;
         }
+        if let Some(cd) = obj.get_mut("count_details").and_then(Value::as_object_mut) {
+            if cd.get("burst").and_then(Value::as_u64).unwrap_or(0) > 0 {
+                cd.insert("burst".to_string(), Value::from(0));
+                changed = true;
+            }
+        }
         if obj.remove("burst_colors").is_some() {
             changed = true;
         }
@@ -61,33 +67,55 @@ impl Plugin for SuperReactionTweaks {
             EventKind::GatewayDispatch {
                 event_name: "MESSAGE_CREATE" | "MESSAGE_UPDATE" | "MESSAGE_REACTION_ADD"
             }
+        ) || matches!(
+            kind,
+            EventKind::RestResponse {
+                method: pv_core::HttpMethod::Get,
+                route,
+                ..
+            } if pv_core::route_matches("/channels/*/messages", route)
         )
     }
 
     fn on_event(&self, host: &mut dyn Host, event: Event<'_>) -> Verdict {
-        let Event::GatewayDispatch { event_name, d } = event else {
-            return Verdict::Pass;
-        };
         if !host.get_bool("disableSuperReactions", true) {
             return Verdict::Pass;
         }
-        let changed = match event_name {
-            "MESSAGE_CREATE" | "MESSAGE_UPDATE" => {
-                d.get_mut("reactions").is_some_and(strip_burst_in_reactions)
-            }
-            "MESSAGE_REACTION_ADD" => {
-                if let Some(obj) = d.as_object_mut() {
-                    let mut c = false;
-                    if obj.get("burst").and_then(Value::as_bool) == Some(true) {
-                        obj.insert("burst".to_string(), Value::Bool(false));
-                        c = true;
+        let changed = match event {
+            Event::GatewayDispatch { event_name, d } => match event_name {
+                "MESSAGE_CREATE" | "MESSAGE_UPDATE" => {
+                    d.get_mut("reactions").is_some_and(strip_burst_in_reactions)
+                }
+                "MESSAGE_REACTION_ADD" => {
+                    if let Some(obj) = d.as_object_mut() {
+                        let mut c = false;
+                        if obj.get("burst").and_then(Value::as_bool) == Some(true) {
+                            obj.insert("burst".to_string(), Value::Bool(false));
+                            c = true;
+                        }
+                        if obj.remove("burst_colors").is_some() {
+                            c = true;
+                        }
+                        c
+                    } else {
+                        false
                     }
-                    if obj.remove("burst_colors").is_some() {
-                        c = true;
+                }
+                _ => false,
+            },
+            Event::RestResponse {
+                body: Some(body), ..
+            } => {
+                if let Some(arr) = body.as_array_mut() {
+                    let mut any = false;
+                    for m in arr {
+                        if m.get_mut("reactions").is_some_and(strip_burst_in_reactions) {
+                            any = true;
+                        }
                     }
-                    c
+                    any
                 } else {
-                    false
+                    body.get_mut("reactions").is_some_and(strip_burst_in_reactions)
                 }
             }
             _ => false,

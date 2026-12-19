@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 static SETTINGS: &[SettingDef] = &[SettingDef {
     key: "ignoreMessages",
     description: "Completely ignore incoming messages from blocked users",
-    default: SettingValue::Bool(true),
+    default: SettingValue::Bool(false),
 }];
 
 static META: PluginMeta = PluginMeta {
@@ -83,7 +83,10 @@ impl Plugin for NoBlockedMessages {
                 if let Some(rels) = d.get("relationships").and_then(Value::as_array) {
                     let blocked: Vec<String> = rels
                         .iter()
-                        .filter(|r| r.get("type").and_then(Value::as_u64) == Some(2))
+                        .filter(|r| {
+                            r.get("type").and_then(Value::as_u64) == Some(2)
+                                || r.get("user_ignored").and_then(Value::as_bool) == Some(true)
+                        })
                         .filter_map(|r| {
                             r.get("id")
                                 .or_else(|| r.get("user").and_then(|u| u.get("id")))
@@ -96,20 +99,29 @@ impl Plugin for NoBlockedMessages {
                 Verdict::Pass
             }
             "RELATIONSHIP_ADD" => {
-                if let Some(id) = d.get("id").and_then(Value::as_str) {
-                    let is_blk = d.get("type").and_then(Value::as_u64) == Some(2);
+                if let Some(id) = d
+                    .get("id")
+                    .or_else(|| d.get("user").and_then(|u| u.get("id")))
+                    .and_then(Value::as_str)
+                {
+                    let is_blk = d.get("type").and_then(Value::as_u64) == Some(2)
+                        || d.get("user_ignored").and_then(Value::as_bool) == Some(true);
                     set_blocked(host, id, is_blk);
                 }
                 Verdict::Pass
             }
             "RELATIONSHIP_REMOVE" => {
-                if let Some(id) = d.get("id").and_then(Value::as_str) {
+                if let Some(id) = d
+                    .get("id")
+                    .or_else(|| d.get("user").and_then(|u| u.get("id")))
+                    .and_then(Value::as_str)
+                {
                     set_blocked(host, id, false);
                 }
                 Verdict::Pass
             }
             "MESSAGE_CREATE" | "MESSAGE_UPDATE" => {
-                if !host.get_bool("ignoreMessages", true) {
+                if !host.get_bool("ignoreMessages", false) {
                     return Verdict::Pass;
                 }
                 let Some(author_id) = d
@@ -140,6 +152,11 @@ mod tests {
     fn drops_messages_from_blocked_users() {
         let mut cfg = Config::default();
         cfg.set_enabled("noBlockedMessages", true);
+        cfg.set_setting(
+            "noBlockedMessages",
+            "ignoreMessages",
+            SettingValue::Bool(true),
+        );
         let mut host = HostState::new(cfg);
         let chain = Chain::new(vec![Box::new(NoBlockedMessages)]);
 

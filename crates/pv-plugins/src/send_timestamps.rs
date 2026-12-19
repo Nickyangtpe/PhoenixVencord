@@ -34,8 +34,11 @@ pub struct SendTimestamps;
 
 /// Parses `12:00`, `3:51`, `12:00 AM`, `0:13PM` (without backticks) into `(hour24, minute)`.
 fn parse_hh_mm(inner: &str) -> Option<(u32, u32)> {
-    let trimmed = inner.trim();
-    let lower = trimmed.to_ascii_lowercase();
+    // Match upstream `/`\d{1,2}:\d{2} ?(?:AM|PM)?`/gi` (no leading/trailing whitespace).
+    if inner != inner.trim() {
+        return None;
+    }
+    let lower = inner.to_ascii_lowercase();
     let (time_part, am_pm) = if let Some(rest) = lower.strip_suffix("am") {
         (rest.trim(), Some(false))
     } else if let Some(rest) = lower.strip_suffix("pm") {
@@ -119,6 +122,50 @@ pub fn replace_timestamps_at(content: &str, now_unix: u64, utc_offset_secs: i64)
     out
 }
 
+fn local_utc_offset_secs() -> i64 {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct SystemTime {
+            year: u16,
+            month: u16,
+            dow: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            ms: u16,
+        }
+        #[repr(C)]
+        struct TimeZoneInformation {
+            bias: i32,
+            standard_name: [u16; 32],
+            standard_date: SystemTime,
+            standard_bias: i32,
+            daylight_name: [u16; 32],
+            daylight_date: SystemTime,
+            daylight_bias: i32,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetTimeZoneInformation(lp_tzi: *mut TimeZoneInformation) -> u32;
+        }
+        let mut tzi = std::mem::MaybeUninit::<TimeZoneInformation>::zeroed();
+        let mode = unsafe { GetTimeZoneInformation(tzi.as_mut_ptr()) };
+        if mode != u32::MAX {
+            let tzi = unsafe { tzi.assume_init() };
+            let extra = match mode {
+                1 => tzi.standard_bias,
+                2 => tzi.daylight_bias,
+                _ => 0,
+            };
+            // Windows Bias is UTC = local + bias (minutes), so local = UTC - bias.
+            return -((tzi.bias + extra) as i64) * 60;
+        }
+    }
+    0
+}
+
 fn current_unix_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -168,7 +215,7 @@ impl Plugin for SendTimestamps {
             return Verdict::Pass;
         };
 
-        let updated = replace_timestamps_at(content, current_unix_secs(), 0);
+        let updated = replace_timestamps_at(content, current_unix_secs(), local_utc_offset_secs());
         if updated != *content {
             *content = updated;
             return Verdict::Changed;

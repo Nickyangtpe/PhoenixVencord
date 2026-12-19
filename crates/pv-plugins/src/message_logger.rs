@@ -114,7 +114,10 @@ impl Plugin for MessageLogger {
         matches!(
             kind,
             EventKind::GatewayDispatch {
-                event_name: "MESSAGE_CREATE" | "MESSAGE_UPDATE" | "MESSAGE_DELETE"
+                event_name: "MESSAGE_CREATE"
+                    | "MESSAGE_UPDATE"
+                    | "MESSAGE_DELETE"
+                    | "MESSAGE_DELETE_BULK"
             }
         )
     }
@@ -125,6 +128,10 @@ impl Plugin for MessageLogger {
         };
 
         let ignore_bots = host.get_bool("ignoreBots", true);
+        let is_ephemeral = d.get("flags").and_then(Value::as_u64).unwrap_or(0) & 64 != 0;
+        if is_ephemeral {
+            return Verdict::Pass;
+        }
 
         match event_name {
             "MESSAGE_CREATE" => {
@@ -196,6 +203,32 @@ impl Plugin for MessageLogger {
                     // Keep the message in the client instead of letting MESSAGE_DELETE remove it.
                     // Note: callers that rewrite `t` to `MESSAGE_UPDATE` must pair with the
                     // `content` field; `Drop` avoids client deletion when `t` cannot be renamed.
+                    return Verdict::Drop;
+                }
+                Verdict::Pass
+            }
+            "MESSAGE_DELETE_BULK" => {
+                if !host.get_bool("logDeletes", true) {
+                    return Verdict::Pass;
+                }
+                let Some(channel_id) = d.get("channel_id").and_then(Value::as_str) else {
+                    return Verdict::Pass;
+                };
+                let Some(ids) = d.get("ids").and_then(Value::as_array) else {
+                    return Verdict::Pass;
+                };
+                let any_cached = ids.iter().filter_map(Value::as_str).any(|mid| {
+                    let key = cache_key(channel_id, mid);
+                    host.kv_get(&key).is_some()
+                });
+                if any_cached {
+                    host.log(
+                        "info",
+                        &format!(
+                            "messageLogger: preserved {} bulk-deleted messages in {channel_id}",
+                            ids.len()
+                        ),
+                    );
                     return Verdict::Drop;
                 }
                 Verdict::Pass

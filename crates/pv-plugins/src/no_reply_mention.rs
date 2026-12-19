@@ -43,6 +43,26 @@ static META: PluginMeta = PluginMeta {
 
 pub struct NoReplyMention;
 
+fn cache_msg_author(host: &mut dyn Host, msg: &Value) {
+    if let (Some(mid), Some(aid)) = (
+        msg.get("id").and_then(Value::as_str),
+        msg.pointer("/author/id").and_then(Value::as_str),
+    ) {
+        let mut cache = host
+            .kv_get("msg_authors")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        if cache.len() >= 512 {
+            if let Some(first) = cache.keys().next().cloned() {
+                cache.remove(&first);
+            }
+        }
+        cache.insert(mid.to_string(), Value::String(aid.to_string()));
+        host.kv_set("msg_authors".to_string(), Value::Object(cache));
+    }
+}
+
 impl Plugin for NoReplyMention {
     fn meta(&self) -> &PluginMeta {
         &META
@@ -53,12 +73,47 @@ impl Plugin for NoReplyMention {
             kind,
             EventKind::RestRequest {
                 method: HttpMethod::Post,
-                route
+                route,
             } if route_matches("/channels/*/messages", route)
+        ) || matches!(
+            kind,
+            EventKind::RestResponse {
+                method: HttpMethod::Get,
+                route,
+                ..
+            } if route_matches("/channels/*/messages", route)
+        ) || matches!(
+            kind,
+            EventKind::GatewayDispatch {
+                event_name: "MESSAGE_CREATE"
+            }
         )
     }
 
     fn on_event(&self, host: &mut dyn Host, event: Event<'_>) -> Verdict {
+        match event {
+            Event::GatewayDispatch {
+                event_name: "MESSAGE_CREATE",
+                d,
+            } => {
+                cache_msg_author(host, d);
+                return Verdict::Pass;
+            }
+            Event::RestResponse {
+                body: Some(body), ..
+            } => {
+                if let Some(arr) = body.as_array() {
+                    for m in arr {
+                        cache_msg_author(host, m);
+                    }
+                } else {
+                    cache_msg_author(host, body);
+                }
+                return Verdict::Pass;
+            }
+            _ => {}
+        }
+
         let Event::RestRequest {
             method: HttpMethod::Post,
             route,
@@ -82,11 +137,23 @@ impl Plugin for NoReplyMention {
             return Verdict::Pass;
         }
 
-        let replied_author = obj
+        let direct_author = obj
             .get("message_reference")
             .and_then(|r| r.get("author_id"))
-            .and_then(Value::as_str);
-        if let Some(uid) = replied_author {
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let cached_author = obj
+            .get("message_reference")
+            .and_then(|r| r.get("message_id"))
+            .and_then(Value::as_str)
+            .and_then(|mid| {
+                host.kv_get("msg_authors")
+                    .and_then(|m| m.get(mid))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            });
+        let replied_author = direct_author.or(cached_author);
+        if let Some(uid) = replied_author.as_deref() {
             let list = host.get_str("userList", "");
             let is_listed = list
                 .split([',', ' '])
