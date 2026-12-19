@@ -81,6 +81,7 @@ pub const ALIGN_CENTER: u8 = 4;
 /// `justify-content` values used by our pages.
 pub const JUSTIFY_CENTER: u8 = 4;
 pub const JUSTIFY_SPACE_BETWEEN: u8 = 6;
+pub const JUSTIFY_END: u8 = 2;
 
 /// An HSLA colour, each component 0.0..=1.0.
 #[derive(Clone, Copy, Debug, PartialEq)]

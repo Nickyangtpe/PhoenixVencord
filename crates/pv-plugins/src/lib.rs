@@ -6,6 +6,7 @@ pub mod always_animate;
 pub mod anonymise_file_names;
 pub mod auto_dnd_while_playing;
 pub mod clear_urls;
+pub mod copy_user_urls;
 pub mod custom_commands;
 pub mod custom_idle;
 pub mod custom_rpc;
@@ -43,6 +44,7 @@ pub mod text_replace;
 pub mod unindent;
 pub mod unsuppress_embeds;
 pub mod valid_reply;
+pub mod view_raw;
 
 use pv_core::Plugin;
 
@@ -89,6 +91,8 @@ pub fn builtin_plugins() -> Vec<Box<dyn Plugin>> {
         Box::new(pause_invites_forever::PauseInvitesForever),
         Box::new(spotify_crack::SpotifyCrack),
         Box::new(streamer_mode_on_stream::StreamerModeOnStream),
+        Box::new(copy_user_urls::CopyUserUrls),
+        Box::new(view_raw::ViewRaw),
     ]
 }
 

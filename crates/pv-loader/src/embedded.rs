@@ -14,19 +14,21 @@
 
 pub mod gpui;
 pub mod memory;
+pub mod modal;
 pub mod pages;
 pub mod section;
 pub mod selection;
 pub mod sidebar;
 pub mod stub;
 pub mod style;
+pub mod context_menu;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
-/// Installs the embedded GPUI settings hooks once (fail-closed on any prologue
-/// or byte mismatch).
+/// Installs the embedded GPUI settings and UI modification hooks once (fail-closed
+/// on any prologue or byte mismatch).
 pub fn install(base: usize) -> Result<(), String> {
     if INSTALLED.swap(true, Ordering::AcqRel) {
         return Ok(());
@@ -38,6 +40,9 @@ pub fn install(base: usize) -> Result<(), String> {
     if let Err(e) = section::install(base) {
         // Sidebar hook is already installed; log section failure clearly.
         return Err(e);
+    }
+    if let Err(e) = context_menu::install(base) {
+        crate::early_log(format!("context_menu hook install note: {e}"));
     }
     Ok(())
 }

@@ -80,6 +80,9 @@ fn current_filter() -> PluginFilter {
 }
 
 fn handle_click(key: u64) {
+    if super::modal::handle_modal_click(key) {
+        return;
+    }
     match key {
         k if (KEY_TAB_BASE + 1..=KEY_TAB_BASE + 7).contains(&k) => {
             if let Some(page) = VencordPage::of_number((k - KEY_TAB_BASE) as u8) {
@@ -408,7 +411,16 @@ pub unsafe fn build_page(b: &Builders, page: VencordPage) -> AnySlot {
     root_st.gap = Some(14.0);
     root_st.padding = Some([20.0, 28.0, 28.0, 28.0]);
     root_st.width = Some(Length::Fraction(1.0));
-    b.div_box(Some(true), Some(&root_st), None, children)
+    let page_content = b.div_box(Some(true), Some(&root_st), None, children);
+
+    if let Some(modal_overlay) = super::modal::build_modal_layer(b) {
+        let mut stack_st = Style::column();
+        stack_st.width = Some(Length::Fraction(1.0));
+        stack_st.height = Some(Length::Fraction(1.0));
+        b.div_box(Some(true), Some(&stack_st), None, vec![page_content, modal_overlay])
+    } else {
+        page_content
+    }
 }
 
 unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {

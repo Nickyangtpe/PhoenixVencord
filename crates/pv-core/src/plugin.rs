@@ -92,4 +92,9 @@ pub trait Plugin: Send + Sync {
     }
     fn wants(&self, kind: &EventKind<'_>) -> bool;
     fn on_event(&self, host: &mut dyn Host, event: Event<'_>) -> Verdict;
+
+    /// Optional context menu items contributed by this plugin.
+    fn context_menu_items(&self, _target: &crate::ui::ContextMenuTarget) -> Vec<crate::ui::ContextMenuItem> {
+        Vec::new()
+    }
 }

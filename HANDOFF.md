@@ -35,15 +35,28 @@
     - `crates/pv-plugins/src/{custom_idle,new_guild_settings,force_owner_crown,pause_invites_forever,spotify_crack,streamer_mode_on_stream}.rs`（累計 **41 個內建外掛**）
     - `crates/pv-loader/src/sigscan.rs` + `detour::resolve_hook_target`：支援 IDA 風格 wildcard `.text` 唯一簽章掃描 fallback（0 或多筆皆 fail-closed）
     - `crates/pv-loader/src/ui.rs`：`WM_CTLCOLORSTATIC` 補上 `SetTextColor(0x001E_1F22)` 與 `SetBkColor(BG_COLOR_REF)`（`screen-settings-check2.png` 透明效果已確認來自使用者系統插件）
-  - **外掛深度等價值升級 + 嵌入式非布林設定渲染（本輪）**：
+  - **外掛深度等價值升級 + 嵌入式非布林設定渲染**：
     - `crates/pv-core/src/plugin.rs`：新增 `Host::get_i64`、`Plugin::setting_choices`、`Plugin::setting_range`。
-    - 升級 `clearURLs`（內建多站點規則、redirect 解包、Amazon `/ref=` 剝除、`customParams`）、`customCommands`（`{{arg=default}}` 與 `\n` 展開）、`textReplace`（`@onlyIfIncludes` 與 `/pattern/flags`）、`customRPC`（完整 `Activity` 欄位：URLs、timestamps、assets、buttons、party、streaming）、`fakeNitro`（`enableEmojiBypass`/`enableStickerBypass`/`stickerSize`/`transformCompoundSentence`/`hyperLinkText`）、`noReplyMention`（`roleList` 快取比對與 `inverseShiftReply`）、`onePingPerDM`（`channelToAffect` DM/群組分辨與 `allowEveryone`）、`anonymiseFileNames`（`anonymiseByDefault`/`method`/`randomisedLength`/`consistent` 與 `.tar.*` 雙副檔名）、`autoDndWhilePlaying`（`statusToSet` 與恢復原狀態）、`noBlockedMessages`（`applyToIgnoredUsers`）、`noProfileThemes` + `fakeProfileThemes`（補齊 `GET /users/*/profile` `RestResponse` 處理）、`messageLogger`（`deleteStyle`/`collapseDeleted`/`logEdits`/`logDeletedAttachments`/`ignoreBots`/`ignoreSelf`/`ignoreUsers`/`ignoreChannels`/`ignoreGuilds`）、`newGuildSettings`（`messages`/`highlights`/`events`/`showAllChannels`）、`ignoreActivities`（`listMode`/`idsList`/`ignorePlaying..ignoreCompeting`）、`superReactionTweaks`（`superReactByDefault`/`unlimitedSuperReactionPlaying`/`superReactionPlayingLimit` 與 `GET /channels/*/messages`）、`customIdle`（`idleTimeout`/`remainInIdle`）、`relationshipNotifier`（`notices`/`offlineRemovals`/`friendRequestCancels`）。
-    - `crates/pv-loader/src/embedded/pages.rs`：展開的外掛卡片現已支援 `SettingValue::Integer`（`[-]` / `[+]` 步進調整）與 `SettingValue::String`（有選項時渲染可點擊選擇膠囊，自由字串顯示目前值並提供 `Edit` 按鈕開啟 Win32 設定視窗）。
+    - 升級 `clearURLs`、`customCommands`、`textReplace`、`customRPC`、`fakeNitro`、`noReplyMention`、`onePingPerDM`、`anonymiseFileNames`、`autoDndWhilePlaying`、`noBlockedMessages`、`noProfileThemes` + `fakeProfileThemes`、`messageLogger`、`newGuildSettings`、`ignoreActivities`、`superReactionTweaks`、`customIdle`、`relationshipNotifier`。
+    - `crates/pv-loader/src/embedded/pages.rs`：展開的外掛卡片支援 `SettingValue::Integer` 與 `SettingValue::String`（選擇膠囊 / `Edit` 按鈕）。
+  - **原生 UI 修改突破：右鍵選單 Hook 與自訂 Modal/MessageBox 引擎（本輪）**：
+    - **右鍵選單（Context Menu Hook）**：
+      - 逆向定位 Phoenix 2.0.101652 原生選單開啟函式 `open_context_menu`（`RVA 0x0549_781d`，VA `0x14549781d`，prologue `55 56 57 53 48 81 ec c8 00 00 00 48 8d ac 24 80 00 00 00`），該函式在第 5 個參數（caller `[rsp + 0x20]`，callee 入口 `[rsp + 0x28]`）傳入 `&mut Vec<MenuItem>`。
+      - 查明 `MenuItem` 二進位結構（大小 `0x218`，536 位元組）：tag 位於 `+0x00`（`2` = `Action`），closure data 位於 `+0x10`，closure vtable 位於 `+0x18`（`0x153142d60`），標籤 `SharedString` 位於 `+0xb0`（form + ptr + len），危險樣式 variant 位於 `+0x206`。
+      - 查明 `Vec<MenuItem>::grow_one` 擴充輔助函式 `RVA 0x07c5_5c1b`（VA `0x147c55c1b`）。
+      - 實作 `crates/pv-loader/src/embedded/context_menu.rs`：Detour 攔截 `open_context_menu`，安全讀取現有選單項目標籤自動識別選單情境（`Message`、`User`、`Channel`、`Guild`、`Attachment`），以首個項目為樣板動態 clone 結構並寫入自訂閉包與標籤，點擊時透過靜態 trampoline vtable 派發至 Rust 回調。
+    - **自訂 Modal 與 MessageBox 引擎**：
+      - 實作 `crates/pv-core/src/ui.rs`：定義 `ModalDef`、`ModalAction`（Primary/Secondary/Critical）、`ModalResult` 與全域 Modal Stack（`open_modal`、`show_message_box`、`show_confirm_dialog`、`close_modal`、`dismiss_top_modal`），並新增 Windows 原生 `copy_to_clipboard`（`OpenClipboard`/`SetClipboardData`/`CF_UNICODETEXT`）。
+      - 實作 `crates/pv-loader/src/embedded/modal.rs`：於 GPUI 視窗根層級渲染完整原生 Modal 覆蓋層（全螢幕半透明 scrim 遮罩、Discord 深色圓角卡片、大標題、內文、可選核取方塊、多樣式操作按鈕列），支援點擊遮罩或 Escape 自動關閉，並提供 Win32 `MessageBoxW` fallback。
+      - 頁面與點擊整合：`embedded/pages.rs` 之 `handle_click` 優先派發 Modal 遮罩與按鈕點擊，並在 `build_page` 頂層疊加 `build_modal_layer`。
+    - **新增原生 UI 外掛（累計 43 個內建外掛）**：
+      - `crates/pv-plugins/src/copy_user_urls.rs`（`CopyUserURLs`）：在上游對應 `../Vencord/src/plugins/copyUserURLs/index.tsx`，於使用者右鍵選單注入「Copy User URL」，點擊複製至剪貼簿並彈出原生提示。
+      - `crates/pv-plugins/src/view_raw.rs`（`ViewRaw`）：在上游對應 `../Vencord/src/plugins/viewRaw/index.tsx`，於訊息/使用者/頻道/伺服器右鍵選單注入「View Raw {Type}」，點擊開啟原生 GPUI Modal 展示格式化 JSON 資料並支援一鍵複製。
   - 更早：網路 hook、主題 `mana_theme_sync` reload、`pv-proxy`、`pv-core`、`pv-plugins` 等
 - 已驗證（實際跑過）：
-  - `cargo test --workspace --offline`：exit 0，合計 **91 tests passed**（7 pv-core + 1 pv-inject + 3 pv-launcher + 22 pv-loader + 54 pv-plugins + 4 pv-proxy）
-  - `cargo build --workspace --release --offline`：exit 0，已更新 `local/PhoenixVencord-Beta/{pv_loader.dll,pv-launcher.exe,pv-inject.exe,pv-proxy.exe}` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（2,215,432 bytes）
-  - 實機 smoke test（`local/phoenix-2.0.101652/Discord.exe`，PID `31064`，`local/PhoenixVencord-Beta/Launch-PhoenixVencord.cmd`）：`pv-loader.log` 確認 6 個 net/theme observers、4 個 embedded GPUI hooks、`READY` / `MESSAGE_CREATE` / `/science` -> `Reply(204) [blocked-in-place]` 全部正常運作，測試後已結束 `local/` 行程。
+  - `cargo test --workspace --offline`：exit 0，合計 **97 tests passed**（9 pv-core + 1 pv-inject + 3 pv-launcher + 26 pv-loader + 57 pv-plugins + 4 pv-proxy，0 failed）
+  - `cargo build --workspace --release --offline`：exit 0，已更新 `local/PhoenixVencord-Beta/{pv_loader.dll,pv-launcher.exe,pv-inject.exe,pv-proxy.exe}` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（2,278,444 bytes）
+  - 實機 smoke test（`local/phoenix-2.0.101652/Discord.exe`，PID `30100`）：實機無 crash，啟動後結束行程，未觸碰生產環境或憑證。
   - **嵌入式 GPUI 設定 1:1 視覺對齊實機驗證（`local/phoenix-2.0.101652/Discord.exe`，只用 `local/` 複本，PID `16480`）**：
     - `exact-1-vencord.png`、`exact-2-plugins.png`、`exact-3-themes.png`、`exact-5-cloud.png`、`exact-6-backup.png` 全部渲染正常、無閃退
     - 左側 `開發人員` 標籤保持不變，右上標題列顯示當前分頁名稱；`Plugins` 雙欄網格對齊整齊
