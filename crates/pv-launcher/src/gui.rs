@@ -14,6 +14,8 @@ use crate::{
 };
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 type Hwnd = *mut c_void;
 type Hmenu = *mut c_void;
@@ -27,6 +29,8 @@ const WM_ERASEBKGND: u32 = 0x0014;
 const WM_COMMAND: u32 = 0x0111;
 const WM_CTLCOLORSTATIC: u32 = 0x0138;
 const WM_SETFONT: u32 = 0x0030;
+const WM_APP_STATUS: u32 = 0x8001;
+const WM_APP_DONE: u32 = 0x8002;
 
 const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
 const WS_CLIPCHILDREN: u32 = 0x0200_0000;
@@ -160,6 +164,7 @@ extern "system" {
     ) -> i32;
     fn TranslateMessage(lp_msg: *const Msg) -> i32;
     fn DispatchMessageW(lp_msg: *const Msg) -> isize;
+    fn PostMessageW(h_wnd: Hwnd, msg: u32, w_param: usize, l_param: isize) -> i32;
     fn SendMessageW(h_wnd: Hwnd, msg: u32, w_param: usize, l_param: isize) -> isize;
     fn SetWindowTextW(h_wnd: Hwnd, lp_string: *const u16) -> i32;
     fn GetWindowTextW(h_wnd: Hwnd, lp_string: *mut u16, n_max_count: i32) -> i32;
@@ -190,6 +195,60 @@ static mut PHOENIX_HWND: Hwnd = std::ptr::null_mut();
 static mut DEST_HWND: Hwnd = std::ptr::null_mut();
 static mut STATUS_HWND: Hwnd = std::ptr::null_mut();
 static mut BG_BRUSH: *mut c_void = std::ptr::null_mut();
+static WORKER_BUSY: AtomicBool = AtomicBool::new(false);
+
+struct WorkerResult {
+    status: String,
+    phoenix: Option<PathBuf>,
+}
+
+fn status_slot() -> &'static Mutex<String> {
+    static SLOT: OnceLock<Mutex<String>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(String::new()))
+}
+
+fn done_slot() -> &'static Mutex<Option<WorkerResult>> {
+    static SLOT: OnceLock<Mutex<Option<WorkerResult>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+fn post_status(hwnd_addr: usize, text: impl Into<String>) {
+    if let Ok(mut slot) = status_slot().lock() {
+        *slot = text.into();
+    }
+    unsafe {
+        PostMessageW(hwnd_addr as Hwnd, WM_APP_STATUS, 0, 0);
+    }
+}
+
+fn post_done(hwnd_addr: usize, status: String, phoenix: Option<PathBuf>) {
+    if let Ok(mut slot) = done_slot().lock() {
+        *slot = Some(WorkerResult { status, phoenix });
+    }
+    unsafe {
+        PostMessageW(hwnd_addr as Hwnd, WM_APP_DONE, 0, 0);
+    }
+}
+
+fn spawn_worker<F>(hwnd: Hwnd, work: F)
+where
+    F: FnOnce(usize) -> Result<(String, Option<PathBuf>), String> + Send + 'static,
+{
+    if WORKER_BUSY.swap(true, Ordering::SeqCst) {
+        unsafe {
+            set_text(
+                STATUS_HWND,
+                "An install or download is already running...",
+            );
+        }
+        return;
+    }
+    let hwnd_addr = hwnd as usize;
+    std::thread::spawn(move || match work(hwnd_addr) {
+        Ok((status, phoenix)) => post_done(hwnd_addr, status, phoenix),
+        Err(e) => post_done(hwnd_addr, e, None),
+    });
+}
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -257,6 +316,39 @@ fn find_preferred_phoenix() -> Option<PathBuf> {
         }
     }
     find_local_phoenix()
+}
+
+/// Resolves the Phoenix executable for an install action. An explicitly
+/// selected path is validated; an empty field reuses an existing install or
+/// isolated local copy and otherwise downloads official Phoenix automatically.
+fn resolve_phoenix_from_field(
+    phoenix_text: &str,
+    progress: &mut dyn FnMut(&str),
+) -> Result<PathBuf, String> {
+    let trimmed = phoenix_text.trim();
+    if !trimmed.is_empty() {
+        let path = PathBuf::from(trimmed);
+        if !is_allowed_phoenix_exe(&path) {
+            return Err("Refused: select %LOCALAPPDATA%\\Discord\\phoenix-*\\Discord.exe or a PhoenixVencord\\local\\ copy.".into());
+        }
+        if !path.is_file() {
+            return Err(format!("Phoenix executable not found: {}", path.display()));
+        }
+        return Ok(path);
+    }
+    if let Some(discord_dir) = default_discord_dir() {
+        if let Some(install) = discover_phoenix_under(&discord_dir).into_iter().rev().next() {
+            return Ok(install.exe);
+        }
+    }
+    if let Some(local) = find_local_phoenix() {
+        return Ok(local);
+    }
+    let discord_dir = default_discord_dir()
+        .ok_or("No Phoenix install found and LOCALAPPDATA is not set; select a Phoenix Discord.exe.")?;
+    progress("No Phoenix install found; downloading official Discord Phoenix...");
+    let (install, _) = crate::phoenix_download::ensure_or_download_phoenix(&discord_dir, progress)?;
+    Ok(install.exe)
 }
 
 unsafe fn browse_phoenix(owner: Hwnd) {
@@ -551,7 +643,7 @@ unsafe extern "system" fn wnd_proc(
             set_text(
                 STATUS_HWND,
                 &format!(
-                    "Edition: {}. Select an existing Phoenix Discord.exe (no re-download) or a local copy.",
+                    "Edition: {}. Existing Phoenix is reused without re-downloading; if none exists, Install downloads official stable Phoenix automatically.",
                     edition.label()
                 ),
             );
@@ -565,30 +657,27 @@ unsafe extern "system" fn wnd_proc(
             match id {
                 ID_BROWSE_BTN => browse_phoenix(hwnd),
                 ID_INSTALL_BTN => {
-                    let phoenix = PathBuf::from(get_text(PHOENIX_HWND, 1020).trim());
+                    let phoenix_text = get_text(PHOENIX_HWND, 1020);
                     let dest = PathBuf::from(get_text(DEST_HWND, 1020).trim());
-                    if phoenix.as_os_str().is_empty() || !is_allowed_phoenix_exe(&phoenix) {
-                        set_text(
-                            STATUS_HWND,
-                            "Refused: select %LOCALAPPDATA%\\Discord\\phoenix-*\\Discord.exe or a PhoenixVencord\\local\\ copy.",
-                        );
-                        return 0;
-                    }
                     if dest.as_os_str().is_empty() {
                         set_text(STATUS_HWND, "Choose an install folder first.");
                         return 0;
                     }
-                    match install_bundle(&src_dir(), &dest, &phoenix) {
-                        Ok(files) => set_text(
-                            STATUS_HWND,
-                            &format!(
+                    let src = src_dir();
+                    spawn_worker(hwnd, move |hwnd_addr| {
+                        let mut progress = |msg: &str| post_status(hwnd_addr, msg);
+                        let phoenix = resolve_phoenix_from_field(&phoenix_text, &mut progress)?;
+                        progress("Installing PhoenixVencord bundle...");
+                        let files = install_bundle(&src, &dest, &phoenix)?;
+                        Ok((
+                            format!(
                                 "Installed/updated {} files in {}. Click Launch. Inside the game, press Ctrl+Shift+V for settings.",
                                 files.len(),
                                 dest.display()
                             ),
-                        ),
-                        Err(e) => set_text(STATUS_HWND, &format!("Install failed: {e}")),
-                    }
+                            Some(phoenix),
+                        ))
+                    });
                 }
                 ID_LAUNCH_BTN => {
                     let dest = PathBuf::from(get_text(DEST_HWND, 1020).trim());
@@ -639,29 +728,26 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
                 ID_INSTALLED_BTN => {
-                    let phoenix = PathBuf::from(get_text(PHOENIX_HWND, 1020).trim());
-                    if phoenix.as_os_str().is_empty() || !is_allowed_phoenix_exe(&phoenix) {
-                        set_text(
-                            STATUS_HWND,
-                            "Refused: select %LOCALAPPDATA%\\Discord\\phoenix-*\\Discord.exe or a PhoenixVencord\\local\\ copy.",
-                        );
-                        return 0;
-                    }
+                    let phoenix_text = get_text(PHOENIX_HWND, 1020);
                     let Some(dest) = default_installed_dir() else {
                         set_text(STATUS_HWND, "LOCALAPPDATA is not set.");
                         return 0;
                     };
+                    let src = src_dir();
                     let discord_dir = default_discord_dir();
-                    match install_installed_edition(
-                        &src_dir(),
-                        &dest,
-                        &phoenix,
-                        discord_dir.as_deref(),
-                        true,
-                    ) {
-                        Ok(outcome) => set_text(
-                            STATUS_HWND,
-                            &format!(
+                    spawn_worker(hwnd, move |hwnd_addr| {
+                        let mut progress = |msg: &str| post_status(hwnd_addr, msg);
+                        let phoenix = resolve_phoenix_from_field(&phoenix_text, &mut progress)?;
+                        progress("Setting up PhoenixVencord Installed edition...");
+                        let outcome = install_installed_edition(
+                            &src,
+                            &dest,
+                            &phoenix,
+                            discord_dir.as_deref(),
+                            true,
+                        )?;
+                        Ok((
+                            format!(
                                 "Installed edition ready in {}. Discord default Phoenix: {}.",
                                 outcome.dest_dir.display(),
                                 if outcome.default_changed {
@@ -670,12 +756,31 @@ unsafe extern "system" fn wnd_proc(
                                     "already set"
                                 }
                             ),
-                        ),
-                        Err(e) => set_text(STATUS_HWND, &format!("Installed edition setup failed: {e}")),
-                    }
+                            Some(phoenix),
+                        ))
+                    });
                 }
                 _ => {}
             }
+            0
+        }
+        WM_APP_STATUS => {
+            if let Ok(slot) = status_slot().lock() {
+                if !slot.is_empty() {
+                    set_text(STATUS_HWND, &slot);
+                }
+            }
+            0
+        }
+        WM_APP_DONE => {
+            let result = done_slot().lock().ok().and_then(|mut slot| slot.take());
+            if let Some(result) = result {
+                set_text(STATUS_HWND, &result.status);
+                if let Some(phoenix) = result.phoenix {
+                    set_text(PHOENIX_HWND, &phoenix.to_string_lossy());
+                }
+            }
+            WORKER_BUSY.store(false, Ordering::SeqCst);
             0
         }
         WM_DESTROY => {

@@ -9,11 +9,13 @@
 |---|---|---|
 | [embedded-gpui-settings-2.0.101652.md](embedded-gpui-settings-2.0.101652.md) | 嵌入原生 GPUI 設定（側欄、頁面替換、element/click/style/switch/frames ABI、reference 行為流程對照）與實作狀態（已實作並於 `local/` 複本實機驗證全 7 頁渲染與點擊重繪） | Phoenix 2.0.101652 stable/win |
 | [access-gate-bypass.md](access-gate-bypass.md) | No-Nitro／無存取權 access-gate bypass：2.0.101652 legacy reader patch、2.0.101989 experiment-slot／RIP-reference／`.pdata` evaluator 逆向分析、靜態位址與實作對照（動態 blocked 帳號待驗證） | Phoenix 2.0.101652、2.0.101989 stable/win |
+| [official-phoenix-downloader.md](official-phoenix-downloader.md) | 官方 Phoenix 自動下載與安裝：官方 manifest、`full.distro` SHA-256、`DMTBR001` Brotli／ustar TAR／`delta_manifest.json` 格式、下載續傳與安全解壓器設計、CLI/GUI 整合、合成 fixtures 測試證據與未知清單 | Phoenix 2.0.101989 stable/win |
 
 ## 相關本機資源（不進 repo）
 
 - `local/notes/embedded-ui-2.0.101652.md`：逐步觀察紀錄與未知清單（本資料夾報告的來源之一）。
 - `local/notes/phoenix-2.0.101652-native.md`：網路 hook、access gate、detour 引擎與隔離測試筆記。
+- `local/notes/phoenix-manifest-latest.json`、`full_distro_delta_manifest.json`、`full_distro_first.tarheader.bin`、`dmtbr_refs_2.0.101989.txt`：官方 manifest、full 套件 manifest/TAR header 與 `DMTBR001` 更新器反組譯節錄。
 - `local/tools/scan_refs.py`：PE mapped 載入、RVA 掃描、Capstone 反組譯工具。
 - `local/ida/phoenix-2.0.101652.i64`：IDA Pro 已分析資料庫（image base `0x140000000`）。
 - `local/refs/`：唯讀參考（PhoeCord 1.3.8 等），只作行為/ABI 對照，不複製程式碼或二進位。

@@ -3,7 +3,7 @@
 > 把 Vencord 的外掛能力與原生設定體驗帶到 **Discord Phoenix**（Rust + GPUI）的獨立移植專案。
 > 目標：用 Rust 從零重現實用的 Vencord 外掛、原生 UI 修改（右鍵選單、Modal/MessageBox、嵌入式設定頁），並提供可安裝在既有 Discord Phoenix 上的啟動器與安裝器。
 
-目前版本：**v0.1.0-beta.2 開發中**（44 個內建外掛、跨版本 access-gate bypass、嵌入式 GPUI 設定 7 頁、原生右鍵選單 Hook、原生 Modal/MessageBox、移動版／安裝版 Launcher）。
+目前版本：**v0.1.0-beta.2 開發中**（44 個內建外掛、跨版本 access-gate bypass、嵌入式 GPUI 設定 7 頁、原生右鍵選單 Hook、原生 Modal/MessageBox、移動版／安裝版 Launcher、沒有既有 Phoenix 時自動下載並安裝官方 Phoenix）。
 
 本文件最後更新：**2026-12-19**。文件中「觀察」代表實際唯讀檢查或執行過的結果；尚未動態驗證的項目會明確標示。
 
@@ -50,9 +50,17 @@ PhoenixVencord 以兩條路線重現 Vencord：
 | **移動版（Portable）** | 解壓縮或放在任意資料夾，直接執行 `pv-launcher.exe`；預設在啟動器所在資料夾安裝／啟動 bundle，設定標記 `pv-edition.txt` 不存在時即視為 Portable。不建立捷徑、不改 Discord 預設發行版。 |
 | **安裝版（Installed）** | 執行 `pv-launcher setup` 或 GUI 的 `Install (Installed)`：複製 bundle 到 `%LOCALAPPDATA%\PhoenixVencord`、寫入 `pv-edition.txt`（`installed`）、建立桌面與開始功能表捷徑，並確保 Discord 預設使用 Phoenix。 |
 
-### 3.1 使用既有 Phoenix 安裝（不需重新下載）
+### 3.1 使用既有 Phoenix 安裝或自動下載官方 Phoenix
 
 - 產品模式會自動探索 `%LOCALAPPDATA%\Discord\phoenix-<version>\Discord.exe`，直接使用既有安裝，**不會重新下載 Phoenix，也不會修改 Phoenix 本體檔案**。
+- **若電腦上完全沒有 Phoenix 安裝**，當使用者執行 `pv-launcher install`／`setup` 或在 GUI 按 `Install`／`Install (Installed)` 時，Launcher 會自動下載並安裝官方 stable Phoenix：
+  1. 抓取官方 manifest：`https://discord.com/api/updates/distributions/phoenix/manifests/latest?channel=stable&platform=win&arch=x64`（本機觀察版本 `2.0.101989`）。
+  2. 下載 manifest 指定的 `full.distro` 官方套件，暫存於 `%LOCALAPPDATA%\Discord\download-app\<sha256>`（部分下載為 `.part`，支援 HTTP Range 續傳；下載或驗證失敗會自動重試一次）。
+  3. 驗證套件的 SHA-256，再以標準 Brotli 解壓（開頭 `DMTBR001` metadata meta-block 由標準解碼器處理），讀取 ustar TAR：`delta_manifest.json` + `files/...`。
+  4. 逐檔驗證 `delta_manifest.json` 的 `New.Sha256`、拒絕未列出的檔案／路徑穿越／symlink／重複或缺少檔案；檢查 `Discord.exe` 為 PE（`MZ`）且 `discord-packaging.json` 為 `version = 2`、`channel = stable`、`platform = win`、`runtime_executable = Discord.exe`。
+  5. 先解到 `%LOCALAPPDATA%\Discord\.pv-staging-<version>-<pid>`，成功後原子改名為官方配置 `%LOCALAPPDATA%\Discord\phoenix-<version>\`，並更新 `install-state\phoenix.toml` 的 `next = "<version>"`（先保留 `.pv-backup`）。
+- 若使用者明確指定 `<exe>` 路徑，只驗證並使用該路徑，**不會觸發下載**；GUI 欄位為空時會先找官方既有安裝，再找隔離 `local/` 複本，都沒有才下載。GUI 的下載與安裝在背景執行緒執行，狀態列即時更新，不凍結視窗。
+- 下載器開發期間**沒有下載 231 MB 的完整套件**；官方 manifest 端點有實際唯讀抓取驗證，下載／續傳／重試／解壓／安裝皆以合成 `.distro` fixtures 與本機 HTTP server 測試（詳見 [`docs/technical/official-phoenix-downloader.md`](docs/technical/official-phoenix-downloader.md)）。清單中仍列為未知的項目包含：乾淨機器是否需要更新 `installer.db`、以及完整官方套件的端到端實機下載安裝。
 - 啟動時以 `pv-inject` 對該 `Discord.exe` 進行 suspended + APC 注入 `pv_loader.dll`，並帶入 `--multi-instance --no-store --secrets file`；啟動腳本**不包含** `--start-minimized`。
 - 產品允許的 Phoenix 路徑：
   - 既有官方安裝：`%LOCALAPPDATA%\Discord\phoenix-*\Discord.exe`
@@ -157,9 +165,10 @@ cargo build --workspace --release --offline
 
 目前實際執行結果（2026-12-19）：
 
-- `cargo test --workspace --offline`：**110 tests passed（0 failed）**
-  - `pv-core` 9、`pv-inject` 2、`pv-launcher` 5、`pv-loader` 30、`pv-plugins` 60、`pv-proxy` 4。
-- `cargo build --workspace --release --offline`：成功。
+- `cargo test --workspace --offline`：**124 tests passed（0 failed，另 1 ignored）**
+  - `pv-core` 9、`pv-inject` 2、`pv-launcher` 19（另 1 個 `#[ignore]` 是需要網路的 live manifest 測試）、`pv-loader` 30、`pv-plugins` 60、`pv-proxy` 4。
+- `cargo build --workspace --release --offline`：成功（exit 0）。
+- 官方 Phoenix 下載器：`cargo test -p pv-launcher --offline` 19 passed（合成 `.distro` fixtures + 本機 HTTP server 測試）＋ live manifest 測試 1 passed（`--ignored`，只抓小型 manifest，輸出 `version=2.0.101989`、`sha256=4872f0c8...`）。
 - 動態 smoke test 只使用 `local/phoenix-2.0.101652/Discord.exe` 複本；代理不曾注入、修改或終止正式安裝行程。
 - 最新封裝：`local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（2,328,498 bytes；已排除測試 log，詳細內容見 `HANDOFF.md`）。
 
@@ -203,6 +212,7 @@ cargo build --workspace --release --offline
 - 直接引用 experiment 字串的 2.0.101989 函式是否需要額外修補仍屬未知；目前依官方 slot-reference 規則只修補被 scan 到的 evaluator。
 - 登入狀態下的完整 REST/Gateway 改寫行為、本機複本登入狀態差異根因仍待釐清。
 - `Plugins` 搜尋輸入框 ABI、`settings_visibility`/`page_changed` RVA 與部分精細 UI 尚待研究。
+- 官方 Phoenix 自動下載器尚未在乾淨機器做完整 231 MB `full.distro` 端到端下載安裝（需使用者同意大型下載）；目前以官方小型 manifest 實抓 + 合成 fixtures + 本機 HTTP server 驗證。下載器也不寫入 `installer.db`，乾淨機器是否需要該 DB 記錄仍屬未知（詳見 [`docs/technical/official-phoenix-downloader.md`](docs/technical/official-phoenix-downloader.md)）。
 
 ## 9. 分階段計畫
 

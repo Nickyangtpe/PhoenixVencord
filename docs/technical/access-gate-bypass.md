@@ -166,7 +166,7 @@ Vencord 等外掛體驗需要先繞過這層 client-side access gate，讓沒有
 
 ### 5.1 實際跑過的測試（Observed）
 
-- `cargo test --workspace --offline`：**110 passed, 0 failed**（2026-12-19）。
+- `cargo test --workspace --offline`：**110 passed, 0 failed**（2026-12-19，本報告當時；後來加入官方下載器測試後為 **124 passed, 0 failed, 1 ignored**，見 `official-phoenix-downloader.md`）。
   - `pv-loader`：30 passed，其中 `access_gate.rs` 4 個單元測試：
     1. `locates_experiment_evaluator_and_follows_pointer_table`：合成 mapped PE 中定位 experiment slot、指標表間接層與 `.text` evaluator `0x1100`。
     2. `follows_x64_chained_unwind_to_primary_function`：`.pdata` `UNW_FLAG_CHAININFO` 追蹤到 primary `0x1080`。

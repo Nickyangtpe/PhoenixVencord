@@ -21,6 +21,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 mod gui;
+mod phoenix_download;
 
 pub const EDITION_MARKER: &str = "pv-edition.txt";
 
@@ -416,9 +417,50 @@ fn current_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn latest_official_phoenix() -> Option<PathBuf> {
-    default_discord_dir()
-        .and_then(|d| discover_phoenix_under(&d).pop().map(|i| i.exe))
+/// Resolves the Phoenix executable for installation. An explicit path is
+/// validated without downloading. When no path is given, an existing official
+/// install is reused; if none exists, the latest official stable package is
+/// downloaded, verified, and installed under `%LOCALAPPDATA%\Discord`.
+fn resolve_phoenix_for_install_in(
+    explicit: Option<PathBuf>,
+    discord_dir: Option<PathBuf>,
+    progress: &mut dyn FnMut(&str),
+) -> Result<PathBuf, String> {
+    if let Some(exe) = explicit {
+        if !is_allowed_phoenix_exe(&exe) {
+            return Err(format!(
+                "refusing unsupported Phoenix path: {} (expected %LOCALAPPDATA%\\Discord\\phoenix-*\\Discord.exe or an isolated local copy)",
+                exe.display()
+            ));
+        }
+        if !exe.is_file() {
+            return Err(format!("Phoenix executable not found: {}", exe.display()));
+        }
+        return Ok(exe);
+    }
+    let discord_dir = discord_dir
+        .ok_or("LOCALAPPDATA is not set; cannot locate or download Discord Phoenix")?;
+    if let Some(install) = discover_phoenix_under(&discord_dir).pop() {
+        return Ok(install.exe);
+    }
+    progress("No existing Phoenix install found; downloading official Discord Phoenix...");
+    let (install, downloaded) =
+        phoenix_download::ensure_or_download_phoenix(&discord_dir, progress)?;
+    if downloaded {
+        progress(&format!(
+            "Downloaded official Phoenix {} to {}",
+            install.version,
+            install.root.display()
+        ));
+    }
+    Ok(install.exe)
+}
+
+fn resolve_phoenix_for_install(
+    explicit: Option<PathBuf>,
+    progress: &mut dyn FnMut(&str),
+) -> Result<PathBuf, String> {
+    resolve_phoenix_for_install_in(explicit, default_discord_dir(), progress)
 }
 
 fn main() {
@@ -496,21 +538,15 @@ fn main() {
                 .get(1)
                 .map(PathBuf::from)
                 .unwrap_or_else(|| src_dir.clone());
-            let exe = args
-                .get(2)
-                .map(PathBuf::from)
-                .or_else(latest_official_phoenix);
-            let Some(phoenix_exe) = exe else {
-                eprintln!("no Phoenix Discord.exe found; pass <dest-dir> <phoenix-exe>");
-                std::process::exit(1);
+            let exe = args.get(2).map(PathBuf::from);
+            let mut progress = |msg: &str| println!("{msg}");
+            let phoenix_exe = match resolve_phoenix_for_install(exe, &mut progress) {
+                Ok(exe) => exe,
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
             };
-            if !is_allowed_phoenix_exe(&phoenix_exe) {
-                eprintln!(
-                    "refusing unsupported Phoenix path: {} (expected %LOCALAPPDATA%\\Discord\\phoenix-*\\Discord.exe or an isolated local copy)",
-                    phoenix_exe.display()
-                );
-                std::process::exit(1);
-            }
             let edition = detect_edition(&dest);
             match install_bundle(&src_dir, &dest, &phoenix_exe) {
                 Ok(files) => {
@@ -536,13 +572,14 @@ fn main() {
                 eprintln!("LOCALAPPDATA is not set; cannot determine installed edition directory");
                 std::process::exit(1);
             };
-            let phoenix_exe = args
-                .get(1)
-                .map(PathBuf::from)
-                .or_else(latest_official_phoenix);
-            let Some(phoenix_exe) = phoenix_exe else {
-                eprintln!("no Phoenix Discord.exe found; pass <phoenix-exe>");
-                std::process::exit(1);
+            let exe = args.get(1).map(PathBuf::from);
+            let mut progress = |msg: &str| println!("{msg}");
+            let phoenix_exe = match resolve_phoenix_for_install(exe, &mut progress) {
+                Ok(exe) => exe,
+                Err(e) => {
+                    eprintln!("setup failed: {e}");
+                    std::process::exit(1);
+                }
             };
             let discord_dir = default_discord_dir();
             match install_installed_edition(
@@ -617,7 +654,7 @@ fn main() {
             }
         }
         _ => {
-            eprintln!("usage: pv-launcher [gui|status|discover|check-local <exe>|install|install-portable <dest> <exe>|setup <exe>|set-default [discord-dir]|uninstall <dest>]");
+            eprintln!("usage: pv-launcher [gui|status|discover|check-local <exe>|install|install-portable [dest] [exe]|setup [exe]|set-default [discord-dir]|uninstall <dest>]");
             std::process::exit(2);
         }
     }
@@ -783,6 +820,55 @@ mod tests {
         assert!(phoenix_exe.is_file());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn install_resolver_reuses_existing_or_explicit_phoenix_without_download() {
+        let tmp = std::env::temp_dir().join("pv_launcher_test_resolver");
+        let _ = fs::remove_dir_all(&tmp);
+        let discord_dir = tmp.join("Discord");
+        let existing = discord_dir.join("phoenix-2.0.999994");
+        fs::create_dir_all(&existing).unwrap();
+        fs::write(existing.join("Discord.exe"), b"MZ").unwrap();
+        let resolved = resolve_phoenix_for_install_in(
+            None,
+            Some(discord_dir.clone()),
+            &mut |msg| panic!("existing install must not download: {msg}"),
+        )
+        .unwrap();
+        assert_eq!(resolved, existing.join("Discord.exe"));
+
+        // Explicit paths are validated and returned without touching discord_dir.
+        let explicit_fixture = tmp
+            .join("AppData")
+            .join("Local")
+            .join("Discord")
+            .join("phoenix-2.0.999993");
+        fs::create_dir_all(&explicit_fixture).unwrap();
+        let explicit_exe = explicit_fixture.join("Discord.exe");
+        fs::write(&explicit_exe, b"MZ").unwrap();
+        let resolved = resolve_phoenix_for_install_in(
+            Some(explicit_exe.clone()),
+            None,
+            &mut |msg| panic!("explicit path must not download: {msg}"),
+        )
+        .unwrap();
+        assert_eq!(resolved, explicit_exe);
+
+        assert!(resolve_phoenix_for_install_in(
+            Some(explicit_fixture.join("missing.exe")),
+            None,
+            &mut |_| {}
+        )
+        .is_err());
+        assert!(resolve_phoenix_for_install_in(
+            Some(PathBuf::from(r"C:\Users\Test\Downloads\Discord.exe")),
+            None,
+            &mut |_| {}
+        )
+        .is_err());
+        assert!(resolve_phoenix_for_install_in(None, None, &mut |_| {}).is_err());
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]

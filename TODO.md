@@ -3,7 +3,14 @@
 > 持續更新的待辦清單，避免多輪對話後失焦。每完成一項就勾選並在 `HANDOFF.md` 記下證據；新發現的任務直接加進來。開始工作前先看這份清單與 `HANDOFF.md`。
 
 最後更新：2026-12-19
-> 進度同步（`31bb394` 後本輪）：**跨版本 access-gate bypass、Portable/Installed Launcher、既有 Phoenix 安裝支援、預設 Phoenix、解除安裝與授權／README 整理**
+> 進度同步（最新，官方 Phoenix 自動下載器）：**沒有既有 Phoenix 時自動下載並安裝官方 stable Phoenix**
+> 1. **官方下載器**：新增 `crates/pv-launcher/src/phoenix_download.rs`：抓取官方 manifest → 下載 `full.distro` → 驗證 SHA-256（`download-app/<sha256>` 快取、`.part` Range 續傳、失敗重試一次）→ `brotli-decompressor` 解壓（`DMTBR001` metadata meta-block 由標準 Brotli 解碼器跳過）→ ustar TAR `delta_manifest.json` 逐檔驗證（只接受 `New`、嚴格路徑與型別限制、內容 SHA-256）→ 原子安裝到 `%LOCALAPPDATA%\Discord\phoenix-<version>\` → 更新 `install-state/phoenix.toml` 的 `next`（`.pv-backup`）。
+> 2. **整合**：`resolve_phoenix_for_install_in`（CLI `install`／`setup`）與 GUI 的 `Install`／`Install (Installed)`；明確 `<exe>` 只驗證不下載，省略時重用既有安裝，全都沒有才下載；GUI 改用背景執行緒 + `PostMessageW`（`WM_APP_STATUS`／`WM_APP_DONE`）避免凍結。
+> 3. **依賴與授權**：`serde_json`、`sha2`、`brotli-decompressor` 加入 `crates/pv-launcher/Cargo.toml`，`Cargo.lock` 離線更新，`licenses/README.md` 新增 crate 授權表。
+> 4. **測試與報告**：`crates/pv-launcher/tests/fixtures/` 9 個合成 `.distro` fixtures；`cargo test -p pv-launcher --offline` 19 passed（1 ignored）；`cargo test --workspace --offline` **124 passed, 0 failed, 1 ignored**；release build exit 0；live manifest 測試 1 passed（未下載完整 231 MB 套件）。技術報告：`docs/technical/official-phoenix-downloader.md`。
+> 5. **未完成／未知**：完整 `full.distro` 端到端下載安裝（需使用者同意大型下載）、`installer.db` 是否需要寫入 phoenix 記錄、GUI 完整下載流程實機點擊測試。
+>
+> 進度同步（前一波，`31bb394` 後）：**跨版本 access-gate bypass、Portable/Installed Launcher、既有 Phoenix 安裝支援、預設 Phoenix、解除安裝與授權／README 整理**
 > 1. **跨版本 access-gate bypass**：新增 `crates/pv-loader/src/access_gate.rs`，對 2.0.101652 保留 `ClientAccessGate` reader `RVA 0x757ce62` → `B0 02 C3`；對 2.0.101989 依 Vendicated/DiscordPhoenixPatcher 行為規則以 Rust 重寫 experiment-slot / RIP-reference / `.pdata`（含 chained unwind、tiny-leaf `0xcc` fallback）定位 evaluator 並以 `B0 01 C3` 修補，整合進 `PV_MODE=net-active` 與 legacy 模式，fail-closed 並加合成 PE 單元測試 4 個。
 >    - 靜態結果（2.0.101989）：slot-ref evaluators `0x15085bd71`、`0x1508c426c`；實際 blocked 帳號動態效果尚未驗證（需隔離帳號／VM）。
 > 2. **Launcher 分移動版（Portable）與安裝版（Installed）**：`crates/pv-launcher/src/main.rs` 新增 `Edition`、`pv-edition.txt` 標記、`setup`、`set-default`；Portable 在原資料夾運作，Installed 安裝到 `%LOCALAPPDATA%\PhoenixVencord`、建立捷徑並設定 Discord 預設 Phoenix；GUI 同步更新。
@@ -102,3 +109,17 @@
 ### D5. 逆向工程資料成文規則
 - [x] 更新 `AGENTS.md`：任何逆向工程資料（PE 布局、RVA/offset/VA、slot/string 位址、函式邊界、unwind、ABI/layout、定位規則、patch bytes、靜態/動態證據、失敗方向與推論）都必須寫進 `docs/technical/` 技術報告，不能只留在對話、README 或 `local/notes/`。
 - [x] 技術報告需含觀察／推論／未知分類、目標版本與 SHA-256、工具與重現指令；`local/notes/` 原始 dump 僅作附件並由報告指向。
+
+### D6. 官方 Phoenix 自動下載與安裝
+- [x] 新增 `crates/pv-launcher/src/phoenix_download.rs`：官方 manifest 解析與 HTTPS 驗證、WinHTTP FFI（停用 cookies、禁止 HTTPS→HTTP 降級、逾時設定、不修改全域代理）、`Content-Length`／`Content-Range` 以字串解析 `u64`。
+- [x] 下載快取 `download-app/<sha256>`、`.part` Range 續傳（驗證 206 起點）、SHA-256 驗證、失敗重試一次（網路錯誤保留 partial；416／起點不符／雜湊不符清除重試）。
+- [x] 解壓器：標準 Brotli 串流（`DMTBR001` metadata 自動跳過）→ ustar TAR；TAR checksum／magic／結尾零 block；只接受 regular file 與目錄（結尾 `/` 處理）；嚴格路徑安全（拒絕 `..`、反斜線、冒號／ADS、控制字元、Windows 保留裝置名、結尾點／空白）；大小與檔案數上限。
+- [x] `delta_manifest.json` 驗證：`manifest_version = 1`、只接受 `New`、必要檔案 `Discord.exe`／`discord-packaging.json`、大小寫不敏感重複拒絕、TAR 檔案大小寫需完全一致、未列出／重複／缺少檔案拒絕、逐檔 SHA-256。
+- [x] 暫存 `.pv-staging-<version>-<pid>` + 成功後原子 rename 至 `phoenix-<version>`；`validate_install_tree` 驗證 `Discord.exe` MZ 與 `discord-packaging.json` 的 `version=2`／`platform=win`／`channel=stable`／`runtime_executable=Discord.exe`。
+- [x] `ensure_install_state_next` 更新 `install-state/phoenix.toml` 的 `next`（`.pv-backup`、保留其他行與換行、重複鍵 fail-closed、冪等）。
+- [x] CLI `install`／`install-portable`／`setup` 與 GUI `Install`／`Install (Installed)` 整合；明確 `<exe>` 不下載、既有安裝優先、GUI 背景執行緒 + `PostMessageW` + `Mutex` slots。
+- [x] 合成 fixtures `crates/pv-launcher/tests/fixtures/`（9 個 `.distro`、`generate_fixtures.py`、`README.md`）與 14 個新測試（含本機 HTTP 轉址／續傳／雜湊重試／原子安裝／既有安裝重用／resolver 路徑政策）。
+- [x] 新增 `docs/technical/official-phoenix-downloader.md`，更新 `docs/technical/README.md`、`README.md`、`HANDOFF.md`、`licenses/README.md`（Rust crate 授權表）。
+- [x] 執行 `cargo test --workspace --offline`（124 passed, 0 failed, 1 ignored）、`cargo build --workspace --release --offline`（exit 0）、live manifest 測試 1 passed（只抓小型 manifest）。
+- [ ] 經使用者同意後，在乾淨／暫存環境下載完整官方 `full.distro`（約 231 MB）做端到端安裝測試，確認官方啟動器可辨識且是否需要更新 `installer.db`。
+- [ ] 在 GUI 實際點擊完整下載安裝流程（目前 GUI 僅編譯通過，底層由單元測試覆蓋）。

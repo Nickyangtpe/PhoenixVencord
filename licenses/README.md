@@ -27,6 +27,31 @@ unless explicitly stated below.
 - Matei02355/Vencord-Phoenix and other community clients were reviewed only for
   public documentation/installation behavior; no code was used.
 
+## Rust crate dependencies
+
+The official Phoenix downloader/installer (`crates/pv-launcher/src/phoenix_download.rs`)
+uses the following crates from crates.io. Their license identifiers were read
+from each package's `Cargo.toml` metadata at the versions locked in `Cargo.lock`;
+the full license texts ship with the crate sources. `winhttp` and `kernel32` are
+Windows OS system libraries invoked through FFI, not bundled third-party code.
+
+| Crate | Version | License |
+|---|---|---|
+| `brotli-decompressor` | 6.4.2 | BSD-3-Clause/MIT |
+| `alloc-no-stdlib` | 3.0.0 | BSD-3-Clause |
+| `alloc-stdlib` | 0.3.0 | BSD-3-Clause |
+| `sha2` | 0.10.9 | MIT OR Apache-2.0 |
+| `digest` | 0.10.7 | MIT OR Apache-2.0 |
+| `block-buffer` | 0.10.4 | MIT OR Apache-2.0 |
+| `crypto-common` | 0.1.7 | MIT OR Apache-2.0 |
+| `generic-array` | 0.14.7 | MIT |
+| `typenum` | 1.20.1 | MIT OR Apache-2.0 |
+| `cpufeatures` | 0.2.17 | MIT OR Apache-2.0 |
+| `cfg-if` | 1.0.5 | MIT OR Apache-2.0 |
+| `version_check` | 0.9.5 | MIT/Apache-2.0 |
+| `serde_json` | 1.0.149 | MIT OR Apache-2.0 |
+| `serde` | 1.0.229 | MIT OR Apache-2.0 |
+
 ## Notes
 
 - Upstream Vencord and PhoeCord are GPL-3.0-or-later. If PhoenixVencord later
