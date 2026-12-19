@@ -192,22 +192,35 @@ impl Builders {
         let loc_ptr = (&raw const STATIC_LOCATION) as usize;
         // `div_flex` (0x0a74_0e90) and `div_flex_col` (0x0a74_1230) take
         // `(sret: *mut Div, src: *const Div)` (size 0x88), NOT `(&Location)`.
-        // Always construct the base `Div` first, then apply flex/flex_col.
+        // Also, `style::write` is all-or-nothing and requires DISPLAY (0x277) and
+        // DIRECTION (0x278) to be unset (0xff) before writing. Apply `style::write`
+        // first, and only call `div_flex`/`div_flex_col` if `st` did not already
+        // set `flex`.
         (self.div)(div_ptr, loc_ptr);
-        if let Some(is_col) = flex_col {
-            let mut next = DivSlot([0u8; 0x90]);
-            let next_ptr = (&raw mut next) as usize;
-            if is_col {
-                (self.div_flex_col)(next_ptr, div_ptr);
-            } else {
-                (self.div_flex)(next_ptr, div_ptr);
-            }
-            std::ptr::copy_nonoverlapping(next.0.as_ptr(), div.0.as_mut_ptr(), 0x88);
-        }
+        let style_sets_flex = st.is_some_and(|s| s.flex.is_some());
         if let Some(st) = st {
             let style_ptr = (self.element_style)(div_ptr);
             if style_ptr != 0 {
-                let _ = style::write(style_ptr as *mut u8, st);
+                let ok = style::write(style_ptr as *mut u8, st);
+                if !ok {
+                    static LOGGED_FAIL: std::sync::atomic::AtomicBool =
+                        std::sync::atomic::AtomicBool::new(false);
+                    if !LOGGED_FAIL.swap(true, Ordering::AcqRel) {
+                        crate::abi_log("[emb] style::write returned false (tag mismatch)".into());
+                    }
+                }
+            }
+        }
+        if !style_sets_flex {
+            if let Some(is_col) = flex_col {
+                let mut next = DivSlot([0u8; 0x90]);
+                let next_ptr = (&raw mut next) as usize;
+                if is_col {
+                    (self.div_flex_col)(next_ptr, div_ptr);
+                } else {
+                    (self.div_flex)(next_ptr, div_ptr);
+                }
+                std::ptr::copy_nonoverlapping(next.0.as_ptr(), div.0.as_mut_ptr(), 0x88);
             }
         }
         if let Some((key, elem_id)) = click {
