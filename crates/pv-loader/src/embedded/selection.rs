@@ -1,0 +1,322 @@
+//! Selection state machine and row wrapper vtables for embedded GPUI settings.
+//!
+//! Upstream Vencord (`../Vencord/src/plugins/_core/settings.tsx`, GPL-3.0-or-later)
+//! defines the 7 settings entries (`Vencord`, `Plugins`, `Themes`, `Updater`,
+//! `Cloud`, `Backup & Restore`, `Patch Helper`).
+//!
+//! On Phoenix 2.0.101652, client page `17` (`0x11`, Developer) is an empty case
+//! in `settings_section` (`sub_140128BB8`), so we use `CARRIER = 17` and replace
+//! its rendered element when one of our 7 pages is selected.
+
+use super::memory::read_word;
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::OnceLock;
+
+/// Carrier page on Phoenix 2.0.101652 (`0x11` = Developer, observed empty case).
+pub const CARRIER: u8 = 17;
+/// Client page count upper bound for donor validation.
+pub const CLIENT_PAGES: u8 = 30;
+/// Expected size of boxed row captures.
+pub const CAPTURES_SIZE: usize = 0x60;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum VencordPage {
+    Vencord = 1,
+    Plugins = 2,
+    Themes = 3,
+    Updater = 4,
+    Cloud = 5,
+    Backup = 6,
+    PatchHelper = 7,
+}
+
+impl VencordPage {
+    pub const ALL: [VencordPage; 7] = [
+        VencordPage::Vencord,
+        VencordPage::Plugins,
+        VencordPage::Themes,
+        VencordPage::Updater,
+        VencordPage::Cloud,
+        VencordPage::Backup,
+        VencordPage::PatchHelper,
+    ];
+
+    pub const fn number(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn of_number(n: u8) -> Option<VencordPage> {
+        match n {
+            1 => Some(VencordPage::Vencord),
+            2 => Some(VencordPage::Plugins),
+            3 => Some(VencordPage::Themes),
+            4 => Some(VencordPage::Updater),
+            5 => Some(VencordPage::Cloud),
+            6 => Some(VencordPage::Backup),
+            7 => Some(VencordPage::PatchHelper),
+            _ => None,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            VencordPage::Vencord => "Vencord",
+            VencordPage::Plugins => "Plugins",
+            VencordPage::Themes => "Themes",
+            VencordPage::Updater => "Updater",
+            VencordPage::Cloud => "Cloud",
+            VencordPage::Backup => "Backup & Restore",
+            VencordPage::PatchHelper => "Patch Helper",
+        }
+    }
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            VencordPage::Vencord => "vencord_settings",
+            VencordPage::Plugins => "vencord_plugins",
+            VencordPage::Themes => "vencord_themes",
+            VencordPage::Updater => "vencord_updater",
+            VencordPage::Cloud => "vencord_cloud",
+            VencordPage::Backup => "vencord_backup",
+            VencordPage::PatchHelper => "vencord_patch_helper",
+        }
+    }
+
+    /// Preferred client page numbers whose sidebar icon best matches each entry.
+    pub const fn icon_priorities(self) -> &'static [u8] {
+        match self {
+            VencordPage::Vencord => &[CARRIER, 16],
+            VencordPage::Plugins => &[23, 21],
+            VencordPage::Themes => &[11],
+            VencordPage::Updater => &[1],
+            VencordPage::Cloud => &[3],
+            VencordPage::Backup => &[2],
+            VencordPage::PatchHelper => &[CARRIER, 16],
+        }
+    }
+}
+
+pub struct Selection {
+    page: AtomicU8,
+    owner: AtomicUsize,
+}
+
+impl Selection {
+    pub const fn new() -> Self {
+        Self {
+            page: AtomicU8::new(0),
+            owner: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn select(&self, page: Option<VencordPage>) {
+        self.page
+            .store(page.map_or(0, VencordPage::number), Ordering::Release);
+        self.owner.store(0, Ordering::Release);
+    }
+
+    pub fn current(&self) -> Option<VencordPage> {
+        VencordPage::of_number(self.page.load(Ordering::Acquire))
+    }
+
+    /// Returns which Vencord page `view` should draw for `client_page`.
+    /// Drops selection if `client_page != CARRIER` or a different settings view
+    /// instance asks than the one that first drew it.
+    pub fn shown(&self, view: usize, client_page: u8) -> Option<VencordPage> {
+        let page = self.current()?;
+        if client_page != CARRIER || view == 0 {
+            self.select(None);
+            return None;
+        }
+        let cur_owner = self.owner.load(Ordering::Acquire);
+        if cur_owner == view {
+            return Some(page);
+        }
+        if cur_owner == 0
+            && self
+                .owner
+                .compare_exchange(0, view, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            return Some(page);
+        }
+        self.select(None);
+        None
+    }
+}
+
+pub static SELECTION: Selection = Selection::new();
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowVtable {
+    pub drop: usize,
+    pub size: usize,
+    pub align: usize,
+    pub calls: [usize; 3],
+}
+
+static CLIENT_CALLS: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
+static CLIENT_VTABLE_LOCK: OnceLock<RowVtable> = OnceLock::new();
+static WRAPPER_VTABLES: [OnceLock<RowVtable>; 8] = [const { OnceLock::new() }; 8];
+
+/// Reads and validates the 6-qword client page-row vtable.
+pub fn read_and_validate_row_vtable(vtable_addr: usize) -> Option<RowVtable> {
+    let drop = read_word(vtable_addr)?;
+    let size = read_word(vtable_addr + 8)?;
+    let align = read_word(vtable_addr + 16)?;
+    let c0 = read_word(vtable_addr + 24)?;
+    let c1 = read_word(vtable_addr + 32)?;
+    let c2 = read_word(vtable_addr + 40)?;
+    let vt = RowVtable {
+        drop,
+        size,
+        align,
+        calls: [c0, c1, c2],
+    };
+    if validate_row_vtable(&vt) {
+        Some(vt)
+    } else {
+        None
+    }
+}
+
+pub fn validate_row_vtable(vt: &RowVtable) -> bool {
+    vt.drop != 0
+        && vt.size == CAPTURES_SIZE
+        && vt.align == std::mem::size_of::<usize>()
+        && vt.calls.iter().all(|&c| c != 0)
+}
+
+type CallFn = unsafe extern "C-unwind" fn(usize, usize, usize, usize) -> usize;
+
+unsafe extern "C-unwind" fn forward<const PAGE: u8, const SLOT: usize>(
+    data: usize,
+    window: usize,
+    app: usize,
+    fourth: usize,
+) -> usize {
+    let _ = std::panic::catch_unwind(|| {
+        SELECTION.select(VencordPage::of_number(PAGE));
+    });
+    let target = CLIENT_CALLS[SLOT].load(Ordering::Acquire);
+    if target == 0 {
+        return 0;
+    }
+    let f: CallFn = std::mem::transmute(target);
+    f(data, window, app, fourth)
+}
+
+fn forward_slots(page: u8) -> [usize; 3] {
+    match page {
+        0 => [
+            forward::<0, 0> as *const () as usize,
+            forward::<0, 1> as *const () as usize,
+            forward::<0, 2> as *const () as usize,
+        ],
+        1 => [
+            forward::<1, 0> as *const () as usize,
+            forward::<1, 1> as *const () as usize,
+            forward::<1, 2> as *const () as usize,
+        ],
+        2 => [
+            forward::<2, 0> as *const () as usize,
+            forward::<2, 1> as *const () as usize,
+            forward::<2, 2> as *const () as usize,
+        ],
+        3 => [
+            forward::<3, 0> as *const () as usize,
+            forward::<3, 1> as *const () as usize,
+            forward::<3, 2> as *const () as usize,
+        ],
+        4 => [
+            forward::<4, 0> as *const () as usize,
+            forward::<4, 1> as *const () as usize,
+            forward::<4, 2> as *const () as usize,
+        ],
+        5 => [
+            forward::<5, 0> as *const () as usize,
+            forward::<5, 1> as *const () as usize,
+            forward::<5, 2> as *const () as usize,
+        ],
+        6 => [
+            forward::<6, 0> as *const () as usize,
+            forward::<6, 1> as *const () as usize,
+            forward::<6, 2> as *const () as usize,
+        ],
+        7 => [
+            forward::<7, 0> as *const () as usize,
+            forward::<7, 1> as *const () as usize,
+            forward::<7, 2> as *const () as usize,
+        ],
+        _ => forward_slots(0),
+    }
+}
+
+/// Initializes the 8 wrapper vtables (0 = client clear, 1..=7 = Vencord pages)
+/// from the validated client row vtable, and returns a `'static` pointer to `wrapper[page]`.
+pub fn wrapper_vtable(client_vt: RowVtable, page: u8) -> Option<&'static RowVtable> {
+    if !validate_row_vtable(&client_vt) || page > 7 {
+        return None;
+    }
+    let stored = CLIENT_VTABLE_LOCK.get_or_init(|| {
+        for (i, &c) in client_vt.calls.iter().enumerate() {
+            CLIENT_CALLS[i].store(c, Ordering::Release);
+        }
+        client_vt
+    });
+    if *stored != client_vt {
+        return None;
+    }
+    let vt = WRAPPER_VTABLES[page as usize].get_or_init(|| RowVtable {
+        drop: stored.drop,
+        size: stored.size,
+        align: stored.align,
+        calls: forward_slots(page),
+    });
+    Some(vt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_binds_owner_and_clears_on_mismatch() {
+        let sel = Selection::new();
+        assert_eq!(sel.shown(0x1000, 10), None);
+        sel.select(Some(VencordPage::Plugins));
+        assert_eq!(sel.shown(0x1000, CARRIER), Some(VencordPage::Plugins));
+        assert_eq!(sel.shown(0x1000, CARRIER), Some(VencordPage::Plugins));
+        // Different view instance drops selection.
+        assert_eq!(sel.shown(0x2000, CARRIER), None);
+        assert_eq!(sel.current(), None);
+
+        sel.select(Some(VencordPage::Themes));
+        // Leaving carrier page drops selection.
+        assert_eq!(sel.shown(0x1000, 10), None);
+        assert_eq!(sel.current(), None);
+    }
+
+    #[test]
+    fn row_vtable_validation_and_wrappers() {
+        let valid = RowVtable {
+            drop: 0x1400_714d0,
+            size: 0x60,
+            align: 8,
+            calls: [0x1403_317e0, 0x1403_11530, 0x1403_11530],
+        };
+        assert!(validate_row_vtable(&valid));
+        let invalid_size = RowVtable { size: 0x20, ..valid };
+        assert!(!validate_row_vtable(&invalid_size));
+
+        let w0 = wrapper_vtable(valid, 0).unwrap();
+        let w2 = wrapper_vtable(valid, 2).unwrap();
+        assert_eq!(w0.drop, valid.drop);
+        assert_eq!(w0.size, 0x60);
+        assert_eq!(w0.align, 8);
+        assert_ne!(w0.calls[0], w2.calls[0]);
+        assert!(wrapper_vtable(valid, 8).is_none());
+    }
+}

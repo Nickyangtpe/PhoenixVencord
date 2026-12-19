@@ -15,17 +15,29 @@
   - `ca382ac`、`6dff1c9`、`3f8bfc9`：2.0.101652 嵌入 GPUI 設定研究筆記、TODO/HANDOFF、技術報告 `docs/technical/` 與 `embedded/style.rs` writer
   - 更早：網路 hook、主題 `mana_theme_sync` reload、`pv-proxy`、`pv-core`、`pv-plugins` 等
 - 已驗證（實際跑過）：
-  - `cargo test --workspace --offline`：exit 0，63 tests
-  - `cargo build --workspace --release --offline`：exit 0
-  - `cargo test -p pv-loader --offline`：exit 0，6 tests（含 `embedded::style` 的 4 個單元測試）
-  - `cargo test --workspace --offline`：exit 0，合計 67 tests（6 pv-core + 1 pv-inject + 3 pv-launcher + 6 pv-loader + 47 pv-plugins + 4 pv-proxy；本次進度/文件同步時重新實際執行）
-  - `cargo build --workspace --release --offline`：exit 0（本次進度/文件同步時重新實際執行）
+  - `cargo test --workspace --offline`：exit 0，合計 **80 tests passed**（6 pv-core + 1 pv-inject + 3 pv-launcher + 19 pv-loader + 47 pv-plugins + 4 pv-proxy；含新增的 `embedded::{memory, stub, selection, sidebar, gpui}` 單元測試）
+  - `cargo build --workspace --release --offline`：exit 0（warning-free release build）
+  - Beta v0.1.0-beta.2（`local/PhoenixVencord-Beta/` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`，808,562 bytes）隔離 smoke test（`PV_MODE=net-active`，6 秒存活無 crash）：
+    - 6 個 observer（`http_send`/`gateway_send_text`/`gateway_inflate`/`gateway_frame`/`mana_set_global`/`mana_theme_sync`）安裝成功且命中；`/science` 實際顯示 `Reply(204) [blocked-in-place]`
+    - `embedded sidebar hook installed at rva=0x157393 stub=0x7ff69ba00000`
+    - `embedded settings_section hook installed at rva=0x128bb8 stub=0x1f5f8e30000 tramp=0x1f5f8e30100`
+    - `embedded GPUI settings hooks installed`
+    - 日誌確認寫入 `%LOCALAPPDATA%\DiscordPhoenix\logs\`（非 `Discord-PhoenixData`）；測試後已清理 `local/` 子行程（`remaining_local_discord=0`）
+    - **尚未驗證**：實際點開 User Settings 觸發側欄列表延伸、頁面替換、click/switch 與視覺渲染（需要互動開啟設定頁或自動化 UI 點擊）
   - 以 `local/PhoenixVencord-Beta/Launch-PhoenixVencord.cmd` 啟動 `local/` 複本：2 秒時 `Zed::Window` 可見、observers installed
   - 獨立 Win32 設定視窗 `PhoenixVencordSettingsWnd` 可見且載入 35 外掛 UI；模擬 `Ctrl+Shift+V` 可顯示（`settings_visible_after=True`），截圖 `local/beta-test/screen-settings-check2.png`
   - Beta zip：`local/PhoenixVencord-Beta-v0.1.0-beta.1.zip`（約 771 KB）
 - 進行中／阻塞：
   - **技術報告已同步更新**：`docs/technical/README.md` 與 `docs/technical/embedded-gpui-settings-2.0.101652.md`（整理 2.0.101652 嵌入 GPUI 設定的 RVA/ABI/layout、StyleRefinement 欄位編碼、click/switch/frames 行為、側欄 list hook/stub、`settings_section` entry/trampoline/show 驗證、上游 Vencord 設計基準、目前實作狀態與必驗清單）。本輪補入第二次唯讀參考閱讀的細節：`push_grows=true`、row kind 掃描（0/1/5）、donor/captures 驗證、wrapper vtable 驗證與 8 表需求、icon 優先序、click attach layout、switch on_change 自寫 Rc/vtable、entity/notify 與 next-frame push；均標為觀察或 [REF] 未 live 驗證。逐步證據仍在 `local/notes/embedded-ui-2.0.101652.md`（§8 為本次補充）。
-  - 嵌入式原生 GPUI 設定：已新增 `crates/pv-loader/src/embedded.rs` 模組外殼（`pub mod style;`）並在 `lib.rs` 宣告 `mod embedded;`；`embedded/style.rs`（StyleRefinement writer + 4 個單元測試）已修正編譯錯誤並通過 `cargo test -p pv-loader --offline`（6 passed）。hook 安裝/stub/selection/頁面 builder/click/switch 尚未實作，尚未動態驗證；`embedded.rs` 目前仍只有外殼，本輪未新增 hook 程式碼。
+  - 嵌入式原生 GPUI 設定：**核心模組已實作完成並通過編譯與單元測試，尚未在 `local/` 複本 live 驗證**：
+    - `crates/pv-loader/src/embedded/memory.rs`（`VirtualQuery` 安全讀取 helpers）
+    - `crates/pv-loader/src/embedded/stub.rs`（`E8 rel32 90` call patch、12B/14B abs jmp、`alloc_near`、`list_call_entry`、`settings_section` entry stub）
+    - `crates/pv-loader/src/embedded/selection.rs`（`CARRIER = 17`、`VencordPage` 7 頁、`Selection`、`RowVtable` 驗證與 8 個 wrapper vtables）
+    - `crates/pv-loader/src/embedded/sidebar.rs`（`0x157393` list-call hook、donor/captures 驗證、`clone_captures` + `clone_weak`、divider/heading/page rows 追加）
+    - `crates/pv-loader/src/embedded/gpui.rs`（element builders、`holds_element`、click attach、switch row `on_change` 自寫 Rc/vtable、`notify_redraw`）
+    - `crates/pv-loader/src/embedded/pages.rs`（7 個 Vencord 分頁：Vencord / Plugins / Themes / Updater / Cloud / Backup & Restore / Patch Helper，接 `host_state()` / `plugin_chain()` / `save_config_to_env()` / `mark_theme_dirty()`）
+    - `crates/pv-loader/src/embedded/section.rs`（`0x128bb8` detour/trampoline/post-hook，`holds_element` 驗證後覆寫 `AnyElement`）
+    - `crates/pv-loader/src/embedded.rs` 與 `crates/pv-loader/src/lib.rs`：`net-active` 模式自動呼叫 `embedded::install(base)`（可設 `PV_NO_EMBEDDED_UI=1` 關閉；任一 bytes/prologue 不符 fail-closed）
   - `ClientAccessGate` bypass（RVA `0x757ce62`，patch `B0 02 C3`）與即時已登入 REST 改寫無法安全動態驗證（需隔離測試帳號/VM；不得動用正式帳號或憑證）。
   - 本地複本可能共用 OS keychain session；避免讀取憑證與 `--logout`。
   - Win32 設定視窗靜態標籤繪製問題待檢查（截圖 `local/beta-test/screen-settings-check2.png`）。

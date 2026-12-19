@@ -4,13 +4,40 @@
 //! in `docs/technical/embedded-gpui-settings-2.0.101652.md` and
 //! `local/notes/embedded-ui-2.0.101652.md`. Upstream Vencord
 //! (`../Vencord/src/plugins/_core/settings.tsx`, GPL-3.0-or-later) defines the
-//! sidebar/pages behaviour this module is meant to reproduce.
+//! sidebar/pages behaviour this module reproduces.
 //!
-//! Status: style writer only. Hook installation, stubs, sidebar extension,
-//! page replacement, click and switch handlers are not implemented yet.
+//! Install entry point: `install(base)` — validates target bytes/prologues
+//! fail-closed before patching `settings_sidebar` list call (`0x157393`) and
+//! `settings_section` (`0x128bb8`).
 
-// WIP module: the style writer is only used by tests until the hook module
-// lands, so keep the release build warning-free in the meantime.
 #![allow(dead_code)]
 
+pub mod gpui;
+pub mod memory;
+pub mod pages;
+pub mod section;
+pub mod selection;
+pub mod sidebar;
+pub mod stub;
 pub mod style;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static INSTALLED: AtomicBool = AtomicBool::new(false);
+
+/// Installs the embedded GPUI settings hooks once (fail-closed on any prologue
+/// or byte mismatch).
+pub fn install(base: usize) -> Result<(), String> {
+    if INSTALLED.swap(true, Ordering::AcqRel) {
+        return Ok(());
+    }
+    if let Err(e) = sidebar::install(base) {
+        INSTALLED.store(false, Ordering::Release);
+        return Err(e);
+    }
+    if let Err(e) = section::install(base) {
+        // Sidebar hook is already installed; log section failure clearly.
+        return Err(e);
+    }
+    Ok(())
+}

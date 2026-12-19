@@ -1136,6 +1136,12 @@ fn early_install(mode: &str) -> Result<(), String> {
                 spec.rva
             ));
         }
+        if mode == "net-active" && std::env::var_os("PV_NO_EMBEDDED_UI").is_none() {
+            match embedded::install(base) {
+                Ok(()) => early_log("embedded GPUI settings hooks installed"),
+                Err(e) => early_log(format!("embedded GPUI settings skipped (fail-closed): {e}")),
+            }
+        }
         return Ok(());
     }
     if mode == "alloc-hook" {

@@ -24,7 +24,7 @@
 - [x] 撰寫可提交技術報告 `docs/technical/embedded-gpui-settings-2.0.101652.md`（建立 `docs/technical/` 與索引 README），整理 RVA/ABI/layout、實作狀態與必驗清單。
 - [ ] 設計 `pv-loader` 內獨立 GPUI native 模組（例如 `embedded_ui.rs`）：狀態機、選取頁面、hook 安裝、fail-closed 檢查。（設計、stub/ABI 對照與常數已整理進 `docs/technical/embedded-gpui-settings-2.0.101652.md`；目前僅建立 `embedded.rs` 外殼與 `embedded/style.rs`，`cargo test -p pv-loader --offline` 6 passed）
 - [x] 同步第二次唯讀參考閱讀結果至技術報告與 `local/notes/embedded-ui-2.0.101652.md`：row kind/donor 驗證、captures clone、wrapper vtable 與 8 表需求、push_grows、list hook/stub、settings_section entry/trampoline、click attach、switch on_change、frames/entity。
-- [ ] 實作 `embedded.rs`：stub bytes builders、VirtualAlloc near allocator、`settings_sidebar` list call hook、selection + wrapper vtables、`settings_section` detour/trampoline/post-hook（含 `holds_element`）、頁面 builder、click/switch handlers、redraw；所有 hook 前驗證 prologue/bytes，不符 fail closed。
+- [x] 實作 `embedded.rs`：stub bytes builders、VirtualAlloc near allocator、`settings_sidebar` list call hook、selection + wrapper vtables、`settings_section` detour/trampoline/post-hook（含 `holds_element`）、頁面 builder、click/switch handlers、redraw；所有 hook 前驗證 prologue/bytes，不符 fail closed。（已實作於 `embedded/{memory,stub,selection,sidebar,gpui,pages,section}.rs` 並接上 `lib.rs` `net-active`；尚未 live 驗證）
 - [ ] 側欄：在 User Settings sidebar 加入 `Vencord Settings` 段落（Vencord、Plugins、Themes、Updater、Cloud、Backup & Restore、Patch Helper 的適用子集），位置與上游 `aboveNitro` 概念一致（依實際 sidebar 結構調整）。
 - [ ] 點擊處理：自有 row vtable / click wrapper，保留 size/align/drop glue；選取時更新狀態並觸發重繪。
 - [ ] 頁面替換：hook `settings_section` 在選取 Vencord 頁時以自有頁面取代 carrier/developer 頁；未選取時完全退回原渲染。
@@ -40,7 +40,7 @@
 - [ ] 文字輸入/點擊/開關在原生 GPUI 的 ABI 正確；不可用時 fallback 到獨立 Win32 設定視窗。
 
 ### A4. 測試與驗證
-- [ ] 單元測試：layout/state/頁面模型/設定序號化（不需 Phoenix）；包含 call patch、abs jmp、stub bytes、near allocator、selection、captures 驗證、wrapper vtable、style writer。
+- [x] 單元測試：layout/state/頁面模型/設定序號化（不需 Phoenix）；包含 call patch、abs jmp、stub bytes、near allocator、selection、captures 驗證、wrapper vtable、style writer。（`cargo test --workspace --offline` 80 passed）
 - [ ] 動態 smoke test：只在 `local/` 複本啟動，確認 setting sidebar 出現 Vencord 條目、點擊後頁面切換、無 crash，日誌只在 `%LOCALAPPDATA%\DiscordPhoenix\`。
 - [ ] 確認不影響生產安裝、不讀取憑證、無 `--start-minimized`。
 - [ ] 執行 `cargo test --workspace --offline`、`cargo build --workspace --release --offline`，記錄實際輸出。

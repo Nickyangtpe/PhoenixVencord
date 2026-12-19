@@ -1,0 +1,442 @@
+//! Sidebar list-call hook for User Settings (`sub_14015341E` @ `0x157393`).
+//!
+//! Validates the call-site bytes (`FF 15 DF FA 35 19`), CFG slot (`0x1594b6e78`),
+//! list header, client row vtable (`0x1530bd410`), and donor captures before
+//! writing anything. Appends a divider, `"Vencord Settings"` heading, and our
+//! 7 Vencord pages at the end of the sidebar list (see
+//! `docs/technical/embedded-gpui-settings-2.0.101652.md` §1 for differences from
+//! upstream Vencord's `aboveNitro` placement).
+
+use super::gpui::SharedString;
+use super::memory::{is_readable, read_bytes, read_u16, read_u32, read_word};
+use super::selection::{
+    read_and_validate_row_vtable, wrapper_vtable, RowVtable, VencordPage, CAPTURES_SIZE, CARRIER,
+    CLIENT_PAGES, SELECTION,
+};
+use super::stub::{alloc_near, encode_call_patch, encode_list_call_entry};
+use crate::detour::apply_patch;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+// Observed 2.0.101652 RVAs & expected bytes.
+pub const RVA_LIST_CALL: usize = 0x0015_7393;
+pub const EXPECTED_LIST_CALL: [u8; 6] = [0xFF, 0x15, 0xDF, 0xFA, 0x35, 0x19];
+pub const RVA_CFG_SLOT: usize = 0x194b_6e78;
+pub const RVA_GROW_LIST: usize = 0x0034_f2f0;
+pub const RVA_ROW_BUILDER: usize = 0x002a_0592;
+pub const RVA_ROW_VTABLE: usize = 0x130b_d410;
+pub const RVA_CLONE_WEAK: usize = 0x0a8d_8bd0;
+
+const ITEM_LEN: usize = 0xa8;
+const MAX_ITEMS: usize = 512;
+const KIND_PAGE_0: u32 = 0;
+const KIND_PAGE_1: u32 = 1;
+const KIND_HEADING: u32 = 2;
+const KIND_OPEN_ROW: u32 = 5;
+const KIND_DIVIDER: u32 = 7;
+
+const ROW_BOX_OFFSET: usize = 0x50;
+const ROW_VTABLE_OFFSET: usize = 0x58;
+const ROW_ICON_OFFSET: usize = 0xa0;
+const ROW_SELECTED_OFFSET: usize = 0xa2;
+
+const CAP_COUNTED_OFFSETS: [usize; 3] = [0x08, 0x20, 0x28];
+const CAP_WEAK_OFFSET: usize = 0x38;
+const CAP_PAGE_OFFSET: usize = 0x58;
+
+#[repr(C)]
+struct RustString {
+    capacity: usize,
+    text: *const u8,
+    len: usize,
+}
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+struct ListItem([u8; ITEM_LEN]);
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+struct CapturesBuf([u8; CAPTURES_SIZE]);
+
+type GrowFn = unsafe extern "C-unwind" fn(usize);
+type RowBuilderFn =
+    unsafe extern "C-unwind" fn(usize, usize, usize, u16, u8, u8, usize);
+type CloneWeakFn = unsafe extern "C-unwind" fn(usize, usize) -> usize;
+
+static BASE_ADDR: AtomicUsize = AtomicUsize::new(0);
+static LOGGED_ONCE: AtomicBool = AtomicBool::new(false);
+
+pub fn install(base: usize) -> Result<(), String> {
+    let call_va = base + RVA_LIST_CALL;
+    let mut orig = [0u8; 6];
+    if !read_bytes(call_va, &mut orig) || orig != EXPECTED_LIST_CALL {
+        return Err(format!(
+            "sidebar list call bytes mismatch at {:#x}",
+            RVA_LIST_CALL
+        ));
+    }
+
+    let cfg_slot = base + RVA_CFG_SLOT;
+    let cfg_target = read_word(cfg_slot).unwrap_or(0);
+    if cfg_target == 0 {
+        return Err(format!("sidebar CFG slot empty at {:#x}", RVA_CFG_SLOT));
+    }
+
+    let client_vt = read_and_validate_row_vtable(base + RVA_ROW_VTABLE)
+        .ok_or_else(|| "sidebar client row vtable validation failed".to_string())?;
+    for page in 0..=7u8 {
+        if wrapper_vtable(client_vt, page).is_none() {
+            return Err(format!("failed to build wrapper vtable {page}"));
+        }
+    }
+
+    let stub = encode_list_call_entry(
+        on_list_call as *const () as usize as u64,
+        cfg_slot as u64,
+    );
+    let stub_addr = alloc_near(call_va, 4096)?;
+    let patch = encode_call_patch(call_va, stub_addr)
+        .ok_or_else(|| "sidebar stub out of rel32 range".to_string())?;
+
+    BASE_ADDR.store(base, Ordering::Release);
+    unsafe {
+        std::ptr::copy_nonoverlapping(stub.as_ptr(), stub_addr as *mut u8, stub.len());
+    }
+    apply_patch(call_va, &patch)?;
+    crate::early_log(format!(
+        "embedded sidebar hook installed at rva={:#x} stub={stub_addr:#x}",
+        RVA_LIST_CALL
+    ));
+    Ok(())
+}
+
+/// Validates that `at` looks like a boxed page-row captures struct (`0x60` bytes).
+pub fn looks_like_captures(at: usize) -> bool {
+    let Some(tag) = read_u32(at) else {
+        return false;
+    };
+    if tag > 1 {
+        return false;
+    }
+    for &off in &CAP_COUNTED_OFFSETS {
+        let Some(p) = read_word(at + off) else {
+            return false;
+        };
+        if p == 0 || p % 8 != 0 {
+            return false;
+        }
+    }
+    let Some(weak_ext) = read_word(at + CAP_WEAK_OFFSET + 8) else {
+        return false;
+    };
+    if weak_ext == 0 || weak_ext % 8 != 0 {
+        return false;
+    }
+    let Some(page_word) = read_word(at + CAP_PAGE_OFFSET) else {
+        return false;
+    };
+    (page_word as u8) < CLIENT_PAGES
+}
+
+struct Donor {
+    captures: usize,
+    icon: u16,
+}
+
+unsafe extern "C" fn on_list_call(list_ptr: usize) {
+    let _ = std::panic::catch_unwind(|| {
+        extend_sidebar_list(list_ptr);
+    });
+}
+
+fn extend_sidebar_list(list_ptr: usize) {
+    let base = BASE_ADDR.load(Ordering::Acquire);
+    if base == 0 || list_ptr == 0 {
+        return;
+    }
+
+    // Read Vec header { cap@0, ptr@8, len@16 }.
+    let Some(cap) = read_word(list_ptr) else {
+        return;
+    };
+    let Some(items_ptr) = read_word(list_ptr + 8) else {
+        return;
+    };
+    let Some(len) = read_word(list_ptr + 16) else {
+        return;
+    };
+    if items_ptr == 0 || items_ptr % 8 != 0 || len == 0 || len > cap || len > MAX_ITEMS {
+        return;
+    }
+    if !is_readable(items_ptr, len * ITEM_LEN) {
+        return;
+    }
+
+    let expected_vt = base + RVA_ROW_VTABLE;
+    let Some(client_vt) = read_and_validate_row_vtable(expected_vt) else {
+        return;
+    };
+    let Some(wrap0) = wrapper_vtable(client_vt, 0) else {
+        return;
+    };
+
+    let mut donor: Option<Donor> = None;
+    let mut page_icons: [(u8, u16); 64] = [(0, 0); 64];
+    let mut icon_count = 0usize;
+    let mut row_addrs: [usize; MAX_ITEMS] = [0; MAX_ITEMS];
+    let mut row_count = 0usize;
+
+    for i in 0..len {
+        let item = items_ptr + i * ITEM_LEN;
+        let Some(kind) = read_u32(item) else {
+            continue;
+        };
+        let row = match kind {
+            KIND_PAGE_0 | KIND_PAGE_1 => item,
+            KIND_OPEN_ROW => {
+                let Some(boxed) = read_word(item + ROW_BOX_OFFSET) else {
+                    continue;
+                };
+                if boxed == 0 || !is_readable(boxed, ITEM_LEN) {
+                    continue;
+                }
+                boxed
+            }
+            _ => continue,
+        };
+        let Some(vt) = read_word(row + ROW_VTABLE_OFFSET) else {
+            continue;
+        };
+        if vt != expected_vt {
+            continue;
+        }
+        let Some(captures) = read_word(row + ROW_BOX_OFFSET) else {
+            continue;
+        };
+        if !looks_like_captures(captures) {
+            continue;
+        }
+        let page = read_word(captures + CAP_PAGE_OFFSET).unwrap_or(0) as u8;
+        let icon = read_u16(row + ROW_ICON_OFFSET).unwrap_or(0);
+        if icon_count < page_icons.len() {
+            page_icons[icon_count] = (page, icon);
+            icon_count += 1;
+        }
+        if donor.is_none() {
+            donor = Some(Donor { captures, icon });
+        }
+        row_addrs[row_count] = row;
+        row_count += 1;
+    }
+
+    let Some(donor) = donor else {
+        return;
+    };
+
+    // Wrap all client rows with wrapper[0] and clear client selection if ours is active.
+    let active_ours = SELECTION.current();
+    let wrap0_addr = (wrap0 as *const RowVtable) as usize;
+    unsafe {
+        for &row in &row_addrs[..row_count] {
+            std::ptr::write_unaligned((row + ROW_VTABLE_OFFSET) as *mut usize, wrap0_addr);
+            if active_ours.is_some() {
+                std::ptr::write((row + ROW_SELECTED_OFFSET) as *mut u8, 0);
+            }
+        }
+    }
+
+    // Build and append divider, heading, and Vencord page rows.
+    let divider = make_divider();
+    push_item(base, list_ptr, &divider);
+
+    let heading = make_heading("Vencord Settings");
+    push_item(base, list_ptr, &heading);
+
+    for page in VencordPage::ALL {
+        let icon = pick_icon(&page_icons[..icon_count], page.icon_priorities(), donor.icon);
+        let selected = active_ours == Some(page);
+        if let Some(item) = build_page_row(base, donor.captures, icon, page, selected, &client_vt) {
+            push_item(base, list_ptr, &item);
+        }
+    }
+
+    if !LOGGED_ONCE.swap(true, Ordering::AcqRel) {
+        crate::early_log(format!(
+            "embedded sidebar extended: client_rows={row_count} donor_icon={}",
+            donor.icon
+        ));
+    }
+}
+
+fn pick_icon(icons: &[(u8, u16)], priorities: &[u8], fallback: u16) -> u16 {
+    for &wanted in priorities {
+        if let Some(&(_, icon)) = icons.iter().find(|&&(p, _)| p == wanted) {
+            return icon;
+        }
+    }
+    fallback
+}
+
+fn make_divider() -> ListItem {
+    let mut item = ListItem([0u8; ITEM_LEN]);
+    unsafe {
+        std::ptr::write_unaligned(item.0.as_mut_ptr() as *mut u32, KIND_DIVIDER);
+    }
+    item
+}
+
+fn make_heading(title: &'static str) -> ListItem {
+    let mut item = ListItem([0u8; ITEM_LEN]);
+    unsafe {
+        std::ptr::write_unaligned(item.0.as_mut_ptr() as *mut u32, KIND_HEADING);
+        std::ptr::write_unaligned(
+            item.0.as_mut_ptr().add(8) as *mut SharedString,
+            SharedString::of(title),
+        );
+    }
+    item
+}
+
+fn clone_captures(base: usize, donor: usize, out: &mut CapturesBuf) -> bool {
+    if !is_readable(donor, CAPTURES_SIZE) {
+        return false;
+    }
+    // Increment strong counts of the 3 counted Arcs before copying.
+    for &off in &CAP_COUNTED_OFFSETS {
+        let Some(arc_ptr) = read_word(donor + off) else {
+            return false;
+        };
+        if !is_readable(arc_ptr, 8) {
+            return false;
+        }
+        unsafe {
+            let atomic = &*(arc_ptr as *const std::sync::atomic::AtomicUsize);
+            let old = atomic.fetch_add(1, Ordering::Relaxed);
+            if old > isize::MAX as usize {
+                return false;
+            }
+        }
+    }
+
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            donor as *const u8,
+            out.0.as_mut_ptr(),
+            CAP_WEAK_OFFSET,
+        );
+        let clone_weak: CloneWeakFn = std::mem::transmute(base + RVA_CLONE_WEAK);
+        clone_weak(
+            out.0.as_mut_ptr().add(CAP_WEAK_OFFSET) as usize,
+            donor + CAP_WEAK_OFFSET,
+        );
+        std::ptr::write_unaligned(
+            out.0.as_mut_ptr().add(CAP_PAGE_OFFSET) as *mut usize,
+            CARRIER as usize,
+        );
+    }
+    true
+}
+
+fn build_page_row(
+    base: usize,
+    donor_captures: usize,
+    icon: u16,
+    page: VencordPage,
+    selected: bool,
+    client_vt: &RowVtable,
+) -> Option<ListItem> {
+    let wrap = wrapper_vtable(*client_vt, page.number())?;
+    let mut cap_copy = CapturesBuf([0u8; CAPTURES_SIZE]);
+    if !clone_captures(base, donor_captures, &mut cap_copy) {
+        return None;
+    }
+
+    let id_str = page.id();
+    let mut rust_id = RustString {
+        capacity: 0,
+        text: id_str.as_ptr(),
+        len: id_str.len(),
+    };
+    let mut label = SharedString::of(page.label());
+    let mut out = ListItem([0u8; ITEM_LEN]);
+
+    unsafe {
+        let builder: RowBuilderFn = std::mem::transmute(base + RVA_ROW_BUILDER);
+        builder(
+            (&raw mut out) as usize,
+            (&raw mut rust_id) as usize,
+            (&raw mut label) as usize,
+            icon,
+            selected as u8,
+            0,
+            (&raw mut cap_copy) as usize,
+        );
+        let wrap_addr = (wrap as *const RowVtable) as usize;
+        std::ptr::write_unaligned(
+            out.0.as_mut_ptr().add(ROW_VTABLE_OFFSET) as *mut usize,
+            wrap_addr,
+        );
+    }
+    Some(out)
+}
+
+fn push_item(base: usize, list_ptr: usize, item: &ListItem) {
+    let Some(cap) = read_word(list_ptr) else {
+        return;
+    };
+    let Some(len) = read_word(list_ptr + 16) else {
+        return;
+    };
+    if len == cap {
+        unsafe {
+            let grow: GrowFn = std::mem::transmute(base + RVA_GROW_LIST);
+            grow(list_ptr);
+        }
+    }
+    let Some(new_cap) = read_word(list_ptr) else {
+        return;
+    };
+    let Some(ptr) = read_word(list_ptr + 8) else {
+        return;
+    };
+    let Some(new_len) = read_word(list_ptr + 16) else {
+        return;
+    };
+    if ptr == 0 || new_len >= new_cap {
+        return;
+    }
+    unsafe {
+        let dst = (ptr + new_len * ITEM_LEN) as *mut u8;
+        std::ptr::copy_nonoverlapping(item.0.as_ptr(), dst, ITEM_LEN);
+        std::ptr::write_unaligned((list_ptr + 16) as *mut usize, new_len + 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn looks_like_captures_validates_fields() {
+        let mut buf = [0usize; CAPTURES_SIZE / 8];
+        let dummy_arc: usize = 1;
+        let arc_addr = &dummy_arc as *const usize as usize;
+        buf[0] = 0; // tag <= 1
+        buf[1] = arc_addr; // +0x08
+        buf[4] = arc_addr; // +0x20
+        buf[5] = arc_addr; // +0x28
+        buf[8] = arc_addr; // +0x40 (weak + 8)
+        buf[11] = 16; // +0x58 (< 30)
+        assert!(looks_like_captures(buf.as_ptr() as usize));
+
+        buf[11] = 99; // >= 30
+        assert!(!looks_like_captures(buf.as_ptr() as usize));
+    }
+
+    #[test]
+    fn pick_icon_follows_priority_then_fallback() {
+        let icons = [(21, 50), (11, 60)];
+        assert_eq!(pick_icon(&icons, &[23, 21], 9), 50);
+        assert_eq!(pick_icon(&icons, &[1], 9), 9);
+    }
+}
