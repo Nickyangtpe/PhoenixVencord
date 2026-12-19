@@ -12,19 +12,20 @@
   - `e0e4c10` 產生之啟動腳本移除 `--start-minimized`
   - `78f93ba` 修正 Win32 launcher/settings 視窗背景繪製問題（使用者確認正常）
   - `5128c3c` Beta v0.1.0-beta.1：安全 ManaTheme 色表、`local/` 隔離檢查、launcher GUI、35 個外掛、63 個測試
+  - `ca382ac`、`6dff1c9`、`3f8bfc9`：2.0.101652 嵌入 GPUI 設定研究筆記、TODO/HANDOFF、技術報告 `docs/technical/` 與 `embedded/style.rs` writer
   - 更早：網路 hook、主題 `mana_theme_sync` reload、`pv-proxy`、`pv-core`、`pv-plugins` 等
 - 已驗證（實際跑過）：
   - `cargo test --workspace --offline`：exit 0，63 tests
   - `cargo build --workspace --release --offline`：exit 0
-  - `cargo test -p pv-loader --offline`：exit 0，6 tests（含 `embedded::style` 的 4 個單元測試；本次更新）
-  - `cargo test --workspace --offline`：exit 0，合計 67 tests（6 pv-core + 1 pv-inject + 3 pv-launcher + 6 pv-loader + 47 pv-plugins + 4 pv-proxy；本次更新）
-  - `cargo build --workspace --release --offline`：exit 0（本次更新）
+  - `cargo test -p pv-loader --offline`：exit 0，6 tests（含 `embedded::style` 的 4 個單元測試）
+  - `cargo test --workspace --offline`：exit 0，合計 67 tests（6 pv-core + 1 pv-inject + 3 pv-launcher + 6 pv-loader + 47 pv-plugins + 4 pv-proxy；本次進度/文件同步時重新實際執行）
+  - `cargo build --workspace --release --offline`：exit 0（本次進度/文件同步時重新實際執行）
   - 以 `local/PhoenixVencord-Beta/Launch-PhoenixVencord.cmd` 啟動 `local/` 複本：2 秒時 `Zed::Window` 可見、observers installed
   - 獨立 Win32 設定視窗 `PhoenixVencordSettingsWnd` 可見且載入 35 外掛 UI；模擬 `Ctrl+Shift+V` 可顯示（`settings_visible_after=True`），截圖 `local/beta-test/screen-settings-check2.png`
   - Beta zip：`local/PhoenixVencord-Beta-v0.1.0-beta.1.zip`（約 771 KB）
 - 進行中／阻塞：
-  - **技術報告已建立**：`docs/technical/README.md` 與 `docs/technical/embedded-gpui-settings-2.0.101652.md`（整理 2.0.101652 嵌入 GPUI 設定的 RVA/ABI/layout、StyleRefinement 欄位編碼、click/switch/frames 觀察事實、上游 Vencord 設計基準、目前實作狀態與必驗清單）。逐步證據仍在 `local/notes/embedded-ui-2.0.101652.md`。
-  - 嵌入式原生 GPUI 設定：已新增 `crates/pv-loader/src/embedded.rs` 模組外殼（`pub mod style;`）並在 `lib.rs` 宣告 `mod embedded;`；`embedded/style.rs`（StyleRefinement writer + 4 個單元測試）已修正編譯錯誤並通過 `cargo test -p pv-loader --offline`（6 passed）。hook 安裝/stub/selection/頁面 builder/click/switch 尚未實作，尚未動態驗證。
+  - **技術報告已同步更新**：`docs/technical/README.md` 與 `docs/technical/embedded-gpui-settings-2.0.101652.md`（整理 2.0.101652 嵌入 GPUI 設定的 RVA/ABI/layout、StyleRefinement 欄位編碼、click/switch/frames 行為、側欄 list hook/stub、`settings_section` entry/trampoline/show 驗證、上游 Vencord 設計基準、目前實作狀態與必驗清單）。本輪補入第二次唯讀參考閱讀的細節：`push_grows=true`、row kind 掃描（0/1/5）、donor/captures 驗證、wrapper vtable 驗證與 8 表需求、icon 優先序、click attach layout、switch on_change 自寫 Rc/vtable、entity/notify 與 next-frame push；均標為觀察或 [REF] 未 live 驗證。逐步證據仍在 `local/notes/embedded-ui-2.0.101652.md`（§8 為本次補充）。
+  - 嵌入式原生 GPUI 設定：已新增 `crates/pv-loader/src/embedded.rs` 模組外殼（`pub mod style;`）並在 `lib.rs` 宣告 `mod embedded;`；`embedded/style.rs`（StyleRefinement writer + 4 個單元測試）已修正編譯錯誤並通過 `cargo test -p pv-loader --offline`（6 passed）。hook 安裝/stub/selection/頁面 builder/click/switch 尚未實作，尚未動態驗證；`embedded.rs` 目前仍只有外殼，本輪未新增 hook 程式碼。
   - `ClientAccessGate` bypass（RVA `0x757ce62`，patch `B0 02 C3`）與即時已登入 REST 改寫無法安全動態驗證（需隔離測試帳號/VM；不得動用正式帳號或憑證）。
   - 本地複本可能共用 OS keychain session；避免讀取憑證與 `--logout`。
   - Win32 設定視窗靜態標籤繪製問題待檢查（截圖 `local/beta-test/screen-settings-check2.png`）。
@@ -128,6 +129,14 @@ Layouts：HTTP request size `0x168`（body `+0x78`、url `+0xb0`、method `+0xf8
   - Style field encodings confirmed from reference `style.rs` (lengths/padding/background/border/radii/opacity/text_color/font_size/enum offsets; `write()` all-or-nothing) — see `local/notes/embedded-ui-2.0.101652.md` §3.2.
   - Element builders：`element_div 0xa717920`（out `0x88` 或 `0x90` bytes，待確認）、`element_into_any 0xa7413f0 -> 0x14a604a30`、`element_push_child 0xa65bf20`、`element_style 0xa72dc70`、`element_text 0xa604820`、`element_group 0xa72e8c0`、`empty_element 0x14935d160`、`shared_string static 0x14a127a50` / `from_str 0x14a7ba007`。
   - 未定：`element_click/id` 真正入口與 interactivity accessor、switch/input/dismiss/frames ABI、`sub_14034F2F0` push ABI、settings_visibility/group/page_changed/layer 確切 RVA。
+  - 本輪技術報告補充（[REF] 行為對照、尚未實作/未 live 驗證）：
+    - 側欄 list hook：原呼叫 `0x157393` 驗證 bytes `FF 15 DF FA 35 19` + CFG slot `0x1594b6e78`；near stub 14B `FF 25 00000000 <abs64>`，entry 保存 5 暫存器、`sub rsp,0x20`、`rcx=[rsp+0x70]`、還原後經 slot 分派。`push_grows=true`：push 前驗證列表/rows/donor；替 client row 換 `wrapper[0]`、選擇時清 `+0xa2`；依序 push divider(7)、heading(2, SharedString@+8)、我方 page rows（clone donor captures、page byte=17、vtable=`wrapper[page]`）。
+    - Row/donor 規則：item kind 0/1 直接 row、5 為 boxed (`+0x50`)、其他略過；要求 `row+0x58 == 0x1530bd410`；`looks_like_captures` 驗證 tag<=1、counted ptr `+8/+0x20/+0x28` 非零且對齊 8、weak external `+0x40` 非零且對齊、page byte `<30`；無 donor => NoPageRow 不寫入。
+    - Wrapper vtable：沿用 client drop/size(0x60)/align(8)，3 call slot 先 `SELECTION.select(page)`（0=清除）再 tail-call client；reference 9 表、我方 7 分頁需 8 表（0 + 1..7）。Selection 另含 owner view：`shown(view, page)` 只在 `client_page==17` 且 owner CAS 0→view 或 owner==view 時有效，離開 carrier/view 重建即清除。
+    - `settings_section` entry stub 流程：push rsi/rdi、sub rsp,0x48、保存 r8/r9、呼叫 enter、還原四參數並把原 stack args `[rsp+0x80]/[rsp+0x88]` 複製到 shadow `[rsp+0x20]/[rsp+0x28]`、call trampoline、存 rax、呼叫 post(sret,self,window,cx)、還原 rax 回傳；post 以 `holds_element`（4 words，前三非零、第四 0）檢查後覆寫 32B AnyElement 或先於 sret 建空 div 再 append；client 原元素留在 frame arena。
+    - Click：`ELEMENT_ID=0x390` (0x28B；unset first byte `0xff`，tag 2 + SharedString@+8)、`CLICK_LISTENERS=0x2e8`（empty `[0,8,0]`、entry 16B `{Rc ptr,vtable}` 經 `rust_alloc(16,8)`）；自有 static `RcBox{strong:1<<60,weak:1,key}`（每 key 一個，上限 4096）+ vtable `{drop=0,size=8,align=8,call_once/mut/call=on_click}`；只於 id 未設且 list 空時附加，callback 讀 key、catch_unwind、ClickEvent count@+0 (1..64)、modifiers@+0x11、Windows position@+8。
+    - Switch：`switch_new`→`switch_label`（SharedString@row+0x98、複製 0x1e8 prefix）→回寫 prefix→自寫 `row+0x240` Rc pointer 與 `row+0x248` static vtable→`switch_into_any`；`on_change(data,value,window,app)` key=`*data`, `on = value&0xff !=0`。`switch_on_change 0x14005ca88` 是 zero-sized closure 單型化，不能拿來寫自訂回呼。
+    - Frames：`cx` app@+0、entity u64@+8（version high32 !=0）；`entity_of`/`notify` 走 `app_notify(app, index, version)` (`0x0a8f9b60`)；reference next-frame push 以 `frame_schedule` 推 16B box 再換 vtable；2.0.101652 oracle 的 Window callbacks offset 為 `0x3830`（reference 測試用 0x3558/0x3070，需 live 驗證）。
 
 ### 3.3 上游 Vencord 設定設計（行為基準）
 
@@ -149,9 +158,9 @@ Layouts：HTTP request size `0x168`（body `+0x78`、url `+0xb0`、method `+0xf8
 
 ## 5. 下一步
 
-1. 以 `docs/technical/embedded-gpui-settings-2.0.101652.md` §8–§9 為實作/必驗清單，補齊剩餘 ABI 並實作 `crates/pv-loader/src/embedded.rs`（stub bytes builders、VirtualAlloc near allocator、sidebar list hook、wrapper vtables、settings_section detour/trampoline/post-hook、頁面 builder、click/switch handler、redraw；保留 size/align/drop glue；所有 hook 前驗證 prologue，不符就 fail closed）。
-2. 依上游 `settings.tsx` 與 `src/components/settings/tabs/` 實作 Vencord 風格頁面（Vencord、Plugins、Themes 及適用的 Updater/Cloud/Backup/Patch Helper），接上 `pv-core`/`pv-plugins` 設定存取與儲存；保留獨立 Win32 設定視窗作為 fallback。
-3. 補單元測試（call patch `E8 rel32 90`、abs jmp `48 B8 imm64 FF E0`、stub bytes、selection 語意、captures 驗證、style writer）並跑 `cargo test --workspace --offline`、release build。
+1. 以 `docs/technical/embedded-gpui-settings-2.0.101652.md` §8–§9 為實作/必驗清單，補齊剩餘 ABI 並實作 `crates/pv-loader/src/embedded.rs`（stub bytes builders、VirtualAlloc near allocator、sidebar list hook、wrapper vtables、settings_section detour/trampoline/post-hook、頁面 builder、click/switch handler、redraw；保留 size/align/drop glue；所有 hook 前驗證 prologue，不符就 fail closed）。§1.2–§1.6、§2.3、§4、§5 已整理 reference 對應流程與常數可直接照計畫獨立實作，但 `settings_visibility`/`settings_page_changed`/`page_select`/`settings_layer` RVA、click accessor 與 growth helper 語意仍需驗證。
+2. 依上游 `settings.tsx` 與 `src/components/settings/tabs/` 實作 Vencord 風格頁面（Vencord、Plugins、Themes、Updater、Cloud、Backup & Restore、Patch Helper；7 分頁、8 wrapper 表），接上 `pv-core`/`pv-plugins` 設定存取與儲存；保留獨立 Win32 設定視窗作為 fallback。
+3. 補單元測試（call patch `E8 rel32 90`、abs jmp `48 B8 imm64 FF E0` / `FF 25 00000000 imm64`、stub bytes、selection 語意、captures 驗證、wrapper vtable、style writer）並跑 `cargo test --workspace --offline`、release build。
 4. 只在 `local/` 複本做 smoke test（確認 sidebar 出現 Vencord 條目、點擊頁面替換、無 crash、日誌只在 `%LOCALAPPDATA%\DiscordPhoenix\`）；更新 `HANDOFF.md`/notes；commit/push；重建 Beta 套件與 zip。
 5. 檢查 `local/beta-test/screen-settings-check2.png` 的 Win32 靜態標籤繪製問題。
 

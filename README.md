@@ -110,7 +110,7 @@
 
 ### 2.6 原生注入與 access gate 定位 PoC（2026-12-19，觀察）
 
-- 使用者提供本機 IDA Pro 9.4：`C:\Users\Nicky\AppData\Roaming\Hex-Rays\IDA Pro`（已確認 `idat.exe`、Windows x64 處理器模組、Hex-Rays 外掛與 Python 3.11 存在；另提供 `mcp-plugin.py`，但本輪先用 headless `idat -A -S` 建立資料庫，分析 534 MB 主程式可能需較長時間）。
+- 使用者提供本機 IDA Pro 9.4：`%APPDATA%\Hex-Rays\IDA Pro`（已確認 `idat.exe`、Windows x64 處理器模組、Hex-Rays 外掛與 Python 3.11 存在；另提供 `mcp-plugin.py`，但本輪先用 headless `idat -A -S` 建立資料庫，分析 534 MB 主程式可能需較長時間）。
 - 建立最小原生 PoC（Rust，無外部 crate；原始碼在 `crates/pv-inject`、`crates/pv-loader`）：
   - `pv-inject`：以 `CreateProcessW(CREATE_SUSPENDED)` 啟動 `local/phoenix-2.0.101652/Discord.exe`（參數 `--multi-instance --no-store --secrets file --start-minimized`），在目標行程配置 DLL 路徑，`QueueUserAPC(LoadLibraryW)` 後 `ResumeThread`。此流程與 Sunbird、PhoeCord 文件所述相同。
   - `pv-loader`：`DllMain` 內同步解析已映射 PE、執行結構化 locator，另起執行緒寫出僅含 RVA/狀態的日誌；不讀取帳號或 token。
@@ -257,6 +257,11 @@
   - `pv-launcher.exe` GUI：建立視窗後存活 2 秒（之後終止本地啟動器行程）；`check-local` 接受 local 複本（exit 0）、拒絕正式安裝路徑（exit 1）。
 - **透明問題的第二個因素：移除 `--start-minimized`（`crates/pv-launcher/src/main.rs`）**：使用者回報按下 Launch 後初始視窗透明、點任務欄圖示重新開啟才正常。隔離複本實測確認 `--start-minimized` 會讓 `Zed::Window` 在前 6 秒保持 `visible=False`；移除後 t=1s 即為 `visible=True`、非 iconic、非 layered（`exstyle=0x240100`）。已從 `install_bundle` 產生的 `Launch-PhoenixVencord.cmd` 範本移除 `--start-minimized`，並加單元測試防止回歸。
 - **尚未驗證 / 已知限制**：登入帳號下的完整外掛行為、真實訊息送出改寫與 ClientAccessGate bypass 未驗證；GPUI 原生設定分頁與 ContextMenu 嵌入尚未實作（目前為行程內獨立 Win32 視窗）；`.theme.css` 僅支援 `--token: #hex;` 顏色變數，不支援完整 CSS 版面。
+
+- **嵌入原生 GPUI 設定研究（2026-12-19，靜態 + 單元測試）**：
+  - 已建立可提交技術報告 `docs/technical/embedded-gpui-settings-2.0.101652.md`（索引 `docs/technical/README.md`），整理 2.0.101652 的設定側欄 render `0x15341e`、list call `0x140157393`（CFG slot `0x1594b6e78`）、row builder `0x2a0592`、`settings_section 0x140128bb8`（page byte `+0x614`、carrier 用 page 17/Developer）、element builders、StyleRefinement、click/switch/frames 與上游 Vencord 設計基準；逐步證據在 `local/notes/embedded-ui-2.0.101652.md`。
+  - `crates/pv-loader/src/embedded/style.rs` 完成 `StyleRefinement` all-or-nothing writer（4 個單元測試）；`embedded.rs` 目前僅是模組外殼，側欄 hook／頁面替換／click／switch 尚未實作，尚未在 Phoenix 行程上動態驗證。
+  - 最近一次實際執行：`cargo test --workspace --offline` 67 passed（6 pv-core + 1 pv-inject + 3 pv-launcher + 6 pv-loader + 47 pv-plugins + 4 pv-proxy）；`cargo build --workspace --release --offline` exit 0。
 
 ## 3. 公開資料整理
 
