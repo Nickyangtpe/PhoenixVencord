@@ -9,7 +9,10 @@ use super::gpui::{holds_element, record_redraw_context, AnySlot, Builders, Share
 use super::memory::{read_bytes, read_u8};
 use super::pages::build_page;
 use super::selection::{CARRIER, SELECTION};
-use super::stub::{encode_abs_jmp_12, encode_abs_jmp_14, encode_developer_entry, encode_section_entry};
+use super::stub::{
+    encode_abs_jmp_12, encode_abs_jmp_14, encode_developer_entry, encode_section_entry,
+    encode_title_entry,
+};
 use crate::detour::apply_patch;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -105,15 +108,25 @@ unsafe extern "C" fn on_developer_enter(_sret: usize, _a2: usize, _a3: usize, _a
 
 static TITLE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
+// Sidebar row builder calls `settings_title` at these RVAs (+5 for return addr).
+// Skip overriding when called from the sidebar so the original `開發人員` row keeps its label.
+const SIDEBAR_TITLE_CALLER_RVAS: [usize; 3] = [0x0015_5481, 0x0015_550e, 0x0015_56ac];
+
 unsafe extern "C" fn settings_title_detour(
     sret: *mut SharedString,
     page: u8,
+    caller_ip: usize,
 ) -> *mut SharedString {
     if page == CARRIER {
-        if let Some(vp) = SELECTION.current() {
-            if !sret.is_null() {
-                std::ptr::write_unaligned(sret, SharedString::of(vp.label()));
-                return sret;
+        let base = BASE_ADDR.load(Ordering::Acquire);
+        let caller_rva = caller_ip.saturating_sub(base);
+        let is_sidebar = SIDEBAR_TITLE_CALLER_RVAS.contains(&caller_rva);
+        if !is_sidebar {
+            if let Some(vp) = SELECTION.current() {
+                if !sret.is_null() {
+                    std::ptr::write_unaligned(sret, SharedString::of(vp.label()));
+                    return sret;
+                }
             }
         }
     }
@@ -144,8 +157,12 @@ fn install_settings_title(base: usize) -> Result<(), String> {
         return Err("VirtualAlloc failed for settings_title trampoline".into());
     }
 
-    let tramp_addr = page as usize;
+    let entry_addr = page as usize;
+    let tramp_addr = entry_addr + 0x100;
     let jt_addr = (base + RVA_SETTINGS_TITLE_JT) as u64;
+
+    let entry = encode_title_entry(settings_title_detour as *const () as usize as u64);
+
     // Replay first 11 bytes + `mov rcx, jt_addr` (replaces 7-byte RIP-rel `lea rcx, [rip+disp]`)
     // then jump to `target + 18`.
     let mut tramp = Vec::with_capacity(36);
@@ -156,14 +173,15 @@ fn install_settings_title(base: usize) -> Result<(), String> {
     tramp.extend_from_slice(&encode_abs_jmp_14((target + 18) as u64));
 
     unsafe {
+        std::ptr::copy_nonoverlapping(entry.as_ptr(), entry_addr as *mut u8, entry.len());
         std::ptr::copy_nonoverlapping(tramp.as_ptr(), tramp_addr as *mut u8, tramp.len());
     }
     TITLE_TRAMP.store(tramp_addr, Ordering::Release);
 
-    let patch = encode_abs_jmp_12(settings_title_detour as *const () as usize as u64);
+    let patch = encode_abs_jmp_12(entry_addr as u64);
     apply_patch(target, &patch)?;
     crate::early_log(format!(
-        "embedded settings_title hook installed at rva={:#x} tramp={tramp_addr:#x}",
+        "embedded settings_title hook installed at rva={:#x} entry={entry_addr:#x} tramp={tramp_addr:#x}",
         RVA_SETTINGS_TITLE
     ));
     Ok(())

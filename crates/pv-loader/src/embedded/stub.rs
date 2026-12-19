@@ -235,6 +235,17 @@ pub fn encode_developer_entry(on_enter: u64, trampoline: u64, on_post: u64) -> V
     s
 }
 
+/// Tiny entry thunk for `settings_title` that forwards the caller return address
+/// (`[rsp]`) as the 3rd argument (`r8`) to `detour_fn(sret, page, caller_ip)`.
+pub fn encode_title_entry(detour_fn: u64) -> Vec<u8> {
+    let mut s = Vec::with_capacity(24);
+    s.extend_from_slice(&[0x4C, 0x8B, 0x04, 0x24]); // mov r8, [rsp]
+    s.extend_from_slice(&[0x48, 0xB8]); // mov rax, detour_fn
+    s.extend_from_slice(&detour_fn.to_le_bytes());
+    s.extend_from_slice(&[0xFF, 0xE0]); // jmp rax (tail call preserves [rsp])
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,7 +279,7 @@ mod tests {
         let l = encode_list_call_entry(0x1111, 0x2222);
         assert_eq!(&l[l.len() - 6..], &[0x4D, 0x8B, 0x1B, 0x41, 0xFF, 0xE3]);
 
-        let s = encode_section_entry(0x1111, 0x2222, 0x3333);
+    let s = encode_section_entry(0x1111, 0x2222, 0x3333);
         assert_eq!(&s[s.len() - 7..], &[0x48, 0x83, 0xC4, 0x48, 0x5F, 0x5E, 0xC3]);
 
         let d = encode_developer_entry(0x1111, 0x2222, 0x3333);

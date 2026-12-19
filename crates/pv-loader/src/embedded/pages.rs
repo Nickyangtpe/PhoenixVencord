@@ -23,6 +23,8 @@ const KEY_FILTER_ALL: u64 = 210;
 const KEY_FILTER_ENABLED: u64 = 211;
 const KEY_FILTER_DISABLED: u64 = 212;
 const KEY_CLEAR_THEME: u64 = 220;
+const KEY_THEME_TAB_LOCAL: u64 = 221;
+const KEY_THEME_TAB_ONLINE: u64 = 222;
 const KEY_THEME_PRESET_BASE: u64 = 300; // + idx
 const KEY_PLUGIN_TOGGLE_BASE: u64 = 1000; // + plugin index
 const KEY_PLUGIN_SELECT_BASE: u64 = 2000; // + plugin index
@@ -39,6 +41,7 @@ enum PluginFilter {
 
 static HANDLERS_INIT: AtomicBool = AtomicBool::new(false);
 static PLUGIN_FILTER: AtomicU8 = AtomicU8::new(0);
+static THEME_SUBTAB: AtomicU8 = AtomicU8::new(0); // 0 = Local, 1 = Online
 static SELECTED_PLUGIN: Mutex<Option<usize>> = Mutex::new(None);
 static LAST_ACTION_STATUS: Mutex<Option<String>> = Mutex::new(None);
 
@@ -89,6 +92,14 @@ fn handle_click(key: u64) {
         }
         KEY_FILTER_DISABLED => {
             PLUGIN_FILTER.store(2, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_THEME_TAB_LOCAL => {
+            THEME_SUBTAB.store(0, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_THEME_TAB_ONLINE => {
+            THEME_SUBTAB.store(1, Ordering::Release);
             notify_redraw();
         }
         KEY_CLEAR_THEME => {
@@ -212,22 +223,10 @@ pub unsafe fn build_page(b: &Builders, page: VencordPage) -> AnySlot {
         VencordPage::Vencord => children.push(build_vencord_tab(b)),
         VencordPage::Plugins => children.push(build_plugins_tab(b)),
         VencordPage::Themes => children.push(build_themes_tab(b)),
-        VencordPage::Updater => children.push(build_info_tab(
-            b,
-            "Vencord Updater",
-            "PhoenixVencord ships native Rust builds (pv-loader / pv-proxy). Automatic JS-bundle hot-updating from upstream Vencord is not applicable on Phoenix; update by rebuilding or replacing the Beta package.",
-        )),
-        VencordPage::Cloud => children.push(build_info_tab(
-            b,
-            "Vencord Cloud",
-            "Cloud settings sync is not active in PhoenixVencord yet. Local configuration is stored in PV_CONFIG / host state without touching Discord account credentials.",
-        )),
+        VencordPage::Updater => children.push(build_updater_tab(b)),
+        VencordPage::Cloud => children.push(build_cloud_tab(b)),
         VencordPage::Backup => children.push(build_backup_tab(b)),
-        VencordPage::PatchHelper => children.push(build_info_tab(
-            b,
-            "Patch Helper",
-            "Upstream Vencord webpack Patch Helper does not apply to native Rust/GPUI binaries. PhoenixVencord uses RVA/prologue-verified native hooks and REST/Gateway observers instead.",
-        )),
+        VencordPage::PatchHelper => children.push(build_patch_helper_tab(b)),
     }
 
     if let Ok(g) = LAST_ACTION_STATUS.lock() {
@@ -395,6 +394,15 @@ unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
 }
 
 unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
+    let info_card = build_card(
+        b,
+        "Plugin Management",
+        Some(SharedString::of(
+            "Press Settings to configure a plugin's options. Toggle the switch to enable or disable it immediately.",
+        )),
+        Vec::new(),
+    );
+
     let filter = current_filter();
     let filter_row = {
         let mut st = Style::row();
@@ -504,7 +512,7 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
         rows.push(b.div_box(Some(true), Some(&card_st), None, card_children));
     }
 
-    let mut children = vec![filter_row];
+    let mut children = vec![info_card, filter_row];
     children.extend(rows);
     let mut col_st = Style::column();
     col_st.gap = Some(10.0);
@@ -512,70 +520,195 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
 }
 
 unsafe fn build_themes_tab(b: &Builders) -> AnySlot {
-    let (css_file, base_theme, accent) = host_state()
-        .lock()
-        .map(|h| {
-            (
-                h.config
-                    .theme
-                    .css_file
-                    .clone()
-                    .unwrap_or_else(|| "none".to_string()),
-                h.config
-                    .theme
-                    .base_theme
-                    .clone()
-                    .unwrap_or_else(|| "none".to_string()),
-                h.config
-                    .theme
-                    .accent_hex
-                    .clone()
-                    .unwrap_or_else(|| "none".to_string()),
-            )
-        })
-        .unwrap_or_default();
+    let subtab = THEME_SUBTAB.load(Ordering::Acquire);
+    let tab_row = {
+        let mut st = Style::row();
+        st.gap = Some(8.0);
+        let b_local = build_styled_button(
+            b,
+            "Local Themes",
+            KEY_THEME_TAB_LOCAL,
+            "pv_theme_local",
+            if subtab == 0 { BG_ACCENT } else { BG_PILL },
+        );
+        let b_online = build_styled_button(
+            b,
+            "Online Themes",
+            KEY_THEME_TAB_ONLINE,
+            "pv_theme_online",
+            if subtab == 1 { BG_ACCENT } else { BG_PILL },
+        );
+        b.div_box(Some(false), Some(&st), None, vec![b_local, b_online])
+    };
 
-    let desc = format!(
-        "Theme CSS file: {css_file} | Base theme: {base_theme} | Accent: {accent}"
+    let warn_card = build_colored_card(
+        b,
+        "Theme Performance",
+        Some(SharedString::of(
+            "Themes and custom CSS have the potential to affect performance. PhoenixVencord applies safe ManaTheme palette overrides natively on GPUI.",
+        )),
+        BG_WARN,
+        BORDER_WARN,
+        Vec::new(),
     );
 
-    let active_idx = match base_theme.as_str() {
-        "dark" => 1,
-        "light" => 2,
-        "midnight" => 3,
-        _ => 0,
-    };
-    let mut preset_btns = Vec::new();
-    for (idx, name) in THEME_PRESETS.iter().enumerate() {
+    let body_card = if subtab == 0 {
+        let (css_file, base_theme, accent) = host_state()
+            .lock()
+            .map(|h| {
+                (
+                    h.config
+                        .theme
+                        .css_file
+                        .clone()
+                        .unwrap_or_else(|| "none".to_string()),
+                    h.config
+                        .theme
+                        .base_theme
+                        .clone()
+                        .unwrap_or_else(|| "none".to_string()),
+                    h.config
+                        .theme
+                        .accent_hex
+                        .clone()
+                        .unwrap_or_else(|| "none".to_string()),
+                )
+            })
+            .unwrap_or_default();
+
+        let desc = format!(
+            "Theme CSS file: {css_file} | Base theme: {base_theme} | Accent: {accent}"
+        );
+
+        let active_idx = match base_theme.as_str() {
+            "dark" => 1,
+            "light" => 2,
+            "midnight" => 3,
+            _ => 0,
+        };
+        let mut preset_btns = Vec::new();
+        for (idx, name) in THEME_PRESETS.iter().enumerate() {
+            preset_btns.push(build_styled_button(
+                b,
+                name,
+                KEY_THEME_PRESET_BASE + idx as u64,
+                name,
+                if idx == active_idx { BG_ACCENT } else { BG_PILL },
+            ));
+        }
         preset_btns.push(build_styled_button(
             b,
-            name,
-            KEY_THEME_PRESET_BASE + idx as u64,
-            name,
-            if idx == active_idx { BG_ACCENT } else { BG_PILL },
+            "Clear Theme Overrides",
+            KEY_CLEAR_THEME,
+            "pv_clear_theme",
+            BG_PILL,
         ));
-    }
-    preset_btns.push(build_styled_button(
-        b,
-        "Clear Theme Overrides",
-        KEY_CLEAR_THEME,
-        "pv_clear_theme",
-        BG_PILL,
-    ));
-    preset_btns.push(build_styled_button(
-        b,
-        "Browse .theme.css (Win32 UI)",
-        KEY_QUICK_WIN32_UI,
-        "pv_browse_theme",
-        BG_PILL,
-    ));
+        preset_btns.push(build_styled_button(
+            b,
+            "Browse .theme.css (Win32 UI)",
+            KEY_QUICK_WIN32_UI,
+            "pv_browse_theme",
+            BG_PILL,
+        ));
 
-    build_card(
+        build_card(
+            b,
+            "Local Themes & ManaTheme Overrides",
+            Some(SharedString::from_owned(desc)),
+            preset_btns,
+        )
+    } else {
+        build_card(
+            b,
+            "Online Themes",
+            Some(SharedString::of(
+                "Remote @import / CSS theme links are not fetched inside the native GPUI sandbox. Download a .theme.css file locally and load it from the Local Themes tab or Win32 Settings window.",
+            )),
+            Vec::new(),
+        )
+    };
+
+    let mut col_st = Style::column();
+    col_st.gap = Some(12.0);
+    b.div_box(Some(true), Some(&col_st), None, vec![tab_row, warn_card, body_card])
+}
+
+unsafe fn build_updater_tab(b: &Builders) -> AnySlot {
+    let repo_card = build_card(
         b,
-        "Themes & ManaTheme Overrides",
-        Some(SharedString::from_owned(desc)),
-        preset_btns,
-    )
+        "Repo",
+        Some(SharedString::of(
+            "Nickyangtpe/PhoenixVencord — Native Rust/GPUI build (pv-loader / pv-proxy). Target client: Discord Phoenix 2.0.101652.",
+        )),
+        Vec::new(),
+    );
+    let updates_card = build_card(
+        b,
+        "Updates",
+        Some(SharedString::of(
+            "Automatic JS-bundle hot-updating from upstream Vencord is not applicable on native Phoenix builds. Update by rebuilding or replacing the Beta package.",
+        )),
+        vec![build_styled_button(
+            b,
+            "Log Build Info",
+            KEY_QUICK_LOG,
+            "pv_updater_log",
+            BG_PILL,
+        )],
+    );
+    let mut col_st = Style::column();
+    col_st.gap = Some(12.0);
+    b.div_box(Some(true), Some(&col_st), None, vec![repo_card, updates_card])
+}
+
+unsafe fn build_cloud_tab(b: &Builders) -> AnySlot {
+    let setup_card = build_card(
+        b,
+        "Cloud Integrations",
+        Some(SharedString::of(
+            "Vencord Cloud settings sync is not active in PhoenixVencord yet. Local configuration is stored strictly in PV_CONFIG / host state without touching Discord account credentials.",
+        )),
+        Vec::new(),
+    );
+    let sync_card = build_card(
+        b,
+        "Settings Sync",
+        Some(SharedString::of(
+            "Use Backup & Restore to import or export your local JSON configuration between devices.",
+        )),
+        vec![build_styled_button(
+            b,
+            "Open Backup & Restore",
+            KEY_TAB_BASE + VencordPage::Backup.number() as u64,
+            "pv_cloud_to_backup",
+            BG_PILL,
+        )],
+    );
+    let mut col_st = Style::column();
+    col_st.gap = Some(12.0);
+    b.div_box(Some(true), Some(&col_st), None, vec![setup_card, sync_card])
+}
+
+unsafe fn build_patch_helper_tab(b: &Builders) -> AnySlot {
+    let info_card = build_card(
+        b,
+        "Patch Helper",
+        Some(SharedString::of(
+            "Upstream Vencord webpack Patch Helper applies to JS bundles. On Discord Phoenix (native Rust + GPUI), PhoenixVencord uses RVA/prologue-verified native detours and REST/Gateway observers.",
+        )),
+        Vec::new(),
+    );
+    let hooks_card = build_card(
+        b,
+        "Active Native Hooks (2.0.101652)",
+        Some(SharedString::of(
+            "— http_send / gateway_send_text / gateway_inflate / gateway_frame\n— mana_set_global / mana_theme_sync\n— settings_sidebar (0x157393)\n— settings_section (0x128bb8)\n— developer_render (0x0e070dcd)\n— settings_title (0x08ea3206)",
+        )),
+        Vec::new(),
+    );
+    let mut col_st = Style::column();
+    col_st.gap = Some(12.0);
+    b.div_box(Some(true), Some(&col_st), None, vec![info_card, hooks_card])
 }
 
 unsafe fn build_backup_tab(b: &Builders) -> AnySlot {
