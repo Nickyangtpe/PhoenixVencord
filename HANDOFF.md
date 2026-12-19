@@ -35,7 +35,7 @@
   - Beta zip：`local/PhoenixVencord-Beta-v0.1.0-beta.1.zip`（約 771 KB）
 - 進行中／阻塞：
   - **技術報告已同步更新**：`docs/technical/README.md` 與 `docs/technical/embedded-gpui-settings-2.0.101652.md`（整理 2.0.101652 嵌入 GPUI 設定的 RVA/ABI/layout、StyleRefinement 欄位編碼、click/switch/frames 行為、側欄 list hook/stub、`settings_section` entry/trampoline/show 驗證、上游 Vencord 設計基準、目前實作狀態與必驗清單）。本輪補入第二次唯讀參考閱讀的細節：`push_grows=true`、row kind 掃描（0/1/5）、donor/captures 驗證、wrapper vtable 驗證與 8 表需求、icon 優先序、click attach layout、switch on_change 自寫 Rc/vtable、entity/notify 與 next-frame push；均標為觀察或 [REF] 未 live 驗證。逐步證據仍在 `local/notes/embedded-ui-2.0.101652.md`（§8 為本次補充）。
-  - 嵌入式原生 GPUI 設定：**核心模組已實作完成並通過編譯與單元測試，尚未在 `local/` 複本 live 驗證**：
+  - 嵌入式原生 GPUI 設定（`crates/pv-loader/src/embedded/`）：**核心模組已實作並於 `local/` 複本完成全 7 頁渲染與點擊重繪實機驗證**（目前 `pv_loader` 內 19 個測試全過）。後續優先順序已依使用者指示調整為：**先完成架構與功能閉環（設定檔持久化、Themes `.theme.css` 實檔掃描與 QuickCSS、Backup & Restore JSON 匯出/匯入、外掛深度與簽章韌性），UI 細節精修排後。**
     - `crates/pv-loader/src/embedded/memory.rs`（`VirtualQuery` 安全讀取 helpers）
     - `crates/pv-loader/src/embedded/stub.rs`（`E8 rel32 90` call patch、12B/14B abs jmp、`alloc_near`、`list_call_entry`、`settings_section` entry stub）
     - `crates/pv-loader/src/embedded/selection.rs`（`CARRIER = 17`、`VencordPage` 7 頁、`Selection`、`RowVtable` 驗證與 8 個 wrapper vtables）
@@ -174,16 +174,17 @@ Layouts：HTTP request size `0x168`（body `+0x78`、url `+0xb0`、method `+0xf8
 - 不能用舊 `local/notes/phoenix-2.0.101652-native.md` 的「Wait for IDA database」當現狀：DB 已完成。
 - 動態驗證 access gate bypass/net hook 在 signed-out 複本沒有流量（0 hits）；別把「hook 安裝成功、process 存活」誤報為 bypass 成功。
 
-## 5. 下一步
+## 5. 下一步（架構與功能優先，UI 細節精修排後）
 
-1. 以 `docs/technical/embedded-gpui-settings-2.0.101652.md` §8–§9 為實作/必驗清單，補齊剩餘 ABI 並實作 `crates/pv-loader/src/embedded.rs`（stub bytes builders、VirtualAlloc near allocator、sidebar list hook、wrapper vtables、settings_section detour/trampoline/post-hook、頁面 builder、click/switch handler、redraw；保留 size/align/drop glue；所有 hook 前驗證 prologue，不符就 fail closed）。§1.2–§1.6、§2.3、§4、§5 已整理 reference 對應流程與常數可直接照計畫獨立實作，但 `settings_visibility`/`settings_page_changed`/`page_select`/`settings_layer` RVA、click accessor 與 growth helper 語意仍需驗證。
-2. 依上游 `settings.tsx` 與 `src/components/settings/tabs/` 實作 Vencord 風格頁面（Vencord、Plugins、Themes、Updater、Cloud、Backup & Restore、Patch Helper；7 分頁、8 wrapper 表），接上 `pv-core`/`pv-plugins` 設定存取與儲存；保留獨立 Win32 設定視窗作為 fallback。
-3. 補單元測試（call patch `E8 rel32 90`、abs jmp `48 B8 imm64 FF E0` / `FF 25 00000000 imm64`、stub bytes、selection 語意、captures 驗證、wrapper vtable、style writer）並跑 `cargo test --workspace --offline`、release build。
-4. 只在 `local/` 複本做 smoke test（確認 sidebar 出現 Vencord 條目、點擊頁面替換、無 crash、日誌只在 `%LOCALAPPDATA%\DiscordPhoenix\`）；更新 `HANDOFF.md`/notes；commit/push；重建 Beta 套件與 zip。
-5. 檢查 `local/beta-test/screen-settings-check2.png` 的 Win32 靜態標籤繪製問題。
+1. **設定持久化與熱重載閉環**：檢查 `pv-loader` 的 `save_config_to_env()` 與 Win32 設定視窗儲存路徑，讓嵌入式 GPUI 設定與 Win32 設定視窗共用同一份持久化設定檔（JSON/TOML），重啟複本後狀態完整保留。
+2. **Themes 實檔掃描與 QuickCSS**：實作 `themes/` 目錄掃描列出 `.theme.css`，點擊切換啟用/停用並立即呼叫 `mark_theme_dirty()` 觸發重繪；補齊 `QuickCSS` 檔案讀寫與「Open Themes Folder」／「Open Settings Folder」實際動作。
+3. **Backup & Restore 實作**：在 `pv-loader` / `pv-core` 內實作不依賴 JS 的 JSON 設定匯出與匯入函式，接上嵌入式按鈕（並附單元測試）。
+4. **外掛深度與跨版本韌性**：檢視現有 35 個外掛與上游 Vencord (`../Vencord/src/plugins/`) 缺口，優先補齊網路/Gateway 層可直接運作的外掛；強化 RVA/prologue 檢查。
+5. **重建 Beta 套件與 zip**：更新 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（含最新 `pv_loader.dll`），並視需要檢查 `local/beta-test/screen-settings-check2.png`。
+6. **（暫緩）UI 精細還原**：側邊欄位置移至 `通知` 下方、`帳單` 上方、對應圖示、`Plugins` 搜尋輸入框（`element_input_*` ABI）與 Modal。
 
 ## 6. 觀察／推論／未知分類
 
-- **觀察（已實測/讀到）**：上述 RVA 表、IDA 分析完成日誌、settings structural locator found 與 layouts、63 tests pass、release build pass、local smoke run、Win32 視窗與快捷鍵測試、`idat.exe` 存在位置。
-- **推論**：hook sidebar list 與 user settings section render 可依 PhoeCord reference 的機制獨立重實作；但 exact ABI/RVA 仍需以 2.0.101652 DB 驗證。
-- **未知/待驗證**：嵌入 GPUI 頁面的實際渲染、點擊與文字輸入在 2.0.101652 上是否運作（PhoeCord 部分機制在其註解中標為未在 Phoenix 實際跑過）；access gate bypass 的動態效果；本機複本登入狀態差異的根因。
+- **觀察（已實測/讀到）**：上述 RVA 表、IDA 分析完成日誌、settings structural locator found 與 layouts、**80 tests pass**、release build pass、local smoke run（含嵌入式 GPUI 全 7 頁渲染與點擊重繪驗證）、Win32 視窗與快捷鍵測試、`idat.exe` 存在位置。
+- **推論**：設定持久化、`.theme.css` 實檔掃描與 JSON Backup/Restore 可直接基於既有 `pv-core` / `pv-loader` host state 閉環實作。
+- **未知/待驗證**：`Plugins` 文字輸入框（`element_input_*` ABI）、`settings_visibility`/`page_changed` RVA、access gate bypass 的動態效果、本機複本登入狀態差異的根因。

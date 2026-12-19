@@ -7,7 +7,7 @@
 
 | 檔案 | 主題 | 對象版本 |
 |---|---|---|
-| [embedded-gpui-settings-2.0.101652.md](embedded-gpui-settings-2.0.101652.md) | 嵌入原生 GPUI 設定（側欄、頁面替換、element/click/style/switch/frames ABI、reference 行為流程對照）與實作狀態（目前僅 style writer、hook/頁面尚未實作） | Phoenix 2.0.101652 stable/win |
+| [embedded-gpui-settings-2.0.101652.md](embedded-gpui-settings-2.0.101652.md) | 嵌入原生 GPUI 設定（側欄、頁面替換、element/click/style/switch/frames ABI、reference 行為流程對照）與實作狀態（已實作並於 `local/` 複本實機驗證全 7 頁渲染與點擊重繪） | Phoenix 2.0.101652 stable/win |
 
 ## 相關本機資源（不進 repo）
 

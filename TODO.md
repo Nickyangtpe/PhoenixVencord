@@ -3,7 +3,7 @@
 > 持續更新的待辦清單，避免多輪對話後失焦。每完成一項就勾選並在 `HANDOFF.md` 記下證據；新發現的任務直接加進來。開始工作前先看這份清單與 `HANDOFF.md`。
 
 最後更新：2026-12-19
-> 進度同步：**嵌入式原生 GPUI 全 7 頁已實機驗證通過**（`4cdce38`：保留左側 `開發人員` 標籤、右上標題替換、7 頁卡片結構對齊上游 Vencord）；`cargo test --workspace --offline` 80 passed、`cargo build --release -p pv-loader --offline` exit 0。
+> 進度同步（`55e2bd1`）：**嵌入式原生 GPUI 全 7 頁已實機驗證通過**（保留左側 `開發人員` 標籤、右上標題替換、頁內點擊即時重繪、依原版截圖完成 1:1 基礎布局與 `AddonCard` 雙欄網格）；`cargo test --workspace --offline` 80 passed、`cargo build --release -p pv-loader --offline` exit 0。**目前優先順序：先完善架構與功能（外掛深度、Themes 實檔掃描/QuickCSS、設定持久化、Beta zip 重打包），UI 細節精修排後。**
 
 ## A. 嵌入式原生 GPUI 設定（目前主線）
 
@@ -14,7 +14,7 @@
 - [x] 確認 `settings_section`（user settings 頁面渲染）函式 RVA、`page_offset`（`0x614`）、captures/arguments ABI（`sub_140128BB8`，6 args，`rcx=out`、`rdx=self`；case 0x11 → 空元素；carrier 用 page 17/0x11）。
 - [x] 確認 `settings_sidebar_rows`：sidebar render RVA（`0x15341e`）、list call `0x140157393`（CFG slot `0x1594b6e78` → `jmp rax` thunk `0x152bbf390`）、row builder `0x1402a0592`、growth `0x14034f2f0`（只做 grow，inline copy）、selected/icon/payload offsets、entry size `0xa8`、vtable `0x14130bd410`、captures layout 0x60。
 - [ ] 確認 `settings_sidebar_group`：category/heading constructor、separator tag、圖示 ID（已確認 item kind 2=heading / 7=divider，其餘待確認）。
-- [ ] 確認 `settings_title`、`settings_header`、`settings_page_changed` 的 RVA/用途（title/header 已看過；page_changed 未定位）。
+- [x] 確認 `settings_title`、`settings_header`、`settings_page_changed` 的 RVA/用途（`settings_title 0x08ea_3206` 與 `settings_header 0x07ec_4ef4` 已實作並實機驗證；`page_changed` 仍未定位）。
 - [x] 確認 `SwitchRow` 建立/切換函式與 layout（已確認 len 0x258、labelled 0x1e8、on_change 0x240；`switch_new 0x14de9be1b`、`switch_label 0x149848c40`、`switch_desc 0x14d47f34d`、`switch_on_change 0x14005ca88`、`switch_into_any 0x1400b0811`）。
 - [ ] 確認 GPUI element builders 與 layout offsets：`element_div`、`element_into_any`、`element_push_child`、`element_style`、`element_text`、`element_group`、`element_style_default/element_layout` 已反編譯；`element_click`、`element_id`、interactivity accessor、input 系列、`dismiss_build/register`、`app_notify`、`frame_schedule` 待確認。
 - [x] 把以上確切 RVA/layout/ABI 寫入 `HANDOFF.md` 與 `local/notes/embedded-ui-2.0.101652.md`（含驗證方式與未知清單）。
@@ -22,37 +22,46 @@
 
 ### A2. 設計（以 Vencord 原始設計為原型）
 - [x] 撰寫可提交技術報告 `docs/technical/embedded-gpui-settings-2.0.101652.md`（建立 `docs/technical/` 與索引 README），整理 RVA/ABI/layout、實作狀態與必驗清單。
-- [ ] 設計 `pv-loader` 內獨立 GPUI native 模組（例如 `embedded_ui.rs`）：狀態機、選取頁面、hook 安裝、fail-closed 檢查。（設計、stub/ABI 對照與常數已整理進 `docs/technical/embedded-gpui-settings-2.0.101652.md`；目前僅建立 `embedded.rs` 外殼與 `embedded/style.rs`，`cargo test -p pv-loader --offline` 6 passed）
+- [x] 設計 `pv-loader` 內獨立 GPUI native 模組（`crates/pv-loader/src/embedded/`）：狀態機、選取頁面、hook 安裝、fail-closed 檢查。
 - [x] 同步第二次唯讀參考閱讀結果至技術報告與 `local/notes/embedded-ui-2.0.101652.md`：row kind/donor 驗證、captures clone、wrapper vtable 與 8 表需求、push_grows、list hook/stub、settings_section entry/trampoline、click attach、switch on_change、frames/entity。
-- [x] 實作 `embedded.rs`：stub bytes builders、VirtualAlloc near allocator、`settings_sidebar` list call hook、selection + wrapper vtables、`settings_section` detour/trampoline/post-hook（含 `holds_element`）、頁面 builder、click/switch handlers、redraw；所有 hook 前驗證 prologue/bytes，不符 fail closed。（已實作於 `embedded/{memory,stub,selection,sidebar,gpui,pages,section}.rs` 並接上 `lib.rs` `net-active`；尚未 live 驗證）
+- [x] 實作 `embedded.rs`：stub bytes builders、VirtualAlloc near allocator、`settings_sidebar` list call hook、selection + wrapper vtables、`settings_section` detour/trampoline/post-hook（含 `holds_element`）、頁面 builder、click/switch handlers、redraw；所有 hook 前驗證 prologue/bytes，不符 fail closed。（已實作於 `embedded/{memory,stub,selection,sidebar,gpui,pages,section}.rs` 並接上 `lib.rs` `net-active`，已在 `local/` 複本 live 驗證）
 - [x] 側欄：在 User Settings sidebar 加入 `Vencord Settings` 段落（Vencord、Plugins、Themes、Updater、Cloud、Backup & Restore、Patch Helper），實機確認顯示與切換正常。
 - [x] 點擊處理：自有 row vtable / click wrapper 與 GPUI `on_click_trampoline` / `on_switch_trampoline`，實機確認篩選鈕與 `Settings` 展開可觸發 `notify_redraw` 即時重繪（修正 `on_click_trampoline` 原本誤將 `event` 座標 float 當作 count 擋掉的問題）。
 - [x] 頁面替換：hook `DeveloperPage::render` (`0x0e07_0dcd`) 與 `settings_title` (`0x08ea_3206`)，選取 Vencord 分頁時取代頁面與右上標題，並保留左側 `開發人員` 標籤（`encode_title_entry` 過濾 sidebar caller RVAs）。
-- [x] Vencord 分頁：紫色 `Support the Project` 卡片、`Quick Actions` 卡片、`Settings` 開關區（`Block Discord Analytics`、`Allow Badge Tracking`）。
-- [x] Plugins 分頁：`Plugin Management` 說明卡、`All`/`Enabled`/`Disabled` 篩選鈕、可即時切換/展開設定的 plugin 卡片（待補：搜尋欄與雙欄網格）。
-- [x] Themes 分頁：`Local Themes` / `Online Themes` 子分頁、黃色 `Theme Performance` 警告卡、ManaTheme 預設鈕與清除/瀏覽按鈕（待補：QuickCSS 與 `.theme.css` 列表）。
+- [x] Vencord 分頁：薰衣草粉 `Support the Project` 橫幅、`Quick Actions` 按鈕區、平面 `Settings` 開關區 + `Notifications` 區（已對齊 `pasted-image-2.png` 基礎版面）。
+- [x] Plugins 分頁：深綠 `Plugin Management` 說明卡、`Show All`/`Show Enabled`/`Show Disabled` 篩選鈕、雙欄 `AddonCard` 網格（左名稱、右 `[Settings] [Toggle]`、下方說明）。
+- [x] Themes 分頁：`Local Themes` / `Online Themes` 子分頁、深綠 `Theme Performance` 警告卡、`Find Themes` / `External Resources` / `Local Themes` 操作列與 ManaTheme 預設切換（待補：`.theme.css` 實檔列表與 QuickCSS 讀寫）。
 - [x] Updater / Cloud / Patch Helper 分頁：對齊上游卡片分區結構。
-- [x] Backup & Restore 分頁：黃色 `Warning` 卡片、`Settings Export contains:` 清單與匯入/匯出按鈕。
-- [x] 動態 smoke test：已在 `local/` 複本實機確認全 7 個分頁渲染（`all7-1-vencord.png`..`all7-7-patch.png`）、頁內點擊重繪、無 crash。
+- [x] Backup & Restore 分頁：深綠 `Warning` 卡片、`Settings Export contains:` 清單與匯入/匯出按鈕（待補：JSON 匯出/匯入實作）。
+- [x] 動態 smoke test：已在 `local/` 複本實機確認全 7 個分頁渲染（`exact-1-vencord.png`..`exact-6-backup.png`、`addoncard-plugins.png`）、頁內點擊重繪、無 crash。
 - [ ] 不可選取/關閉/重開設定時保持狀態一致；多次開關不洩漏記憶體或重複 hook。
 - [ ] 對照上游 `../Vencord/src/plugins/_core/settings.tsx` 與 `src/components/settings/tabs/` 定義頁面結構、卡片、開關、modal、搜尋/篩選。
 
-### A3. 頁面實作
-- [ ] Vencord 分頁：Support Project/Donations 卡片、Contributions、Quick Actions（Notification Log、Edit QuickCSS、Relaunch Discord、Open Settings Folder、View Source Code）與設定開關。
-- [ ] Plugins 分頁：重啟/資訊卡、搜尋/狀態/標籤篩選、favorites 優先排序、每列兩張卡片、啟用開關、齒輪/資訊 modal（描述、標籤、作者、各外掛設定、favorite、連結）。
-- [ ] Themes 分頁：本地主題清單、啟用/停用、編輯器與 CSS 檔案存取（接 `pv-core`）。
-- [ ] Updater / Cloud / Backup & Restore / Patch Helper 頁面（依 Phoenix 實際可用能力取適用子集，並記錄與 Vencord 差異）。
-- [ ] 所有設定變更實際寫回 `pv-core`/`pv-plugins` 並即時生效；外掛清單與 35 個外掛一致。
-- [ ] 文字輸入/點擊/開關在原生 GPUI 的 ABI 正確；不可用時 fallback 到獨立 Win32 設定視窗。
+### A3. 頁面實作（功能串接優先，UI 細節精修列於 §C）
+- [x] Vencord 分頁基礎版面與開關接線（`Quick Actions`、`Settings`、`Notifications` 基礎結構；待補 QuickCSS/開啟設定資料夾實際動作）。
+- [x] Plugins 分頁基礎版面與開關/篩選接線（35 個外掛雙欄 `AddonCard`、啟用開關、展開設定；搜尋欄與 Modal 移至 §C）。
+- [ ] Themes 分頁：本地 `.theme.css` 目錄掃描、啟用/停用、QuickCSS 檔案存取（接 `pv-core`）。
+- [ ] Updater / Cloud / Backup & Restore / Patch Helper 頁面功能接線（優先實作 Backup & Restore JSON 匯出/匯入）。
+- [ ] 所有設定變更實際寫回持久化設定檔（不只 `PV_CONFIG` env）並即時生效；外掛清單與 35 個外掛一致。
+- [ ] 文字輸入/對話框 ABI（若 GPUI 原生不可用則持續保留獨立 Win32 設定視窗 fallback）。
 
 ### A4. 測試與驗證
 - [x] 單元測試：layout/state/頁面模型/設定序號化（不需 Phoenix）；包含 call patch、abs jmp、stub bytes、near allocator、selection、captures 驗證、wrapper vtable、style writer。（`cargo test --workspace --offline` 80 passed）
-- [ ] 動態 smoke test：只在 `local/` 複本啟動，確認 setting sidebar 出現 Vencord 條目、點擊後頁面切換、無 crash，日誌只在 `%LOCALAPPDATA%\DiscordPhoenix\`。
-- [ ] 確認不影響生產安裝、不讀取憑證、無 `--start-minimized`。
-- [ ] 執行 `cargo test --workspace --offline`、`cargo build --workspace --release --offline`，記錄實際輸出。
-- [ ] 更新 `HANDOFF.md`/README/notes，commit/push，重建 Beta 套件與 zip。
+- [x] 動態 smoke test：已在 `local/` 複本實機確認全 7 個分頁渲染、頁內點擊重繪、無 crash，日誌只在 `%LOCALAPPDATA%\DiscordPhoenix\`。
+- [x] 確認不影響生產安裝、不讀取憑證、無 `--start-minimized`。
+- [x] 執行 `cargo test --workspace --offline`（80 passed）與 `cargo build --release -p pv-loader --offline`（exit 0）。
+- [ ] 重建 Beta 套件與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（含最新 `pv_loader.dll`）。
 
-## B. 其他待辦
+## B. 架構與功能主線（目前優先）
+- [ ] **設定持久化與熱重載閉環**：確認嵌入式設定與 Win32 設定視窗共用同一份 `config.toml` 檔案寫入（不只寫 `PV_CONFIG` env），重啟複本後狀態完整保留。
+- [ ] **Themes 實檔掃描與套用**：實作 `themes/` 目錄掃描列出 `.theme.css`、單擊切換啟用/停用並立即觸發 `mark_theme_dirty()` 重繪；補齊 QuickCSS 讀寫。
+- [ ] **Backup & Restore 實作**：在 `pv-loader` 內提供不依賴 JS 的 JSON 設定匯出/匯入函式（與 `config.toml` 雙向轉換），並接上嵌入式按鈕。
+- [ ] **Plugins 行為深化與擴充**：檢視現有 35 個外掛與上游 Vencord (`../Vencord/src/plugins/`) 的缺口，優先補齊網路層/Gateway 層可直接運作的外掛。
+- [ ] **跨版本韌性 / 簽章掃描**：檢視 `pv-loader` 內硬編碼 RVA 的 fallback 與 prologue 檢查，降低未來 Phoenix 小改版失效風險。
 - [ ] 檢查 `local/beta-test/screen-settings-check2.png`：Win32 設定視窗靜態標籤是否仍不可見，必要時修正。
 - [ ] 補齊 access gate / net hook 的隔離動態測試方案（需使用者同意隔離帳號或 VM）。
-- [ ] 持續移植剩餘 Vencord 外掛與 Themes/quick actions 行為。
+
+## C. UI 精細還原（暫緩，待 B 完成後推進）
+- [ ] 側邊欄位置（移至 `通知` 下方、`帳單` 上方）與對應圖示（齒輪/插頭/畫筆等）。
+- [ ] `Plugins` 搜尋輸入框（`element_input_*` ABI 逆向）與 Tag 下拉篩選。
+- [ ] Plugin 詳細設定 Modal 與更多 `Vencord` 分頁原生元件。

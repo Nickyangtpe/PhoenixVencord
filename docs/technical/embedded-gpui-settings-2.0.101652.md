@@ -379,22 +379,25 @@
 
 ---
 
-## 8. 目前實作狀態（截至本次更新）
+## 8. 目前實作狀態（截至本次更新，2026-12-19）
 
-- **已提交/已存在程式碼**：
-  - `crates/pv-loader/src/embedded.rs`：目前僅是模組外殼（`pub mod style;`，含 WIP `#![allow(dead_code)]`），hook 安裝、stub 編碼、selection、頁面 builder、click/switch handler 都**尚未加入**。
-  - `crates/pv-loader/src/embedded/style.rs`：`StyleRefinement` writer（all-or-nothing，觀察欄位表），含 4 個單元測試；已修正編譯錯誤與測試。
-  - `crates/pv-loader/src/lib.rs`：已宣告 `mod embedded;`。
-- **本次實際執行的檢查**（2026-12-19）：
-  - `cargo test --workspace --offline`：exit 0，**67 passed, 0 failed**（pv-core 6 + pv-inject 1 + pv-launcher 3 + pv-loader 6 + pv-plugins 47 + pv-proxy 4；含 `embedded::style` 4 個測試與 detour 2 個測試）。
-  - `cargo build --workspace --release --offline`：exit 0（`Finished release profile`）。
+- **已提交並於 `local/` 複本 live 驗證**：
+  - `crates/pv-loader/src/embedded/` 完整實作並接上 `lib.rs`（`net-active` 模式自動安裝，可設 `PV_NO_EMBEDDED_UI=1` 關閉）：
+    - `memory.rs`（`VirtualQuery` 安全讀取 helpers）
+    - `stub.rs`（`E8 rel32 90` call patch、12B/14B abs jmp、`alloc_near`、`list_call_entry`、`encode_developer_entry`、`encode_title_entry`）
+    - `selection.rs`（`CARRIER = 17`、`VencordPage` 7 頁、`Selection`、`RowVtable` 驗證與 8 個 wrapper vtables）
+    - `sidebar.rs`（`0x157393` list-call hook、donor/captures 驗證、divider/heading/page rows 追加）
+    - `gpui.rs`（element builders、`holds_element`、click attach、`switch_row` / `switch_only`、`on_click_trampoline` / `on_switch_trampoline`、`notify_redraw`）
+    - `pages.rs`（7 個 Vencord 分頁，對齊原版基礎布局與雙欄 `AddonCard` 網格，接 `host_state()` / `plugin_chain()` / `save_config_to_env()` / `mark_theme_dirty()`）
+    - `section.rs`（`0x128bb8` detour、`0x0e07_0dcd` `DeveloperPage::render`、`0x08ea_3206` `settings_title` 保留左側 `開發人員` 標籤）
+    - `style.rs`（`StyleRefinement` writer，all-or-nothing；先於 `div_flex`/`div_flex_col` 套用）
+- **實際執行的檢查**（最新提交 `55e2bd1`）：
+  - `cargo test --workspace --offline`：exit 0，**80 passed, 0 failed**（pv-core 6 + pv-inject 1 + pv-launcher 3 + pv-loader 19 + pv-plugins 47 + pv-proxy 4）。
+  - `cargo build --release -p pv-loader --offline`：exit 0，已更新 `local/PhoenixVencord-Beta/pv_loader.dll`。
+  - `local/phoenix-2.0.101652/Discord.exe` 實機驗證：全 7 頁渲染正常、左側 `開發人員` 標籤保留、頁內點擊觸發 `notify_redraw()` 即時重繪，無閃退。
 - **尚未實作/驗證**：
-  - 側欄 list-call hook、near allocator、`settings_section` detour/trampoline/post-hook、selection、wrapper vtables、page builders（Vencord/Plugins/Themes/Updater/Cloud/Backup/Patch Helper）、click/switch handlers、redraw 都未寫入程式碼。
-  - 尚未在任何 Phoenix 行程（包含 `local/` 複本）上動態驗證嵌入設定：sidebar rows、頁面替換、點擊、switch、redraw 全部未 live test。
-  - 本報告新補的 reference ABI/流程（captures clone、wrapper vtable、click attach、switch callback、frames push、entry stub 等）是**唯讀行為對照**，尚未在我方程式碼實作或在本機版本實跑。
-- 預定模組結構（下一步）：
-  - `crates/pv-loader/src/embedded.rs`（或子模組）：hook 安裝與驗證、machine-code stub 編碼、VirtualAlloc near allocator、sidebar hook、wrapper vtables、`settings_section` entry/trampoline、selection、頁面 builder、click/switch handlers（接 `pv-core`/`pv-plugins` 設定與 redraw）。
-  - 單元測試覆蓋：call patch `[E8 rel32 90]`、abs jmp `12B`/`14B`、stub bytes、near allocator、selection 語意、captures 驗證與 wrapper vtable、頁面模型、style writer。
+  - 設定持久化檔案寫回閉環、`.theme.css` 實檔掃描/QuickCSS 讀寫、JSON Backup & Restore 實作（列為下一階段優先）。
+  - 側邊欄位置移動（`aboveNitro`）、`Plugins` 搜尋輸入框（`element_input_*` ABI）與 Modal（UI 精修暫緩）。
 - 現有安全機制：只允許 `local/` 複本動態測試、不碰正式安裝、不使用 `--logout`、不讀 `session.json`/`accounts.json`/token；日誌只寫 `%LOCALAPPDATA%\DiscordPhoenix\`；launch 腳本不含 `--start-minimized`。
 
 ---
