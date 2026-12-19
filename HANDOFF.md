@@ -57,6 +57,9 @@
   - **參考授權與文件**：新增 `licenses/`（Vencord、PhoeCord + NOTICE、Sunbird、Ashcord、cinder、phoenix-themes 的授權全文與 `licenses/README.md`，註明 DiscordPhoenixPatcher 查無 LICENSE、僅行為參考）；完整重整 `README.md` 並加入「引用內容總表（主要引用了什麼）」；更新 `TODO.md`。
   - **前一波實際執行檢查**：`cargo test --workspace --offline` = **110 passed, 0 failed**（9 pv-core + 2 pv-inject + 5 pv-launcher + 30 pv-loader + 60 pv-plugins + 4 pv-proxy）；`cargo build --workspace --release --offline` 成功；`local/PhoenixVencord-Beta-v0.1.0-beta.2.zip` 重建為 **2,328,498 bytes**（不含測試 log）。本輪未對正式安裝做任何寫入或動態注入。
 - 已提交並推送（`origin/main`，由新到舊）：
+  - `5076b04` fix(launcher): merge GUI Install actions and move release artifacts out of repo root
+  - `ece5161` feat(shim): auto-inject on normal Discord launch via backed-up root launcher shim
+  - `ce7bbc9` fix(access-gate): patch ClientAccessGate mapper and relaunch newest Phoenix
   - `98c57fb` docs: record isolated end-to-end official Phoenix download test
   - `fd5078c` feat(launcher): auto-download and install official Phoenix when none is present
   - `523ec0d` docs(agents): record available IDA Pro and x64dbg tools
