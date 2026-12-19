@@ -233,7 +233,7 @@ extern "system" fn worker(_param: *mut c_void) -> u32 {
             let mut last_gw_send = 0u64;
             let mut last_gw_inflate = 0u64;
             let mut last_alloc = 0u64;
-            for _ in 0..150 {
+            for tick in 0u64.. {
                 std::thread::sleep(Duration::from_millis(200));
                 if abi_probe_mode || net_active_mode {
                     if let Ok(mut guard) = ABI_LINES.lock() {
@@ -244,6 +244,9 @@ extern "system" fn worker(_param: *mut c_void) -> u32 {
                             let _ = f.flush();
                         }
                     }
+                }
+                if tick >= 150 && !net_active_mode {
+                    break;
                 }
                 if hook_mode {
                     let hits = HOOK_HITS.load(Ordering::Relaxed);

@@ -198,7 +198,11 @@ unsafe extern "C-unwind" fn forward<const PAGE: u8, const SLOT: usize>(
     fourth: usize,
 ) -> usize {
     let _ = std::panic::catch_unwind(|| {
-        SELECTION.select(VencordPage::of_number(PAGE));
+        let page = VencordPage::of_number(PAGE);
+        if page.is_some() {
+            crate::abi_log(format!("[emb] sidebar row clicked: page={page:?} slot={SLOT}"));
+        }
+        SELECTION.select(page);
     });
     let target = CLIENT_CALLS[SLOT].load(Ordering::Acquire);
     if target == 0 {

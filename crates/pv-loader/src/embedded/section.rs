@@ -15,6 +15,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub const RVA_SETTINGS_SECTION: usize = 0x0012_8bb8;
+pub const RVA_DEVELOPER_RENDER: usize = 0x0e07_0dcd;
 pub const EXPECTED_PROLOGUE: [u8; 12] = [
     0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53,
 ];
@@ -36,7 +37,112 @@ extern "system" {
 
 static BASE_ADDR: AtomicUsize = AtomicUsize::new(0);
 static LOGGED_ENTER: AtomicBool = AtomicBool::new(false);
+static LOGGED_DEV_ENTER: AtomicBool = AtomicBool::new(false);
 static LOGGED_RENDER: AtomicBool = AtomicBool::new(false);
+
+fn install_developer_render(base: usize) -> Result<(), String> {
+    let target = base + RVA_DEVELOPER_RENDER;
+    let mut orig = [0u8; 12];
+    if !read_bytes(target, &mut orig) || orig != EXPECTED_PROLOGUE {
+        return Err(format!(
+            "developer_render prologue mismatch at {:#x}",
+            RVA_DEVELOPER_RENDER
+        ));
+    }
+
+    let page = unsafe {
+        VirtualAlloc(
+            std::ptr::null_mut(),
+            4096,
+            MEM_COMMIT | MEM_RESERVE,
+            PAGE_EXECUTE_READWRITE,
+        )
+    };
+    if page.is_null() {
+        return Err("VirtualAlloc failed for developer_render stub".into());
+    }
+
+    let page_addr = page as usize;
+    let tramp_addr = page_addr + 0x100;
+
+    let mut tramp = Vec::with_capacity(24);
+    tramp.extend_from_slice(&EXPECTED_PROLOGUE);
+    tramp.extend_from_slice(&encode_abs_jmp_12((target + 12) as u64));
+
+    let entry = encode_section_entry(
+        on_developer_enter as *const () as usize as u64,
+        tramp_addr as u64,
+        on_developer_post as *const () as usize as u64,
+    );
+    if entry.len() > 0x100 {
+        return Err("developer_render entry stub exceeds 0x100 bytes".into());
+    }
+
+    unsafe {
+        std::ptr::copy_nonoverlapping(entry.as_ptr(), page_addr as *mut u8, entry.len());
+        std::ptr::copy_nonoverlapping(tramp.as_ptr(), tramp_addr as *mut u8, tramp.len());
+    }
+
+    let patch = encode_abs_jmp_12(page_addr as u64);
+    apply_patch(target, &patch)?;
+    crate::early_log(format!(
+        "embedded developer_render hook installed at rva={:#x} stub={page_addr:#x} tramp={tramp_addr:#x}",
+        RVA_DEVELOPER_RENDER
+    ));
+    Ok(())
+}
+
+unsafe extern "C" fn on_developer_enter(_sret: usize, _a2: usize, _a3: usize, _a4: usize) {
+    if !LOGGED_DEV_ENTER.swap(true, Ordering::AcqRel) {
+        crate::abi_log("[emb] developer_render entered".into());
+    }
+}
+
+unsafe extern "C" fn on_developer_post(sret: usize, _a2: usize, _a3: usize, _arg5: usize) {
+    let _ = std::panic::catch_unwind(|| {
+        let base = BASE_ADDR.load(Ordering::Acquire);
+        if base == 0 || sret == 0 {
+            return;
+        }
+        let Some(page) = SELECTION.current() else {
+            return;
+        };
+        let valid = holds_element(sret);
+        static LAST_LOG: AtomicUsize = AtomicUsize::new(0);
+        let key = ((page.number() as usize) << 1) | (valid as usize);
+        if LAST_LOG.swap(key, Ordering::AcqRel) != key {
+            crate::abi_log(format!(
+                "[emb] developer_post: page={page:?} holds={valid}"
+            ));
+        }
+        if !valid {
+            return;
+        }
+        // NOTE: `encode_section_entry` only passes `sret, a2, a3, stack_arg5` (NOT `r9` = `cx`),
+        // so `cx` here is actually the 5th argument (`0x149cb4f00` function pointer in `.text`),
+        // NOT `&mut Context`! Do not call `record_redraw_context` on it.
+        let builders = Builders::from_base(base);
+        let built: AnySlot = build_page(&builders, page);
+        if holds_element((&raw const built) as usize) {
+            std::ptr::copy_nonoverlapping(
+                (&raw const built) as *const u8,
+                sret as *mut u8,
+                std::mem::size_of::<AnySlot>(),
+            );
+            if !LOGGED_RENDER.swap(true, Ordering::AcqRel) {
+                crate::abi_log(format!(
+                    "[emb] settings page rendered (developer_render): {:?}",
+                    page
+                ));
+            }
+        } else {
+            crate::abi_log(format!(
+                "[emb] build_page returned invalid AnyElement for {:?}",
+                page
+            ));
+        }
+    });
+}
 
 pub fn install(base: usize) -> Result<(), String> {
     let target = base + RVA_SETTINGS_SECTION;
@@ -89,12 +195,13 @@ pub fn install(base: usize) -> Result<(), String> {
         "embedded settings_section hook installed at rva={:#x} stub={page_addr:#x} tramp={tramp_addr:#x}",
         RVA_SETTINGS_SECTION
     ));
+    install_developer_render(base)?;
     Ok(())
 }
 
 unsafe extern "C" fn on_section_enter(_sret: usize, _self_ptr: usize, _a3: usize, _a4: usize) {
     if !LOGGED_ENTER.swap(true, Ordering::AcqRel) {
-        crate::early_log("embedded settings_section entered");
+        crate::abi_log("[emb] settings_section entered".into());
     }
 }
 
@@ -112,6 +219,13 @@ unsafe extern "C" fn on_section_post(
         let Some(client_page) = read_u8(self_ptr + PAGE_BYTE_OFFSET) else {
             return;
         };
+        let cur = SELECTION.current();
+        if cur.is_some() {
+            crate::abi_log(format!(
+                "[emb] section_post: self={self_ptr:#x} client_page={client_page} sel={cur:?} holds={}",
+                holds_element(sret)
+            ));
+        }
         let Some(page) = SELECTION.shown(self_ptr, client_page) else {
             return;
         };
@@ -130,8 +244,13 @@ unsafe extern "C" fn on_section_post(
                 std::mem::size_of::<AnySlot>(),
             );
             if !LOGGED_RENDER.swap(true, Ordering::AcqRel) {
-                crate::early_log(format!("embedded settings page rendered: {:?}", page));
+                crate::abi_log(format!("[emb] settings page rendered: {:?}", page));
             }
+        } else {
+            crate::abi_log(format!(
+                "[emb] build_page returned invalid AnyElement for {:?}",
+                page
+            ));
         }
     });
 }

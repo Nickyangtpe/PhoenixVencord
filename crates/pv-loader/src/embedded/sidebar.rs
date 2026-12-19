@@ -156,24 +156,38 @@ fn extend_sidebar_list(list_ptr: usize) {
     }
 
     // Read Vec header { cap@0, ptr@8, len@16 }.
-    let Some(cap) = read_word(list_ptr) else {
-        return;
-    };
-    let Some(items_ptr) = read_word(list_ptr + 8) else {
-        return;
-    };
-    let Some(len) = read_word(list_ptr + 16) else {
+    let cap = read_word(list_ptr);
+    let items_ptr = read_word(list_ptr + 8);
+    let len = read_word(list_ptr + 16);
+    static SEEN_LIST: AtomicBool = AtomicBool::new(false);
+    if !SEEN_LIST.swap(true, Ordering::AcqRel) {
+        crate::abi_log(format!(
+            "[emb] on_list_call: list={list_ptr:#x} cap={cap:?} ptr={items_ptr:?} len={len:?}"
+        ));
+    }
+    let (Some(cap), Some(items_ptr), Some(len)) = (cap, items_ptr, len) else {
         return;
     };
     if items_ptr == 0 || items_ptr % 8 != 0 || len == 0 || len > cap || len > MAX_ITEMS {
+        static BAD_LIST: AtomicBool = AtomicBool::new(false);
+        if !BAD_LIST.swap(true, Ordering::AcqRel) {
+            crate::abi_log(format!(
+                "[emb] sidebar list rejected: cap={cap} ptr={items_ptr:#x} len={len}"
+            ));
+        }
         return;
     }
     if !is_readable(items_ptr, len * ITEM_LEN) {
+        crate::abi_log(format!(
+            "[emb] sidebar items unreadable: ptr={items_ptr:#x} bytes={}",
+            len * ITEM_LEN
+        ));
         return;
     }
 
     let expected_vt = base + RVA_ROW_VTABLE;
     let Some(client_vt) = read_and_validate_row_vtable(expected_vt) else {
+        crate::abi_log("[emb] sidebar client_vt validation failed at runtime".into());
         return;
     };
     let Some(wrap0) = wrapper_vtable(client_vt, 0) else {
@@ -185,6 +199,8 @@ fn extend_sidebar_list(list_ptr: usize) {
     let mut icon_count = 0usize;
     let mut row_addrs: [usize; MAX_ITEMS] = [0; MAX_ITEMS];
     let mut row_count = 0usize;
+    let mut skipped_vt = 0usize;
+    let mut skipped_cap = 0usize;
 
     for i in 0..len {
         let item = items_ptr + i * ITEM_LEN;
@@ -208,12 +224,14 @@ fn extend_sidebar_list(list_ptr: usize) {
             continue;
         };
         if vt != expected_vt {
+            skipped_vt += 1;
             continue;
         }
         let Some(captures) = read_word(row + ROW_BOX_OFFSET) else {
             continue;
         };
         if !looks_like_captures(captures) {
+            skipped_cap += 1;
             continue;
         }
         let page = read_word(captures + CAP_PAGE_OFFSET).unwrap_or(0) as u8;
@@ -230,6 +248,12 @@ fn extend_sidebar_list(list_ptr: usize) {
     }
 
     let Some(donor) = donor else {
+        static NO_DONOR: AtomicBool = AtomicBool::new(false);
+        if !NO_DONOR.swap(true, Ordering::AcqRel) {
+            crate::abi_log(format!(
+                "[emb] sidebar no donor: len={len} skipped_vt={skipped_vt} skipped_cap={skipped_cap} expected_vt={expected_vt:#x}"
+            ));
+        }
         return;
     };
 
@@ -261,9 +285,10 @@ fn extend_sidebar_list(list_ptr: usize) {
     }
 
     if !LOGGED_ONCE.swap(true, Ordering::AcqRel) {
-        crate::early_log(format!(
-            "embedded sidebar extended: client_rows={row_count} donor_icon={}",
-            donor.icon
+        crate::abi_log(format!(
+            "[emb] sidebar extended: client_rows={row_count} donor_icon={} new_len={:?}",
+            donor.icon,
+            read_word(list_ptr + 16)
         ));
     }
 }

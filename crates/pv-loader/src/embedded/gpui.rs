@@ -190,10 +190,19 @@ impl Builders {
         let mut div = DivSlot([0u8; 0x90]);
         let div_ptr = (&raw mut div) as usize;
         let loc_ptr = (&raw const STATIC_LOCATION) as usize;
-        match flex_col {
-            Some(true) => (self.div_flex_col)(div_ptr, loc_ptr),
-            Some(false) => (self.div_flex)(div_ptr, loc_ptr),
-            None => (self.div)(div_ptr, loc_ptr),
+        // `div_flex` (0x0a74_0e90) and `div_flex_col` (0x0a74_1230) take
+        // `(sret: *mut Div, src: *const Div)` (size 0x88), NOT `(&Location)`.
+        // Always construct the base `Div` first, then apply flex/flex_col.
+        (self.div)(div_ptr, loc_ptr);
+        if let Some(is_col) = flex_col {
+            let mut next = DivSlot([0u8; 0x90]);
+            let next_ptr = (&raw mut next) as usize;
+            if is_col {
+                (self.div_flex_col)(next_ptr, div_ptr);
+            } else {
+                (self.div_flex)(next_ptr, div_ptr);
+            }
+            std::ptr::copy_nonoverlapping(next.0.as_ptr(), div.0.as_mut_ptr(), 0x88);
         }
         if let Some(st) = st {
             let style_ptr = (self.element_style)(div_ptr);
@@ -250,8 +259,13 @@ impl Builders {
         std::ptr::write_unaligned((row_ptr + SWITCH_ON_CHANGE_OFFSET) as *mut usize, rc_ptr);
         std::ptr::write_unaligned((row_ptr + SWITCH_ON_CHANGE_OFFSET + 8) as *mut usize, vt_ptr);
 
+        // `switch_into_any` (0x000b_0811) actually returns a `0x88`-byte `Div`, NOT
+        // a `0x20`-byte `AnyElement`. Receive into a `DivSlot`, then call `into_any`.
+        let mut div = DivSlot([0u8; 0x90]);
+        let div_ptr = (&raw mut div) as usize;
+        (self.switch_into_any)(div_ptr, row_ptr);
         let mut out = AnySlot::zeroed();
-        (self.switch_into_any)((&raw mut out) as usize, row_ptr);
+        (self.into_any)((&raw mut out) as usize, div_ptr);
         out
     }
 }
