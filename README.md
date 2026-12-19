@@ -3,7 +3,7 @@
 > 把 Vencord 的外掛能力與原生設定體驗帶到 **Discord Phoenix**（Rust + GPUI）的獨立移植專案。
 > 目標：用 Rust 從零重現實用的 Vencord 外掛、原生 UI 修改（右鍵選單、Modal/MessageBox、嵌入式設定頁），並提供可安裝在既有 Discord Phoenix 上的啟動器與安裝器。
 
-目前版本：**v0.1.0-beta.2 開發中**（44 個內建外掛、跨版本 access-gate bypass、嵌入式 GPUI 設定 7 頁、原生右鍵選單 Hook、原生 Modal/MessageBox、移動版／安裝版 Launcher、沒有既有 Phoenix 時自動下載並安裝官方 Phoenix）。
+目前版本：**v0.1.0-beta.2 開發中**（44 個內建外掛、跨版本 access-gate bypass（含 2.0.101989 元件 mapper patch）、嵌入式 GPUI 設定 7 頁、原生右鍵選單 Hook、原生 Modal/MessageBox、移動版／安裝版 Launcher、沒有既有 Phoenix 時自動下載並安裝官方 Phoenix）。
 
 本文件最後更新：**2026-12-19**。文件中「觀察」代表實際唯讀檢查或執行過的結果；尚未動態驗證的項目會明確標示。
 
@@ -39,7 +39,7 @@ PhoenixVencord 以兩條路線重現 Vencord：
 
 ### 2.3 跨版本 Access-gate bypass
 
-`PV_MODE=net-active` 會自動套用「No Access」存取閘門繞過，見第 4 節。
+`PV_MODE=net-active` 會自動套用「No Access」存取閘門繞過（2.0.101652 legacy reader patch；2.0.101989 experiment evaluator patch + `ClientAccessGate` mapper patch），見第 4 節。
 
 ## 3. Launcher、安裝與解除安裝
 
@@ -48,7 +48,7 @@ PhoenixVencord 以兩條路線重現 Vencord：
 | 版本 | 位置與行為 |
 |---|---|
 | **移動版（Portable）** | 解壓縮或放在任意資料夾，直接執行 `pv-launcher.exe`；預設在啟動器所在資料夾安裝／啟動 bundle，設定標記 `pv-edition.txt` 不存在時即視為 Portable。不建立捷徑、不改 Discord 預設發行版。 |
-| **安裝版（Installed）** | 執行 `pv-launcher setup` 或 GUI 的 `Install (Installed)`：複製 bundle 到 `%LOCALAPPDATA%\PhoenixVencord`、寫入 `pv-edition.txt`（`installed`）、建立桌面與開始功能表捷徑，並確保 Discord 預設使用 Phoenix。 |
+| **安裝版（Installed）** | 執行 `pv-launcher setup` 或 GUI 的 `Install (Installed)`：複製 bundle 到 `%LOCALAPPDATA%\PhoenixVencord`、寫入 `pv-edition.txt`（`installed`）、以 Windows Known Folder API（`SHGetKnownFolderPath`）解析桌面與開始功能表位置並建立捷徑，並確保 Discord 預設使用 Phoenix。 |
 
 ### 3.1 使用既有 Phoenix 安裝或自動下載官方 Phoenix
 
@@ -61,7 +61,9 @@ PhoenixVencord 以兩條路線重現 Vencord：
   5. 先解到 `%LOCALAPPDATA%\Discord\.pv-staging-<version>-<pid>`，成功後原子改名為官方配置 `%LOCALAPPDATA%\Discord\phoenix-<version>\`，並更新 `install-state\phoenix.toml` 的 `next = "<version>"`（先保留 `.pv-backup`）。
 - 若使用者明確指定 `<exe>` 路徑，只驗證並使用該路徑，**不會觸發下載**；GUI 欄位為空時會先找官方既有安裝，再找隔離 `local/` 複本，都沒有才下載。GUI 的下載與安裝在背景執行緒執行，狀態列即時更新，不凍結視窗。
 - 測試策略：下載器開發期間以官方 manifest 實抓、合成 `.distro` fixtures 與本機 HTTP server 測試；2026-12-19 使用者指示「開始測試」後，於隔離目錄 `local/e2e-official-download/`（覆寫 `LOCALAPPDATA`／`APPDATA`／`USERPROFILE`）實際下載官方 `full.distro`（231,400,509 bytes，約 6.1 秒）並完成安裝：SHA-256 `4872f0c8...` 驗證通過、解壓 26/26 並獨立重新計算 26 個檔案 SHA-256 全部吻合、無多餘／缺少檔案、`Discord.exe` SHA-256 `12419BC3...` 與官方一致、安裝樹 748,417,821 bytes、`install-state/phoenix.toml` 為 `next = "2.0.101989"`、重複 `install` 重用既有安裝不再下載、`setup` 建立 Installed 版與捷徑並設定 `distribution = "phoenix"`；正式 `%LOCALAPPDATA%\Discord\` 測試前後完全不變。未啟動隔離下載的 `Discord.exe`（Windows Known Folder API 不受環境變數覆寫影響），因此官方啟動器辨識與 `installer.db` 是否需要同步登錄仍屬未知；詳見 [`docs/technical/official-phoenix-downloader.md`](docs/technical/official-phoenix-downloader.md) §3.5。
-- 啟動時以 `pv-inject` 對該 `Discord.exe` 進行 suspended + APC 注入 `pv_loader.dll`，並帶入 `--multi-instance --no-store --secrets file`；啟動腳本**不包含** `--start-minimized`。
+- 啟動時 `Launch-PhoenixVencord.cmd` 設定 `PV_MODE=net-active`、`PV_CONFIG`、`PV_LOG`、`PV_PHOENIX` 後呼叫 `pv-launcher.exe launch %*`；`pv-launcher launch` 每次重新探索 `%LOCALAPPDATA%\Discord\phoenix-*` 並選擇最新版本，再以 `pv-inject` 對該 `Discord.exe` 進行 suspended + APC 注入 `pv_loader.dll`，帶入 `--multi-instance --no-store --secrets file`；啟動腳本**不包含** `--start-minimized`。Phoenix 更新到新 `phoenix-<version>` 後不需重新產生捷徑。
+- **重啟需求**：關閉後重新開啟時，請使用 PhoenixVencord 的桌面／開始功能表捷徑、`Launch-PhoenixVencord.cmd` 或 Launcher 的 Launch 按鈕；直接執行官方 Phoenix `Discord.exe` 或官方啟動器不會經過 `pv-inject.exe`，因此不會載入 `pv_loader.dll`。本專案不修改官方 Phoenix 檔案，也不寫入系統啟動項目。
+- **更新既有 Installed 版**：以新封裝重新執行 `pv-launcher.exe setup`（或 GUI `Install (Installed)`）會覆寫 `%LOCALAPPDATA%\PhoenixVencord` 內的二進位並重新產生 `Launch-PhoenixVencord.cmd` 與捷徑；`config.toml` 會保留。更新前請先關閉 Phoenix。
 - 產品允許的 Phoenix 路徑：
   - 既有官方安裝：`%LOCALAPPDATA%\Discord\phoenix-*\Discord.exe`
   - 隔離測試複本：`PhoenixVencord\local\...\Discord.exe`（僅供開發／測試）
@@ -76,6 +78,7 @@ pv-launcher discover             # 同 status：探索既有 Phoenix 與 launche
 pv-launcher install [dest] [exe] # 安裝／更新 Portable bundle（預設目前在的資料夾與既有 Phoenix）
 pv-launcher setup [exe]          # 安裝 Installed 版（%LOCALAPPDATA%\PhoenixVencord）與捷徑
 pv-launcher set-default [dir]    # 確保 Discord launcher 預設使用 Phoenix
+pv-launcher launch [args...]     # 解析最新官方 Phoenix 並以 pv-inject 注入 pv_loader.dll 啟動
 pv-launcher uninstall [dir]      # 只移除 PhoenixVencord 檔案（保留 config.toml 與 Phoenix）
 ```
 
@@ -136,7 +139,18 @@ pv-launcher uninstall [dir]      # 只移除 PhoenixVencord 檔案（保留 conf
 
 **2.0.101989 靜態掃描結果（觀察）**：舊的 `desktop_access_gate_blocked` 不存在；掃描到兩個 slot 參考 evaluator 函式 `0x15085bd71`（範圍 `0x15085bd71..0x15085bf57`）與 `0x1508c426c`（範圍 `0x1508c426c..0x1508c442a`），官方 patcher 邏輯會修補兩者入口。另有直接引用 experiment 字串的函式（`0x1508a2391`、`0x1508c4162`、`0x1508c46a1`），依規則不列入修補，除非它們也經由 slot 被掃到。
 
-> **尚未動態驗證**：目前隔離帳號沒有 blocked 狀態；要證明 bypass 實際生效，需要在隔離 Windows 帳戶／VM 使用無存取權帳號測試。靜態分析與單元測試（合成 PE 的 slot、pointer table、x64 chained unwind 與 patch 測試）已通過；不可把「patch 安裝成功、行程存活」宣稱成已繞過閘門。
+### 4.3 2026-12-19 補強：2.0.101989 重啟仍 No Access → `ClientAccessGate` mapper patch
+
+使用者回報 Installed 版（2.0.101989）關閉再開啟後仍顯示「No Access」；唯讀檢查 `pv-loader.log` 確認兩個 evaluator 都已成功修補為 `B0 01 C3`、`mode=net-active`。追加靜態分析發現，路由頁面由 `ClientAccessGate` 元件位元組決定，而 evaluator 的 `Some(true)` 沒有讓該位元組變成「允許」：
+
+- Route handler `0x1467db80a..0x1467dcd17` 在 `0x1467dbb83: call 0x146752590`；`0x1467dbb89: cmp al,2`、`setne al`、`sete dl`；`0x1467dbe72: test al,al`、`0x1467dbe74: je 0x1467dc266`（normal page builder）。回傳值 != 2 就進入 gate 分支，並在 `0x1467dc05a` 呼叫頁面狀態 getter `0x14a2b0411`。
+- `0x146752590..0x146752676` 從 `router+0xe8` 讀取 `ClientAccessGate` 元件位元組（不存在時為 `0xff`），於 `0x146752658` 呼叫 leaf mapper `0x1508c419d`。
+- Mapper 原始 15 bytes：`80 f9 ff 0f b6 c9 b8 02 00 00 00 0f 45 c1 c3`（`cmp cl,0xff; movzx ecx,cl; mov eax,2; cmovne eax,ecx; ret`）。`0xff` → `2`（無閘門）；其他值（如 `0`/`1`）原樣回傳並進入 gate。此簽章在 2.0.101989 `.text` 唯一命中 `0x1508c419d`，唯一 caller `0x146752658`。
+- 修補：`apply_gate_mapper_bypass()` 驗證唯一簽章與原始 bytes 後，於 `0x1508c419d` 入口寫入 `B8 02 00 00 00 C3`（`mov eax, 2; ret`），不覆寫 leaf 尾端。`0x146752590` 的 7 個 caller（route handler、observer `0x146754d8b` 等）都只在回傳 2 時跳過 gate 分支，因此 route 固定走 `0x1467dc266` normal page，observer 不再送 `access_gate_shown` 類事件。
+- 失敗策略：mapper 簽章缺少、重複、位址不可讀或 bytes 不符即拒絕修補；新版整合以 mapper 成功為成功條件（evaluator patch 仍會嘗試，失敗只記錄警告），mapper 失敗則整體回報錯誤（fail-closed）。2.0.101652 也有一個相同簽章（`0x14eefa091`），但該版本先走 legacy reader patch 並返回，不使用 mapper patch。
+- 詳細證據、7 個 caller 表、producer 線索（`0x146899668`、`PhoenixSetting`、G1/G2、rollout 資料區）與未知清單見 [`docs/technical/access-gate-bypass.md`](docs/technical/access-gate-bypass.md) §3.6。
+
+> **尚未由代理動態驗證**：目前隔離帳號沒有 blocked 狀態，代理也不能操作正式安裝；mapper patch 已通過靜態定位、合成 PE 單元測試與 release build，但是否在真实 blocked 帳號更新後重啟正常進入 Phoenix，仍需使用者以新封裝更新 Installed 版後重啟測試，或在隔離 Windows 帳戶／VM 驗證。不可把「patch 安裝成功、行程存活」宣稱成已動態繞過閘門。
 
 ## 5. 專案架構
 
@@ -165,10 +179,11 @@ cargo build --workspace --release --offline
 
 目前實際執行結果（2026-12-19）：
 
-- `cargo test --workspace --offline`：**124 tests passed（0 failed，另 1 ignored）**
-  - `pv-core` 9、`pv-inject` 2、`pv-launcher` 19（另 1 個 `#[ignore]` 是需要網路的 live manifest 測試）、`pv-loader` 30、`pv-plugins` 60、`pv-proxy` 4。
+- `cargo test --workspace --offline`：**127 tests passed（0 failed，另 1 ignored）**
+  - `pv-core` 9、`pv-inject` 2、`pv-launcher` 20（另 1 個 `#[ignore]` 是需要網路的 live manifest 測試）、`pv-loader` 32、`pv-plugins` 60、`pv-proxy` 4。
 - `cargo build --workspace --release --offline`：成功（exit 0）。
-- 官方 Phoenix 下載器：`cargo test -p pv-launcher --offline` 19 passed（合成 `.distro` fixtures + 本機 HTTP server 測試）＋ live manifest 測試 1 passed（`--ignored`，只抓小型 manifest，輸出 `version=2.0.101989`、`sha256=4872f0c8...`）。
+- 官方 Phoenix 下載器：`cargo test -p pv-launcher --offline` 20 passed, 1 ignored（合成 `.distro` fixtures + 本機 HTTP server 測試）＋ live manifest 測試 1 passed（`--ignored`，只抓小型 manifest，輸出 `version=2.0.101989`、`sha256=4872f0c8...`）。
+- Access-gate 新增測試：`access_gate::tests::patches_unique_gate_mapper_to_return_no_gate`、`fails_closed_on_missing_or_ambiguous_gate_mapper`；launcher 新增 `launch_prefers_newest_official_and_falls_back_to_env_hint` 與 `.cmd` 內容測試（皆通過）。
 - 官方 Phoenix 下載器隔離端到端（CLI，`local/e2e-official-download/`）：空白環境 `install` 下載 231,400,509 bytes、驗證並安裝 26/26 檔案；獨立核對安裝樹 26 檔案 / 748,417,821 bytes、0 雜湊不符、0 缺少、0 多餘；重複 `install` 不下載；`setup` 安裝 Installed 版、建立捷徑、設定 `distribution = "phoenix"`；正式安裝前後檔案數／大小／mtime 不變。GUI 完整下載點擊流程未執行。
 - 動態 smoke test 只使用 `local/phoenix-2.0.101652/Discord.exe` 複本；代理不曾注入、修改或終止正式安裝行程，也未啟動新下載的 `Discord.exe`（避免 Known Folder 指向正式資料）。
 - 最新封裝（2026-12-19 重建）：`local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（2,532,730 bytes，SHA-256 `f902d250fc4fb0b37bdde46533b6b61aa112133a72ab47f1ed64ad14498bf8d9`；已排除測試 log 與指向本機測試複本的舊 `Launch-PhoenixVencord.cmd`，該檔由 Install/Update 自動產生；內含最新 `pv-launcher.exe` 1,225,728 bytes 等四個 release 二進位，詳細內容見 `HANDOFF.md`）。
@@ -208,9 +223,9 @@ cargo build --workspace --release --offline
 
 已知限制與未驗證項目：
 
-- Access-gate bypass 對 blocked / 非 Nitro 帳號的實際效果尚未動態驗證（需隔離帳號或 VM）。
+- Access-gate bypass 對 blocked / 非 Nitro 帳號的實際效果尚未由代理動態驗證（需隔離帳號或 VM）；使用者回報 2.0.101989 重啟仍 No Access 後已追加 `ClientAccessGate` mapper patch（見 §4.3），待使用者以新封裝更新 Installed 版後重啟驗證。
 - 正式安裝 2.0.101989 的嵌入式 GPUI / 右鍵選單 / 網路 hook RVA 尚未逐一移植；目前完整動態驗證的基準仍是 2.0.101652 複本。
-- 直接引用 experiment 字串的 2.0.101989 函式是否需要額外修補仍屬未知；目前依官方 slot-reference 規則只修補被 scan 到的 evaluator。
+- 2.0.101989 直接引用 experiment 字串的函式是否需要額外修補仍屬未知；目前除 slot-reference evaluator 外，另以 mapper patch 繞過元件位元組消費者。
 - 登入狀態下的完整 REST/Gateway 改寫行為、本機複本登入狀態差異根因仍待釐清。
 - `Plugins` 搜尋輸入框 ABI、`settings_visibility`/`page_changed` RVA 與部分精細 UI 尚待研究。
 - 官方 Phoenix 自動下載器已在隔離環境完成完整 231 MB `full.distro` 的 CLI 端到端下載安裝（26/26 檔案逐一核對、重用既有安裝、`setup` 安裝 Installed 版）；尚未在乾淨機器啟動官方啟動器驗證是否辨識手動安裝的 `phoenix-<version>` 目錄，下載器也不寫入 `installer.db`。GUI 完整下載流程尚未實機點擊（底層由單元測試與 CLI 端到端覆蓋）。詳見 [`docs/technical/official-phoenix-downloader.md`](docs/technical/official-phoenix-downloader.md)。

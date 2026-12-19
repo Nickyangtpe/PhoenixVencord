@@ -1247,29 +1247,77 @@ fn install_gate_bypass(image: &Image, mode: &str) -> Result<(), String> {
         Err(legacy_err) => {
             early_log(format!("legacy access-gate anchor not usable: {legacy_err}"));
             if mode == "probe" {
-                let gate = access_gate::locate_experiment_evaluators(image)?;
-                early_log(format!(
-                    "access-gate experiments present: {}; candidate evaluators: {} (probe mode: no patch written)",
+                let mut located_any = false;
+                let mut errors = Vec::new();
+                match access_gate::locate_experiment_evaluators(image) {
+                    Ok(gate) => {
+                        located_any = true;
+                        early_log(format!(
+                            "access-gate experiments present: {}; candidate evaluators: {}",
+                            gate.experiments.join(", "),
+                            gate.evaluators
+                                .iter()
+                                .map(|rva| format!("{rva:#x}"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ));
+                    }
+                    Err(e) => {
+                        early_log(format!("access-gate experiment evaluators not located: {e}"));
+                        errors.push(format!("evaluators: {e}"));
+                    }
+                }
+                match access_gate::locate_gate_mapper(image) {
+                    Ok(rva) => {
+                        located_any = true;
+                        early_log(format!(
+                            "access-gate mapper candidate {rva:#x} (probe mode: no patch written)"
+                        ));
+                    }
+                    Err(e) => {
+                        early_log(format!("access-gate mapper not located: {e}"));
+                        errors.push(format!("mapper: {e}"));
+                    }
+                }
+                if !located_any {
+                    return Err(errors.join("; "));
+                }
+                early_log("probe mode: no patch written");
+                return Ok(());
+            }
+            let evaluator_result = access_gate::apply_experiment_bypass(image);
+            let mapper_result = access_gate::apply_gate_mapper_bypass(image);
+            let mut errors = Vec::new();
+            match &evaluator_result {
+                Ok(gate) => early_log(format!(
+                    "access-gate experiments present: {}; patched evaluators {} -> B0 01 C3 (return Some(true))",
                     gate.experiments.join(", "),
                     gate.evaluators
                         .iter()
                         .map(|rva| format!("{rva:#x}"))
                         .collect::<Vec<_>>()
                         .join(", ")
-                ));
-                return Ok(());
+                )),
+                Err(e) => {
+                    early_log(format!("access-gate evaluator bypass failed: {e}"));
+                    errors.push(format!("evaluators: {e}"));
+                }
             }
-            let gate = access_gate::apply_experiment_bypass(image)?;
-            early_log(format!(
-                "access-gate experiments present: {}; patched evaluators {} -> B0 01 C3 (return Some(true))",
-                gate.experiments.join(", "),
-                gate.evaluators
-                    .iter()
-                    .map(|rva| format!("{rva:#x}"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-            Ok(())
+            match &mapper_result {
+                Ok(rva) => early_log(format!(
+                    "patched access-gate mapper {rva:#x} -> B8 02 00 00 00 C3 (mov eax,2; ret; normal route page)"
+                )),
+                Err(e) => {
+                    early_log(format!("access-gate mapper bypass failed: {e}"));
+                    errors.push(format!("mapper: {e}"));
+                }
+            }
+            let _ = &evaluator_result;
+            if mapper_result.is_ok() {
+                Ok(())
+            } else {
+                Err(errors.join("; "))
+            }
         }
     }
 }

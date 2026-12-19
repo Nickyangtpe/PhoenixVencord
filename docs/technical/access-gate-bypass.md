@@ -132,12 +132,73 @@ Vencord 等外掛體驗需要先繞過這層 client-side access gate，讓沒有
 - `0x1508c426c`：檢查同一組狀態欄位；讀取 `[rdi+0x2020] == 1`、`[rdi+0xc426]` 選擇 experiment 定義位址（`0x1597c0968`/`0x1597c0a20`、`0x1597c09e0`/`0x1597c0a98`），呼叫 `0x150865f51`、`0x150865eea` 評估，最後組合成 `al` 0..2。
 - `0x1508c46a1`：呼叫 `0x15085d2a5` 檢查 `0x1597c0b08`，失敗路徑再以 `2026-11-phoenix-app-access` 呼叫 `0x14c871270`，之後呼叫 `0x15085e571`、`0x15085fa17` 等。
 - **推論**：patch `0x1508c426c` 與 `0x15085bd71` 入口讓它們直接回傳 `Some(true)`，可避開 experiment 評估；但此結論尚未在 blocked／非 Nitro 帳號動態驗證。直接字串引用函式是否需要額外處理仍屬未知。
+- **後續更正（2026-12-19）**：使用者回報 Installed 版（2.0.101989）關閉再開啟後仍見「No Access」，且 `%LOCALAPPDATA%\PhoenixVencord\pv-loader.log` 顯示兩個 evaluator 都已成功修補為 `B0 01 C3`、`mode=net-active`。因此「只補 evaluator 即可」在實際 blocked 帳號不成立；真正控制路由頁面的 `ClientAccessGate` 元件位元組另有生產／對應路徑，見 §3.6。
 
 ### 3.5 Gate 顯示頁（觀察）
 
 - 新版 gate page function：`0x1467e76f0..0x1467e78292`（0xba2 bytes；完整 disassembly 見 `local/notes/gate_2.0.101989_page.txt`）。
-- 函式開頭保存 `dl`（頁面狀態）與 32 bytes 參數；後續依狀態建構文字與 UI。另有 `0x146784860` 檢查 `[rcx+0x4c8]` 後跳到 `0x1467e76f0` 的頁面 routing。
+- 函式開頭保存 `dl`（頁面狀態）與 32 bytes 參數；後續依狀態建構文字與 UI。
+- 另有 `0x146784860..0x1467848a1`：以 `rcx+0x4c8` 與 gate route key `0x155082600`（`[0x14678486f+0xe8fdd91]`）呼叫 `0x14dc99ab0`；若鍵不存在則以 `rdx=0x1467e76f0`（gate page builder）tail-jump `0x14682802d`。唯一 `E8` caller 是 `0x1469a7b34`（`local/notes/gate_page_entry_xrefs.txt`、`gate_router_146784860.txt`）。推論：這是 gate route 的註冊／存在性檢查，不是繞過 `0x146752590` 的另一條 gate 顯示決策；未單獨動態驗證。
 - 顯示字串包含 "This account does not have access to Phoenix..." 等（不在此重貼完整 UI 文案）。
+
+### 3.6 2026-12-19 追加：重啟仍見 No Access 的路由與元件位元組分析
+
+#### 觀察：實際載入日誌與使用者回報
+
+- 使用者回報：關閉後重新開啟 Installed 版（`%LOCALAPPDATA%\PhoenixVencord`、官方 Phoenix `2.0.101989`）仍顯示 `No Access`／`This account does not have access to Phoenix. Switch back to keep using Discord.`。
+- 唯讀檢查正式安裝的 `pv-loader.log`（不記錄帳號資料）：兩次 attach（不同 PID）皆為 `mode=net-active`、legacy anchor 不存在、experiment evaluators `0x1085bd71`、`0x108c426c` 已 patch 成 `B0 01 C3`；因此 DLL 確實有載入，但閘門仍出現。
+- 唯讀檢查正式安裝的 `Launch-PhoenixVencord.cmd`（舊版）直接呼叫 `pv-inject.exe "%LOCALAPPDATA%\Discord\phoenix-2.0.101989\Discord.exe" "%~dp0pv_loader.dll" -- --multi-instance --no-store --secrets file %*`；當時桌面與開始功能表捷徑皆不存在（代理未修改正式安裝）。
+- 分析對象：`%LOCALAPPDATA%\Discord\phoenix-2.0.101989\Discord.exe`（SHA-256 `12419BC3...`，與 §0 一致），唯讀 mapped PE + Capstone 有界反組譯。
+
+#### 觀察：路由決策鏈
+
+- 路由 key `0x155082600`；lookup `0x146828e63`；route handler `0x1467db80a..0x1467dcd17`。
+- `0x1467dbb83: call 0x146752590`，接著：
+  - `0x1467dbb89: cmp al, 2`
+  - `0x1467dbb8b: setne al`
+  - `0x1467dbb8e: sete dl`
+  - `0x1467dbe72: test al, al`
+  - `0x1467dbe74: je 0x1467dc266`（normal page builder）
+- 因此 `0x146752590` 回傳值只要不等於 `2`，`al` 就會是 `1`，route handler 不會跳到 `0x1467dc266`，而進入 gate 分支；gate 分支內 `0x1467dc05a: call 0x14a2b0411` 讀取頁面狀態。
+- 頁面狀態 getter `0x14a2b0411..0x14a2b0457`（bytes 開頭 `53 48 83 ec 20 8a 1d ...`）只有兩個 caller：observer `0x146754e5c` 與 route gate builder `0x1467dc05a`（以 `.text` 的 `E8 rel32` 掃描確認）。
+- 訊息對應（先前觀察，與本次使用者畫面一致）：狀態 `dl == 2` 顯示 `This client is only available for select users. Log out to use another account.`（Log Out + Switch Back）；`dl != 2` 顯示 `This account does not have access to Phoenix. Switch back to keep using Discord.`（僅 Switch Back）。使用者看到後者，代表 getter 回傳不是 2，且 gate 分支確實被進入。
+
+#### 觀察：`0x146752590`（元件位元組 → 路由狀態）
+
+- 函式範圍 `0x146752590..0x146752676`，prologue `55 56 57 53 48 83 ec 68 ...`（`local/notes/gate_fn_146752590_146754e5c.txt`）。
+- `0x14675263b: call 0x1469a05b6`、`0x146752647: call 0x1469a0bfd` 從 `router+0xe8` 取得 `ClientAccessGate` 元件資料；若 `rax == 0` 則 `mov cl, 0xff`（`0x146752652..0x146752656`），否則 `mov cl, byte ptr [rax]`。
+- `0x146752658: call 0x1508c419d` 將該位元組映射；回傳值存入 `ebx` 後於 `0x146752669: mov eax, ebx` 回傳。
+- Mapper `0x1508c419d..0x1508c41ab` 原始 15 bytes：`80 f9 ff 0f b6 c9 b8 02 00 00 00 0f 45 c1 c3`，即 `cmp cl, 0xff; movzx ecx, cl; mov eax, 2; cmovne eax, ecx; ret`。
+  - 只有 `0x1508c419d` 這一個 leaf 符合此 15-byte 簽章（2.0.101989 全 `.text` `bytes.find` 唯一命中）。
+  - 全 `.text` `E8 rel32` 掃描的唯一 caller 是 `0x146752658`。
+  - `.pdata` 查無獨立函式邊界（leaf，緊鄰下一個函式 `0x1508c41ac`）；不可覆寫超過 leaf 範圍。
+  - 語意：`cl == 0xff`（元件不存在）→ 回傳 `2`；否則原樣回傳元件位元組（`0`/`1` 等）。`2` 在 route handler 代表「不進 gate、走 normal page」。元件存在但值為 `0` 或 `1` 時仍會被送入 gate 分支；這正是 evaluator 已回傳 `Some(true)` 卻仍顯示 No Access 的來源（推論：元件位元組由其他 rollout／帳號 grant 輸入決定，見下）。
+- 2.0.101652 也可找到一個相同 15-byte 簽章（`0x14eefa091`，唯一命中）；但 legacy anchor 路徑先成功並在 reader `0x757ce62` 寫入 `B0 02 C3` 後直接 return，不會使用 mapper patch。2.0.101989 沒有 legacy anchor，才進入 experiment + mapper 路徑。
+
+#### 觀察：`0x146752590` 的 7 個 caller 與回傳 2 的效果
+
+以 `.text` `E8 rel32` 掃描得到 7 個 call site（完整片段見 `local/notes/gate_state_returns_callers.txt`）：
+
+| Caller | 所屬函式 | 回傳 `al == 2` 時 |
+|---|---|---|
+| `0x146754e1e`、`0x146754e2d` | observer `0x146754d8b..0x146754f82` | `cmp al,2; je` 直接返回；不呼叫 `0x14a2b0411`／`0x1508c4156`，不送 `access_gate_shown` 類事件 |
+| `0x14675545b` | `0x1467553b8..0x146755487` | `cmp al,2; je 0x146755472`，跳過 `0x14b70cb60` |
+| `0x1467dbb83` | route handler `0x1467db80a..0x1467dcd17` | `setne al` 得 0 → `je 0x1467dc266` normal page |
+| `0x1468c83fe` | `0x1468c83d0..0x1468c8424` | `cmp al,2; je` 跳過 `0x14b70cb60` |
+| `0x1468d0af1` | `0x1468d0a70..0x1468d0b3e` | `cmp al,2; je` 跳過 `0x14b929330` |
+| `0x14698455a` | `0x146984510..0x146984590` | `cmp al,2; je` 跳過 `0x14b70cb60` |
+
+- 觀察：所有 caller 都只比較 `al` 是否等於 `2`（或 `test al,1`）；沒有任何 caller 在等於 `2` 時需要元件原始值。
+- 推論：讓 mapper 永遠回傳 `2` 等價於所有消費者都看到「無閘門」，且不會破壞 normal route；被跳過的 `0x14b70cb60`／`0x14b929330` 為 gate 相關處置（細節語意未逐一隔離，列未知）。
+
+#### 觀察／推論：元件位元組的生產端線索（未完全隔離）
+
+- `0x1468087b3`（`Model<ClientAccessGate>` insert helper）唯一 caller 是 `0x14689973e`，位於 `0x146899668..0x146899a69`；`0x146899668` 應是 `ClientAccessGate` entity/model 建立流程（推論）。
+- `0x1469a05b6` 唯一 caller 為 `0x14675263b`；`0x1469a0bfd` 唯一 caller 為 `0x146752647`（即僅由 `0x146752590` 讀取）。
+- `PhoenixSetting` 資料區 `0x1574fcc00`：`"PhoenixSetting"`（`0x1574fcc08`，長度 14）、`"2026-12-phoenix-rollout-desktop"`（`0x1574fcc18`）、`"2026-11-phoenix-switch-entrypoint"`（`0x1574fcc8c`）；slice 結構位於 `0x1574fcc48`、`0x1574fccb0`、`0x1574fccf0`。此資料區唯一的 RIP-relative 引用集中在 `0x14a2e0128`（`0x14a2e014e/016b/01af/01e5`）。
+- 全域 `G1 = 0x160667a91`、`G2 = 0x160667a90`；setter `set_G1 = 0x14a2e02b9`、`set_G2 = 0x14a2e00fd`（舊筆記 `gate_state_globals_2.0.101989.txt` 標頭把 G2 誤寫為 `0x160667a8a`，以 `0x160667a90` 為準）。
+- rollout 字串區 `0x1597c0900` 附近有 31 個 RIP-relative 引用；`"2026-12-phoenix-rollout-desktop"`（`0x1597c09aa`）、`"2026-11-phoenix-rollout"`（`0x1597c0a63`）與 app-access 字串同區，但不在 9 個 `EXPERIMENTS` 清單中。
+- 未知：G1/G2 的執行期值、從帳號 auth/網路回應到 `set_G1`/`set_G2` 的完整路徑，以及 `0x146899668` 產生元件位元組是否直接讀取 G1/G2／PhoenixSetting；本次不宣稱已釐清，只以 mapper 消費端修補繞過。
 
 ---
 
@@ -152,11 +213,24 @@ Vencord 等外掛體驗需要先繞過這層 client-side access gate，讓沒有
 | `.pdata` 函式查找／chain unwind | `find_function_for_reference()`、`primary_x64()` |
 | tiny-leaf fallback | `tiny_leaf_stub_start()`（前後最多 64 bytes，需 `0xCC` 邊界） |
 | 找 evaluator 並修補 | `apply_experiment_bypass(image) -> Result<ExperimentGate, String>` |
-| 整合入口 | `lib.rs::install_gate_bypass(image, mode)`：先試 legacy `locate_access_gate`；失敗才走 experiment 路徑 |
-| `probe` 行為 | 只定位 evaluator 並寫 log，不寫 patch |
-| `net-active` 行為 | 先安裝 gate bypass，失敗只記錄 `access-gate bypass failed (fail-closed)`，不 panic；再安裝網路 observers 與嵌入 UI |
-| 安全性 | 最少需 1 個 experiment 與 1 個 evaluator，否則回傳錯誤；拒絕 `0x00`／`0xCC` 入口；patch 前檢查可讀取；已等於 `B0 01 C3` 時跳過 |
+| Gate mapper 簽章 | `GATE_MAPPER_PATTERN`（15 bytes，`80 f9 ff 0f b6 c9 b8 02 00 00 00 0f 45 c1 c3`） |
+| Gate mapper 修補 | `RETURN_NO_GATE = [0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3]`（`mov eax, 2; ret`） |
+| 找 mapper | `locate_gate_mapper(image) -> Result<u32, String>`：`.text` 全段 signature 掃描（首 byte 跳躍），0 或多於 1 個命中皆回傳錯誤 |
+| 寫 mapper patch | `apply_gate_mapper_bypass(image) -> Result<u32, String>`：先檢查目標可讀、15 bytes 與簽章完全一致，再寫入 6-byte patch；不覆寫 leaf 尾端剩餘 9 bytes |
+| 整合入口 | `lib.rs::install_gate_bypass(image, mode)`：先試 legacy `locate_access_gate`；成功即修補 legacy reader 並返回。失敗才走 experiment + mapper 路徑 |
+| 新版成功條件 | evaluator patch 與 mapper patch 都會嘗試；mapper 成功即整體視為成功（evaluator 失敗只記錄警告）；mapper 失敗時回傳錯誤（fail-closed）。`probe` 只記錄 evaluator 與 mapper 候選位址，不寫 patch |
+| `net-active` 行為 | 先安裝 gate bypass，失敗寫 `access-gate bypass failed (fail-closed)`，不 panic；再安裝網路 observers 與嵌入 UI |
+| 安全性（experiment） | 最少需 1 個 experiment 與 1 個 evaluator，否則回傳錯誤；拒絕 `0x00`／`0xCC` 入口；patch 前檢查可讀取；已等於 `B0 01 C3` 時跳過 |
+| 安全性（mapper） | 簽章必須唯一存在於 `.text`；位址不可讀或 bytes 與簽章不符即拒絕；已修補後再次載入（若 bytes 已改變）不再符合簽章，會 fail-closed 而不重複覆寫 |
 | 額外改進 | `.rdata` 字串搜尋改為首 byte 跳躍式比對（`find_all_offsets`），避免 205 MB `.rdata` 逐 byte 比較 |
+
+**Launcher 重啟路徑（2026-12-19 更新）**：
+
+- `Launch-PhoenixVencord.cmd` 不再把安裝當下的 Phoenix 絕對路徑寫死給 `pv-inject.exe`；改為設定 `PV_MODE=net-active`、`PV_CONFIG`、`PV_LOG`、`PV_PHOENIX`（安裝時路徑作後備提示）後執行 `"%~dp0pv-launcher.exe" launch %*`。
+- `pv-launcher launch` 每次啟動都重新探索 `%LOCALAPPDATA%\Discord\phoenix-*` 並選擇最新版本（`discover_phoenix_under` 排序後取最後一個），找不到才用 `PV_PHOENIX`；隨後以 `pv-inject.exe <Discord.exe> <pv_loader.dll> -- --multi-instance --no-store --secrets file ...` 注入，並設定 `PV_MODE=net-active`、`PV_CONFIG`、`PV_LOG`。因此 Phoenix 更新到新 `phoenix-<version>` 後，舊捷徑仍會啟動最新版並載入最新 `pv_loader.dll`。
+- `shortcut_paths()` 改用 `SHGetKnownFolderPath` 取得 `FOLDERID_Desktop` 與 `FOLDERID_Programs`（`shell32`／`ole32` FFI），失敗才退回 `%USERPROFILE%\Desktop`、`%APPDATA%\Microsoft\Windows\Start Menu\Programs`；桌面被 OneDrive 重導向時仍可建立捷徑。
+- 注意（推論／限制）：直接執行官方 `%LOCALAPPDATA%\Discord\phoenix-*\Discord.exe` 或官方啟動器不會經過 `pv-inject.exe`，因此不會載入 `pv_loader.dll` 與 gate patch；重啟 Phoenix 必須使用 PhoenixVencord 捷徑／`Launch-PhoenixVencord.cmd`／Launcher 的 Launch 按鈕。代理不修改官方 Phoenix 檔案或系統啟動項目。
+- 既有 Installed 版需以新封裝重新執行 `pv-launcher.exe setup` 或 GUI `Install (Installed)`（會覆寫 `%LOCALAPPDATA%\PhoenixVencord` 內二進位與重新產生 `.cmd`）；代理依安全規則不直接更新正式安裝。
 
 `Image`（`lib.rs`）在 PE parse 時擴充記錄：所有 section 的 `executable` 旗標、`.pdata` function table（`pdata_functions: Vec<(begin,end,unwind)>`）、`read_rva()` 與 raw bytes 存取；`log_sections()` 將 `.text/.rdata/.pdata` RVA/大小寫入 `PV_LOG`。
 
@@ -166,24 +240,33 @@ Vencord 等外掛體驗需要先繞過這層 client-side access gate，讓沒有
 
 ### 5.1 實際跑過的測試（Observed）
 
-- `cargo test --workspace --offline`：**110 passed, 0 failed**（2026-12-19，本報告當時；後來加入官方下載器測試後為 **124 passed, 0 failed, 1 ignored**，見 `official-phoenix-downloader.md`）。
-  - `pv-loader`：30 passed，其中 `access_gate.rs` 4 個單元測試：
+- `cargo test --workspace --offline`：**127 passed, 0 failed, 1 ignored**（2026-12-19，加入 mapper patch 與 launch 測試後；9 pv-core + 2 pv-inject + 20 pv-launcher + 32 pv-loader + 60 pv-plugins + 4 pv-proxy；1 ignored 為 live manifest 測試）。
+  - `pv-loader`：32 passed，其中 `access_gate.rs` 6 個單元測試：
     1. `locates_experiment_evaluator_and_follows_pointer_table`：合成 mapped PE 中定位 experiment slot、指標表間接層與 `.text` evaluator `0x1100`。
     2. `follows_x64_chained_unwind_to_primary_function`：`.pdata` `UNW_FLAG_CHAININFO` 追蹤到 primary `0x1080`。
     3. `fails_closed_when_no_experiment_is_present`：無 experiment 時回傳錯誤。
     4. `patches_evaluator_to_return_true`：驗證入口寫入 `B0 01 C3`。
-  - 其他單元測試覆蓋 detour patch、absolute jump stub、near allocator、access gate 相關 legacy 函式等。
-- `cargo build --workspace --release --offline`：成功。
-- 2.0.101989 靜態掃描（唯讀）得到上述 slot／evaluator 結果，並以 `local/tools/exp_slots_debug.py`、`local/tools/dis_gate.py` 交叉檢查。
+    5. `patches_unique_gate_mapper_to_return_no_gate`：合成 PE 放入唯一 15-byte mapper 簽章，驗證定位到 `0x1180`、寫入 `B8 02 00 00 00 C3`，且 leaf 尾端 9 bytes 不被改動。
+    6. `fails_closed_on_missing_or_ambiguous_gate_mapper`：簽章不存在或重複出現時回傳錯誤，拒絕修補。
+  - `pv-launcher`：20 passed, 1 ignored；新增 `launch_prefers_newest_official_and_falls_back_to_env_hint`（驗證 `pv-launcher launch` 優先選最新官方 `phoenix-*`、找不到時使用 `PV_PHOENIX` 後備、拒絕非 Phoenix 路徑），並更新 `Launch-PhoenixVencord.cmd` 產生內容測試（呼叫 `pv-launcher.exe launch`、仍帶 `PV_MODE=net-active`、無 `--start-minimized`）。
+  - 其他單元測試覆蓋 detour patch、absolute jump stub、near allocator、legacy access gate、下載器 fixtures 與 HTTP Range 續傳等。
+- `cargo build --workspace --release --offline`：成功（exit 0）。
+- 2.0.101989 靜態掃描（唯讀、有界）：
+  - 15-byte mapper 簽章全 `.text` 唯一命中 `0x1508c419d`；唯一 `E8 rel32` caller `0x146752658`（`local/notes/gate_mapper_patch_static_check.txt`）。
+  - `0x146752590` 的 7 個 callers 與回傳 `al==2` 分支（`local/notes/gate_state_returns_callers.txt`）。
+  - 2.0.101652 同簽章唯一命中 `0x14eefa091`（但該版本走 legacy reader patch 後提前返回）。
+  - 以 `local/tools/scan_refs.py` 與 `local/tools/exp_slots_debug.py`、`local/tools/dis_gate.py` 交叉檢查。
 - 2.0.101652 legacy reader patch 曾在 `local/phoenix-2.0.101652/` 隔離複本 smoke test；但本機帳號當時已有存取權，`hook hits = 0`，因此沒有觸發 gate 路徑的實證。
+- **尚未重新啟動正式安裝驗證**：代理只唯讀檢查正式安裝與 log，沒有注入、啟動或修改正式 Phoenix；新版 mapper patch 的實際阻擋帳號效果仍需使用者以新封裝更新 Installed 版後重啟驗證（或隔離 blocked 帳號／VM）。
 
 ### 5.2 尚未驗證（Unknown / 待辦）
 
-- **blocked／非 Nitro 帳號的動態效果尚未驗證**：需要隔離 Windows 帳戶或 VM，且不得動用正式帳號／憑證。目前不能宣稱「已繞過」。
-- 2.0.101989 直接引用 experiment 字串的函式（`0x1508a2391`、`0x1508c4162`、`0x1508c46a1`）是否仍需額外 patch：未知。
-- 2.0.101989 的 `ClientAccessGate` 對等狀態 producer／reader 尚未完整隔離；目前只依官方 experiment-evaluator 規則。
+- **blocked／非 Nitro 帳號的動態效果尚未由代理驗證**：使用者回報的「patcher 已載入但重啟仍 No Access」已由 mapper 靜態分析定位並加入修補；但更新後是否在真實 blocked 帳號正常進入 Phoenix 仍待使用者重啟測試或隔離 Windows 帳戶／VM 驗證。目前不能宣稱「已動態繞過」。
+- 元件位元組 producer（`0x146899668`、G1/G2、`PhoenixSetting`、rollout 資料區）與帳號 auth/網路回應之間的完整關係未知；mapper patch 只確保所有消費者看到「無閘門」。
+- 2.0.101989 直接引用 experiment 字串的函式（`0x1508a2391`、`0x1508c4162`、`0x1508c46a1`）是否仍需額外 patch：未知；mapper patch 後進入 gate 的決策已被繞過，但其他功能是否受影響未驗證。
+- 被 mapper 回傳 2 跳過的 `0x14b70cb60`、`0x14b929330` 的完整語意未知（推論為 gate 相關處置／telemetry）。
 - patch 後的長期穩定性（UI 進入後其他路徑是否再檢查狀態）未知。
-- 新版原生 GPUI 設定、右鍵選單與網路 hook RVA 尚未移植到 2.0.101989。
+- 新版原生 GPUI 設定、右鍵選單與網路 hook RVA 尚未移植到 2.0.101989（目前這些 hook 在 2.0.101989 因 prologue 不符而 fail-closed 跳過）。
 
 ---
 
@@ -191,17 +274,37 @@ Vencord 等外掛體驗需要先繞過這層 client-side access gate，讓沒有
 
 - `local/tools/exp_slots_debug.py`：掃描 experiment 名稱、slice slot、前置候選、指標表與 RIP-relative reference。
 - `local/tools/dis_gate.py`：對 2.0.101989 唯讀 PE 做 Capstone 反組譯／函式範圍查詢。
-- `local/tools/scan_refs.py`、`local/tools/scan_refs*.py`：PE/RVA 掃描工具。
+- `local/tools/scan_refs.py`、`local/tools/scan_refs*.py`：PE/RVA 掃描工具（`PEImage`：mapped PE、`bytes.find`、`func_bounds`、有界 `func_disasm`）。
 - `local/notes/exp_evals_2.0.101989.txt`、`exp_ptr_refs_2.0.101989.txt`、`exp_refscan_2.0.101989.txt`：experiment／slot／reference 原始輸出。
 - `local/notes/gate_funcs_2.0.101989.txt`、`gate_2.0.101989_page.txt`、`gate_page_2.0.101989.txt`、`dis_gate_callers.txt`、`fn_1508a2391.txt`、`fn_1508c3e40.txt`、`fn_1508c426c.txt`：Capstone 反組譯片段。
+- `local/notes/gate_route_branch_2.0.101989.txt`、`gate_dispatch_2.0.101989.txt`、`gate_fn_146752590_146754e5c.txt`、`route_gate_decision_and_typename_users.txt`：route handler、`0x146752590`、observer 與 gate builder 片段（部分為早期 UTF-16LE dump）。
+- `local/notes/gate_mapper_patch_static_check.txt`、`gate_state_returns_callers.txt`、`gate_page_entry_xrefs.txt`、`gate_router_146784860.txt`、`gate_mapper_side_effects.txt`、`client_access_*.txt`、`ca_experiment_checks.txt`、`phoenix_setting_data_and_fb.txt`：2026-12-19 mapper 與 producer 靜態分析輸出（UTF-8）。
 - 參考專案授權與來源：`licenses/README.md`（Vendicated/DiscordPhoenixPatcher 查無 LICENSE，僅行為參考；PhoeCord/Sunbird 等見該檔）。
 
-重現（唯讀，需先自備合法取得的隔離二元檔）：
+重現（唯讀，需先自備合法取得的隔離二元檔；只做有界掃描，勿對整個 `.text` 線性反組譯）：
 
 ```powershell
 python local\tools\exp_slots_debug.py <path-to-Discord.exe>
 python local\tools\dis_gate.py <path-to-Discord.exe>
 cargo test -p pv-loader access_gate --offline
+cargo test -p pv-launcher launch_prefers_newest_official --offline
+```
+
+快速重現 mapper 簽章掃描（取代整段反組譯；輸出唯一命中）：
+
+```python
+import sys
+sys.path.insert(0, 'local/tools')
+from scan_refs import PEImage
+img = PEImage(r'<path-to-Discord.exe>')
+ts = img.sec('.text'); traw, trsz = ts[3], ts[4]; base = img.base + ts[1]
+pat = bytes.fromhex('80 f9 ff 0f b6 c9 b8 02 00 00 00 0f 45 c1 c3')
+pos, hits = traw, []
+while True:
+    i = img.m.find(pat, pos, traw + trsz)
+    if i < 0: break
+    hits.append(hex(base + i - traw)); pos = i + 1
+print(hits)
 ```
 
 ---
@@ -209,5 +312,7 @@ cargo test -p pv-loader access_gate --offline
 ## 7. 結論
 
 - 2.0.101652 的 legacy `ClientAccessGate` reader patch（RVA `0x757ce62` → `B0 02 C3`）已保留並整合。
-- 2.0.101989 的跨版本 experiment-slot／RIP-reference／`.pdata` evaluator patch（`B0 01 C3`）已以 Rust 獨立實作，對 2.0.101989 靜態定位到 `0x15085bd71` 與 `0x1508c426c`，並通過合成 PE 單元測試。
-- 真正「無 Nitro 進入 Phoenix」仍需在隔離 blocked 帳號／VM 做動態驗證；在那之前只能標示為「靜態與單元測試通過，動態效果未驗證」。
+- 2.0.101989 的跨版本 experiment-slot／RIP-reference／`.pdata` evaluator patch（`B0 01 C3`）已以 Rust 獨立實作，對 2.0.101989 靜態定位到 `0x15085bd71` 與 `0x1508c426c`；但實際 blocked 帳號重啟仍會因 `ClientAccessGate` 元件位元組（0/1）進入 gate 頁。
+- 新增 mapper patch：以唯一 15-byte 簽章定位 `0x1508c419d`，改寫為 `B8 02 00 00 00 C3`（`mov eax, 2; ret`），使 `0x146752590` 的所有 7 個 caller（route handler、observer 等）都看到「無閘門」；route handler 因此走 `0x1467dc266` normal page。mapper patch 為新版成功必要條件，失敗時 fail-closed 回報錯誤。
+- Launcher 重啟路徑改為每次透過 `pv-launcher launch` 重新探索最新官方 Phoenix 後注入；捷徑改用 Windows Known Folder API。既有 Installed 版需以新封裝重新 `setup`／`Install (Installed)` 更新，重啟時使用 PhoenixVencord 捷徑（直接開官方 Phoenix 不經注入）。
+- 真正「無 Nitro 進入 Phoenix」的動態驗證仍需在隔離 blocked 帳號／VM 或由使用者更新後重啟驗證；在那之前只能標示為「靜態分析、單元測試與 release build 通過，更新後動態效果待驗證」。

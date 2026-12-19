@@ -8,7 +8,7 @@
 | 檔案 | 主題 | 對象版本 |
 |---|---|---|
 | [embedded-gpui-settings-2.0.101652.md](embedded-gpui-settings-2.0.101652.md) | 嵌入原生 GPUI 設定（側欄、頁面替換、element/click/style/switch/frames ABI、reference 行為流程對照）與實作狀態（已實作並於 `local/` 複本實機驗證全 7 頁渲染與點擊重繪） | Phoenix 2.0.101652 stable/win |
-| [access-gate-bypass.md](access-gate-bypass.md) | No-Nitro／無存取權 access-gate bypass：2.0.101652 legacy reader patch、2.0.101989 experiment-slot／RIP-reference／`.pdata` evaluator 逆向分析、靜態位址與實作對照（動態 blocked 帳號待驗證） | Phoenix 2.0.101652、2.0.101989 stable/win |
+| [access-gate-bypass.md](access-gate-bypass.md) | No-Nitro／無存取權 access-gate bypass：2.0.101652 legacy reader patch、2.0.101989 experiment-slot／RIP-reference／`.pdata` evaluator 與路由／`ClientAccessGate` mapper（`0x1508c419d` → `mov eax, 2; ret`）逆向分析、靜態位址與實作對照（動態 blocked 帳號待驗證） | Phoenix 2.0.101652、2.0.101989 stable/win |
 | [official-phoenix-downloader.md](official-phoenix-downloader.md) | 官方 Phoenix 自動下載與安裝：官方 manifest、`full.distro` SHA-256、`DMTBR001` Brotli／ustar TAR／`delta_manifest.json` 格式、下載續傳與安全解壓器設計、CLI/GUI 整合、合成 fixtures 測試與完整 `full.distro` 隔離端到端證據與未知清單 | Phoenix 2.0.101989 stable/win |
 
 ## 相關本機資源（不進 repo）

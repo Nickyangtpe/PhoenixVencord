@@ -18,6 +18,7 @@
 use pv_plugins::builtin_plugins;
 use std::env;
 use std::fs;
+use std::os::windows::ffi::OsStringExt;
 use std::path::{Component, Path, PathBuf};
 
 mod gui;
@@ -206,12 +207,81 @@ pub fn install_bundle(
     }
     let launcher_cmd = dest_dir.join("Launch-PhoenixVencord.cmd");
     let script = format!(
-        "@echo off\r\nset \"PV_MODE=net-active\"\r\nset \"PV_CONFIG=%~dp0config.toml\"\r\nset \"PV_LOG=%~dp0pv-loader.log\"\r\n\"%~dp0pv-inject.exe\" \"{}\" \"%~dp0pv_loader.dll\" -- --multi-instance --no-store --secrets file %*\r\n",
+        "@echo off\r\nset \"PV_MODE=net-active\"\r\nset \"PV_CONFIG=%~dp0config.toml\"\r\nset \"PV_LOG=%~dp0pv-loader.log\"\r\nset \"PV_PHOENIX={}\"\r\n\"%~dp0pv-launcher.exe\" launch %*\r\n",
         phoenix_exe.display()
     );
     fs::write(&launcher_cmd, script).map_err(|e| format!("write launcher cmd: {e}"))?;
     copied.push(launcher_cmd);
     Ok(copied)
+}
+
+/// Arguments passed to `pv-inject.exe`: target executable, loader DLL, then
+/// the Discord command line after `--`.
+fn inject_args(dest_dir: &Path, phoenix_exe: &Path, passthrough: &[String]) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = vec![
+        phoenix_exe.as_os_str().to_os_string(),
+        dest_dir.join("pv_loader.dll").into_os_string(),
+        "--".into(),
+        "--multi-instance".into(),
+        "--no-store".into(),
+        "--secrets".into(),
+        "file".into(),
+    ];
+    args.extend(passthrough.iter().map(std::ffi::OsString::from));
+    args
+}
+
+/// Picks the Phoenix executable for `pv-launcher launch`: the newest existing
+/// official Phoenix install first, then the `PV_PHOENIX` hint written by the
+/// installer (covers isolated test copies or custom layouts).
+fn resolve_launch_phoenix_in(
+    discord_dir: Option<&Path>,
+    env_hint: Option<&Path>,
+) -> Result<PathBuf, String> {
+    if let Some(discord_dir) = discord_dir {
+        if let Some(install) = discover_phoenix_under(discord_dir)
+            .into_iter()
+            .rev()
+            .find(|install| is_allowed_phoenix_exe(&install.exe))
+        {
+            return Ok(install.exe);
+        }
+    }
+    if let Some(hint) = env_hint {
+        if is_allowed_phoenix_exe(hint) && hint.is_file() {
+            return Ok(hint.to_path_buf());
+        }
+    }
+    Err(
+        "no existing Phoenix install found; run Install / Update again or pass an existing Phoenix Discord.exe"
+            .into(),
+    )
+}
+
+fn launch_in_process(dest_dir: &Path, phoenix_exe: &Path, passthrough: &[String]) -> Result<(), String> {
+    let injector = dest_dir.join("pv-inject.exe");
+    let loader = dest_dir.join("pv_loader.dll");
+    if !injector.is_file() {
+        return Err(format!("missing injector: {}", injector.display()));
+    }
+    if !loader.is_file() {
+        return Err(format!("missing loader: {}", loader.display()));
+    }
+    let status = std::process::Command::new(&injector)
+        .args(inject_args(dest_dir, phoenix_exe, passthrough))
+        .current_dir(dest_dir)
+        .env("PV_MODE", "net-active")
+        .env("PV_CONFIG", dest_dir.join("config.toml"))
+        .env("PV_LOG", dest_dir.join("pv-loader.log"))
+        .status()
+        .map_err(|e| format!("launch {}: {e}", injector.display()))?;
+    if !status.success() {
+        return Err(format!(
+            "injector exited with {} while launching {}",
+            status, phoenix_exe.display()
+        ));
+    }
+    Ok(())
 }
 
 fn is_distribution_line(line: &str) -> bool {
@@ -274,24 +344,95 @@ pub fn ensure_default_phoenix(discord_dir: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
+#[repr(C)]
+struct Guid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
+// FOLDERID_Desktop {B4BFCC3A-DB2C-424C-B029-7FE99A87C641}
+const FOLDERID_DESKTOP: Guid = Guid {
+    data1: 0xB4BF_CC3A,
+    data2: 0xDB2C,
+    data3: 0x424C,
+    data4: [0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41],
+};
+
+// FOLDERID_Programs {A77F5D77-2E2B-44C3-A6A2-ABA601054A51}
+const FOLDERID_PROGRAMS: Guid = Guid {
+    data1: 0xA77F_5D77,
+    data2: 0x2E2B,
+    data3: 0x44C3,
+    data4: [0xA6, 0xA2, 0xAB, 0xA6, 0x01, 0x05, 0x4A, 0x51],
+};
+
+#[link(name = "shell32")]
+extern "system" {
+    fn SHGetKnownFolderPath(
+        rfid: *const Guid,
+        dwflags: u32,
+        htoken: *mut std::ffi::c_void,
+        ppsz_path: *mut *mut u16,
+    ) -> i32;
+}
+
+#[link(name = "ole32")]
+extern "system" {
+    fn CoTaskMemFree(pv: *mut std::ffi::c_void);
+}
+
+/// Resolves a Windows known folder (handles OneDrive/redirected Desktop and
+/// localized Start Menu locations) without relying on environment guesses.
+fn known_folder(id: &Guid) -> Option<PathBuf> {
+    let mut raw: *mut u16 = std::ptr::null_mut();
+    let hr = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut raw) };
+    if hr < 0 || raw.is_null() {
+        return None;
+    }
+    let mut len = 0usize;
+    while len < 32768 {
+        let ch = unsafe { *raw.add(len) };
+        if ch == 0 {
+            break;
+        }
+        len += 1;
+    }
+    let path = if len < 32768 {
+        let os = std::ffi::OsString::from_wide(unsafe {
+            std::slice::from_raw_parts(raw, len)
+        });
+        Some(PathBuf::from(os))
+    } else {
+        None
+    };
+    unsafe { CoTaskMemFree(raw as *mut std::ffi::c_void) };
+    path
+}
+
 fn shortcut_paths() -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    if let Some(profile) = env::var_os("USERPROFILE") {
-        paths.push(
-            PathBuf::from(profile)
-                .join("Desktop")
-                .join("PhoenixVencord.lnk"),
-        );
+    let desktop = known_folder(&FOLDERID_DESKTOP).or_else(|| {
+        env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("Desktop"))
+    });
+    if let Some(desktop) = desktop {
+        paths.push(desktop.join("PhoenixVencord.lnk"));
     }
-    if let Some(appdata) = env::var_os("APPDATA") {
-        paths.push(
-            PathBuf::from(appdata)
+    let programs = known_folder(&FOLDERID_PROGRAMS).or_else(|| {
+        env::var_os("APPDATA").map(|p| {
+            PathBuf::from(p)
                 .join("Microsoft")
                 .join("Windows")
                 .join("Start Menu")
                 .join("Programs")
-                .join("PhoenixVencord.lnk"),
-        );
+        })
+    });
+    if let Some(programs) = programs {
+        let link = programs.join("PhoenixVencord.lnk");
+        if !paths.contains(&link) {
+            paths.push(link);
+        }
     }
     paths
 }
@@ -637,6 +778,25 @@ fn main() {
                 }
             }
         }
+        "launch" => {
+            let dest = current_dir();
+            let passthrough: Vec<String> = args.iter().skip(1).cloned().collect();
+            let hint = env::var_os("PV_PHOENIX").map(PathBuf::from);
+            let phoenix = match resolve_launch_phoenix_in(
+                default_discord_dir().as_deref(),
+                hint.as_deref(),
+            ) {
+                Ok(exe) => exe,
+                Err(e) => {
+                    eprintln!("launch failed: {e}");
+                    std::process::exit(1);
+                }
+            };
+            if let Err(e) = launch_in_process(&dest, &phoenix, &passthrough) {
+                eprintln!("launch failed: {e}");
+                std::process::exit(1);
+            }
+        }
         "uninstall" => {
             let dest = args
                 .get(1)
@@ -654,7 +814,7 @@ fn main() {
             }
         }
         _ => {
-            eprintln!("usage: pv-launcher [gui|status|discover|check-local <exe>|install|install-portable [dest] [exe]|setup [exe]|set-default [discord-dir]|uninstall <dest>]");
+            eprintln!("usage: pv-launcher [gui|status|discover|check-local <exe>|install|install-portable [dest] [exe]|setup [exe]|set-default [discord-dir]|launch [discord args...]|uninstall <dest>]");
             std::process::exit(2);
         }
     }
@@ -705,6 +865,44 @@ mod tests {
     }
 
     #[test]
+    fn launch_prefers_newest_official_and_falls_back_to_env_hint() {
+        let base = std::env::temp_dir().join("pv_launcher_test_launch");
+        let _ = fs::remove_dir_all(&base);
+        let discord_dir = base.join("AppData").join("Local").join("Discord");
+        for version in ["2.0.100000", "2.0.101989"] {
+            let dir = discord_dir.join(format!("phoenix-{version}"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("Discord.exe"), b"MZ").unwrap();
+        }
+        let newest = resolve_launch_phoenix_in(Some(&discord_dir), None).unwrap();
+        assert_eq!(
+            newest,
+            discord_dir.join("phoenix-2.0.101989").join("Discord.exe")
+        );
+
+        let hint_dir = base
+            .join("AppData")
+            .join("Local")
+            .join("Discord")
+            .join("phoenix-2.0.999999");
+        fs::create_dir_all(&hint_dir).unwrap();
+        let hint_exe = hint_dir.join("Discord.exe");
+        fs::write(&hint_exe, b"MZ").unwrap();
+        let empty_discord = base.join("empty-discord");
+        fs::create_dir_all(&empty_discord).unwrap();
+        let from_hint = resolve_launch_phoenix_in(Some(&empty_discord), Some(&hint_exe)).unwrap();
+        assert_eq!(from_hint, hint_exe);
+        assert!(resolve_launch_phoenix_in(None, None).is_err());
+        assert!(resolve_launch_phoenix_in(
+            None,
+            Some(Path::new(r"C:\Users\Test\AppData\Local\Discord\app-1.0.9275\Discord.exe"))
+        )
+        .is_err());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn detects_editions_and_preserves_phoenix_on_uninstall() {
         let base = std::env::temp_dir()
             .join("PhoenixVencord")
@@ -727,9 +925,26 @@ mod tests {
         assert_eq!(files.len(), 5);
         assert!(dst.join("config.toml").is_file());
         let generated_cmd = fs::read_to_string(dst.join("Launch-PhoenixVencord.cmd")).unwrap();
-        assert!(generated_cmd.contains("--multi-instance"));
+        assert!(generated_cmd.contains("set \"PV_MODE=net-active\""));
+        assert!(generated_cmd.contains("pv-launcher.exe\" launch"));
         assert!(!generated_cmd.contains("--start-minimized"));
         assert!(dst.join("pv-launcher.exe").is_file());
+        let injected = inject_args(
+            &dst,
+            &phoenix_exe,
+            &["--some-flag".to_string(), "value".to_string()],
+        );
+        let rendered: Vec<String> = injected
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(rendered[0], phoenix_exe.to_string_lossy());
+        assert_eq!(rendered[1], dst.join("pv_loader.dll").to_string_lossy());
+        assert!(rendered.contains(&"--multi-instance".to_string()));
+        assert!(rendered.contains(&"--no-store".to_string()));
+        assert!(rendered.windows(2).any(|w| w == ["--secrets", "file"]));
+        assert_eq!(&rendered[rendered.len() - 2..], &["--some-flag", "value"]);
+        assert!(!rendered.iter().any(|a| a == "--start-minimized"));
 
         let refused = install_bundle(
             &src,

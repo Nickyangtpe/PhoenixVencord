@@ -10,10 +10,20 @@
 //! resolve the enclosing function via PE `.pdata` unwind records (following
 //! chained unwind entries), and patch each evaluator to return `Some(true)`.
 //!
+//! On 2.0.101989 the experiment evaluators alone did not unlock the account
+//! gate: the `ClientAccessGate` component byte is mapped by a leaf function
+//! (`cmp cl, 0xff; mov eax, 2; cmovne eax, ecx; ret`) that turns `0xff`
+//! (component absent) into `2` ("no gate") and otherwise passes 0/1 through to
+//! the gate page and watchers. This module additionally locates that unique
+//! 15-byte mapper in `.text` and rewrites it to `mov eax, 2; ret`, so every
+//! consumer sees "no gate" even if the component still reports 0/1.
+//!
 //! Fail-closed rules:
-//! - No present experiment or no evaluator reference is an error.
+//! - No present experiment, no evaluator reference, or a missing/ambiguous
+//!   mapper signature is an error.
 //! - Every patch target must resolve to a real function inside `.text`.
-//! - Suspicious prologues (`0x00`/`0xCC`) are rejected instead of overwritten.
+//! - Suspicious prologues (`0x00`/`0xCC`) and unexpected mapper bytes are
+//!   rejected instead of overwritten.
 
 use crate::detour::apply_patch;
 use crate::embedded::memory::is_readable;
@@ -35,6 +45,16 @@ pub(crate) const EXPERIMENTS: [&str; 9] = [
 
 /// `mov al, 1; ret` — Rust `Option<bool>::Some(true)` in the low return byte.
 pub(crate) const RETURN_TRUE: [u8; 3] = [0xB0, 0x01, 0xC3];
+
+/// Phoenix 2.0.101989 `ClientAccessGate` byte -> route state mapper:
+/// `cmp cl, 0xff; movzx ecx, cl; mov eax, 2; cmovne eax, ecx; ret`.
+/// The value `2` means "no gate"; any other value selects the gate page.
+pub(crate) const GATE_MAPPER_PATTERN: [u8; 15] = [
+    0x80, 0xF9, 0xFF, 0x0F, 0xB6, 0xC9, 0xB8, 0x02, 0x00, 0x00, 0x00, 0x0F, 0x45, 0xC1, 0xC3,
+];
+
+/// `mov eax, 2; ret` — always report "no gate" (normal route page).
+pub(crate) const RETURN_NO_GATE: [u8; 6] = [0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3];
 
 #[derive(Debug)]
 pub(crate) struct ExperimentGate {
@@ -431,6 +451,50 @@ pub(crate) fn apply_experiment_bypass(
     Ok(gate)
 }
 
+/// Locates the leaf `ClientAccessGate` byte mapper in `.text`. Fails closed
+/// when the signature is missing or ambiguous.
+pub(crate) fn locate_gate_mapper(image: &Image) -> Result<u32, String> {
+    let text = image.bytes(image.text.va as u32, image.text.size);
+    let hits = find_all_offsets(text, &GATE_MAPPER_PATTERN);
+    match hits.as_slice() {
+        [] => Err("access-gate mapper signature not found in .text".into()),
+        [only] => Ok(image.text.va as u32 + *only as u32),
+        many => Err(format!(
+            "access-gate mapper signature is ambiguous ({} hits: {})",
+            many.len(),
+            many.iter()
+                .take(4)
+                .map(|offset| format!("{:#x}", image.text.va as u32 + *offset as u32))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+/// Rewrites the mapper to always return `2` (normal route page, no gate).
+pub(crate) fn apply_gate_mapper_bypass(image: &Image) -> Result<u32, String> {
+    let rva = locate_gate_mapper(image)?;
+    let target = image.base + rva as usize;
+    if !is_readable(target, GATE_MAPPER_PATTERN.len()) {
+        return Err(format!("access-gate mapper {rva:#x} is not readable"));
+    }
+    let current = unsafe {
+        std::slice::from_raw_parts(target as *const u8, GATE_MAPPER_PATTERN.len())
+    };
+    if current != GATE_MAPPER_PATTERN {
+        return Err(format!(
+            "refusing to patch access-gate mapper at {rva:#x}: unexpected bytes {}",
+            current
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ));
+    }
+    apply_patch(target, &RETURN_NO_GATE)?;
+    Ok(rva)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -556,5 +620,39 @@ mod tests {
         let image = Image::parse(buf.as_mut_ptr() as usize).unwrap();
         apply_experiment_bypass(&image).unwrap();
         assert_eq!(&buf[0x1100..0x1103], &RETURN_TRUE);
+    }
+
+    #[test]
+    fn patches_unique_gate_mapper_to_return_no_gate() {
+        let mut buf = build_test_image(false);
+        let mapper_off = 0x1180usize;
+        buf[mapper_off..mapper_off + GATE_MAPPER_PATTERN.len()]
+            .copy_from_slice(&GATE_MAPPER_PATTERN);
+        let image = Image::parse(buf.as_mut_ptr() as usize).unwrap();
+        assert_eq!(locate_gate_mapper(&image).unwrap(), 0x1180);
+        assert_eq!(apply_gate_mapper_bypass(&image).unwrap(), 0x1180);
+        assert_eq!(&buf[mapper_off..mapper_off + RETURN_NO_GATE.len()], &RETURN_NO_GATE);
+        // Trailing bytes of the original leaf function stay untouched.
+        assert_eq!(
+            &buf[mapper_off + RETURN_NO_GATE.len()..mapper_off + GATE_MAPPER_PATTERN.len()],
+            &GATE_MAPPER_PATTERN[RETURN_NO_GATE.len()..]
+        );
+    }
+
+    #[test]
+    fn fails_closed_on_missing_or_ambiguous_gate_mapper() {
+        let buf = build_test_image(false);
+        let image = Image::parse(buf.as_ptr() as usize).unwrap();
+        let err = locate_gate_mapper(&image).unwrap_err();
+        assert!(err.contains("not found"), "{err}");
+
+        let mut dup = build_test_image(false);
+        for off in [0x1180usize, 0x11A0usize] {
+            dup[off..off + GATE_MAPPER_PATTERN.len()].copy_from_slice(&GATE_MAPPER_PATTERN);
+        }
+        let image = Image::parse(dup.as_ptr() as usize).unwrap();
+        let err = locate_gate_mapper(&image).unwrap_err();
+        assert!(err.contains("ambiguous"), "{err}");
+        assert!(apply_gate_mapper_bypass(&image).is_err());
     }
 }

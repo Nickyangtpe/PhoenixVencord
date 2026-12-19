@@ -3,7 +3,16 @@
 > 持續更新的待辦清單，避免多輪對話後失焦。每完成一項就勾選並在 `HANDOFF.md` 記下證據；新發現的任務直接加進來。開始工作前先看這份清單與 `HANDOFF.md`。
 
 最後更新：2026-12-19
-> 進度同步（最新，2026-12-19）：**官方 Phoenix 自動下載器完成、隔離端到端測試通過、文件與 Beta 套件同步到最新**
+> 進度同步（最新，2026-12-19）：**重啟仍見 No Access 修正（ClientAccessGate mapper patch）、`pv-launcher launch` 重啟安全啟動路徑、Known Folder 捷徑**
+> 1. **2.0.101989 重啟仍 No Access 根因**：使用者回報後唯讀檢查正式 `pv-loader.log` 確認兩個 evaluator 已修補為 `B0 01 C3`、`mode=net-active`，但 route handler 由 `ClientAccessGate` 元件位元組映射決定。靜態分析定位 leaf mapper `0x1508c419d`（原始 bytes `80 f9 ff 0f b6 c9 b8 02 00 00 00 0f 45 c1 c3`，全 `.text` 唯一命中、唯一 caller `0x146752658`，位於 `0x146752590`）。
+> 2. **Mapper patch**：`crates/pv-loader/src/access_gate.rs` 新增 `GATE_MAPPER_PATTERN`、`RETURN_NO_GATE`、`locate_gate_mapper()`（缺簽章或 >1 命中 fail-closed）、`apply_gate_mapper_bypass()`（先驗 15 bytes 再寫 6 bytes `B8 02 00 00 00 C3`，不覆寫 leaf 尾端）；`lib.rs::install_gate_bypass()` 在非 legacy 路徑先嘗試 evaluator 後嘗試 mapper，以 mapper 成功為新版成功條件。`0x146752590` 的 7 個 caller 都只判斷 `al == 2` 是否跳過 gate 分支（route handler 回傳 2 時走 `0x1467dc266` normal page）。
+> 3. **重啟啟動路徑**：`Launch-PhoenixVencord.cmd` 改為設定 `PV_MODE=net-active`、`PV_CONFIG`、`PV_LOG`、`PV_PHOENIX` 後執行 `"%~dp0pv-launcher.exe" launch %*`；`pv-launcher launch` 每次重新探索最新官方 `%LOCALAPPDATA%\Discord\phoenix-*\Discord.exe`，找不到才用 `PV_PHOENIX` 後備，再以 `pv-inject.exe --multi-instance --no-store --secrets file` 注入 `pv_loader.dll`。
+> 4. **捷徑**：`shortcut_paths()` 改用 `SHGetKnownFolderPath`（`FOLDERID_Desktop`／`FOLDERID_Programs`，`shell32`／`ole32` FFI），失敗才退回環境變數，並去重。
+> 5. **測試**：`cargo test --workspace --offline` = **127 passed, 0 failed, 1 ignored**（9 pv-core + 2 pv-inject + 20 pv-launcher + 32 pv-loader + 60 pv-plugins + 4 pv-proxy）；`cargo build --workspace --release --offline` exit 0。新增 `access_gate.rs` mapper 2 測試與 `pv-launcher` launch 測試。
+> 6. **文件與封裝**：`docs/technical/access-gate-bypass.md` §3.6 與 `README.md` 更新；`local/PhoenixVencord-Beta/` 更新四個 release 二進位（`pv_loader.dll` 1,571,328 bytes `fcb416ac...`、`pv-launcher.exe` 1,243,648 bytes `bc8661ba...`、`pv-inject.exe` 174,080 bytes `6d375748...`、`pv-proxy.exe` 2,777,600 bytes `1cd07f04...`）與 `README-BETA.txt`，重建 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（2,541,189 bytes，SHA-256 `7a156f4d6bcb49b5207143351ebe0d470afc45655de7ab142748c2542bc9ad6b`）。
+> 7. **未驗證**：正式安裝的 `pv_loader.dll` 仍是舊版（無 mapper patch）；依安全規則代理不更新正式安裝，需使用者以新封裝重跑 `setup`／GUI `Install (Installed)` 並從 PhoenixVencord 捷徑重啟；更新後在真實 blocked 帳號的動態效果仍需隔離帳號／VM 或使用者重啟驗證。
+>
+> 進度同步（前一波，2026-12-19）：**官方 Phoenix 自動下載器完成、隔離端到端測試通過、文件與 Beta 套件同步到最新**
 > 1. **官方下載器**：新增 `crates/pv-launcher/src/phoenix_download.rs`：抓取官方 manifest → 下載 `full.distro` → 驗證 SHA-256（`download-app/<sha256>` 快取、`.part` Range 續傳、失敗重試一次）→ `brotli-decompressor` 解壓（`DMTBR001` metadata meta-block 由標準 Brotli 解碼器跳過）→ ustar TAR `delta_manifest.json` 逐檔驗證（只接受 `New`、嚴格路徑與型別限制、內容 SHA-256）→ 原子安裝到 `%LOCALAPPDATA%\Discord\phoenix-<version>\` → 更新 `install-state/phoenix.toml` 的 `next`（`.pv-backup`）。
 > 2. **整合**：`resolve_phoenix_for_install_in`（CLI `install`／`setup`）與 GUI 的 `Install`／`Install (Installed)`；明確 `<exe>` 只驗證不下載，省略時重用既有安裝，全都沒有才下載；GUI 改用背景執行緒 + `PostMessageW`（`WM_APP_STATUS`／`WM_APP_DONE`）避免凍結。
 > 3. **依賴與授權**：`serde_json`、`sha2`、`brotli-decompressor` 加入 `crates/pv-launcher/Cargo.toml`，`Cargo.lock` 離線更新，`licenses/README.md` 新增 crate 授權表。
@@ -55,10 +64,10 @@
 - [x] 右鍵選單與 Modal 外掛接線：`CopyUserURLs`、`ViewRaw`、`ViewIcons` 與 `MessageLogger` 原生功能運作。
 
 ### A4. 測試與驗證
-- [x] 單元測試：layout/state/頁面模型/設定序號化（不需 Phoenix）；包含 call patch、abs jmp、stub bytes、near allocator、selection、captures 驗證、wrapper vtable、style writer、`.text` 唯一簽章掃描。（最新 `cargo test --workspace --offline` = 124 passed, 0 failed, 1 ignored）
+- [x] 單元測試：layout/state/頁面模型/設定序號化（不需 Phoenix）；包含 call patch、abs jmp、stub bytes、near allocator、selection、captures 驗證、wrapper vtable、style writer、`.text` 唯一簽章掃描。（最新 `cargo test --workspace --offline` = 127 passed, 0 failed, 1 ignored）
 - [x] 動態 smoke test：已在 `local/` 複本實機確認全 7 個分頁渲染、頁內點擊重繪、無 crash，日誌只在 `%LOCALAPPDATA%\DiscordPhoenix\`。
 - [x] 確認不影響生產安裝、不讀取憑證、無 `--start-minimized`。
-- [x] 執行 `cargo test --workspace --offline`（最新 124 passed, 0 failed, 1 ignored）與 `cargo build --workspace --release --offline`（exit 0）。
+- [x] 執行 `cargo test --workspace --offline`（最新 127 passed, 0 failed, 1 ignored）與 `cargo build --workspace --release --offline`（exit 0）。
 - [x] 重建 Beta 套件與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（2026-12-19 最新重建：2,532,730 bytes、SHA-256 `f902d250...`；含最新 `pv-launcher.exe` 1,225,728 bytes、`pv_loader.dll`、`pv-inject.exe`、`pv-proxy.exe`、更新後 `README-BETA.txt`；排除測試 log 與舊 `Launch-PhoenixVencord.cmd`）。
 
 ## B. 架構與功能主線（目前優先）
@@ -84,7 +93,9 @@
 - [x] x64 RIP-relative 參考掃描（opcode `0x8b`/`0x8d`、prefix `0x48`/`0x4c`、`modrm & 0xc7 == 5`）與 `.pdata` function lookup（`primaryX64` chained unwind、循環偵測、tiny-leaf `0xcc` padding fallback）。
 - [x] 每個唯一 evaluator 入口寫入 `B0 01 C3`（`Some(true)`）；至少需存在 1 個 experiment 與 1 個 evaluator，否則 fail-closed；拒絕可疑 `0x00`/`0xcc` 入口。
 - [x] 保留 2.0.101652 legacy 路徑：`ClientAccessGate` reader `RVA 0x757ce62` → `B0 02 C3`；`PV_MODE=net-active` 整合兩種版本，錯誤只記錄 log 不 panic。
-- [x] 單元測試 4 個：合成 PE 的 slot + 指標表定位、x64 chained unwind 追蹤、無 experiment fail-closed、evaluator patch 驗證。
+- [x] 單元測試 6 個：合成 PE 的 slot + 指標表定位、x64 chained unwind 追蹤、無 experiment fail-closed、evaluator patch 驗證、唯一 gate mapper patch（`B8 02 00 00 00 C3`，leaf 尾端不覆寫）、mapper 缺少或重複時 fail-closed。
+- [x] 2026-12-19 追加：2.0.101989 重啟仍 No Access → 定位 `ClientAccessGate` leaf mapper `0x1508c419d`，`apply_gate_mapper_bypass()` 改寫為 `mov eax, 2; ret`；`install_gate_bypass()` 在 experiment 路徑先嘗試 evaluator 再嘗試 mapper（mapper 成功即成功，mapper 失敗 fail-closed）。`0x146752590` 7 個 caller 均只判斷 `al == 2`；靜態證據寫入 `docs/technical/access-gate-bypass.md` §3.6。
+- [x] 重啟安全啟動：`Launch-PhoenixVencord.cmd` 改由 `pv-launcher.exe launch` 每次探索最新官方 Phoenix 後注入；`shortcut_paths()` 改用 `SHGetKnownFolderPath`（Desktop／Programs）。
 - [x] 對 2.0.101989 唯讀靜態分析確認 slot-ref evaluators：`0x15085bd71`、`0x1508c426c`；直接字串引用函式不列入 patch（除非也經 slot scan 命中）。
 - [x] 將完整逆向分析（目標 SHA-256、experiment 字串/slot 位址、9 條定位規則、`.pdata` chain unwind、evaluator RVA/範圍、call graph、verify 證據與未知）寫入 `docs/technical/access-gate-bypass.md`，並更新 `docs/technical/README.md` 索引與 `HANDOFF.md` 指標。
 - [ ] 2.0.101989 blocked 帳號的實際 bypass 動態驗證（需隔離 Windows 帳戶／VM；目前沒有 blocked 帳號）。
