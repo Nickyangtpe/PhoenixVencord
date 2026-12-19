@@ -234,31 +234,9 @@ unsafe fn build_header(b: &Builders, active: VencordPage) -> AnySlot {
         TEXT_MUTED,
     );
 
-    let mut tabs = Vec::new();
-    for p in VencordPage::ALL {
-        let is_cur = p == active;
-        let mut pill_st = Style::row();
-        pill_st.padding = Some([6.0, 12.0, 6.0, 12.0]);
-        pill_st.radius = Some(6.0);
-        pill_st.background = Some(if is_cur { BG_ACCENT } else { BG_PILL });
-        pill_st.pointer = true;
-        let txt = label_text(b, p.label(), 12.0, TEXT_PRIMARY);
-        tabs.push(b.div_box(
-            Some(false),
-            Some(&pill_st),
-            Some((KEY_TAB_BASE + p.number() as u64, p.id())),
-            vec![txt],
-        ));
-    }
-
-    let mut tab_row_st = Style::row();
-    tab_row_st.wrap = true;
-    tab_row_st.gap = Some(8.0);
-    let tab_row = b.div_box(Some(false), Some(&tab_row_st), None, tabs);
-
     let mut st = Style::column();
-    st.gap = Some(8.0);
-    b.div_box(Some(true), Some(&st), None, vec![title, subtitle, tab_row])
+    st.gap = Some(6.0);
+    b.div_box(Some(true), Some(&st), None, vec![title, subtitle])
 }
 
 unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
@@ -323,9 +301,27 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
     let filter_row = {
         let mut st = Style::row();
         st.gap = Some(8.0);
-        let b_all = build_button(b, "All", KEY_FILTER_ALL, "pv_filter_all");
-        let b_en = build_button(b, "Enabled", KEY_FILTER_ENABLED, "pv_filter_enabled");
-        let b_dis = build_button(b, "Disabled", KEY_FILTER_DISABLED, "pv_filter_disabled");
+        let b_all = build_styled_button(
+            b,
+            "All",
+            KEY_FILTER_ALL,
+            "pv_filter_all",
+            if filter == PluginFilter::All { BG_ACCENT } else { BG_PILL },
+        );
+        let b_en = build_styled_button(
+            b,
+            "Enabled",
+            KEY_FILTER_ENABLED,
+            "pv_filter_enabled",
+            if filter == PluginFilter::Enabled { BG_ACCENT } else { BG_PILL },
+        );
+        let b_dis = build_styled_button(
+            b,
+            "Disabled",
+            KEY_FILTER_DISABLED,
+            "pv_filter_disabled",
+            if filter == PluginFilter::Disabled { BG_ACCENT } else { BG_PILL },
+        );
         b.div_box(Some(false), Some(&st), None, vec![b_all, b_en, b_dis])
     };
 
@@ -361,12 +357,21 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             } else {
                 "Settings"
             };
-            card_children.push(build_button(
+            let btn_bg = if selected_idx == Some(idx) {
+                BG_ACCENT
+            } else {
+                BG_PILL
+            };
+            let mut btn_row_st = Style::row();
+            btn_row_st.gap = Some(6.0);
+            let btn = build_styled_button(
                 b,
                 btn_label,
                 KEY_PLUGIN_SELECT_BASE + idx as u64,
                 meta.name,
-            ));
+                btn_bg,
+            );
+            card_children.push(b.div_box(Some(false), Some(&btn_row_st), None, vec![btn]));
         }
 
         if selected_idx == Some(idx) {
@@ -436,26 +441,35 @@ unsafe fn build_themes_tab(b: &Builders) -> AnySlot {
         "Theme CSS file: {css_file} | Base theme: {base_theme} | Accent: {accent}"
     );
 
+    let active_idx = match base_theme.as_str() {
+        "dark" => 1,
+        "light" => 2,
+        "midnight" => 3,
+        _ => 0,
+    };
     let mut preset_btns = Vec::new();
     for (idx, name) in THEME_PRESETS.iter().enumerate() {
-        preset_btns.push(build_button(
+        preset_btns.push(build_styled_button(
             b,
             name,
             KEY_THEME_PRESET_BASE + idx as u64,
             name,
+            if idx == active_idx { BG_ACCENT } else { BG_PILL },
         ));
     }
-    preset_btns.push(build_button(
+    preset_btns.push(build_styled_button(
         b,
         "Clear Theme Overrides",
         KEY_CLEAR_THEME,
         "pv_clear_theme",
+        BG_PILL,
     ));
-    preset_btns.push(build_button(
+    preset_btns.push(build_styled_button(
         b,
         "Browse .theme.css (Win32 UI)",
         KEY_QUICK_WIN32_UI,
         "pv_browse_theme",
+        BG_PILL,
     ));
 
     build_card(
@@ -525,11 +539,21 @@ unsafe fn build_button(
     key: u64,
     elem_id: &'static str,
 ) -> AnySlot {
+    build_styled_button(b, label, key, elem_id, BG_ACCENT)
+}
+
+unsafe fn build_styled_button(
+    b: &Builders,
+    label: &'static str,
+    key: u64,
+    elem_id: &'static str,
+    bg: Hsla,
+) -> AnySlot {
     let mut st = Style::row();
     st.align = Some(ALIGN_CENTER);
     st.padding = Some([6.0, 12.0, 6.0, 12.0]);
     st.radius = Some(6.0);
-    st.background = Some(BG_ACCENT);
+    st.background = Some(bg);
     st.pointer = true;
     let txt = label_text(b, label, 12.0, TEXT_PRIMARY);
     b.div_box(Some(false), Some(&st), Some((key, elem_id)), vec![txt])

@@ -5,17 +5,22 @@
 //! `holds_element(sret)` and `SELECTION.shown(self_ptr, client_page)` before
 //! replacing the rendered `AnyElement` with the selected Vencord page.
 
-use super::gpui::{holds_element, record_redraw_context, AnySlot, Builders};
+use super::gpui::{holds_element, record_redraw_context, AnySlot, Builders, SharedString};
 use super::memory::{read_bytes, read_u8};
 use super::pages::build_page;
-use super::selection::SELECTION;
-use super::stub::{encode_abs_jmp_12, encode_section_entry};
+use super::selection::{CARRIER, SELECTION};
+use super::stub::{encode_abs_jmp_12, encode_abs_jmp_14, encode_developer_entry, encode_section_entry};
 use crate::detour::apply_patch;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub const RVA_SETTINGS_SECTION: usize = 0x0012_8bb8;
 pub const RVA_DEVELOPER_RENDER: usize = 0x0e07_0dcd;
+pub const RVA_SETTINGS_TITLE: usize = 0x08ea_3206;
+pub const RVA_SETTINGS_TITLE_JT: usize = 0x162e_7398;
+pub const EXPECTED_TITLE_PROLOGUE: [u8; 14] = [
+    0x56, 0x48, 0x83, 0xec, 0x50, 0x48, 0x89, 0xce, 0x0f, 0xb6, 0xc2, 0x48, 0x8d, 0x0d,
+];
 pub const EXPECTED_PROLOGUE: [u8; 12] = [
     0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53,
 ];
@@ -69,7 +74,7 @@ fn install_developer_render(base: usize) -> Result<(), String> {
     tramp.extend_from_slice(&EXPECTED_PROLOGUE);
     tramp.extend_from_slice(&encode_abs_jmp_12((target + 12) as u64));
 
-    let entry = encode_section_entry(
+    let entry = encode_developer_entry(
         on_developer_enter as *const () as usize as u64,
         tramp_addr as u64,
         on_developer_post as *const () as usize as u64,
@@ -98,7 +103,73 @@ unsafe extern "C" fn on_developer_enter(_sret: usize, _a2: usize, _a3: usize, _a
     }
 }
 
-unsafe extern "C" fn on_developer_post(sret: usize, _a2: usize, _a3: usize, _arg5: usize) {
+static TITLE_TRAMP: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "C" fn settings_title_detour(
+    sret: *mut SharedString,
+    page: u8,
+) -> *mut SharedString {
+    if page == CARRIER {
+        if let Some(vp) = SELECTION.current() {
+            if !sret.is_null() {
+                std::ptr::write_unaligned(sret, SharedString::of(vp.label()));
+                return sret;
+            }
+        }
+    }
+    let tramp: unsafe extern "C" fn(*mut SharedString, u8) -> *mut SharedString =
+        std::mem::transmute(TITLE_TRAMP.load(Ordering::Acquire));
+    tramp(sret, page)
+}
+
+fn install_settings_title(base: usize) -> Result<(), String> {
+    let target = base + RVA_SETTINGS_TITLE;
+    let mut orig = [0u8; 14];
+    if !read_bytes(target, &mut orig) || orig != EXPECTED_TITLE_PROLOGUE {
+        return Err(format!(
+            "settings_title prologue mismatch at {:#x}",
+            RVA_SETTINGS_TITLE
+        ));
+    }
+
+    let page = unsafe {
+        VirtualAlloc(
+            std::ptr::null_mut(),
+            4096,
+            MEM_COMMIT | MEM_RESERVE,
+            PAGE_EXECUTE_READWRITE,
+        )
+    };
+    if page.is_null() {
+        return Err("VirtualAlloc failed for settings_title trampoline".into());
+    }
+
+    let tramp_addr = page as usize;
+    let jt_addr = (base + RVA_SETTINGS_TITLE_JT) as u64;
+    // Replay first 11 bytes + `mov rcx, jt_addr` (replaces 7-byte RIP-rel `lea rcx, [rip+disp]`)
+    // then jump to `target + 18`.
+    let mut tramp = Vec::with_capacity(36);
+    tramp.extend_from_slice(&orig[..11]);
+    tramp.extend_from_slice(&[0x48, 0xB9]); // mov rcx, imm64
+    tramp.extend_from_slice(&jt_addr.to_le_bytes());
+    // Use 14-byte indirect jump so `rax` (holding `movzx eax, dl`) is preserved.
+    tramp.extend_from_slice(&encode_abs_jmp_14((target + 18) as u64));
+
+    unsafe {
+        std::ptr::copy_nonoverlapping(tramp.as_ptr(), tramp_addr as *mut u8, tramp.len());
+    }
+    TITLE_TRAMP.store(tramp_addr, Ordering::Release);
+
+    let patch = encode_abs_jmp_12(settings_title_detour as *const () as usize as u64);
+    apply_patch(target, &patch)?;
+    crate::early_log(format!(
+        "embedded settings_title hook installed at rva={:#x} tramp={tramp_addr:#x}",
+        RVA_SETTINGS_TITLE
+    ));
+    Ok(())
+}
+
+unsafe extern "C" fn on_developer_post(sret: usize, _a2: usize, _window: usize, cx: usize) {
     let _ = std::panic::catch_unwind(|| {
         let base = BASE_ADDR.load(Ordering::Acquire);
         if base == 0 || sret == 0 {
@@ -118,9 +189,9 @@ unsafe extern "C" fn on_developer_post(sret: usize, _a2: usize, _a3: usize, _arg
         if !valid {
             return;
         }
-        // NOTE: `encode_section_entry` only passes `sret, a2, a3, stack_arg5` (NOT `r9` = `cx`),
-        // so `cx` here is actually the 5th argument (`0x149cb4f00` function pointer in `.text`),
-        // NOT `&mut Context`! Do not call `record_redraw_context` on it.
+        if cx != 0 {
+            record_redraw_context(base, cx);
+        }
         let builders = Builders::from_base(base);
         let built: AnySlot = build_page(&builders, page);
         if holds_element((&raw const built) as usize) {
@@ -196,6 +267,9 @@ pub fn install(base: usize) -> Result<(), String> {
         RVA_SETTINGS_SECTION
     ));
     install_developer_render(base)?;
+    if let Err(e) = install_settings_title(base) {
+        crate::early_log(format!("embedded settings_title hook skipped: {e}"));
+    }
     Ok(())
 }
 

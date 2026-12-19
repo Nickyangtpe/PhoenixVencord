@@ -180,6 +180,61 @@ pub fn encode_section_entry(on_enter: u64, trampoline: u64, on_post: u64) -> Vec
     s
 }
 
+/// Builds `developer_render` entry stub (`RVA 0x0e07_0dcd`):
+/// Same prologue/trampoline handling as `encode_section_entry`, except `on_post`
+/// receives the original register args `(sret=rcx, self=rdx, window=r8, cx=r9)`
+/// instead of stack args 5 & 6.
+pub fn encode_developer_entry(on_enter: u64, trampoline: u64, on_post: u64) -> Vec<u8> {
+    let mut s = Vec::with_capacity(160);
+    s.push(0x56); // push rsi
+    s.push(0x57); // push rdi
+    s.extend_from_slice(&[0x48, 0x83, 0xEC, 0x48]); // sub rsp, 0x48
+    s.extend_from_slice(&[0x48, 0x89, 0xCE]); // mov rsi, rcx
+    s.extend_from_slice(&[0x48, 0x89, 0xD7]); // mov rdi, rdx
+    s.extend_from_slice(&[0x4C, 0x89, 0x44, 0x24, 0x38]); // mov [rsp+0x38], r8
+    s.extend_from_slice(&[0x4C, 0x89, 0x4C, 0x24, 0x40]); // mov [rsp+0x40], r9
+
+    // call on_enter
+    s.extend_from_slice(&[0x48, 0xB8]);
+    s.extend_from_slice(&on_enter.to_le_bytes());
+    s.extend_from_slice(&[0xFF, 0xD0]);
+
+    // restore args and copy stack args [rsp+0x80]/[rsp+0x88] to [rsp+0x20]/[rsp+0x28]
+    s.extend_from_slice(&[0x48, 0x89, 0xF1]); // mov rcx, rsi
+    s.extend_from_slice(&[0x48, 0x89, 0xFA]); // mov rdx, rdi
+    s.extend_from_slice(&[0x4C, 0x8B, 0x44, 0x24, 0x38]); // mov r8, [rsp+0x38]
+    s.extend_from_slice(&[0x4C, 0x8B, 0x4C, 0x24, 0x40]); // mov r9, [rsp+0x40]
+    s.extend_from_slice(&[0x48, 0x8B, 0x84, 0x24, 0x80, 0x00, 0x00, 0x00]); // mov rax, [rsp+0x80]
+    s.extend_from_slice(&[0x48, 0x89, 0x44, 0x24, 0x20]); // mov [rsp+0x20], rax
+    s.extend_from_slice(&[0x48, 0x8B, 0x84, 0x24, 0x88, 0x00, 0x00, 0x00]); // mov rax, [rsp+0x88]
+    s.extend_from_slice(&[0x48, 0x89, 0x44, 0x24, 0x28]); // mov [rsp+0x28], rax
+
+    // call trampoline
+    s.extend_from_slice(&[0x48, 0xB8]);
+    s.extend_from_slice(&trampoline.to_le_bytes());
+    s.extend_from_slice(&[0xFF, 0xD0]);
+
+    // save rax
+    s.extend_from_slice(&[0x48, 0x89, 0x44, 0x24, 0x30]); // mov [rsp+0x30], rax
+
+    // call on_post(sret=rsi, self=rdi, window=[rsp+0x38], cx=[rsp+0x40])
+    s.extend_from_slice(&[0x48, 0x89, 0xF1]); // mov rcx, rsi
+    s.extend_from_slice(&[0x48, 0x89, 0xFA]); // mov rdx, rdi
+    s.extend_from_slice(&[0x4C, 0x8B, 0x44, 0x24, 0x38]); // mov r8, [rsp+0x38]
+    s.extend_from_slice(&[0x4C, 0x8B, 0x4C, 0x24, 0x40]); // mov r9, [rsp+0x40]
+    s.extend_from_slice(&[0x48, 0xB8]);
+    s.extend_from_slice(&on_post.to_le_bytes());
+    s.extend_from_slice(&[0xFF, 0xD0]);
+
+    // restore rax and return
+    s.extend_from_slice(&[0x48, 0x8B, 0x44, 0x24, 0x30]); // mov rax, [rsp+0x30]
+    s.extend_from_slice(&[0x48, 0x83, 0xC4, 0x48]); // add rsp, 0x48
+    s.push(0x5F); // pop rdi
+    s.push(0x5E); // pop rsi
+    s.push(0xC3); // ret
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,6 +270,10 @@ mod tests {
 
         let s = encode_section_entry(0x1111, 0x2222, 0x3333);
         assert_eq!(&s[s.len() - 7..], &[0x48, 0x83, 0xC4, 0x48, 0x5F, 0x5E, 0xC3]);
+
+        let d = encode_developer_entry(0x1111, 0x2222, 0x3333);
+        assert_eq!(&d[d.len() - 7..], &[0x48, 0x83, 0xC4, 0x48, 0x5F, 0x5E, 0xC3]);
+        assert!(d.len() < 0x100);
     }
 
     #[test]
