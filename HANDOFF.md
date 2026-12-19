@@ -16,11 +16,15 @@
 - 已驗證（實際跑過）：
   - `cargo test --workspace --offline`：exit 0，63 tests
   - `cargo build --workspace --release --offline`：exit 0
+  - `cargo test -p pv-loader --offline`：exit 0，6 tests（含 `embedded::style` 的 4 個單元測試；本次更新）
+  - `cargo test --workspace --offline`：exit 0，合計 67 tests（6 pv-core + 1 pv-inject + 3 pv-launcher + 6 pv-loader + 47 pv-plugins + 4 pv-proxy；本次更新）
+  - `cargo build --workspace --release --offline`：exit 0（本次更新）
   - 以 `local/PhoenixVencord-Beta/Launch-PhoenixVencord.cmd` 啟動 `local/` 複本：2 秒時 `Zed::Window` 可見、observers installed
   - 獨立 Win32 設定視窗 `PhoenixVencordSettingsWnd` 可見且載入 35 外掛 UI；模擬 `Ctrl+Shift+V` 可顯示（`settings_visible_after=True`），截圖 `local/beta-test/screen-settings-check2.png`
   - Beta zip：`local/PhoenixVencord-Beta-v0.1.0-beta.1.zip`（約 771 KB）
 - 進行中／阻塞：
-  - 原生 GPUI 嵌入設定靜態 ABI 已大幅確認（`local/notes/embedded-ui-2.0.101652.md`）；尚未實作與動態驗證。
+  - **技術報告已建立**：`docs/technical/README.md` 與 `docs/technical/embedded-gpui-settings-2.0.101652.md`（整理 2.0.101652 嵌入 GPUI 設定的 RVA/ABI/layout、StyleRefinement 欄位編碼、click/switch/frames 觀察事實、上游 Vencord 設計基準、目前實作狀態與必驗清單）。逐步證據仍在 `local/notes/embedded-ui-2.0.101652.md`。
+  - 嵌入式原生 GPUI 設定：已新增 `crates/pv-loader/src/embedded.rs` 模組外殼（`pub mod style;`）並在 `lib.rs` 宣告 `mod embedded;`；`embedded/style.rs`（StyleRefinement writer + 4 個單元測試）已修正編譯錯誤並通過 `cargo test -p pv-loader --offline`（6 passed）。hook 安裝/stub/selection/頁面 builder/click/switch 尚未實作，尚未動態驗證。
   - `ClientAccessGate` bypass（RVA `0x757ce62`，patch `B0 02 C3`）與即時已登入 REST 改寫無法安全動態驗證（需隔離測試帳號/VM；不得動用正式帳號或憑證）。
   - 本地複本可能共用 OS keychain session；避免讀取憑證與 `--logout`。
   - Win32 設定視窗靜態標籤繪製問題待檢查（截圖 `local/beta-test/screen-settings-check2.png`）。
@@ -57,6 +61,7 @@
 
 ### 2.3 Oracle / 參考資料（只讀，不複製程式碼）
 
+- 本專案技術報告（可提交）：`docs/technical/embedded-gpui-settings-2.0.101652.md`（索引 `docs/technical/README.md`）。
 - PhoeCord v1.3.8 下載與原始碼：`local/refs/phoecord-downloads/`
   - 可執行檔 `local/refs/phoecord-downloads/bin/phoecord.exe`（只作唯讀 oracle；釋放檔 SHA-256 已驗證，見 `local/notes/phoenix-2.0.101652-native.md`）。
   - 原始碼（參考用）：`local/refs/phoecord-downloads/src/phoecord-1.3.8/crates/...`
@@ -118,7 +123,9 @@ Layouts：HTTP request size `0x168`（body `+0x78`、url `+0xb0`、method `+0xf8
   - `settings_section` = `sub_140128BB8`（RVA `0x128bb8`，6 個 fastcall 參數，`rcx=out`、`rdx=self`，`self+0x614` 為 page byte，case 0x11/Developer 輸出空元素）。
   - Carrier 頁面：**用 page 17（0x11 Developer）**，原生為空頁，替換輸出安全。
   - `settings_sidebar_list`：render `0x14015341e` 內 `0x140157393` 為 `call qword ptr [rip+0x1935fadf]`，CFG slot VA `0x1594b6e78` -> `jmp rax` thunk；列表 Vec header 在 `[rbp+0x1990]`，item size `0xa8`（cap/ptr/len 假設需於 hook 實作驗證）。
-  - 側欄 row builder `sub_1402A0592`（RVA `0x2a0592`，item `0xa8`，captures 0x60 layout `{counted 0x08/0x20/0x28, plain 0x10/0x18/0x30, weak 0x38..0x57, page 0x58}`），page-row vtable VA `0x14130bd410`（drop/size/align/calls[3]）；row icon `+0xa0`、selected byte `+0xa2`。
+  - 側欄 row builder `sub_1402A0592`（RVA `0x2a0592`，item `0xa8`，captures 0x60 layout `{counted 0x08/0x20/0x28, plain 0x10/0x18/0x30, weak 0x38..0x57, page 0x58}`），page-row vtable VA `0x1530bd410`（RVA `0x130bd410`）；row icon `+0xa0`、selected byte `+0xa2`。`settings_sidebar_clone_weak 0xa8d8bd0` **verified valid**.
+  - Switch builders verified on 2.0.101652: `switch_new 0x14de9be1b`, `switch_label 0x149848c40`, `switch_desc 0x14d47f34d`, `switch_on_change 0x14005ca88`, `switch_into_any/div 0x1400b0811`; `RowLayout { len 0x258, labelled 0x1e8, on_change 0x240 }`; `switch_on_change` is monomorphized for a zero-sized closure (ignores r8/r9) so write our own static Rc/vtable at `+0x240/+0x248`.
+  - Style field encodings confirmed from reference `style.rs` (lengths/padding/background/border/radii/opacity/text_color/font_size/enum offsets; `write()` all-or-nothing) — see `local/notes/embedded-ui-2.0.101652.md` §3.2.
   - Element builders：`element_div 0xa717920`（out `0x88` 或 `0x90` bytes，待確認）、`element_into_any 0xa7413f0 -> 0x14a604a30`、`element_push_child 0xa65bf20`、`element_style 0xa72dc70`、`element_text 0xa604820`、`element_group 0xa72e8c0`、`empty_element 0x14935d160`、`shared_string static 0x14a127a50` / `from_str 0x14a7ba007`。
   - 未定：`element_click/id` 真正入口與 interactivity accessor、switch/input/dismiss/frames ABI、`sub_14034F2F0` push ABI、settings_visibility/group/page_changed/layer 確切 RVA。
 
@@ -142,11 +149,11 @@ Layouts：HTTP request size `0x168`（body `+0x78`、url `+0xb0`、method `+0xf8
 
 ## 5. 下一步
 
-1. 依 `local/notes/embedded-ui-2.0.101652.md` 補齊剩餘 ABI（row builder stack args、click/id/interactivity、switch/input/dismiss、frames、push growth、settings_visibility 等）。
-2. 在 `pv-loader` 新增獨立的原生 GPUI 設定模組（例如 `embedded.rs`）：hook sidebar 在 User Settings sidebar 加入 Vencord Settings 段落/頁面列（page 17 carrier），hook `settings_section`（`0x128bb8`）在選取 Vencord 頁時替換輸出；維護自己的 selection/click/redraw 狀態與 vtable（保留 size/align/drop glue）；所有 hook 前驗證 prologue，不符就 fail closed。
-3. 依上游 `settings.tsx` 與 `src/components/settings/tabs/` 實作 Vencord 風格頁面（Vencord、Plugins、Themes 及適用的 Updater/Cloud/Backup/Patch Helper），接上 `pv-core`/`pv-plugins` 的設定存取與儲存；保留獨立 Win32 設定視窗作為 fallback。
-4. 檢查 `local/beta-test/screen-settings-check2.png` 的 Win32 靜態標籤繪製問題。
-5. 跑 `cargo test --workspace --offline`、release build、只在 `local/` 複本做 smoke test；更新 `HANDOFF.md`/README/notes；commit/push；重建 Beta 套件與 zip。
+1. 以 `docs/technical/embedded-gpui-settings-2.0.101652.md` §8–§9 為實作/必驗清單，補齊剩餘 ABI 並實作 `crates/pv-loader/src/embedded.rs`（stub bytes builders、VirtualAlloc near allocator、sidebar list hook、wrapper vtables、settings_section detour/trampoline/post-hook、頁面 builder、click/switch handler、redraw；保留 size/align/drop glue；所有 hook 前驗證 prologue，不符就 fail closed）。
+2. 依上游 `settings.tsx` 與 `src/components/settings/tabs/` 實作 Vencord 風格頁面（Vencord、Plugins、Themes 及適用的 Updater/Cloud/Backup/Patch Helper），接上 `pv-core`/`pv-plugins` 設定存取與儲存；保留獨立 Win32 設定視窗作為 fallback。
+3. 補單元測試（call patch `E8 rel32 90`、abs jmp `48 B8 imm64 FF E0`、stub bytes、selection 語意、captures 驗證、style writer）並跑 `cargo test --workspace --offline`、release build。
+4. 只在 `local/` 複本做 smoke test（確認 sidebar 出現 Vencord 條目、點擊頁面替換、無 crash、日誌只在 `%LOCALAPPDATA%\DiscordPhoenix\`）；更新 `HANDOFF.md`/notes；commit/push；重建 Beta 套件與 zip。
+5. 檢查 `local/beta-test/screen-settings-check2.png` 的 Win32 靜態標籤繪製問題。
 
 ## 6. 觀察／推論／未知分類
 

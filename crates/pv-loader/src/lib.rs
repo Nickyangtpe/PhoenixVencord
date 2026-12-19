@@ -15,6 +15,7 @@
 //! Nothing here reads account data or tokens.
 
 mod detour;
+mod embedded;
 mod ui;
 
 use detour::{apply_patch, install_counting_detour, install_observer_detour, HookTarget};

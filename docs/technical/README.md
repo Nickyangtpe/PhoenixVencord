@@ -1,0 +1,19 @@
+# 技術文件（Technical reports）
+
+本資料夾保存 PhoenixVencord 已驗證的逆向分析、ABI/offset 對照、實作設計與動態測試紀錄。
+敏感或體積較大的原始輸出（反編譯 dump、PE 掃描結果、參考專案節錄）仍放在被 `.gitignore` 忽略的 `local/notes/`，本資料夾只放整理後、可提交的技術報告；不含憑證、帳號資料或個人絕對路徑。
+
+## 報告索引
+
+| 檔案 | 主題 | 對象版本 |
+|---|---|---|
+| [embedded-gpui-settings-2.0.101652.md](embedded-gpui-settings-2.0.101652.md) | 嵌入原生 GPUI 設定（側欄、頁面替換、element/click/style/switch/frames ABI）與實作狀態 | Phoenix 2.0.101652 stable/win |
+
+## 相關本機資源（不進 repo）
+
+- `local/notes/embedded-ui-2.0.101652.md`：逐步觀察紀錄與未知清單（本資料夾報告的來源之一）。
+- `local/notes/phoenix-2.0.101652-native.md`：網路 hook、access gate、detour 引擎與隔離測試筆記。
+- `local/tools/scan_refs.py`：PE mapped 載入、RVA 掃描、Capstone 反組譯工具。
+- `local/ida/phoenix-2.0.101652.i64`：IDA Pro 已分析資料庫（image base `0x140000000`）。
+- `local/refs/`：唯讀參考（PhoeCord 1.3.8 等），只作行為/ABI 對照，不複製程式碼或二進位。
+- 上游行為基準：`../Vencord/`（GPL-3.0-or-later）。
