@@ -312,9 +312,44 @@ fn plugin_chain() -> &'static Chain {
     PLUGIN_CHAIN.get_or_init(|| Chain::new(builtin_plugins()))
 }
 
+/// Resolve the persistent config file path: `PV_CONFIG` if set, otherwise
+/// `config.toml` next to `pv_loader.dll` (or `%LOCALAPPDATA%\PhoenixVencord\config.toml`).
+pub(crate) fn config_file_path() -> std::path::PathBuf {
+    if let Some(p) = std::env::var_os("PV_CONFIG") {
+        if !p.is_empty() {
+            return std::path::PathBuf::from(p);
+        }
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        return std::path::PathBuf::from(local)
+            .join("PhoenixVencord")
+            .join("config.toml");
+    }
+    std::path::PathBuf::from("config.toml")
+}
+
+/// Directory containing `config.toml`, `themes/`, and `quickCss.css`.
+pub(crate) fn settings_dir() -> std::path::PathBuf {
+    config_file_path()
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
+/// Directory containing local `.theme.css` files.
+pub(crate) fn themes_dir() -> std::path::PathBuf {
+    settings_dir().join("themes")
+}
+
+/// Path to the user's QuickCSS file.
+pub(crate) fn quickcss_path() -> std::path::PathBuf {
+    settings_dir().join("quickCss.css")
+}
+
 fn load_config_from_env() -> Config {
-    std::env::var_os("PV_CONFIG")
-        .and_then(|p| std::fs::read_to_string(p).ok())
+    let path = config_file_path();
+    std::fs::read_to_string(path)
+        .ok()
         .and_then(|s| Config::from_toml(&s).ok())
         .unwrap_or_else(pv_plugins::default_config)
 }
@@ -324,13 +359,110 @@ fn host_state() -> &'static Mutex<HostState> {
 }
 
 pub(crate) fn save_config_to_env() {
-    if let Some(path) = std::env::var_os("PV_CONFIG") {
-        if let Ok(hs) = host_state().lock() {
-            if let Ok(toml_str) = hs.config.to_toml() {
-                let _ = std::fs::write(path, toml_str);
+    let path = config_file_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(hs) = host_state().lock() {
+        if let Ok(toml_str) = hs.config.to_toml() {
+            let _ = std::fs::write(&path, toml_str);
+        }
+    }
+}
+
+/// List local `.theme.css` files inside `themes_dir()` sorted by filename.
+pub(crate) fn list_local_themes() -> Vec<std::path::PathBuf> {
+    let dir = themes_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    if name.to_ascii_lowercase().ends_with(".theme.css") {
+                        out.push(p);
+                    }
+                }
             }
         }
     }
+    out.sort();
+    out
+}
+
+/// Ensure `quickCss.css` exists and return its path.
+pub(crate) fn ensure_quickcss_file() -> std::path::PathBuf {
+    let p = quickcss_path();
+    if let Some(parent) = p.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if !p.exists() {
+        let _ = std::fs::write(&p, "/* PhoenixVencord QuickCSS (--token: #RRGGBB;) */\n");
+    }
+    p
+}
+
+/// Load `quickCss.css` contents into `host.config.theme.css` and refresh overlay.
+pub(crate) fn reload_quickcss() -> usize {
+    let p = ensure_quickcss_file();
+    let text = std::fs::read_to_string(&p).unwrap_or_default();
+    let len = text.len();
+    if let Ok(mut hs) = host_state().lock() {
+        let trimmed = text.trim();
+        hs.config.theme.css = if trimmed.is_empty() {
+            None
+        } else {
+            Some(text)
+        };
+    }
+    save_config_to_env();
+    refresh_theme_overlay_from_host();
+    mark_theme_dirty();
+    len
+}
+
+/// Open a file or directory using the Windows shell (best-effort, non-blocking).
+pub(crate) fn open_path_in_shell(path: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer")
+            .arg(path.as_os_str())
+            .spawn();
+    }
+}
+
+/// Export current `Config` as JSON to `<settings_dir>/vencord-backup.json`.
+pub(crate) fn export_settings_json() -> Result<std::path::PathBuf, String> {
+    let dir = settings_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let out_path = dir.join("vencord-backup.json");
+    let json = host_state()
+        .lock()
+        .map_err(|_| "host state poisoned".to_string())?
+        .config
+        .to_json_pretty()
+        .map_err(|e| e.to_string())?;
+    std::fs::write(&out_path, json).map_err(|e| e.to_string())?;
+    Ok(out_path)
+}
+
+/// Import `Config` from `<settings_dir>/vencord-backup.json`, persist to
+/// `config.toml`, and refresh theme overlay.
+pub(crate) fn import_settings_json() -> Result<std::path::PathBuf, String> {
+    let in_path = settings_dir().join("vencord-backup.json");
+    let raw = std::fs::read_to_string(&in_path).map_err(|e| format!("{}: {e}", in_path.display()))?;
+    let parsed = Config::from_json(&raw).map_err(|e| e.to_string())?;
+    {
+        let mut hs = host_state()
+            .lock()
+            .map_err(|_| "host state poisoned".to_string())?;
+        hs.config = parsed;
+    }
+    save_config_to_env();
+    refresh_theme_overlay_from_host();
+    mark_theme_dirty();
+    Ok(in_path)
 }
 
 fn redact_route_ids(route: &str) -> String {
@@ -1401,4 +1533,40 @@ fn calls_in(image: &Image, begin: u32, end: u32) -> Vec<(u32, Vec<u8>)> {
 
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_scan_and_json_backup_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("pv_loader_themes_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let tdir = dir.join("themes");
+        std::fs::create_dir_all(&tdir).unwrap();
+        std::fs::write(tdir.join("b.theme.css"), ":root { --x: #112233; }").unwrap();
+        std::fs::write(tdir.join("a.theme.css"), ":root { --x: #445566; }").unwrap();
+        std::fs::write(tdir.join("ignore.txt"), "not a theme").unwrap();
+        let cfg = dir.join("config.toml");
+        std::env::set_var("PV_CONFIG", &cfg);
+
+        let found = list_local_themes();
+        assert_eq!(found.len(), 2);
+        assert!(found[0].ends_with("a.theme.css"));
+        assert!(found[1].ends_with("b.theme.css"));
+
+        let qc = ensure_quickcss_file();
+        assert!(qc.is_file());
+        std::fs::write(&qc, ":root { --brand-500: #ff55aa; }").unwrap();
+        assert!(reload_quickcss() > 0);
+
+        let exported = export_settings_json().unwrap();
+        assert!(exported.is_file());
+        import_settings_json().unwrap();
+        assert!(cfg.is_file());
+
+        std::env::remove_var("PV_CONFIG");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

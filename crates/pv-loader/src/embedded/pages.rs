@@ -8,7 +8,11 @@
 use super::gpui::{notify_redraw, register_handlers, AnySlot, Builders, SharedString};
 use super::selection::{VencordPage, SELECTION};
 use super::style::{Hsla, Length, Style, ALIGN_CENTER, JUSTIFY_SPACE_BETWEEN};
-use crate::{host_state, mark_theme_dirty, plugin_chain, save_config_to_env};
+use crate::{
+    ensure_quickcss_file, export_settings_json, host_state, import_settings_json,
+    list_local_themes, mark_theme_dirty, open_path_in_shell, plugin_chain,
+    refresh_theme_overlay_from_host, reload_quickcss, save_config_to_env, settings_dir, themes_dir,
+};
 use pv_core::SettingValue;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Mutex;
@@ -25,7 +29,14 @@ const KEY_FILTER_DISABLED: u64 = 212;
 const KEY_CLEAR_THEME: u64 = 220;
 const KEY_THEME_TAB_LOCAL: u64 = 221;
 const KEY_THEME_TAB_ONLINE: u64 = 222;
+const KEY_OPEN_SETTINGS_DIR: u64 = 223;
+const KEY_OPEN_THEMES_DIR: u64 = 224;
+const KEY_EDIT_QUICKCSS: u64 = 225;
+const KEY_RELOAD_THEMES: u64 = 226;
+const KEY_BACKUP_EXPORT: u64 = 227;
+const KEY_BACKUP_IMPORT: u64 = 228;
 const KEY_THEME_PRESET_BASE: u64 = 300; // + idx
+const KEY_THEME_FILE_BASE: u64 = 400; // + idx in list_local_themes()
 const KEY_PLUGIN_TOGGLE_BASE: u64 = 1000; // + plugin index
 const KEY_PLUGIN_SELECT_BASE: u64 = 2000; // + plugin index
 const KEY_SETTING_TOGGLE_BASE: u64 = 3000; // + setting idx for selected plugin
@@ -102,6 +113,48 @@ fn handle_click(key: u64) {
             THEME_SUBTAB.store(1, Ordering::Release);
             notify_redraw();
         }
+        KEY_OPEN_SETTINGS_DIR => {
+            let dir = settings_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            open_path_in_shell(&dir);
+            set_status(format!("Opened settings folder: {}", dir.display()));
+            notify_redraw();
+        }
+        KEY_OPEN_THEMES_DIR => {
+            let dir = themes_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            open_path_in_shell(&dir);
+            set_status(format!("Opened themes folder: {}", dir.display()));
+            notify_redraw();
+        }
+        KEY_EDIT_QUICKCSS => {
+            let p = ensure_quickcss_file();
+            open_path_in_shell(&p);
+            set_status(format!("Opened QuickCSS: {}", p.display()));
+            notify_redraw();
+        }
+        KEY_RELOAD_THEMES => {
+            let css_len = reload_quickcss();
+            let count = list_local_themes().len();
+            set_status(format!(
+                "Reloaded {count} local theme(s) & QuickCSS ({css_len} bytes)."
+            ));
+            notify_redraw();
+        }
+        KEY_BACKUP_EXPORT => {
+            match export_settings_json() {
+                Ok(p) => set_status(format!("Exported settings JSON to {}", p.display())),
+                Err(e) => set_status(format!("Export failed: {e}")),
+            }
+            notify_redraw();
+        }
+        KEY_BACKUP_IMPORT => {
+            match import_settings_json() {
+                Ok(p) => set_status(format!("Imported settings JSON from {}", p.display())),
+                Err(e) => set_status(format!("Import failed: {e}")),
+            }
+            notify_redraw();
+        }
         KEY_CLEAR_THEME => {
             if let Ok(mut host) = host_state().lock() {
                 host.config.theme.base_theme = None;
@@ -111,6 +164,7 @@ fn handle_click(key: u64) {
                 host.config.theme.css_file = None;
             }
             save_config_to_env();
+            refresh_theme_overlay_from_host();
             mark_theme_dirty();
             set_status("Cleared active theme overrides.");
             notify_redraw();
@@ -127,9 +181,39 @@ fn handle_click(key: u64) {
                 host.config.theme.base_theme = preset;
             }
             save_config_to_env();
+            refresh_theme_overlay_from_host();
             mark_theme_dirty();
             set_status(format!("ManaTheme preset set to {}", THEME_PRESETS[idx]));
             notify_redraw();
+        }
+        k if (KEY_THEME_FILE_BASE..KEY_THEME_FILE_BASE + 128).contains(&k) => {
+            let idx = (k - KEY_THEME_FILE_BASE) as usize;
+            let themes = list_local_themes();
+            if let Some(path) = themes.get(idx) {
+                let path_str = path.to_string_lossy().to_string();
+                let mut active_now = false;
+                if let Ok(mut host) = host_state().lock() {
+                    if host.config.theme.css_file.as_deref() == Some(path_str.as_str()) {
+                        host.config.theme.css_file = None;
+                        active_now = false;
+                    } else {
+                        host.config.theme.css_file = Some(path_str);
+                        active_now = true;
+                    }
+                }
+                save_config_to_env();
+                refresh_theme_overlay_from_host();
+                mark_theme_dirty();
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("theme");
+                set_status(format!(
+                    "{} local theme: {name}",
+                    if active_now { "Enabled" } else { "Disabled" }
+                ));
+                notify_redraw();
+            }
         }
         k if (KEY_PLUGIN_SELECT_BASE..KEY_PLUGIN_SELECT_BASE + 512).contains(&k) => {
             let idx = (k - KEY_PLUGIN_SELECT_BASE) as usize;
@@ -350,14 +434,14 @@ unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
                 build_styled_button(
                     b,
                     "Edit QuickCSS",
-                    KEY_QUICK_WIN32_UI,
+                    KEY_EDIT_QUICKCSS,
                     "pv_qa_quickcss",
                     BG_PILL,
                 ),
                 build_styled_button(
                     b,
                     "Open Settings Folder",
-                    KEY_QUICK_WIN32_UI,
+                    KEY_OPEN_SETTINGS_DIR,
                     "pv_qa_folder",
                     BG_PILL,
                 ),
@@ -775,21 +859,21 @@ unsafe fn build_themes_tab(b: &Builders) -> AnySlot {
                     build_styled_button(
                         b,
                         "Open Themes Folder",
-                        KEY_QUICK_WIN32_UI,
+                        KEY_OPEN_THEMES_DIR,
                         "pv_open_themes_dir",
                         BG_PILL,
                     ),
                     build_styled_button(
                         b,
                         "Load missing Themes",
-                        KEY_QUICK_LOG,
+                        KEY_RELOAD_THEMES,
                         "pv_reload_themes",
                         BG_PILL,
                     ),
                     build_styled_button(
                         b,
                         "Edit QuickCSS",
-                        KEY_QUICK_WIN32_UI,
+                        KEY_EDIT_QUICKCSS,
                         "pv_themes_quickcss",
                         BG_PILL,
                     ),
@@ -834,6 +918,40 @@ unsafe fn build_themes_tab(b: &Builders) -> AnySlot {
             "pv_clear_theme",
             BG_PILL,
         ));
+        let local_files = list_local_themes();
+        let mut theme_file_btns = Vec::new();
+        for (idx, path) in local_files.iter().take(64).enumerate() {
+            let file_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("theme.css");
+            let is_active = css_file == path.to_string_lossy();
+            theme_file_btns.push(build_owned_button(
+                b,
+                if is_active {
+                    format!("✓ {file_name}")
+                } else {
+                    file_name.to_string()
+                },
+                KEY_THEME_FILE_BASE + idx as u64,
+                "pv_theme_file",
+                if is_active { BG_ACCENT } else { BG_PILL },
+            ));
+        }
+        let local_files_card = build_card(
+            b,
+            "Installed .theme.css Files",
+            Some(SharedString::from_owned(if local_files.is_empty() {
+                format!(
+                    "No .theme.css files found yet. Place files in {} and click \"Load missing Themes\".",
+                    themes_dir().display()
+                )
+            } else {
+                format!("Found {} theme file(s). Click one to toggle it active.", local_files.len())
+            })),
+            theme_file_btns,
+        );
+
         let overrides_card = build_card(
             b,
             "ManaTheme Overrides (Phoenix)",
@@ -849,7 +967,15 @@ unsafe fn build_themes_tab(b: &Builders) -> AnySlot {
             Some(true),
             Some(&col_st),
             None,
-            vec![tab_row, warn_card, find_card, ext_card, local_actions_bar, overrides_card],
+            vec![
+                tab_row,
+                warn_card,
+                find_card,
+                ext_card,
+                local_actions_bar,
+                local_files_card,
+                overrides_card,
+            ],
         )
     } else {
         let online_card = build_card(
@@ -1095,14 +1221,14 @@ unsafe fn build_backup_tab(b: &Builders) -> AnySlot {
             build_styled_button(
                 b,
                 "Import Settings",
-                KEY_QUICK_WIN32_UI,
+                KEY_BACKUP_IMPORT,
                 "pv_backup_import",
                 BG_ACCENT,
             ),
             build_styled_button(
                 b,
                 "Export Settings",
-                KEY_QUICK_WIN32_UI,
+                KEY_BACKUP_EXPORT,
                 "pv_backup_export",
                 BG_ACCENT,
             ),
@@ -1123,10 +1249,6 @@ unsafe fn build_backup_tab(b: &Builders) -> AnySlot {
             btns,
         ],
     )
-}
-
-unsafe fn build_info_tab(b: &Builders, title: &'static str, body: &'static str) -> AnySlot {
-    build_card(b, title, Some(SharedString::of(body)), Vec::new())
 }
 
 unsafe fn build_card(
@@ -1173,6 +1295,23 @@ unsafe fn build_button(
     elem_id: &'static str,
 ) -> AnySlot {
     build_styled_button(b, label, key, elem_id, BG_ACCENT)
+}
+
+unsafe fn build_owned_button(
+    b: &Builders,
+    label: String,
+    key: u64,
+    elem_id: &'static str,
+    bg: Hsla,
+) -> AnySlot {
+    let mut st = Style::row();
+    st.align = Some(ALIGN_CENTER);
+    st.padding = Some([6.0, 12.0, 6.0, 12.0]);
+    st.radius = Some(6.0);
+    st.background = Some(bg);
+    st.pointer = true;
+    let txt = styled_text(b, SharedString::from_owned(label), 12.0, TEXT_PRIMARY);
+    b.div_box(Some(false), Some(&st), Some((key, elem_id)), vec![txt])
 }
 
 unsafe fn build_styled_button(

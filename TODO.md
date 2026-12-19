@@ -53,9 +53,10 @@
 - [ ] 重建 Beta 套件與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（含最新 `pv_loader.dll`）。
 
 ## B. 架構與功能主線（目前優先）
-- [ ] **設定持久化與熱重載閉環**：確認嵌入式設定與 Win32 設定視窗共用同一份 `config.toml` 檔案寫入（不只寫 `PV_CONFIG` env），重啟複本後狀態完整保留。
-- [ ] **Themes 實檔掃描與套用**：實作 `themes/` 目錄掃描列出 `.theme.css`、單擊切換啟用/停用並立即觸發 `mark_theme_dirty()` 重繪；補齊 QuickCSS 讀寫。
-- [ ] **Backup & Restore 實作**：在 `pv-loader` 內提供不依賴 JS 的 JSON 設定匯出/匯入函式（與 `config.toml` 雙向轉換），並接上嵌入式按鈕。
+- [x] **設定持久化與熱重載閉環**：`config_file_path()` 在未設 `PV_CONFIG` 時自動回落至 `%LOCALAPPDATA%\PhoenixVencord\config.toml` 並建立目錄；切換主題/預設時補上 `refresh_theme_overlay_from_host()`（修正先前只設 `THEME_DIRTY` 未重建 overlay 的 bug）。
+- [x] **Themes 實檔掃描與套用**：實作 `list_local_themes()`（掃描 `themes/*.theme.css`）、`ensure_quickcss_file()`、`reload_quickcss()`，並接上嵌入式 `Themes` 分頁按鈕（單擊切換啟用/停用並立即刷新 overlay）。
+- [x] **Backup & Restore 實作**：`pv-core` 新增 `Config::from_json` / `to_json_pretty`；`pv-loader` 實作 `export_settings_json()` / `import_settings_json()`（`vencord-backup.json`），已接上嵌入式按鈕並附單元測試。
+- [x] **Quick Actions 實際接線**：`Open Settings Folder`、`Open Themes Folder`、`Edit QuickCSS` 透過 `explorer` 開啟實際路徑。
 - [ ] **Plugins 行為深化與擴充**：檢視現有 35 個外掛與上游 Vencord (`../Vencord/src/plugins/`) 的缺口，優先補齊網路層/Gateway 層可直接運作的外掛。
 - [ ] **跨版本韌性 / 簽章掃描**：檢視 `pv-loader` 內硬編碼 RVA 的 fallback 與 prologue 檢查，降低未來 Phoenix 小改版失效風險。
 - [ ] 檢查 `local/beta-test/screen-settings-check2.png`：Win32 設定視窗靜態標籤是否仍不可見，必要時修正。

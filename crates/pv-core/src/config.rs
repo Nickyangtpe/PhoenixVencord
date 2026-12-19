@@ -98,6 +98,14 @@ impl Config {
         toml::to_string_pretty(self)
     }
 
+    pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(text)
+    }
+
+    pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+
     pub fn is_enabled(&self, id: &str, required: bool) -> bool {
         if required {
             return true;
@@ -139,6 +147,24 @@ mod tests {
         assert_eq!(
             parsed.plugins["silentTyping"].settings["showTypingIn"].as_str(),
             Some("123,456")
+        );
+    }
+
+    #[test]
+    fn roundtrips_json_config() {
+        let mut cfg = Config::default();
+        cfg.set_enabled("clearURLs", true);
+        cfg.set_setting("noTrack", "disableAnalytics", SettingValue::Bool(true));
+        cfg.theme.base_theme = Some("midnight".into());
+        cfg.theme.accent_hex = Some("#5865f2".into());
+        let json = cfg.to_json_pretty().unwrap();
+        let parsed = Config::from_json(&json).unwrap();
+        assert!(parsed.is_enabled("clearURLs", false));
+        assert_eq!(parsed.theme.base_theme.as_deref(), Some("midnight"));
+        assert_eq!(parsed.theme.accent_hex.as_deref(), Some("#5865f2"));
+        assert_eq!(
+            parsed.plugins["noTrack"].settings["disableAnalytics"].as_bool(),
+            Some(true)
         );
     }
 

@@ -21,6 +21,12 @@
   - `4cdce38` 新增 `encode_title_entry` 傳入 caller return addr 保留左側原本 `開發人員` 標籤；完善全 7 頁結構
   - `3e84737` **依使用者提供的原版 Vencord 截圖 1:1 對齊視覺版面**：移除重複的大標題與副標、薰衣草粉 `Support the Project` 橫幅、平面 `Settings` 開關區 + `Notifications`、`Plugins` 雙欄卡片網格 + 綠底 `Plugin Management`、`Themes` 的 `Find Themes` / `External Resources` / `Local Themes` 操作列、`Cloud` 的 `Backend URL` 輸入框 + 綠/紅按鈕、`Backup & Restore` 的綠底 `Warning` 卡片 + 雙藍按鈕
   - `7d8f226` 新增 `Builders::switch_only`，將 `Plugins` 卡片升級為原版 `AddonCard` 單列標題布局（左名稱、右 `[Settings] [Toggle]`、下方說明）並移除根容器背景色以融入 Discord 原生背景
+  - `2c5ba15` 全 repo Markdown 文件同步整理至 `55e2bd1`，優先順序切換為架構與功能優先
+  - 功能閉環實作（`pv-core` + `pv-loader`）：
+    - `Config::from_json` / `to_json_pretty`（`pv-core`）
+    - `config_file_path()`（未設 `PV_CONFIG` 時回落 `%LOCALAPPDATA%\PhoenixVencord\config.toml`）、`themes_dir()` / `list_local_themes()`、`ensure_quickcss_file()` / `reload_quickcss()`、`open_path_in_shell()`、`export_settings_json()` / `import_settings_json()`
+    - 修正 `pages.rs` 切換主題預設 / 清除主題時漏呼叫 `refresh_theme_overlay_from_host()` 的 bug
+    - 嵌入式 `Vencord` / `Themes` / `Backup & Restore` 按鈕已接上真實檔案系統與 JSON 匯出/匯入動作；`cargo test --workspace --offline` **82 passed**
   - 更早：網路 hook、主題 `mana_theme_sync` reload、`pv-proxy`、`pv-core`、`pv-plugins` 等
 - 已驗證（實際跑過）：
   - `cargo test --workspace --offline`：exit 0，合計 **80 tests passed**（6 pv-core + 1 pv-inject + 3 pv-launcher + 19 pv-loader + 47 pv-plugins + 4 pv-proxy）
