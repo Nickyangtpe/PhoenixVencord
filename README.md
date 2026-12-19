@@ -3,7 +3,7 @@
 > 把 Vencord 的外掛能力帶到 Discord 新版原生用戶端 **Discord Phoenix**（Rust + GPUI）的移植專案。
 > **最終目標：讓幾乎所有 Vencord 插件都能移植到 Phoenix；使用體驗要與原版 Vencord 幾乎一樣（只是換成 Phoenix 版），並且提供安裝器可直接安裝。**
 > 做法：**先測試與驗證，再逐步完成移植；完整移植放在最後階段。**
-> 目前階段：**Beta v0.1.0-beta.2**（35 個內建外掛、80 個單元測試、網路/Gateway/ManaTheme hook 與 **7 個嵌入式原生 GPUI 設定頁面**已於 `local/` 複本實機驗證通過；後續優先完善架構與功能，再繼續精細 UI 還原與安裝器）。
+> 目前階段：**Beta v0.1.0-beta.2**（44 個內建外掛、103 個單元測試、網路/Gateway/ManaTheme hook、**7 個嵌入式原生 GPUI 設定頁面**、**原生右鍵選單 Hook** 與 **自訂 Modal/MessageBox 彈窗引擎** 已於 `local/` 複本實機驗證通過；後續持續完善架構與功能，再推進精細 UI 還原與安裝器）。
 
 本文件記錄截至 **2026-12-19** 的研究結果、本機唯讀觀察、可行性分析與移植路線圖。
 所有「未驗證」的推論都明確標示；不要把它們當成已證實的事實。
@@ -256,12 +256,32 @@
   - 封裝後的 `pv-inject.exe` + `pv_loader.dll` + `config.toml`：存活 8 秒。
   - `pv-launcher.exe` GUI：建立視窗後存活 2 秒（之後終止本地啟動器行程）；`check-local` 接受 local 複本（exit 0）、拒絕正式安裝路徑（exit 1）。
 - **透明問題的第二個因素：移除 `--start-minimized`（`crates/pv-launcher/src/main.rs`）**：使用者回報按下 Launch 後初始視窗透明、點任務欄圖示重新開啟才正常。隔離複本實測確認 `--start-minimized` 會讓 `Zed::Window` 在前 6 秒保持 `visible=False`；移除後 t=1s 即為 `visible=True`、非 iconic、非 layered（`exstyle=0x240100`）。已從 `install_bundle` 產生的 `Launch-PhoenixVencord.cmd` 範本移除 `--start-minimized`，並加單元測試防止回歸。
-- **尚未驗證 / 已知限制**：登入帳號下的完整外掛行為、真實訊息送出改寫與 ClientAccessGate bypass 未驗證；GPUI 原生設定分頁與 ContextMenu 嵌入尚未實作（目前為行程內獨立 Win32 視窗）；`.theme.css` 僅支援 `--token: #hex;` 顏色變數，不支援完整 CSS 版面。
+- **尚未驗證 / 已知限制**：登入帳號下的完整外掛行為、真實訊息送出改寫與 ClientAccessGate bypass 未驗證；側邊欄圖示與搜尋輸入框待逆向；`.theme.css` 支援 `--token: #hex;` 顏色變數，完整 CSS 版面佈局排後。
 
-- **嵌入原生 GPUI 設定研究（2026-12-19，靜態 + 單元測試）**：
-  - 已建立可提交技術報告 `docs/technical/embedded-gpui-settings-2.0.101652.md`（索引 `docs/technical/README.md`），整理 2.0.101652 的設定側欄 render `0x15341e`、list call `0x140157393`（CFG slot `0x1594b6e78`）、row builder `0x2a0592`、`settings_section 0x140128bb8`（page byte `+0x614`、carrier 用 page 17/Developer）、element builders、StyleRefinement、click/switch/frames 與上游 Vencord 設計基準；逐步證據在 `local/notes/embedded-ui-2.0.101652.md`。
-  - `crates/pv-loader/src/embedded/style.rs` 完成 `StyleRefinement` all-or-nothing writer（4 個單元測試）；`embedded.rs` 目前僅是模組外殼，側欄 hook／頁面替換／click／switch 尚未實作，尚未在 Phoenix 行程上動態驗證。
-  - 最近一次實際執行：`cargo test --workspace --offline` 67 passed（6 pv-core + 1 pv-inject + 3 pv-launcher + 6 pv-loader + 47 pv-plugins + 4 pv-proxy）；`cargo build --workspace --release --offline` exit 0。
+### 2.13 嵌入式原生 GPUI 設定全 7 頁、右鍵選單 Hook 與自訂彈窗引擎（2026-12-19，觀察與實機驗證）
+
+- **嵌入式原生 GPUI 設定（7 個分頁全部實作）**：
+  - Hook 實機 `DeveloperPage::render`（`RVA 0x0e07_0dcd`）、`settings_section`（`RVA 0x0012_8bb8`）、`settings_title`（`RVA 0x08ea_3206`）與 `settings_sidebar`（`RVA 0x157393`），成功將 Vencord 設定無縫嵌入 Discord Phoenix 原生設定側欄與主頁面。
+  - 完成 7 個分頁版面與雙欄卡片網格（`AddonCard`）：`Vencord`（Quick Actions、平面 Settings、Notifications）、`Plugins`（雙欄外掛卡片、開關、展開設定支援布林/整數/選項膠囊）、`Themes`（本地主題掃描、開關切換、QuickCSS 讀寫）、`Updater`、`Cloud`、`Backup & Restore`（JSON 匯入匯出）、`Patch Helper`。
+  - 支援頁內點擊即時重繪（`notify_redraw`）、設定持久化（自動回落保存於 `%LOCALAPPDATA%\PhoenixVencord\config.toml`）。
+- **原生右鍵選單 Hook（Context Menu Detour）**：
+  - 定位 Phoenix 2.0.101652 原生選單開啟函式 `open_context_menu`（`RVA 0x0549_781d` / VA `0x14549781d`），其 caller 傳入之第 5 個引數為 `&mut Vec<MenuItem>`。
+  - 掌握 `MenuItem` 二進位結構（大小 `0x218`，tag `2` = Action，closure data 在 `+0x10`，vtable 在 `+0x18`，`SharedString` 標籤在 `+0xb0`，危險紅字樣式在 `+0x206`），以及 `Vec<MenuItem>::grow_one` 擴充輔助函式（`RVA 0x07c5_5c1b`）。
+  - 自動偵測選單情境（Message / User / Channel / Server / Attachment），安全複製樣板並寫入外掛自訂項目與 trampoline 點擊回調。
+- **自訂原生 Modal / MessageBox 彈窗引擎**：
+  - 實作 `crates/pv-core/src/ui.rs` 與 `crates/pv-loader/src/embedded/modal.rs`。
+  - 於 GPUI 視窗根節點渲染全螢幕半透明遮罩（scrim）與 Discord 原生深色圓角卡片對話框，支援大標題、格式化文字內文、核取方塊、多樣式操作按鈕（Primary 藍紫、Secondary 灰、Critical 紅），支援 Escape 與遮罩點擊關閉。
+  - 提供系統剪貼簿原生複製 `copy_to_clipboard`（Win32 `OpenClipboard`/`SetClipboardData`/`CF_UNICODETEXT`）與跨執行緒 Win32 `MessageBoxW` fallback。
+  - `Backup & Restore` 匯入與清除主題設定完整串接原生確認對話框（`show_confirm_dialog`）與提示訊息（`show_message_box`）。
+- **原生 UI 驅動外掛擴充（累計 44 個內建外掛）**：
+  - `CopyUserURLs`（使用者右鍵選單「Copy User URL」並彈出原生提示）。
+  - `ViewRaw`（右鍵選單「View Raw {Type}」，開啟原生 Modal 展示格式化 JSON 並支援一鍵複製）。
+  - `ViewIcons`（使用者/伺服器/頻道右鍵選單「View Avatar」、「View Server Icon」、「View Banner」等，並開啟預覽 Modal 與複製連結）。
+  - `MessageLogger`（整合訊息與頻道右鍵選單「Clear Message History」與「Clear Message Log」原生確認彈窗）。
+- **測試與建置狀態**：
+  - `cargo test --workspace --offline`：**103 tests 全部通過（0 failed）**。
+  - `cargo build --workspace --release --offline`：成功，已更新至 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（2,303,011 bytes）。
+  - 實機 smoke test：`local/phoenix-2.0.101652/Discord.exe` 啟動、渲染與退出皆無異常。
 
 ## 3. 公開資料整理
 

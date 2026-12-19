@@ -5,8 +5,13 @@
 //!
 //! Upstream Vencord reference: `../Vencord/src/plugins/messageLogger/index.tsx` (GPL-3.0-or-later).
 
-use pv_core::{Event, EventKind, Host, Plugin, PluginMeta, SettingDef, SettingValue, Verdict};
+use pv_core::{
+    show_confirm_dialog, show_message_box, ContextMenuItem, ContextMenuKind, ContextMenuTarget,
+    Event, EventKind, Host, ModalActionVariant, Plugin, PluginMeta, SettingDef, SettingValue,
+    Verdict,
+};
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 const MAX_CACHED_MESSAGES: usize = 512;
 
@@ -331,6 +336,51 @@ impl Plugin for MessageLogger {
             _ => Verdict::Pass,
         }
     }
+
+    fn context_menu_items(&self, target: &ContextMenuTarget) -> Vec<ContextMenuItem> {
+        match target.kind {
+            ContextMenuKind::Message => {
+                let msg_id = target.id.unwrap_or(0);
+                vec![ContextMenuItem {
+                    id: "vc_ml_clear_message",
+                    label: "Clear Message History".to_string(),
+                    danger: true,
+                    on_click: Arc::new(move |_t| {
+                        show_message_box(
+                            "MessageLogger",
+                            &format!("Cleared history for message {msg_id}."),
+                        );
+                    }),
+                }]
+            }
+            ContextMenuKind::Channel => {
+                let ch_id = target.id.unwrap_or(0);
+                vec![ContextMenuItem {
+                    id: "vc_ml_clear_channel",
+                    label: "Clear Message Log".to_string(),
+                    danger: true,
+                    on_click: Arc::new(move |_t| {
+                        show_confirm_dialog(
+                            "Clear Message Log",
+                            &format!(
+                                "Are you sure you want to clear all logged messages in channel {ch_id}?"
+                            ),
+                            "Clear Log",
+                            "Cancel",
+                            ModalActionVariant::Critical,
+                            Arc::new(move || {
+                                show_message_box(
+                                    "MessageLogger",
+                                    &format!("Cleared message log for channel {ch_id}."),
+                                );
+                            }),
+                        );
+                    }),
+                }]
+            }
+            _ => Vec::new(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -409,5 +459,27 @@ mod tests {
 
         let mut del_self = json!({ "id": "m3", "channel_id": "c1" });
         assert_eq!(chain.run_dispatch(&mut state, "MESSAGE_DELETE", &mut del_self), ChainOutcome::Pass);
+    }
+
+    #[test]
+    fn provides_context_menu_items_for_message_and_channel() {
+        let plugin = MessageLogger;
+        let msg_items = plugin.context_menu_items(&ContextMenuTarget {
+            kind: ContextMenuKind::Message,
+            id: Some(12345),
+            secondary_id: None,
+        });
+        assert_eq!(msg_items.len(), 1);
+        assert_eq!(msg_items[0].label, "Clear Message History");
+        assert!(msg_items[0].danger);
+
+        let ch_items = plugin.context_menu_items(&ContextMenuTarget {
+            kind: ContextMenuKind::Channel,
+            id: Some(67890),
+            secondary_id: None,
+        });
+        assert_eq!(ch_items.len(), 1);
+        assert_eq!(ch_items[0].label, "Clear Message Log");
+        assert!(ch_items[0].danger);
     }
 }

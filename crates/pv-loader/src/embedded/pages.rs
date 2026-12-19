@@ -13,9 +13,11 @@ use crate::{
     list_local_themes, mark_theme_dirty, open_path_in_shell, plugin_chain,
     refresh_theme_overlay_from_host, reload_quickcss, save_config_to_env, settings_dir, themes_dir,
 };
-use pv_core::SettingValue;
+use pv_core::{
+    show_confirm_dialog, show_message_box, ModalActionVariant, SettingValue,
+};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 // Callback key spaces (disjoint, <= MAX_CALLBACKS = 4096 total).
 const KEY_TAB_BASE: u64 = 100; // + 1..=7
@@ -149,16 +151,47 @@ fn handle_click(key: u64) {
         }
         KEY_BACKUP_EXPORT => {
             match export_settings_json() {
-                Ok(p) => set_status(format!("Exported settings JSON to {}", p.display())),
-                Err(e) => set_status(format!("Export failed: {e}")),
+                Ok(p) => {
+                    set_status(format!("Exported settings JSON to {}", p.display()));
+                    show_message_box(
+                        "Backup Exported",
+                        &format!("Settings successfully exported to:\n{}", p.display()),
+                    );
+                }
+                Err(e) => {
+                    set_status(format!("Export failed: {e}"));
+                    show_message_box("Export Failed", &format!("Failed to export settings:\n{e}"));
+                }
             }
             notify_redraw();
         }
         KEY_BACKUP_IMPORT => {
-            match import_settings_json() {
-                Ok(p) => set_status(format!("Imported settings JSON from {}", p.display())),
-                Err(e) => set_status(format!("Import failed: {e}")),
-            }
+            show_confirm_dialog(
+                "Restore Settings Backup",
+                "Are you sure you want to restore settings from vencord-backup.json? Current settings will be overwritten.",
+                "Restore",
+                "Cancel",
+                ModalActionVariant::Critical,
+                Arc::new(|| {
+                    match import_settings_json() {
+                        Ok(p) => {
+                            set_status(format!("Imported settings JSON from {}", p.display()));
+                            show_message_box(
+                                "Settings Restored",
+                                &format!("Settings successfully restored from:\n{}", p.display()),
+                            );
+                        }
+                        Err(e) => {
+                            set_status(format!("Import failed: {e}"));
+                            show_message_box(
+                                "Restore Failed",
+                                &format!("Failed to restore settings:\n{e}"),
+                            );
+                        }
+                    }
+                    notify_redraw();
+                }),
+            );
             notify_redraw();
         }
         KEY_CLEAR_THEME => {

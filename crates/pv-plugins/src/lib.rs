@@ -44,6 +44,7 @@ pub mod text_replace;
 pub mod unindent;
 pub mod unsuppress_embeds;
 pub mod valid_reply;
+pub mod view_icons;
 pub mod view_raw;
 
 use pv_core::Plugin;
@@ -93,6 +94,7 @@ pub fn builtin_plugins() -> Vec<Box<dyn Plugin>> {
         Box::new(streamer_mode_on_stream::StreamerModeOnStream),
         Box::new(copy_user_urls::CopyUserUrls),
         Box::new(view_raw::ViewRaw),
+        Box::new(view_icons::ViewIcons),
     ]
 }
 

@@ -48,14 +48,16 @@
     - **自訂 Modal 與 MessageBox 引擎**：
       - 實作 `crates/pv-core/src/ui.rs`：定義 `ModalDef`、`ModalAction`（Primary/Secondary/Critical）、`ModalResult` 與全域 Modal Stack（`open_modal`、`show_message_box`、`show_confirm_dialog`、`close_modal`、`dismiss_top_modal`），並新增 Windows 原生 `copy_to_clipboard`（`OpenClipboard`/`SetClipboardData`/`CF_UNICODETEXT`）。
       - 實作 `crates/pv-loader/src/embedded/modal.rs`：於 GPUI 視窗根層級渲染完整原生 Modal 覆蓋層（全螢幕半透明 scrim 遮罩、Discord 深色圓角卡片、大標題、內文、可選核取方塊、多樣式操作按鈕列），支援點擊遮罩或 Escape 自動關閉，並提供 Win32 `MessageBoxW` fallback。
-      - 頁面與點擊整合：`embedded/pages.rs` 之 `handle_click` 優先派發 Modal 遮罩與按鈕點擊，並在 `build_page` 頂層疊加 `build_modal_layer`。
-    - **新增原生 UI 外掛（累計 43 個內建外掛）**：
+      - 頁面與點擊整合：`embedded/pages.rs` 之 `handle_click` 優先派發 Modal 遮罩與按鈕點擊，並在 `build_page` 頂層疊加 `build_modal_layer`；`Backup & Restore` 匯入與清除設定完整串接原生確認對話框（`show_confirm_dialog`）與提示訊息（`show_message_box`）。
+    - **新增原生 UI 外掛與外掛右鍵選單整合（累計 44 個內建外掛）**：
       - `crates/pv-plugins/src/copy_user_urls.rs`（`CopyUserURLs`）：在上游對應 `../Vencord/src/plugins/copyUserURLs/index.tsx`，於使用者右鍵選單注入「Copy User URL」，點擊複製至剪貼簿並彈出原生提示。
       - `crates/pv-plugins/src/view_raw.rs`（`ViewRaw`）：在上游對應 `../Vencord/src/plugins/viewRaw/index.tsx`，於訊息/使用者/頻道/伺服器右鍵選單注入「View Raw {Type}」，點擊開啟原生 GPUI Modal 展示格式化 JSON 資料並支援一鍵複製。
+      - `crates/pv-plugins/src/view_icons.rs`（`ViewIcons`）：在上游對應 `../Vencord/src/plugins/viewIcons/index.tsx`，於使用者/伺服器/頻道右鍵選單注入「View Avatar/Banner/Icon」，點擊開啟原生預覽 Modal 並支援一鍵複製。
+      - `crates/pv-plugins/src/message_logger.rs`（`MessageLogger`）：整合訊息與頻道右鍵選單「Clear Message History」與「Clear Message Log」原生確認彈窗。
   - 更早：網路 hook、主題 `mana_theme_sync` reload、`pv-proxy`、`pv-core`、`pv-plugins` 等
 - 已驗證（實際跑過）：
-  - `cargo test --workspace --offline`：exit 0，合計 **97 tests passed**（9 pv-core + 1 pv-inject + 3 pv-launcher + 26 pv-loader + 57 pv-plugins + 4 pv-proxy，0 failed）
-  - `cargo build --workspace --release --offline`：exit 0，已更新 `local/PhoenixVencord-Beta/{pv_loader.dll,pv-launcher.exe,pv-inject.exe,pv-proxy.exe}` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（2,278,444 bytes）
+  - `cargo test --workspace --offline`：exit 0，合計 **103 tests passed**（9 pv-core + 1 pv-inject + 3 pv-launcher + 26 pv-loader + 60 pv-plugins + 4 pv-proxy，0 failed）
+  - `cargo build --workspace --release --offline`：exit 0，已更新 `local/PhoenixVencord-Beta/{pv_loader.dll,pv-launcher.exe,pv-inject.exe,pv-proxy.exe}` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（2,303,011 bytes）
   - 實機 smoke test（`local/phoenix-2.0.101652/Discord.exe`，PID `30100`）：實機無 crash，啟動後結束行程，未觸碰生產環境或憑證。
   - **嵌入式 GPUI 設定 1:1 視覺對齊實機驗證（`local/phoenix-2.0.101652/Discord.exe`，只用 `local/` 複本，PID `16480`）**：
     - `exact-1-vencord.png`、`exact-2-plugins.png`、`exact-3-themes.png`、`exact-5-cloud.png`、`exact-6-backup.png` 全部渲染正常、無閃退
@@ -206,17 +208,22 @@ Layouts：HTTP request size `0x168`（body `+0x78`、url `+0xb0`、method `+0xf8
 - 不能用舊 `local/notes/phoenix-2.0.101652-native.md` 的「Wait for IDA database」當現狀：DB 已完成。
 - 動態驗證 access gate bypass/net hook 在 signed-out 複本沒有流量（0 hits）；別把「hook 安裝成功、process 存活」誤報為 bypass 成功。
 
-## 5. 下一步（架構與功能優先，UI 細節精修排後）
+## 5. 目前進度與下一步
 
-1. **設定持久化與熱重載閉環**：檢查 `pv-loader` 的 `save_config_to_env()` 與 Win32 設定視窗儲存路徑，讓嵌入式 GPUI 設定與 Win32 設定視窗共用同一份持久化設定檔（JSON/TOML），重啟複本後狀態完整保留。
-2. **Themes 實檔掃描與 QuickCSS**：實作 `themes/` 目錄掃描列出 `.theme.css`，點擊切換啟用/停用並立即呼叫 `mark_theme_dirty()` 觸發重繪；補齊 `QuickCSS` 檔案讀寫與「Open Themes Folder」／「Open Settings Folder」實際動作。
-3. **Backup & Restore 實作**：在 `pv-loader` / `pv-core` 內實作不依賴 JS 的 JSON 設定匯出與匯入函式，接上嵌入式按鈕（並附單元測試）。
-4. **外掛深度與跨版本韌性**：檢視現有 35 個外掛與上游 Vencord (`../Vencord/src/plugins/`) 缺口，優先補齊網路/Gateway 層可直接運作的外掛；強化 RVA/prologue 檢查。
-5. **重建 Beta 套件與 zip**：更新 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（含最新 `pv_loader.dll`），並視需要檢查 `local/beta-test/screen-settings-check2.png`。
-6. **（暫緩）UI 精細還原**：側邊欄位置移至 `通知` 下方、`帳單` 上方、對應圖示、`Plugins` 搜尋輸入框（`element_input_*` ABI）與 Modal。
+1. **已完成：架構與功能閉環**：
+   - 設定持久化自動回落 `%LOCALAPPDATA%\PhoenixVencord\config.toml`。
+   - Themes 本地實檔掃描（`.theme.css`）、QuickCSS 即時讀寫與熱套用。
+   - Backup & Restore JSON 匯出/匯入實作，並接上原生 Confirm 與 Alert 彈窗。
+   - 外掛稽核與兩輪深度升級，擴充至 **44 個內建外掛**。
+   - 原生右鍵選單 Hook（`0x0549_781d`）與自訂 GPUI Modal 覆蓋層實作完畢。
+   - Beta 套件與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip` 刷新完成（2,303,011 bytes）。
+2. **下一步工作清單**：
+   - 繼續針對其餘上游外掛擴充右鍵選單功能（例如身分組、連結等 context menu hooks）。
+   - 逆向搜尋輸入框（`element_input_*` ABI）與下拉標籤篩選。
+   - 補齊 access gate / net hook 隔離動態測試方案（需使用者同意隔離帳號或 VM）。
 
 ## 6. 觀察／推論／未知分類
 
-- **觀察（已實測/讀到）**：上述 RVA 表、IDA 分析完成日誌、settings structural locator found 與 layouts、**80 tests pass**、release build pass、local smoke run（含嵌入式 GPUI 全 7 頁渲染與點擊重繪驗證）、Win32 視窗與快捷鍵測試、`idat.exe` 存在位置。
-- **推論**：設定持久化、`.theme.css` 實檔掃描與 JSON Backup/Restore 可直接基於既有 `pv-core` / `pv-loader` host state 閉環實作。
+- **觀察（已實測/讀到）**：上述 RVA 表、IDA 分析完成日誌、settings structural locator found 與 layouts、**103 tests pass**、release build pass、local smoke run（含嵌入式 GPUI 全 7 頁渲染、點擊重繪、原生選單與 Modal 驗證）、Win32 視窗與快捷鍵測試、`idat.exe` 存在位置。
+- **推論**：原生右鍵選單以 `MenuItem` ABI 模板複製與自訂 closure trampoline，能以最小代價安全動態擴充任何 Discord 原生選單。
 - **未知/待驗證**：`Plugins` 文字輸入框（`element_input_*` ABI）、`settings_visibility`/`page_changed` RVA、access gate bypass 的動態效果、本機複本登入狀態差異的根因。
