@@ -125,7 +125,7 @@
 
 ### 2.3 Oracle / 參考資料（只讀，不複製程式碼）
 
-- 本專案技術報告（可提交）：`docs/technical/embedded-gpui-settings-2.0.101652.md`（索引 `docs/technical/README.md`）。
+- 本專案技術報告（可提交）：`docs/technical/embedded-gpui-settings-2.0.101652.md`、`docs/technical/access-gate-bypass.md`（索引 `docs/technical/README.md`）。
 - 參考專案授權與引用說明：`licenses/README.md`（含 Vencord、PhoeCord、Sunbird、Ashcord、cinder、phoenix-themes 授權全文；DiscordPhoenixPatcher 查無 LICENSE）。
 - 跨版本 access-gate 研究筆記與工具：`local/tools/exp_slots_debug.py`、`local/tools/dis_gate.py`、`local/tools/scan_refs.py`、`local/notes/exp_evals_2.0.101989.txt`、`local/notes/exp_ptr_refs_2.0.101989.txt`、`local/notes/gate_funcs_2.0.101989.txt`、`local/notes/gate_page_2.0.101989.txt`、`local/notes/dis_gate_callers.txt`、`local/notes/dis_1508e838f.txt`。
 - DiscordPhoenixPatcher（<https://github.com/Vendicated/DiscordPhoenixPatcher>，查無 LICENSE）官方參考檔案曾以唯讀方式取得（`host.ts`/`pe.ts`/`references.ts`），僅供行為規則比對；本 repo 的 `crates/pv-loader/src/access_gate.rs` 為獨立 Rust 重寫。

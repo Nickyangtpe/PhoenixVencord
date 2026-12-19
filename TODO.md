@@ -77,6 +77,7 @@
 - [x] 保留 2.0.101652 legacy 路徑：`ClientAccessGate` reader `RVA 0x757ce62` → `B0 02 C3`；`PV_MODE=net-active` 整合兩種版本，錯誤只記錄 log 不 panic。
 - [x] 單元測試 4 個：合成 PE 的 slot + 指標表定位、x64 chained unwind 追蹤、無 experiment fail-closed、evaluator patch 驗證。
 - [x] 對 2.0.101989 唯讀靜態分析確認 slot-ref evaluators：`0x15085bd71`、`0x1508c426c`；直接字串引用函式不列入 patch（除非也經 slot scan 命中）。
+- [x] 將完整逆向分析（目標 SHA-256、experiment 字串/slot 位址、9 條定位規則、`.pdata` chain unwind、evaluator RVA/範圍、call graph、verify 證據與未知）寫入 `docs/technical/access-gate-bypass.md`，並更新 `docs/technical/README.md` 索引與 `HANDOFF.md` 指標。
 - [ ] 2.0.101989 blocked 帳號的實際 bypass 動態驗證（需隔離 Windows 帳戶／VM；目前沒有 blocked 帳號）。
 
 ### D2. Launcher 移動版／安裝版與既有 Phoenix 支援
@@ -97,3 +98,7 @@
 - [x] 完整重整 `README.md` 章節結構（功能、Launcher 雙版本、Access-gate、架構、建置測試、引用內容總表、環境觀察、計畫、風險、相關文件）。
 - [x] `README.md` 加入「引用內容總表（主要引用了什麼）」與 `licenses/` 連結。
 - [x] 更新 `TODO.md` 與 `HANDOFF.md` 記錄本輪實作、靜態證據與測試結果。
+
+### D5. 逆向工程資料成文規則
+- [x] 更新 `AGENTS.md`：任何逆向工程資料（PE 布局、RVA/offset/VA、slot/string 位址、函式邊界、unwind、ABI/layout、定位規則、patch bytes、靜態/動態證據、失敗方向與推論）都必須寫進 `docs/technical/` 技術報告，不能只留在對話、README 或 `local/notes/`。
+- [x] 技術報告需含觀察／推論／未知分類、目標版本與 SHA-256、工具與重現指令；`local/notes/` 原始 dump 僅作附件並由報告指向。
