@@ -18,14 +18,15 @@
   - `383ce02` hook `settings_title` (`0x08ea_3206`，14B indirect jump 保留 `rax`)、新增 `encode_developer_entry` 傳入真實 `r9` (`&mut Context`)
   - `0063161` 修正 `style::write` 套用順序（先於 `div_flex`/`div_flex_col`），卡片背景/圓角/padding/gap/邊框全數生效
   - `45ef9a3` 修正 `on_click_trampoline`（移除誤把滑鼠座標 `Point<Pixels>` 當成 `click_count` 的判斷），對齊 `Vencord` / `Backup & Restore` 卡片配色，更新 `AGENTS.md`（授權自行同步 git）
-  - `4cdce38` 新增 `encode_title_entry` 傳入 caller return addr 保留左側原本 `開發人員` 標籤；完善全 7 頁結構（`Plugins` 加 `Plugin Management`、`Themes` 拆 `Local Themes`/`Online Themes` 子分頁與警告卡、`Updater`/`Cloud`/`Patch Helper` 對齊上游卡片結構）
+  - `4cdce38` 新增 `encode_title_entry` 傳入 caller return addr 保留左側原本 `開發人員` 標籤；完善全 7 頁結構
+  - `3e84737` **依使用者提供的原版 Vencord 截圖 1:1 對齊視覺版面**：移除重複的大標題與副標、薰衣草粉 `Support the Project` 橫幅、平面 `Settings` 開關區 + `Notifications`、`Plugins` 雙欄卡片網格 + 綠底 `Plugin Management`、`Themes` 的 `Find Themes` / `External Resources` / `Local Themes` 操作列、`Cloud` 的 `Backend URL` 輸入框 + 綠/紅按鈕、`Backup & Restore` 的綠底 `Warning` 卡片 + 雙藍按鈕
   - 更早：網路 hook、主題 `mana_theme_sync` reload、`pv-proxy`、`pv-core`、`pv-plugins` 等
 - 已驗證（實際跑過）：
   - `cargo test --workspace --offline`：exit 0，合計 **80 tests passed**（6 pv-core + 1 pv-inject + 3 pv-launcher + 19 pv-loader + 47 pv-plugins + 4 pv-proxy）
   - `cargo build --release -p pv-loader --offline`：exit 0，已更新 `local/PhoenixVencord-Beta/pv_loader.dll`
-  - **嵌入式 GPUI 設定全 7 頁實機驗證（`local/phoenix-2.0.101652/Discord.exe`，只用 `local/` 複本，PID `3496`）**：
-    - `all7-1-vencord.png`、`all7-2-plugins.png`、`all7-3-themes.png`、`all7-4-updater.png`、`all7-5-cloud.png`、`all7-6-backup.png`、`all7-7-patch.png` 全部渲染正常、無閃退
-    - **目視確認左側原本的 `開發人員` 標籤在所有 7 個 Vencord 分頁皆保持為 `開發人員`（不再被改名）**，右上角標題列正確顯示當前分頁名稱
+  - **嵌入式 GPUI 設定 1:1 視覺對齊實機驗證（`local/phoenix-2.0.101652/Discord.exe`，只用 `local/` 複本，PID `16480`）**：
+    - `exact-1-vencord.png`、`exact-2-plugins.png`、`exact-3-themes.png`、`exact-5-cloud.png`、`exact-6-backup.png` 全部渲染正常、無閃退
+    - 左側 `開發人員` 標籤保持不變，右上標題列顯示當前分頁名稱；`Plugins` 雙欄網格對齊整齊
     - 測試後皆已結束 `local/` 複本行程，未觸碰任何原安裝行程或憑證
   - 以 `local/PhoenixVencord-Beta/Launch-PhoenixVencord.cmd` 啟動 `local/` 複本：2 秒時 `Zed::Window` 可見、observers installed
   - 獨立 Win32 設定視窗 `PhoenixVencordSettingsWnd` 可見且載入 35 外掛 UI；模擬 `Ctrl+Shift+V` 可顯示（`settings_visible_after=True`），截圖 `local/beta-test/screen-settings-check2.png`
