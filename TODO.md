@@ -3,7 +3,7 @@
 > 持續更新的待辦清單，避免多輪對話後失焦。每完成一項就勾選並在 `HANDOFF.md` 記下證據；新發現的任務直接加進來。開始工作前先看這份清單與 `HANDOFF.md`。
 
 最後更新：2026-12-19
-> 進度同步：**嵌入式原生 GPUI 設定已實機驗證通過**（7 分頁渲染、頂部標題替換、`style::write` 樣式、點擊/篩選/展開即時重繪、`Vencord`/`Backup & Restore` 卡片配色對齊上游 Vencord）；`cargo test --workspace --offline` 80 passed、`cargo build --release -p pv-loader --offline` exit 0。
+> 進度同步：**嵌入式原生 GPUI 全 7 頁已實機驗證通過**（`4cdce38`：保留左側 `開發人員` 標籤、右上標題替換、7 頁卡片結構對齊上游 Vencord）；`cargo test --workspace --offline` 80 passed、`cargo build --release -p pv-loader --offline` exit 0。
 
 ## A. 嵌入式原生 GPUI 設定（目前主線）
 
@@ -27,10 +27,13 @@
 - [x] 實作 `embedded.rs`：stub bytes builders、VirtualAlloc near allocator、`settings_sidebar` list call hook、selection + wrapper vtables、`settings_section` detour/trampoline/post-hook（含 `holds_element`）、頁面 builder、click/switch handlers、redraw；所有 hook 前驗證 prologue/bytes，不符 fail closed。（已實作於 `embedded/{memory,stub,selection,sidebar,gpui,pages,section}.rs` 並接上 `lib.rs` `net-active`；尚未 live 驗證）
 - [x] 側欄：在 User Settings sidebar 加入 `Vencord Settings` 段落（Vencord、Plugins、Themes、Updater、Cloud、Backup & Restore、Patch Helper），實機確認顯示與切換正常。
 - [x] 點擊處理：自有 row vtable / click wrapper 與 GPUI `on_click_trampoline` / `on_switch_trampoline`，實機確認篩選鈕與 `Settings` 展開可觸發 `notify_redraw` 即時重繪（修正 `on_click_trampoline` 原本誤將 `event` 座標 float 當作 count 擋掉的問題）。
-- [x] 頁面替換：hook `DeveloperPage::render` (`0x0e07_0dcd`) 與 `settings_title` (`0x08ea_3206`)，選取 Vencord 分頁時取代頁面與標題。
+- [x] 頁面替換：hook `DeveloperPage::render` (`0x0e07_0dcd`) 與 `settings_title` (`0x08ea_3206`)，選取 Vencord 分頁時取代頁面與右上標題，並保留左側 `開發人員` 標籤（`encode_title_entry` 過濾 sidebar caller RVAs）。
 - [x] Vencord 分頁：紫色 `Support the Project` 卡片、`Quick Actions` 卡片、`Settings` 開關區（`Block Discord Analytics`、`Allow Badge Tracking`）。
+- [x] Plugins 分頁：`Plugin Management` 說明卡、`All`/`Enabled`/`Disabled` 篩選鈕、可即時切換/展開設定的 plugin 卡片（待補：搜尋欄與雙欄網格）。
+- [x] Themes 分頁：`Local Themes` / `Online Themes` 子分頁、黃色 `Theme Performance` 警告卡、ManaTheme 預設鈕與清除/瀏覽按鈕（待補：QuickCSS 與 `.theme.css` 列表）。
+- [x] Updater / Cloud / Patch Helper 分頁：對齊上游卡片分區結構。
 - [x] Backup & Restore 分頁：黃色 `Warning` 卡片、`Settings Export contains:` 清單與匯入/匯出按鈕。
-- [x] 動態 smoke test：已在 `local/` 複本實機確認 7 個分頁渲染、頁內點擊重繪、無 crash。
+- [x] 動態 smoke test：已在 `local/` 複本實機確認全 7 個分頁渲染（`all7-1-vencord.png`..`all7-7-patch.png`）、頁內點擊重繪、無 crash。
 - [ ] 不可選取/關閉/重開設定時保持狀態一致；多次開關不洩漏記憶體或重複 hook。
 - [ ] 對照上游 `../Vencord/src/plugins/_core/settings.tsx` 與 `src/components/settings/tabs/` 定義頁面結構、卡片、開關、modal、搜尋/篩選。
 
