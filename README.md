@@ -151,7 +151,7 @@ PhoenixVencord/
 │   ├── pv-plugins/            # 44 個 Vencord 等價外掛（獨立 Rust 實作）
 │   ├── pv-loader/             # DLL：PE 解析、detour/patch、access-gate、嵌入式 GPUI 設定、右鍵選單、Modal
 │   ├── pv-inject/             # suspended CreateProcessW + APC LoadLibraryW 注入器
-│   ├── pv-launcher/           # Portable / Installed 兩版 Launcher、安裝器、預設 Phoenix、解除安裝
+│   ├── pv-launcher/           # Portable / Installed 兩版 Launcher、安裝器、官方 Phoenix 自動下載、預設 Phoenix、解除安裝
 │   └── pv-proxy/              # 可選本地 CONNECT + TLS MITM proxy（ring/rustls/tokio）
 └── local/                     # gitignore：測試複本、profile、日誌、研究筆記、參考下載
 ```
@@ -171,7 +171,7 @@ cargo build --workspace --release --offline
 - 官方 Phoenix 下載器：`cargo test -p pv-launcher --offline` 19 passed（合成 `.distro` fixtures + 本機 HTTP server 測試）＋ live manifest 測試 1 passed（`--ignored`，只抓小型 manifest，輸出 `version=2.0.101989`、`sha256=4872f0c8...`）。
 - 官方 Phoenix 下載器隔離端到端（CLI，`local/e2e-official-download/`）：空白環境 `install` 下載 231,400,509 bytes、驗證並安裝 26/26 檔案；獨立核對安裝樹 26 檔案 / 748,417,821 bytes、0 雜湊不符、0 缺少、0 多餘；重複 `install` 不下載；`setup` 安裝 Installed 版、建立捷徑、設定 `distribution = "phoenix"`；正式安裝前後檔案數／大小／mtime 不變。GUI 完整下載點擊流程未執行。
 - 動態 smoke test 只使用 `local/phoenix-2.0.101652/Discord.exe` 複本；代理不曾注入、修改或終止正式安裝行程，也未啟動新下載的 `Discord.exe`（避免 Known Folder 指向正式資料）。
-- 最新封裝：`local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（2,328,498 bytes；已排除測試 log，詳細內容見 `HANDOFF.md`）。
+- 最新封裝（2026-12-19 重建）：`local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（2,532,730 bytes，SHA-256 `f902d250fc4fb0b37bdde46533b6b61aa112133a72ab47f1ed64ad14498bf8d9`；已排除測試 log 與指向本機測試複本的舊 `Launch-PhoenixVencord.cmd`，該檔由 Install/Update 自動產生；內含最新 `pv-launcher.exe` 1,225,728 bytes 等四個 release 二進位，詳細內容見 `HANDOFF.md`）。
 
 ## 7. 引用內容總表（主要引用了什麼）
 
@@ -219,8 +219,8 @@ cargo build --workspace --release --offline
 
 1. **Phase T（已完成大部分）**：PE 定位、注入、detour、網路 hook、access-gate、原生 UI 與彈窗 PoC。
 2. **Phase 1–2（已完成）**：核心 crate 與網路／Gateway 層 44 個外掛、單元測試與隔離 smoke test。
-3. **Phase 3（進行中）**：原生 GPUI UI、右鍵選單、Modal、跨版本 access-gate 與 Launcher/安裝器（Portable/Installed、既有 Phoenix 使用、預設 Phoenix、解除安裝）。
-4. **Phase 4（後續）**：移植其餘可等價重現的 Vencord 外掛、2.0.101989 原生 hook 定位、精細 UI 還原、隔離帳號動態驗證與封裝發佈。
+3. **Phase 3（核心已完成）**：原生 GPUI UI、右鍵選單、Modal、跨版本 access-gate 與 Launcher/安裝器（Portable/Installed、既有 Phoenix 使用、官方 Phoenix 自動下載、預設 Phoenix、解除安裝）；剩餘項目（2.0.101989 原生 hook 移植、blocked 帳號與官方啟動器／GUI 實機驗證）列入 Phase 4。
+4. **Phase 4（進行中／後續）**：移植其餘可等價重現的 Vencord 外掛、2.0.101989 原生 hook 定位、精細 UI 還原、隔離帳號動態驗證、GUI 完整下載安裝點擊測試與封裝發佈。
 
 ## 10. 風險與注意事項
 
@@ -233,6 +233,6 @@ cargo build --workspace --release --offline
 
 - [`TODO.md`](TODO.md)：待辦清單與目前主線。
 - [`HANDOFF.md`](HANDOFF.md)：交接報告、RVA/ABI 證據、資源路徑與已執行測試。
-- [`docs/technical/README.md`](docs/technical/README.md)：技術報告索引。
+- [`docs/technical/README.md`](docs/technical/README.md)：技術報告索引（含 [`embedded-gpui-settings-2.0.101652.md`](docs/technical/embedded-gpui-settings-2.0.101652.md)、[`access-gate-bypass.md`](docs/technical/access-gate-bypass.md)、[`official-phoenix-downloader.md`](docs/technical/official-phoenix-downloader.md)）。
 - [`licenses/README.md`](licenses/README.md)：參考專案授權與引用說明。
 - [`AGENTS.md`](AGENTS.md)：代理工作規則與安全限制。

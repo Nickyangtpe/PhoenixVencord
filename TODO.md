@@ -3,13 +3,14 @@
 > 持續更新的待辦清單，避免多輪對話後失焦。每完成一項就勾選並在 `HANDOFF.md` 記下證據；新發現的任務直接加進來。開始工作前先看這份清單與 `HANDOFF.md`。
 
 最後更新：2026-12-19
-> 進度同步（最新，官方 Phoenix 自動下載器）：**沒有既有 Phoenix 時自動下載並安裝官方 stable Phoenix**
+> 進度同步（最新，2026-12-19）：**官方 Phoenix 自動下載器完成、隔離端到端測試通過、文件與 Beta 套件同步到最新**
 > 1. **官方下載器**：新增 `crates/pv-launcher/src/phoenix_download.rs`：抓取官方 manifest → 下載 `full.distro` → 驗證 SHA-256（`download-app/<sha256>` 快取、`.part` Range 續傳、失敗重試一次）→ `brotli-decompressor` 解壓（`DMTBR001` metadata meta-block 由標準 Brotli 解碼器跳過）→ ustar TAR `delta_manifest.json` 逐檔驗證（只接受 `New`、嚴格路徑與型別限制、內容 SHA-256）→ 原子安裝到 `%LOCALAPPDATA%\Discord\phoenix-<version>\` → 更新 `install-state/phoenix.toml` 的 `next`（`.pv-backup`）。
 > 2. **整合**：`resolve_phoenix_for_install_in`（CLI `install`／`setup`）與 GUI 的 `Install`／`Install (Installed)`；明確 `<exe>` 只驗證不下載，省略時重用既有安裝，全都沒有才下載；GUI 改用背景執行緒 + `PostMessageW`（`WM_APP_STATUS`／`WM_APP_DONE`）避免凍結。
 > 3. **依賴與授權**：`serde_json`、`sha2`、`brotli-decompressor` 加入 `crates/pv-launcher/Cargo.toml`，`Cargo.lock` 離線更新，`licenses/README.md` 新增 crate 授權表。
 > 4. **測試與報告**：`crates/pv-launcher/tests/fixtures/` 9 個合成 `.distro` fixtures；`cargo test -p pv-launcher --offline` 19 passed（1 ignored）；`cargo test --workspace --offline` **124 passed, 0 failed, 1 ignored**；release build exit 0；live manifest 測試 1 passed。技術報告：`docs/technical/official-phoenix-downloader.md`。
 > 5. **隔離端到端測試（2026-12-19 使用者「開始測試」後）**：在 `local/e2e-official-download/` 覆寫 `LOCALAPPDATA`／`APPDATA`／`USERPROFILE` 完成官方 `full.distro` 下載安裝：231,400,509 bytes、約 6.1 秒、SHA-256 驗證通過、解壓 26/26、獨立重算 26 檔 SHA-256 全吻合（0 缺少／0 多餘）、安裝樹 748,417,821 bytes、`Discord.exe` SHA-256 一致、`install-state/phoenix.toml` = `next = "2.0.101989"`、無 `.pv-staging-*` 殘留、TAR 27 member 全為 regular file／mode `0000644`／magic `ustar  \0`／尾端 1024 bytes 零；重複 `install` 重用既有安裝不下載；`setup` 安裝 Installed 版（6 檔案、`pv-edition.txt=installed`）、建立隔離捷徑、設定 `distribution = "phoenix"`；正式 `%LOCALAPPDATA%\Discord\` 測試前後 3415 files / 2,157,989,468 bytes / 最新 mtime 完全不變。相關原始清單：`local/notes/full_distro_tar_members.txt`。
-> 6. **未完成／未知**：未啟動隔離下載的 `Discord.exe`（Known Folder API 可能指向正式資料），官方啟動器辨識與 `installer.db` 記錄需求仍待驗證；GUI 完整下載安裝流程尚未實機點擊。
+> 6. **文件與封裝同步**：`README.md`、`TODO.md`、`HANDOFF.md`、`docs/technical/README.md`、`docs/technical/official-phoenix-downloader.md` 已同步到最新；`local/PhoenixVencord-Beta/` 更新最新 `pv-launcher.exe`（1,225,728 bytes，SHA-256 與 `target/release/pv-launcher.exe` 相同：`a5d117fc9e0d9c51...`）與 `README-BETA.txt`，重建 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（2,532,730 bytes，SHA-256 `f902d250fc4fb0b37bdde46533b6b61aa112133a72ab47f1ed64ad14498bf8d9`；排除 `pv-loader.log` 與含本機測試路徑的舊 `Launch-PhoenixVencord.cmd`，該檔由 Install/Update 自動產生）。
+> 7. **未完成／未知**：未啟動隔離下載的 `Discord.exe`（Known Folder API 可能指向正式資料），官方啟動器辨識與 `installer.db` 記錄需求仍待驗證；GUI 完整下載安裝流程尚未實機點擊。
 >
 > 進度同步（前一波，`31bb394` 後）：**跨版本 access-gate bypass、Portable/Installed Launcher、既有 Phoenix 安裝支援、預設 Phoenix、解除安裝與授權／README 整理**
 > 1. **跨版本 access-gate bypass**：新增 `crates/pv-loader/src/access_gate.rs`，對 2.0.101652 保留 `ClientAccessGate` reader `RVA 0x757ce62` → `B0 02 C3`；對 2.0.101989 依 Vendicated/DiscordPhoenixPatcher 行為規則以 Rust 重寫 experiment-slot / RIP-reference / `.pdata`（含 chained unwind、tiny-leaf `0xcc` fallback）定位 evaluator 並以 `B0 01 C3` 修補，整合進 `PV_MODE=net-active` 與 legacy 模式，fail-closed 並加合成 PE 單元測試 4 個。
@@ -54,11 +55,11 @@
 - [x] 右鍵選單與 Modal 外掛接線：`CopyUserURLs`、`ViewRaw`、`ViewIcons` 與 `MessageLogger` 原生功能運作。
 
 ### A4. 測試與驗證
-- [x] 單元測試：layout/state/頁面模型/設定序號化（不需 Phoenix）；包含 call patch、abs jmp、stub bytes、near allocator、selection、captures 驗證、wrapper vtable、style writer、`.text` 唯一簽章掃描。（`cargo test --workspace --offline` 110 passed）
+- [x] 單元測試：layout/state/頁面模型/設定序號化（不需 Phoenix）；包含 call patch、abs jmp、stub bytes、near allocator、selection、captures 驗證、wrapper vtable、style writer、`.text` 唯一簽章掃描。（最新 `cargo test --workspace --offline` = 124 passed, 0 failed, 1 ignored）
 - [x] 動態 smoke test：已在 `local/` 複本實機確認全 7 個分頁渲染、頁內點擊重繪、無 crash，日誌只在 `%LOCALAPPDATA%\DiscordPhoenix\`。
 - [x] 確認不影響生產安裝、不讀取憑證、無 `--start-minimized`。
-- [x] 執行 `cargo test --workspace --offline`（110 passed）與 `cargo build --workspace --release --offline`（exit 0）。
-- [x] 重建 Beta 套件與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（含最新 `pv_loader.dll`、`pv-launcher.exe`、`pv-inject.exe`）。
+- [x] 執行 `cargo test --workspace --offline`（最新 124 passed, 0 failed, 1 ignored）與 `cargo build --workspace --release --offline`（exit 0）。
+- [x] 重建 Beta 套件與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（2026-12-19 最新重建：2,532,730 bytes、SHA-256 `f902d250...`；含最新 `pv-launcher.exe` 1,225,728 bytes、`pv_loader.dll`、`pv-inject.exe`、`pv-proxy.exe`、更新後 `README-BETA.txt`；排除測試 log 與舊 `Launch-PhoenixVencord.cmd`）。
 
 ## B. 架構與功能主線（目前優先）
 - [x] **設定持久化與熱重載閉環**：`config_file_path()` 在未設 `PV_CONFIG` 時自動回落至 `%LOCALAPPDATA%\PhoenixVencord\config.toml` 並建立目錄；切換主題/預設時補上 `refresh_theme_overlay_from_host()`（修正先前只設 `THEME_DIRTY` 未重建 overlay 的 bug）。
@@ -123,5 +124,6 @@
 - [x] 新增 `docs/technical/official-phoenix-downloader.md`，更新 `docs/technical/README.md`、`README.md`、`HANDOFF.md`、`licenses/README.md`（Rust crate 授權表）。
 - [x] 執行 `cargo test --workspace --offline`（124 passed, 0 failed, 1 ignored）、`cargo build --workspace --release --offline`（exit 0）、live manifest 測試 1 passed（只抓小型 manifest）。
 - [x] 在 `local/e2e-official-download/` 隔離環境執行完整官方 `full.distro` 端到端下載安裝測試（2026-12-19，使用者指示「開始測試」）：231,400,509 bytes、SHA-256 驗證、26/26 解壓、獨立核對 26 檔／748,417,821 bytes／0 bad／0 extra、TAR 27 member 全 regular file、`install-state/phoenix.toml`、重複 install 不下載、`setup` Installed 版＋捷徑＋`distribution = "phoenix"`、正式安裝不變。詳見 `docs/technical/official-phoenix-downloader.md` §3.5。
+- [x] 將端到端測試證據同步寫入 `README.md`、`HANDOFF.md`、`TODO.md`、`docs/technical/official-phoenix-downloader.md`、`docs/technical/README.md`；以最新 release 建置重建 `local/PhoenixVencord-Beta/` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（2,532,730 bytes、SHA-256 `f902d250...`），並重新打包前驗證四個二進位與 `target/release` 一致。
 - [ ] 驗證官方啟動器是否辨識手動安裝的 `phoenix-<version>` 目錄，以及乾淨機器是否需要更新 `installer.db`（未啟動隔離新 `Discord.exe`，避免 Known Folder API 指向正式資料）。
 - [ ] 在 GUI 實際點擊完整下載安裝流程（CLI 端到端與底層單元測試已通過，GUI 僅編譯通過）。

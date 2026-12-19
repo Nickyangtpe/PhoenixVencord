@@ -15,7 +15,8 @@
 
 - `local/notes/embedded-ui-2.0.101652.md`：逐步觀察紀錄與未知清單（本資料夾報告的來源之一）。
 - `local/notes/phoenix-2.0.101652-native.md`：網路 hook、access gate、detour 引擎與隔離測試筆記。
-- `local/notes/phoenix-manifest-latest.json`、`full_distro_delta_manifest.json`、`full_distro_first.tarheader.bin`、`dmtbr_refs_2.0.101989.txt`：官方 manifest、full 套件 manifest/TAR header 與 `DMTBR001` 更新器反組譯節錄。
+- `local/notes/phoenix-manifest-latest.json`、`full_distro_delta_manifest.json`、`full_distro_first.tarheader.bin`、`full_distro_tar_members.txt`、`dmtbr_refs_2.0.101989.txt`：官方 manifest、full 套件 manifest/TAR header、實際 TAR 27 member 清單與 `DMTBR001` 更新器反組譯節錄。
+- `local/e2e-official-download/`：官方下載器隔離端到端測試輸出（含 `cli-install.log`、`cli-reuse.log`、`cli-setup.log`、快取套件與安裝樹）。
 - `local/tools/scan_refs.py`：PE mapped 載入、RVA 掃描、Capstone 反組譯工具。
 - `local/ida/phoenix-2.0.101652.i64`：IDA Pro 已分析資料庫（image base `0x140000000`）。
 - `local/refs/`：唯讀參考（PhoeCord 1.3.8 等），只作行為/ABI 對照，不複製程式碼或二進位。
