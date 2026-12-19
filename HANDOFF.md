@@ -109,7 +109,9 @@
   - `inspect_abi.py`：反編譯呼叫端 ABI（輸出目標 `abi_details.txt`；目前目錄未見此檔，執行時注意）。
   - `init.py`、`test.py`：連線/測試用；`small.exe(.id0/.id1/...)` 為小型測試資料庫。
   - 其餘日誌：`inspect_hooks.log`、`inspect_abi.log`、`analyze.log`、`hooks_decompile.txt`。
-- 其他靜態分析工具：
+- 其他靜態／動態分析工具：
+  - **x64dbg（使用者確認可用，2026-12-19）**：`%USERPROFILE%\Downloads\snapshot_2026-05-27_12-11\release\x64\x64dbg.exe`（`x96dbg.exe` 位於 `%USERPROFILE%\Downloads\snapshot_2026-05-27_12-11\release\x96dbg.exe`），x64dbg MCP Server 插件在 `%USERPROFILE%\Downloads\x64dbg-MCP-Server-v1.9.zip`。僅可用於 `local/` 隔離複本或自有測試檔；絕不可 attach／debug 正式或執行中的 Discord／Phoenix，也不可記錄憑證。
+  - IDA Pro MCP：`%APPDATA%\Hex-Rays\IDA Pro\plugins\mcp-plugin.py`，可用 `local/tools/ida_mcp_raw.py` 以 JSON-RPC 呼叫。
   - `local/tools/scan_refs.py`：mapped PE 載入、byte/string 搜尋、RIP-relative xref、`.pdata` function bounds、Capstone disassembly。
   - 系統 `python`（`%LOCALAPPDATA%\Programs\Python\Python310\python.exe`）已安裝 `pefile`、`capstone`、`numpy`（已用 `python -c "import ..."` 驗證）。
   - `rg` 可用。PowerShell 顯示中文時可能 mojibake；讀 UTF-8 檔可用 Python `io.open(..., encoding='utf-8')`。

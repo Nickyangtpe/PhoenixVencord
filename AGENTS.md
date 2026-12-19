@@ -45,6 +45,10 @@
   - 明確的下一步（含尚未驗證的假設）。
   - 完成前確認報告內容與實際執行的測試一致，且不含憑證或個資；`HANDOFF.md` 內不寫入含使用者名稱的絕對路徑（用 `%APPDATA%`、`%LOCALAPPDATA%`、`local/...` 表示）。
 
+- **逆向工具（使用者確認，2026-12-19）**：可以使用 **IDA Pro 9.4** 與 **x64dbg** 進行分析（不要忘記它們可用）。
+  - IDA Pro 9.4 位於 `%APPDATA%\Hex-Rays\IDA Pro\`：`ida.exe`（GUI）、`idat.exe`（headless，`idat.exe -A -S<script.py> <input.exe>`）；已分析的資料庫為 `local/ida/phoenix-2.0.101652.i64`。MCP plugin 位於 `%APPDATA%\Hex-Rays\IDA Pro\plugins\mcp-plugin.py`，可透過 `local/tools/ida_mcp_raw.py` 呼叫。
+  - x64dbg 位於 `%USERPROFILE%\Downloads\snapshot_2026-05-27_12-11\release\x64\x64dbg.exe`（`x96dbg.exe` 在上一層 `release\`）；x64dbg MCP Server plugins 在 `%USERPROFILE%\Downloads\x64dbg-MCP-Server-v1.9.zip`。
+  - 使用時仍**嚴格遵守上述安全規則**：IDA 僅做靜態分析；x64dbg 僅可用於 `local/` 下的隔離複本或自己建立的測試檔，絕不可 attach／debug 正式安裝或正在運行的 Discord／Phoenix，也不可記錄 token／Authorization／Cookie 等憑證。
 - **待辦清單**：工作主線與步驟記在 `TODO.md`，每完成一項就勾選並更新；新發現的工作立即加入，避免長對話後失焦。
 
 ## 技術與程式碼慣例
