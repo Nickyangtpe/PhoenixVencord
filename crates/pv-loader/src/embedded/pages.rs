@@ -7,7 +7,7 @@
 
 use super::gpui::{notify_redraw, register_handlers, AnySlot, Builders, SharedString};
 use super::selection::{VencordPage, SELECTION};
-use super::style::{Hsla, Length, Style, ALIGN_CENTER};
+use super::style::{Hsla, Length, Style, ALIGN_CENTER, JUSTIFY_SPACE_BETWEEN};
 use crate::{host_state, mark_theme_dirty, plugin_chain, save_config_to_env};
 use pv_core::SettingValue;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -250,9 +250,8 @@ pub unsafe fn build_page(b: &Builders, page: VencordPage) -> AnySlot {
 
     let mut root_st = Style::column();
     root_st.gap = Some(14.0);
-    root_st.padding = Some([24.0, 28.0, 28.0, 28.0]);
+    root_st.padding = Some([20.0, 28.0, 28.0, 28.0]);
     root_st.width = Some(Length::Fraction(1.0));
-    root_st.background = Some(BG_SURFACE);
     b.div_box(Some(true), Some(&root_st), None, children)
 }
 
@@ -558,6 +557,9 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
         .unwrap_or_default();
     let selected_idx = SELECTED_PLUGIN.lock().ok().and_then(|g| *g);
 
+    // Exact upstream AddonCard layout:
+    //   [ PluginName (left) ]  ...spacer...  [ ⚙/i btn ] [ Toggle ]
+    //   Description underneath
     let mut cards = Vec::new();
     for (idx, plugin) in plugins.iter().enumerate() {
         let meta = plugin.meta();
@@ -568,18 +570,13 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             _ => {}
         }
 
-        let sw = b.switch_row(
-            meta.name,
-            meta.name,
-            Some(meta.description),
-            enabled,
-            KEY_PLUGIN_TOGGLE_BASE + idx as u64,
-        );
+        let title = label_text(b, meta.name, 14.0, TEXT_PRIMARY);
+        let sw = b.switch_only(meta.name, enabled, KEY_PLUGIN_TOGGLE_BASE + idx as u64);
 
-        let mut card_children = vec![sw];
+        let mut right_items = Vec::new();
         if !meta.settings.is_empty() {
-            let btn_label = if selected_idx == Some(idx) {
-                "Hide Settings"
+            let icon_label = if selected_idx == Some(idx) {
+                "Close"
             } else {
                 "Settings"
             };
@@ -588,17 +585,36 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             } else {
                 BG_PILL
             };
-            let mut btn_row_st = Style::row();
-            btn_row_st.gap = Some(6.0);
-            let btn = build_styled_button(
-                b,
-                btn_label,
-                KEY_PLUGIN_SELECT_BASE + idx as u64,
-                meta.name,
-                btn_bg,
-            );
-            card_children.push(b.div_box(Some(false), Some(&btn_row_st), None, vec![btn]));
+            let mut btn_st = Style::row();
+            btn_st.align = Some(ALIGN_CENTER);
+            btn_st.padding = Some([3.0, 8.0, 3.0, 8.0]);
+            btn_st.radius = Some(6.0);
+            btn_st.background = Some(btn_bg);
+            btn_st.pointer = true;
+            let txt = label_text(b, icon_label, 11.0, TEXT_PRIMARY);
+            right_items.push(b.div_box(
+                Some(false),
+                Some(&btn_st),
+                Some((KEY_PLUGIN_SELECT_BASE + idx as u64, meta.name)),
+                vec![txt],
+            ));
         }
+        right_items.push(sw);
+
+        let mut right_st = Style::row();
+        right_st.align = Some(ALIGN_CENTER);
+        right_st.gap = Some(8.0);
+        let right = b.div_box(Some(false), Some(&right_st), None, right_items);
+
+        let mut header_st = Style::row();
+        header_st.align = Some(ALIGN_CENTER);
+        header_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+        header_st.gap = Some(8.0);
+        header_st.width = Some(Length::Fraction(1.0));
+        let header = b.div_box(Some(false), Some(&header_st), None, vec![title, right]);
+
+        let desc = label_text(b, meta.description, 12.0, TEXT_MUTED);
+        let mut card_children = vec![header, desc];
 
         if selected_idx == Some(idx) {
             for (s_idx, def) in meta.settings.iter().enumerate() {

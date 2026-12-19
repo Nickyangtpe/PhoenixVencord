@@ -281,6 +281,27 @@ impl Builders {
         (self.into_any)((&raw mut out) as usize, div_ptr);
         out
     }
+
+    /// Build a compact standalone toggle switch (no label/description), matching
+    /// upstream Vencord's `AddonCard` header where the title sits on the left and
+    /// `[Settings/Info] [Toggle]` sit on the right.
+    pub unsafe fn switch_only(&self, id: &str, on: bool, key: u64) -> AnySlot {
+        let mut row = SwitchRowBuf([0u8; SWITCH_ROW_LEN]);
+        let row_ptr = (&raw mut row) as usize;
+        (self.switch_new)(row_ptr, id.as_ptr() as usize, id.len(), on as u8);
+
+        let rc_ptr = callback_rc_ptr(key);
+        let vt_ptr = switch_vtable() as *const ListenerVtable as usize;
+        std::ptr::write_unaligned((row_ptr + SWITCH_ON_CHANGE_OFFSET) as *mut usize, rc_ptr);
+        std::ptr::write_unaligned((row_ptr + SWITCH_ON_CHANGE_OFFSET + 8) as *mut usize, vt_ptr);
+
+        let mut div = DivSlot([0u8; 0x90]);
+        let div_ptr = (&raw mut div) as usize;
+        (self.switch_into_any)(div_ptr, row_ptr);
+        let mut out = AnySlot::zeroed();
+        (self.into_any)((&raw mut out) as usize, div_ptr);
+        out
+    }
 }
 
 #[repr(C)]
