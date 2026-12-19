@@ -223,6 +223,8 @@ extern "system" {
 extern "system" {
     fn GetStockObject(i: i32) -> *mut c_void;
     fn CreateSolidBrush(color: u32) -> *mut c_void;
+    fn SetTextColor(hdc: *mut c_void, color: u32) -> u32;
+    fn SetBkColor(hdc: *mut c_void, color: u32) -> u32;
 }
 
 extern "system" {
@@ -491,6 +493,11 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_CTLCOLORSTATIC => {
+            let hdc = w_param as *mut c_void;
+            if !hdc.is_null() {
+                SetTextColor(hdc, 0x001E_1F22);
+                SetBkColor(hdc, BG_COLOR_REF);
+            }
             if !BG_BRUSH.is_null() {
                 BG_BRUSH as isize
             } else {

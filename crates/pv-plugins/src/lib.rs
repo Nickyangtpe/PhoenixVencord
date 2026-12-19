@@ -7,17 +7,20 @@ pub mod anonymise_file_names;
 pub mod auto_dnd_while_playing;
 pub mod clear_urls;
 pub mod custom_commands;
+pub mod custom_idle;
 pub mod custom_rpc;
 pub mod disable_call_idle;
 pub mod experiments;
 pub mod fake_nitro;
 pub mod fake_profile_themes;
 pub mod fix_images_quality;
+pub mod force_owner_crown;
 pub mod game_activity_toggle;
 pub mod hide_attachments;
 pub mod i_love_spam;
 pub mod ignore_activities;
 pub mod message_logger;
+pub mod new_guild_settings;
 pub mod no_blocked_messages;
 pub mod no_onboarding_delay;
 pub mod no_pending_count;
@@ -27,6 +30,7 @@ pub mod no_server_emojis;
 pub mod no_track;
 pub mod no_typing_animation;
 pub mod one_ping_per_dm;
+pub mod pause_invites_forever;
 pub mod relationship_notifier;
 pub mod send_timestamps;
 pub mod show_hidden_channels;
@@ -77,6 +81,10 @@ pub fn builtin_plugins() -> Vec<Box<dyn Plugin>> {
         Box::new(valid_reply::ValidReply),
         Box::new(no_onboarding_delay::NoOnboardingDelay),
         Box::new(always_animate::AlwaysAnimate),
+        Box::new(custom_idle::CustomIdle),
+        Box::new(new_guild_settings::NewGuildSettings),
+        Box::new(force_owner_crown::ForceOwnerCrown),
+        Box::new(pause_invites_forever::PauseInvitesForever),
     ]
 }
 

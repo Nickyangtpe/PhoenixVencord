@@ -26,11 +26,14 @@
     - `Config::from_json` / `to_json_pretty`（`pv-core`）
     - `config_file_path()`（未設 `PV_CONFIG` 時回落 `%LOCALAPPDATA%\PhoenixVencord\config.toml`）、`themes_dir()` / `list_local_themes()`、`ensure_quickcss_file()` / `reload_quickcss()`、`open_path_in_shell()`、`export_settings_json()` / `import_settings_json()`
     - 修正 `pages.rs` 切換主題預設 / 清除主題時漏呼叫 `refresh_theme_overlay_from_host()` 的 bug
-    - 嵌入式 `Vencord` / `Themes` / `Backup & Restore` 按鈕已接上真實檔案系統與 JSON 匯出/匯入動作；`cargo test --workspace --offline` **82 passed**
+    - 嵌入式 `Vencord` / `Themes` / `Backup & Restore` 按鈕已接上真實檔案系統與 JSON 匯出/匯入動作（`866f795`）
+  - 新增第 36～39 個外掛與 Win32 設定視窗文字修復：
+    - `crates/pv-plugins/src/{custom_idle,new_guild_settings,force_owner_crown,pause_invites_forever}.rs`（累計 **39 個內建外掛**）
+    - `crates/pv-loader/src/ui.rs`：`WM_CTLCOLORSTATIC` 補上 `SetTextColor(0x001E_1F22)` 與 `SetBkColor(BG_COLOR_REF)`，修正 `screen-settings-check2.png` 觀察到的 `STATIC` 標籤白字淺底不可見問題
   - 更早：網路 hook、主題 `mana_theme_sync` reload、`pv-proxy`、`pv-core`、`pv-plugins` 等
 - 已驗證（實際跑過）：
-  - `cargo test --workspace --offline`：exit 0，合計 **80 tests passed**（6 pv-core + 1 pv-inject + 3 pv-launcher + 19 pv-loader + 47 pv-plugins + 4 pv-proxy）
-  - `cargo build --release -p pv-loader --offline`：exit 0，已更新 `local/PhoenixVencord-Beta/pv_loader.dll`
+  - `cargo test --workspace --offline`：exit 0，合計 **86 tests passed**（7 pv-core + 1 pv-inject + 3 pv-launcher + 20 pv-loader + 51 pv-plugins + 4 pv-proxy）
+  - `cargo build --workspace --release --offline`：exit 0，已更新 `local/PhoenixVencord-Beta/{pv_loader.dll,pv-launcher.exe,pv-inject.exe}` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（約 910 KB）
   - **嵌入式 GPUI 設定 1:1 視覺對齊實機驗證（`local/phoenix-2.0.101652/Discord.exe`，只用 `local/` 複本，PID `16480`）**：
     - `exact-1-vencord.png`、`exact-2-plugins.png`、`exact-3-themes.png`、`exact-5-cloud.png`、`exact-6-backup.png` 全部渲染正常、無閃退
     - 左側 `開發人員` 標籤保持不變，右上標題列顯示當前分頁名稱；`Plugins` 雙欄網格對齊整齊
