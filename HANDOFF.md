@@ -20,6 +20,7 @@
   - `45ef9a3` 修正 `on_click_trampoline`（移除誤把滑鼠座標 `Point<Pixels>` 當成 `click_count` 的判斷），對齊 `Vencord` / `Backup & Restore` 卡片配色，更新 `AGENTS.md`（授權自行同步 git）
   - `4cdce38` 新增 `encode_title_entry` 傳入 caller return addr 保留左側原本 `開發人員` 標籤；完善全 7 頁結構
   - `3e84737` **依使用者提供的原版 Vencord 截圖 1:1 對齊視覺版面**：移除重複的大標題與副標、薰衣草粉 `Support the Project` 橫幅、平面 `Settings` 開關區 + `Notifications`、`Plugins` 雙欄卡片網格 + 綠底 `Plugin Management`、`Themes` 的 `Find Themes` / `External Resources` / `Local Themes` 操作列、`Cloud` 的 `Backend URL` 輸入框 + 綠/紅按鈕、`Backup & Restore` 的綠底 `Warning` 卡片 + 雙藍按鈕
+  - `7d8f226` 新增 `Builders::switch_only`，將 `Plugins` 卡片升級為原版 `AddonCard` 單列標題布局（左名稱、右 `[Settings] [Toggle]`、下方說明）並移除根容器背景色以融入 Discord 原生背景
   - 更早：網路 hook、主題 `mana_theme_sync` reload、`pv-proxy`、`pv-core`、`pv-plugins` 等
 - 已驗證（實際跑過）：
   - `cargo test --workspace --offline`：exit 0，合計 **80 tests passed**（6 pv-core + 1 pv-inject + 3 pv-launcher + 19 pv-loader + 47 pv-plugins + 4 pv-proxy）
@@ -27,6 +28,7 @@
   - **嵌入式 GPUI 設定 1:1 視覺對齊實機驗證（`local/phoenix-2.0.101652/Discord.exe`，只用 `local/` 複本，PID `16480`）**：
     - `exact-1-vencord.png`、`exact-2-plugins.png`、`exact-3-themes.png`、`exact-5-cloud.png`、`exact-6-backup.png` 全部渲染正常、無閃退
     - 左側 `開發人員` 標籤保持不變，右上標題列顯示當前分頁名稱；`Plugins` 雙欄網格對齊整齊
+    - **AddonCard 布局實機驗證（PID `12136`）**：`local/beta-test/addoncard-plugins.png` 確認 `NoTrack` / `SilentTyping` / `Unindent` / `MessageLogger` / `NoReplyMention` / `ClearURLs` / `SendTimestamps` / `AnonymiseFileNames` 雙欄緊湊對齊，無閃退
     - 測試後皆已結束 `local/` 複本行程，未觸碰任何原安裝行程或憑證
   - 以 `local/PhoenixVencord-Beta/Launch-PhoenixVencord.cmd` 啟動 `local/` 複本：2 秒時 `Zed::Window` 可見、observers installed
   - 獨立 Win32 設定視窗 `PhoenixVencordSettingsWnd` 可見且載入 35 外掛 UI；模擬 `Ctrl+Shift+V` 可顯示（`settings_visible_after=True`），截圖 `local/beta-test/screen-settings-check2.png`
