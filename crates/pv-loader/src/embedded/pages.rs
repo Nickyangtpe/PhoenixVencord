@@ -201,24 +201,32 @@ fn handle_switch(key: u64, on: bool) {
 }
 
 // Color helpers (GPUI HSLA: h, s, l, a in 0.0..=1.0).
-const BG_SURFACE: Hsla = Hsla { h: 0.64, s: 0.10, l: 0.14, a: 1.0 };
-const BG_CARD: Hsla = Hsla { h: 0.64, s: 0.11, l: 0.18, a: 1.0 };
-const BG_SPECIAL: Hsla = Hsla { h: 0.78, s: 0.22, l: 0.22, a: 1.0 };
-const BORDER_SPECIAL: Hsla = Hsla { h: 0.78, s: 0.30, l: 0.42, a: 1.0 };
+// Matches upstream Vencord's clean layout (dark neutral surfaces, subtle borders,
+// lavender-pink SpecialCard banner, green warning tints, blurple primary actions).
+const BG_SURFACE: Hsla = Hsla { h: 0.64, s: 0.08, l: 0.13, a: 1.0 };
+const BG_CARD: Hsla = Hsla { h: 0.64, s: 0.09, l: 0.17, a: 1.0 };
+const BG_CARD_ALT: Hsla = Hsla { h: 0.64, s: 0.10, l: 0.15, a: 1.0 };
+const BG_SPECIAL: Hsla = Hsla { h: 0.80, s: 0.34, l: 0.72, a: 1.0 };
+const BORDER_SPECIAL: Hsla = Hsla { h: 0.80, s: 0.34, l: 0.64, a: 1.0 };
+const TEXT_ON_SPECIAL: Hsla = Hsla { h: 0.64, s: 0.15, l: 0.14, a: 1.0 };
 const BG_WARN: Hsla = Hsla { h: 0.11, s: 0.45, l: 0.18, a: 1.0 };
 const BORDER_WARN: Hsla = Hsla { h: 0.11, s: 0.70, l: 0.45, a: 1.0 };
+const BG_INFO_GREEN: Hsla = Hsla { h: 0.42, s: 0.32, l: 0.15, a: 1.0 };
+const BORDER_INFO_GREEN: Hsla = Hsla { h: 0.42, s: 0.40, l: 0.28, a: 1.0 };
 const BG_ACCENT: Hsla = Hsla { h: 0.65, s: 0.68, l: 0.56, a: 1.0 };
-const BG_PILL: Hsla = Hsla { h: 0.64, s: 0.10, l: 0.24, a: 1.0 };
-const BORDER_SUBTLE: Hsla = Hsla { h: 0.64, s: 0.12, l: 0.28, a: 1.0 };
+const BG_SUCCESS: Hsla = Hsla { h: 0.42, s: 0.56, l: 0.36, a: 1.0 };
+const BG_DANGER: Hsla = Hsla { h: 0.99, s: 0.52, l: 0.40, a: 1.0 };
+const BG_PILL: Hsla = Hsla { h: 0.64, s: 0.10, l: 0.23, a: 1.0 };
+const BG_INPUT: Hsla = Hsla { h: 0.64, s: 0.10, l: 0.12, a: 1.0 };
+const BORDER_SUBTLE: Hsla = Hsla { h: 0.64, s: 0.10, l: 0.25, a: 1.0 };
 const TEXT_PRIMARY: Hsla = Hsla { h: 0.0, s: 0.0, l: 0.96, a: 1.0 };
-const TEXT_MUTED: Hsla = Hsla { h: 0.64, s: 0.08, l: 0.72, a: 1.0 };
+const TEXT_MUTED: Hsla = Hsla { h: 0.64, s: 0.06, l: 0.70, a: 1.0 };
+const TEXT_LINK: Hsla = Hsla { h: 0.42, s: 0.60, l: 0.56, a: 1.0 };
 
 pub unsafe fn build_page(b: &Builders, page: VencordPage) -> AnySlot {
     ensure_handlers_registered();
 
     let mut children = Vec::new();
-    children.push(build_header(b, page));
-
     match page {
         VencordPage::Vencord => children.push(build_vencord_tab(b)),
         VencordPage::Plugins => children.push(build_plugins_tab(b)),
@@ -241,29 +249,15 @@ pub unsafe fn build_page(b: &Builders, page: VencordPage) -> AnySlot {
     }
 
     let mut root_st = Style::column();
-    root_st.gap = Some(12.0);
-    root_st.padding = Some([20.0, 20.0, 24.0, 20.0]);
+    root_st.gap = Some(14.0);
+    root_st.padding = Some([24.0, 28.0, 28.0, 28.0]);
     root_st.width = Some(Length::Fraction(1.0));
     root_st.background = Some(BG_SURFACE);
     b.div_box(Some(true), Some(&root_st), None, children)
 }
 
-unsafe fn build_header(b: &Builders, active: VencordPage) -> AnySlot {
-    let title = label_text(b, active.label(), 22.0, TEXT_PRIMARY);
-    let subtitle = label_text(
-        b,
-        "PhoenixVencord — Native GPUI Settings (upstream Vencord design)",
-        12.0,
-        TEXT_MUTED,
-    );
-
-    let mut st = Style::column();
-    st.gap = Some(6.0);
-    b.div_box(Some(true), Some(&st), None, vec![title, subtitle])
-}
-
 unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
-    let (enabled_count, total_count, theme_name, disable_analytics, allow_badge_tracking) =
+    let (enabled_count, total_count, theme_name, disable_analytics, allow_badge_tracking, css_on) =
         host_state()
             .lock()
             .map(|h| {
@@ -299,136 +293,262 @@ unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
                         _ => None,
                     })
                     .unwrap_or(true);
-                (en, total, th, da, bt)
+                let css = h.config.theme.css_file.is_some() || h.config.theme.css.is_some();
+                (en, total, th, da, bt, css)
             })
-            .unwrap_or((0, 0, "default".to_string(), true, true));
+            .unwrap_or((0, 0, "default".to_string(), true, true, false));
 
-    // SpecialCard matching upstream Vencord's "Support the Project" banner.
-    let support_card = build_colored_card(
-        b,
-        "Support the Project",
-        Some(SharedString::of(
-            "PhoenixVencord is an independent native Rust/GPUI port of Vencord (GPL-3.0-or-later). Upstream baseline: Vendicated/Vencord.",
-        )),
-        BG_SPECIAL,
-        BORDER_SPECIAL,
-        Vec::new(),
-    );
+    // SpecialCard matching upstream Vencord's lavender-pink "Support the Project" banner.
+    let support_card = {
+        let donate_btn = {
+            let mut st = Style::row();
+            st.align = Some(ALIGN_CENTER);
+            st.padding = Some([6.0, 14.0, 6.0, 14.0]);
+            st.radius = Some(6.0);
+            st.background = Some(TEXT_PRIMARY);
+            st.pointer = true;
+            let txt = label_text(b, "Donate / Info", 12.0, TEXT_ON_SPECIAL);
+            b.div_box(Some(false), Some(&st), Some((KEY_QUICK_LOG, "pv_btn_donate")), vec![txt])
+        };
+        let mut btn_row = Style::row();
+        btn_row.gap = Some(8.0);
+        let btn_wrap = b.div_box(Some(false), Some(&btn_row), None, vec![donate_btn]);
 
-    // Quick Actions section matching upstream Vencord's QuickActionCard grid.
-    let quick_actions = build_card(
-        b,
-        "Quick Actions",
-        Some(SharedString::from_owned(format!(
-            "Built-in plugins: {enabled_count}/{total_count} enabled | ManaTheme preset: {theme_name}"
-        ))),
-        vec![
-            build_styled_button(
-                b,
-                "Notification Log",
-                KEY_QUICK_LOG,
-                "pv_btn_log_info",
-                BG_PILL,
-            ),
-            build_styled_button(
-                b,
-                "Edit QuickCSS (Win32)",
-                KEY_QUICK_WIN32_UI,
-                "pv_btn_quickcss",
-                BG_PILL,
-            ),
-            build_styled_button(
-                b,
-                "Open Full Win32 Settings (Ctrl+Shift+V)",
-                KEY_QUICK_WIN32_UI,
-                "pv_btn_win32_ui",
-                BG_ACCENT,
-            ),
-        ],
-    );
-
-    // Settings switches section matching upstream Vencord's Settings switches.
-    let sw_analytics = b.switch_row(
-        "pv_notrack_analytics",
-        "Block Discord Analytics",
-        Some("Disable Discord's tracking (analytics /science) requests."),
-        disable_analytics,
-        KEY_QUICK_ANALYTICS,
-    );
-    let sw_badge = b.switch_row(
-        "pv_notrack_badge",
-        "Allow Badge Tracking",
-        Some("Still send events needed for badges (hours played / streamed)."),
-        allow_badge_tracking,
-        KEY_QUICK_BADGE_TRACK,
-    );
-    let settings_card = {
-        let mut children = vec![
-            label_text(b, "Settings", 15.0, TEXT_PRIMARY),
-            label_text(
-                b,
-                "Hint: Changes are saved immediately to PV_CONFIG and applied to active hooks.",
-                12.0,
-                TEXT_MUTED,
-            ),
-            sw_analytics,
-            sw_badge,
-        ];
         let mut card_st = Style::column();
         card_st.gap = Some(8.0);
-        card_st.padding = Some([14.0, 14.0, 14.0, 14.0]);
+        card_st.padding = Some([16.0, 18.0, 16.0, 18.0]);
         card_st.radius = Some(8.0);
-        card_st.background = Some(BG_CARD);
-        card_st.border = Some((1.0, BORDER_SUBTLE));
-        b.div_box(Some(true), Some(&card_st), None, children.drain(..).collect())
+        card_st.background = Some(BG_SPECIAL);
+        card_st.border = Some((1.0, BORDER_SPECIAL));
+        b.div_box(
+            Some(true),
+            Some(&card_st),
+            None,
+            vec![
+                label_text(b, "Support the Project", 15.0, TEXT_ON_SPECIAL),
+                label_text(
+                    b,
+                    "Please consider supporting the development of Vencord by donating! (PhoenixVencord native port)",
+                    13.0,
+                    TEXT_ON_SPECIAL,
+                ),
+                btn_wrap,
+            ],
+        )
+    };
+
+    // Quick Actions section: heading outside card, dark container with 5 action buttons.
+    let quick_actions_section = {
+        let mut grid_st = Style::row();
+        grid_st.wrap = true;
+        grid_st.gap = Some(8.0);
+        let grid = b.div_box(
+            Some(false),
+            Some(&grid_st),
+            None,
+            vec![
+                build_styled_button(b, "Notification Log", KEY_QUICK_LOG, "pv_qa_log", BG_PILL),
+                build_styled_button(
+                    b,
+                    "Edit QuickCSS",
+                    KEY_QUICK_WIN32_UI,
+                    "pv_qa_quickcss",
+                    BG_PILL,
+                ),
+                build_styled_button(
+                    b,
+                    "Open Settings Folder",
+                    KEY_QUICK_WIN32_UI,
+                    "pv_qa_folder",
+                    BG_PILL,
+                ),
+                build_styled_button(
+                    b,
+                    "View Source Code",
+                    KEY_QUICK_LOG,
+                    "pv_qa_source",
+                    BG_PILL,
+                ),
+                build_styled_button(
+                    b,
+                    "Win32 Settings (Ctrl+Shift+V)",
+                    KEY_QUICK_WIN32_UI,
+                    "pv_qa_win32",
+                    BG_PILL,
+                ),
+            ],
+        );
+
+        let mut bar_st = Style::column();
+        bar_st.padding = Some([10.0, 12.0, 10.0, 12.0]);
+        bar_st.radius = Some(8.0);
+        bar_st.background = Some(BG_CARD_ALT);
+        let bar = b.div_box(Some(true), Some(&bar_st), None, vec![grid]);
+
+        let mut sec_st = Style::column();
+        sec_st.gap = Some(8.0);
+        b.div_box(
+            Some(true),
+            Some(&sec_st),
+            None,
+            vec![label_text(b, "Quick Actions", 14.0, TEXT_PRIMARY), bar],
+        )
+    };
+
+    // Settings switches section (flat directly on surface, matching upstream Vencord).
+    let settings_section = {
+        let sw_css = b.switch_row(
+            "pv_enable_css",
+            "Enable Custom CSS",
+            Some("Apply your configured QuickCSS / ManaTheme overrides."),
+            css_on,
+            KEY_QUICK_WIN32_UI,
+        );
+        let sw_analytics = b.switch_row(
+            "pv_notrack_analytics",
+            "Block Discord Analytics",
+            Some("Block Discord's tracking analytics (/science). Disable this if you want badges to track your progress."),
+            disable_analytics,
+            KEY_QUICK_ANALYTICS,
+        );
+        let sw_badge = b.switch_row(
+            "pv_notrack_badge",
+            "Allow Badge Tracking",
+            Some("Still send events needed for badges (hours played / streamed)."),
+            allow_badge_tracking,
+            KEY_QUICK_BADGE_TRACK,
+        );
+
+        let mut sec_st = Style::column();
+        sec_st.gap = Some(10.0);
+        b.div_box(
+            Some(true),
+            Some(&sec_st),
+            None,
+            vec![
+                label_text(b, "Settings", 14.0, TEXT_PRIMARY),
+                styled_text(
+                    b,
+                    SharedString::from_owned(format!(
+                        "Hint: Changes save immediately to PV_CONFIG. Built-in plugins: {enabled_count}/{total_count} enabled | Theme: {theme_name}"
+                    )),
+                    12.0,
+                    TEXT_MUTED,
+                ),
+                sw_css,
+                sw_analytics,
+                sw_badge,
+            ],
+        )
+    };
+
+    // Notifications section at bottom (matching upstream Vencord).
+    let notifications_section = {
+        let mut btn_row = Style::row();
+        btn_row.gap = Some(10.0);
+        let btns = b.div_box(
+            Some(false),
+            Some(&btn_row),
+            None,
+            vec![
+                build_styled_button(
+                    b,
+                    "Notification Settings",
+                    KEY_QUICK_WIN32_UI,
+                    "pv_notif_settings",
+                    BG_ACCENT,
+                ),
+                build_styled_button(
+                    b,
+                    "View Notification Log",
+                    KEY_QUICK_LOG,
+                    "pv_notif_log",
+                    BG_ACCENT,
+                ),
+            ],
+        );
+
+        let mut sec_st = Style::column();
+        sec_st.gap = Some(6.0);
+        b.div_box(
+            Some(true),
+            Some(&sec_st),
+            None,
+            vec![
+                label_text(b, "Notifications", 14.0, TEXT_PRIMARY),
+                label_text(
+                    b,
+                    "Settings for Notifications sent by Vencord. This does NOT include Discord notifications (messages, etc)",
+                    12.0,
+                    TEXT_MUTED,
+                ),
+                btns,
+            ],
+        )
     };
 
     let mut col_st = Style::column();
-    col_st.gap = Some(12.0);
+    col_st.gap = Some(18.0);
     b.div_box(
         Some(true),
         Some(&col_st),
         None,
-        vec![support_card, quick_actions, settings_card],
+        vec![
+            support_card,
+            quick_actions_section,
+            settings_section,
+            notifications_section,
+        ],
     )
 }
 
 unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
-    let info_card = build_card(
+    let info_card = build_colored_card(
         b,
         "Plugin Management",
         Some(SharedString::of(
-            "Press Settings to configure a plugin's options. Toggle the switch to enable or disable it immediately.",
+            "Press Settings or the toggle switch to configure a plugin.\nPlugins with Settings have options you can modify immediately!",
         )),
+        BG_INFO_GREEN,
+        BORDER_INFO_GREEN,
         Vec::new(),
     );
 
     let filter = current_filter();
-    let filter_row = {
+    let filter_section = {
         let mut st = Style::row();
         st.gap = Some(8.0);
         let b_all = build_styled_button(
             b,
-            "All",
+            "Show All",
             KEY_FILTER_ALL,
             "pv_filter_all",
             if filter == PluginFilter::All { BG_ACCENT } else { BG_PILL },
         );
         let b_en = build_styled_button(
             b,
-            "Enabled",
+            "Show Enabled",
             KEY_FILTER_ENABLED,
             "pv_filter_enabled",
             if filter == PluginFilter::Enabled { BG_ACCENT } else { BG_PILL },
         );
         let b_dis = build_styled_button(
             b,
-            "Disabled",
+            "Show Disabled",
             KEY_FILTER_DISABLED,
             "pv_filter_disabled",
             if filter == PluginFilter::Disabled { BG_ACCENT } else { BG_PILL },
         );
-        b.div_box(Some(false), Some(&st), None, vec![b_all, b_en, b_dis])
+        let row = b.div_box(Some(false), Some(&st), None, vec![b_all, b_en, b_dis]);
+
+        let mut sec_st = Style::column();
+        sec_st.gap = Some(8.0);
+        b.div_box(
+            Some(true),
+            Some(&sec_st),
+            None,
+            vec![label_text(b, "Filters", 14.0, TEXT_PRIMARY), row],
+        )
     };
 
     let plugins = plugin_chain().plugins();
@@ -438,7 +558,7 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
         .unwrap_or_default();
     let selected_idx = SELECTED_PLUGIN.lock().ok().and_then(|g| *g);
 
-    let mut rows = Vec::new();
+    let mut cards = Vec::new();
     for (idx, plugin) in plugins.iter().enumerate() {
         let meta = plugin.meta();
         let enabled = config_snap.is_enabled(meta.name, meta.required);
@@ -505,17 +625,50 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
 
         let mut card_st = Style::column();
         card_st.gap = Some(6.0);
-        card_st.padding = Some([12.0, 12.0, 12.0, 12.0]);
+        card_st.padding = Some([12.0, 14.0, 12.0, 14.0]);
         card_st.radius = Some(8.0);
         card_st.background = Some(BG_CARD);
         card_st.border = Some((1.0, BORDER_SUBTLE));
-        rows.push(b.div_box(Some(true), Some(&card_st), None, card_children));
+        card_st.grow = Some(1.0);
+        card_st.width = Some(Length::Fraction(0.5));
+        cards.push((
+            idx,
+            b.div_box(Some(true), Some(&card_st), None, card_children),
+        ));
     }
 
-    let mut children = vec![info_card, filter_row];
-    children.extend(rows);
+    // Build 2-column grid matching upstream Vencord's Plugins tab.
+    let mut grid_rows = Vec::new();
+    let mut iter = cards.into_iter();
+    while let Some((i1, c1)) = iter.next() {
+        let is_expanded = selected_idx == Some(i1);
+        if is_expanded {
+            grid_rows.push(c1);
+            continue;
+        }
+        if let Some((i2, c2)) = iter.next() {
+            if selected_idx == Some(i2) {
+                grid_rows.push(c1);
+                grid_rows.push(c2);
+            } else {
+                let mut pair_st = Style::row();
+                pair_st.gap = Some(12.0);
+                pair_st.width = Some(Length::Fraction(1.0));
+                grid_rows.push(b.div_box(Some(false), Some(&pair_st), None, vec![c1, c2]));
+            }
+        } else {
+            grid_rows.push(c1);
+        }
+    }
+
+    let mut children = vec![
+        info_card,
+        filter_section,
+        label_text(b, "Plugins", 14.0, TEXT_PRIMARY),
+    ];
+    children.extend(grid_rows);
     let mut col_st = Style::column();
-    col_st.gap = Some(10.0);
+    col_st.gap = Some(12.0);
     b.div_box(Some(true), Some(&col_st), None, children)
 }
 
@@ -523,20 +676,20 @@ unsafe fn build_themes_tab(b: &Builders) -> AnySlot {
     let subtab = THEME_SUBTAB.load(Ordering::Acquire);
     let tab_row = {
         let mut st = Style::row();
-        st.gap = Some(8.0);
+        st.gap = Some(12.0);
         let b_local = build_styled_button(
             b,
             "Local Themes",
             KEY_THEME_TAB_LOCAL,
             "pv_theme_local",
-            if subtab == 0 { BG_ACCENT } else { BG_PILL },
+            if subtab == 0 { BG_INFO_GREEN } else { BG_CARD_ALT },
         );
         let b_online = build_styled_button(
             b,
             "Online Themes",
             KEY_THEME_TAB_ONLINE,
             "pv_theme_online",
-            if subtab == 1 { BG_ACCENT } else { BG_PILL },
+            if subtab == 1 { BG_INFO_GREEN } else { BG_CARD_ALT },
         );
         b.div_box(Some(false), Some(&st), None, vec![b_local, b_online])
     };
@@ -545,14 +698,32 @@ unsafe fn build_themes_tab(b: &Builders) -> AnySlot {
         b,
         "Theme Performance",
         Some(SharedString::of(
-            "Themes and custom CSS have the potential to affect performance. PhoenixVencord applies safe ManaTheme palette overrides natively on GPUI.",
+            "Themes and custom CSS have the potential to cause major lag! If you experience performance issues, try disabling your themes and CSS to see if they're the cause.",
         )),
-        BG_WARN,
-        BORDER_WARN,
+        BG_INFO_GREEN,
+        BORDER_INFO_GREEN,
         Vec::new(),
     );
 
-    let body_card = if subtab == 0 {
+    if subtab == 0 {
+        let find_card = build_card(
+            b,
+            "Find Themes:",
+            Some(SharedString::of(
+                "— BetterDiscord theme list\n— GitHub\n\nIf using the BD site, click on \"Download\" and place the downloaded .theme.css file into your themes folder.",
+            )),
+            Vec::new(),
+        );
+
+        let ext_card = build_card(
+            b,
+            "External Resources",
+            Some(SharedString::of(
+                "For security reasons, loading resources (styles, fonts, images, ...) from most sites is blocked.\nMake sure all your assets are hosted on GitHub, GitLab, Codeberg, Imgur, Discord or Google Fonts.",
+            )),
+            Vec::new(),
+        );
+
         let (css_file, base_theme, accent) = host_state()
             .lock()
             .map(|h| {
@@ -576,9 +747,53 @@ unsafe fn build_themes_tab(b: &Builders) -> AnySlot {
             })
             .unwrap_or_default();
 
-        let desc = format!(
-            "Theme CSS file: {css_file} | Base theme: {base_theme} | Accent: {accent}"
-        );
+        let local_actions_bar = {
+            let mut row_st = Style::row();
+            row_st.wrap = true;
+            row_st.gap = Some(8.0);
+            let row = b.div_box(
+                Some(false),
+                Some(&row_st),
+                None,
+                vec![
+                    build_styled_button(
+                        b,
+                        "Open Themes Folder",
+                        KEY_QUICK_WIN32_UI,
+                        "pv_open_themes_dir",
+                        BG_PILL,
+                    ),
+                    build_styled_button(
+                        b,
+                        "Load missing Themes",
+                        KEY_QUICK_LOG,
+                        "pv_reload_themes",
+                        BG_PILL,
+                    ),
+                    build_styled_button(
+                        b,
+                        "Edit QuickCSS",
+                        KEY_QUICK_WIN32_UI,
+                        "pv_themes_quickcss",
+                        BG_PILL,
+                    ),
+                ],
+            );
+            let mut bar_st = Style::column();
+            bar_st.padding = Some([10.0, 12.0, 10.0, 12.0]);
+            bar_st.radius = Some(8.0);
+            bar_st.background = Some(BG_CARD_ALT);
+            let bar = b.div_box(Some(true), Some(&bar_st), None, vec![row]);
+
+            let mut sec_st = Style::column();
+            sec_st.gap = Some(8.0);
+            b.div_box(
+                Some(true),
+                Some(&sec_st),
+                None,
+                vec![label_text(b, "Local Themes", 14.0, TEXT_PRIMARY), bar],
+            )
+        };
 
         let active_idx = match base_theme.as_str() {
             "dark" => 1,
@@ -603,34 +818,41 @@ unsafe fn build_themes_tab(b: &Builders) -> AnySlot {
             "pv_clear_theme",
             BG_PILL,
         ));
-        preset_btns.push(build_styled_button(
+        let overrides_card = build_card(
             b,
-            "Browse .theme.css (Win32 UI)",
-            KEY_QUICK_WIN32_UI,
-            "pv_browse_theme",
-            BG_PILL,
-        ));
-
-        build_card(
-            b,
-            "Local Themes & ManaTheme Overrides",
-            Some(SharedString::from_owned(desc)),
+            "ManaTheme Overrides (Phoenix)",
+            Some(SharedString::from_owned(format!(
+                "Theme CSS file: {css_file} | Base theme: {base_theme} | Accent: {accent}"
+            ))),
             preset_btns,
+        );
+
+        let mut col_st = Style::column();
+        col_st.gap = Some(12.0);
+        b.div_box(
+            Some(true),
+            Some(&col_st),
+            None,
+            vec![tab_row, warn_card, find_card, ext_card, local_actions_bar, overrides_card],
         )
     } else {
-        build_card(
+        let online_card = build_card(
             b,
             "Online Themes",
             Some(SharedString::of(
                 "Remote @import / CSS theme links are not fetched inside the native GPUI sandbox. Download a .theme.css file locally and load it from the Local Themes tab or Win32 Settings window.",
             )),
             Vec::new(),
+        );
+        let mut col_st = Style::column();
+        col_st.gap = Some(12.0);
+        b.div_box(
+            Some(true),
+            Some(&col_st),
+            None,
+            vec![tab_row, warn_card, online_card],
         )
-    };
-
-    let mut col_st = Style::column();
-    col_st.gap = Some(12.0);
-    b.div_box(Some(true), Some(&col_st), None, vec![tab_row, warn_card, body_card])
+    }
 }
 
 unsafe fn build_updater_tab(b: &Builders) -> AnySlot {
@@ -662,31 +884,145 @@ unsafe fn build_updater_tab(b: &Builders) -> AnySlot {
 }
 
 unsafe fn build_cloud_tab(b: &Builders) -> AnySlot {
-    let setup_card = build_card(
-        b,
-        "Cloud Integrations",
-        Some(SharedString::of(
-            "Vencord Cloud settings sync is not active in PhoenixVencord yet. Local configuration is stored strictly in PV_CONFIG / host state without touching Discord account credentials.",
-        )),
-        Vec::new(),
-    );
-    let sync_card = build_card(
-        b,
-        "Settings Sync",
-        Some(SharedString::of(
-            "Use Backup & Restore to import or export your local JSON configuration between devices.",
-        )),
-        vec![build_styled_button(
-            b,
-            "Open Backup & Restore",
-            KEY_TAB_BASE + VencordPage::Backup.number() as u64,
-            "pv_cloud_to_backup",
-            BG_PILL,
-        )],
-    );
+    let setup_section = {
+        let sw_cloud = b.switch_row(
+            "pv_cloud_enable",
+            "Enable Cloud Integrations",
+            Some("This will request authorization if you have not yet set up cloud integrations (not active in PhoenixVencord yet)."),
+            false,
+            KEY_QUICK_LOG,
+        );
+
+        let backend_box = {
+            let mut st = Style::column();
+            st.padding = Some([10.0, 14.0, 10.0, 14.0]);
+            st.radius = Some(6.0);
+            st.background = Some(BG_INPUT);
+            st.border = Some((1.0, BORDER_SUBTLE));
+            b.div_box(
+                Some(true),
+                Some(&st),
+                None,
+                vec![label_text(b, "https://api.vencord.dev/", 13.0, TEXT_PRIMARY)],
+            )
+        };
+
+        let mut sec_st = Style::column();
+        sec_st.gap = Some(10.0);
+        b.div_box(
+            Some(true),
+            Some(&sec_st),
+            None,
+            vec![
+                label_text(b, "Cloud Integrations", 15.0, TEXT_PRIMARY),
+                label_text(
+                    b,
+                    "Vencord comes with a cloud integration that adds goodies like settings sync across devices. It respects your privacy, and the source code is AGPL 3.0 licensed so you can host it yourself.",
+                    13.0,
+                    TEXT_MUTED,
+                ),
+                sw_cloud,
+                label_text(b, "Backend URL", 13.0, TEXT_PRIMARY),
+                backend_box,
+                build_styled_button(
+                    b,
+                    "Reauthorise (Not yet active on Phoenix)",
+                    KEY_QUICK_LOG,
+                    "pv_cloud_reauth",
+                    BG_ACCENT,
+                ),
+            ],
+        )
+    };
+
+    let sync_section = {
+        let sw_sync = b.switch_row(
+            "pv_cloud_sync",
+            "Enable Settings Sync",
+            Some("Save your Vencord settings to the cloud so you can easily keep them the same on all your devices."),
+            false,
+            KEY_QUICK_LOG,
+        );
+        let mut row_st = Style::row();
+        row_st.gap = Some(10.0);
+        let sync_btns = b.div_box(
+            Some(false),
+            Some(&row_st),
+            None,
+            vec![
+                build_styled_button(
+                    b,
+                    "Upload Settings",
+                    KEY_TAB_BASE + VencordPage::Backup.number() as u64,
+                    "pv_cloud_upload",
+                    BG_SUCCESS,
+                ),
+                build_styled_button(
+                    b,
+                    "Download Settings",
+                    KEY_TAB_BASE + VencordPage::Backup.number() as u64,
+                    "pv_cloud_download",
+                    BG_DANGER,
+                ),
+            ],
+        );
+
+        let mut sec_st = Style::column();
+        sec_st.gap = Some(10.0);
+        b.div_box(
+            Some(true),
+            Some(&sec_st),
+            None,
+            vec![
+                label_text(b, "Settings Sync", 15.0, TEXT_PRIMARY),
+                sw_sync,
+                sync_btns,
+            ],
+        )
+    };
+
+    let reset_section = {
+        let mut row_st = Style::row();
+        row_st.gap = Some(10.0);
+        let reset_btns = b.div_box(
+            Some(false),
+            Some(&row_st),
+            None,
+            vec![
+                build_styled_button(
+                    b,
+                    "Delete Settings from Cloud",
+                    KEY_QUICK_LOG,
+                    "pv_cloud_del_settings",
+                    BG_DANGER,
+                ),
+                build_styled_button(
+                    b,
+                    "Delete your Cloud Account",
+                    KEY_QUICK_LOG,
+                    "pv_cloud_del_acct",
+                    BG_DANGER,
+                ),
+            ],
+        );
+        let mut sec_st = Style::column();
+        sec_st.gap = Some(8.0);
+        b.div_box(
+            Some(true),
+            Some(&sec_st),
+            None,
+            vec![label_text(b, "Reset Cloud Data", 15.0, TEXT_PRIMARY), reset_btns],
+        )
+    };
+
     let mut col_st = Style::column();
-    col_st.gap = Some(12.0);
-    b.div_box(Some(true), Some(&col_st), None, vec![setup_card, sync_card])
+    col_st.gap = Some(18.0);
+    b.div_box(
+        Some(true),
+        Some(&col_st),
+        None,
+        vec![setup_section, sync_section, reset_section],
+    )
 }
 
 unsafe fn build_patch_helper_tab(b: &Builders) -> AnySlot {
@@ -724,37 +1060,53 @@ unsafe fn build_backup_tab(b: &Builders) -> AnySlot {
         Some(SharedString::of(
             "Importing a settings file will overwrite your current settings.",
         )),
-        BG_WARN,
-        BORDER_WARN,
+        BG_INFO_GREEN,
+        BORDER_INFO_GREEN,
         Vec::new(),
     );
     let desc = format!(
-        "You can import and export your PhoenixVencord settings as a JSON file. Current serialized PV_CONFIG size: {json_len} bytes.\n\nSettings Export contains:\n— Custom QuickCSS\n— Theme Overrides\n— Plugin Settings"
+        "You can import and export your Vencord settings as a JSON file. This allows you to easily transfer your settings to another device, or recover your settings after reinstalling Vencord or Discord.\nCurrent serialized PV_CONFIG size: {json_len} bytes."
     );
-    let main_card = build_card(
-        b,
-        "Backup & Restore",
-        Some(SharedString::from_owned(desc)),
+    let list_text = "— Custom QuickCSS\n— Theme Links\n— Plugin Settings";
+
+    let mut btn_row = Style::row();
+    btn_row.gap = Some(10.0);
+    let btns = b.div_box(
+        Some(false),
+        Some(&btn_row),
+        None,
         vec![
             build_styled_button(
                 b,
-                "Import Settings (Win32)",
+                "Import Settings",
                 KEY_QUICK_WIN32_UI,
                 "pv_backup_import",
                 BG_ACCENT,
             ),
             build_styled_button(
                 b,
-                "Export Settings (Win32)",
+                "Export Settings",
                 KEY_QUICK_WIN32_UI,
                 "pv_backup_export",
-                BG_PILL,
+                BG_ACCENT,
             ),
         ],
     );
+
     let mut col_st = Style::column();
     col_st.gap = Some(12.0);
-    b.div_box(Some(true), Some(&col_st), None, vec![warn_card, main_card])
+    b.div_box(
+        Some(true),
+        Some(&col_st),
+        None,
+        vec![
+            warn_card,
+            styled_text(b, SharedString::from_owned(desc), 13.0, TEXT_MUTED),
+            label_text(b, "Settings Export contains:", 13.0, TEXT_PRIMARY),
+            label_text(b, list_text, 13.0, TEXT_MUTED),
+            btns,
+        ],
+    )
 }
 
 unsafe fn build_info_tab(b: &Builders, title: &'static str, body: &'static str) -> AnySlot {
