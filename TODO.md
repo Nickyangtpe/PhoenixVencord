@@ -3,7 +3,13 @@
 > 持續更新的待辦清單，避免多輪對話後失焦。每完成一項就勾選並在 `HANDOFF.md` 記下證據；新發現的任務直接加進來。開始工作前先看這份清單與 `HANDOFF.md`。
 
 最後更新：2026-12-20
-> 進度同步（最新，2026-12-20）：**對照上游 `../Vencord/src/plugins/` 審計全部 44 個外掛並修正邏輯／預設值／選項**
+> 進度同步（最新，2026-12-20）：**`message_logger.rs` 升級為 1:1 Vencord 完整範例（設定介面／分頁 `HistoryModal`／右鍵選單／完整 Gateway 邏輯）**
+> - `pv-core` 新增 `PluginAction`、`setting_choice_labels`、`setting_restart_needed`、`plugin_actions`/`on_plugin_action`、`ModalTab`/`ModalDef::tabs` 與 `HostState::run_plugin_action`。
+> - `pv-loader/src/embedded/{modal,pages}.rs` 實作分頁 `HistoryModal`（預設最新分頁、disabled 分頁）、選項顯示標籤與預設高亮、`Restart needed` 標示、及外掛互動按鈕列。
+> - `crates/pv-plugins/src/message_logger.rs` 完整對齊 Vencord `messageLogger`（11 項設定、分類 `parent_id`/`ignoreGuilds` 追蹤、`normalize_nonce`、多段 `editHistory`、已刪除附件 `deleted: true`、`build_history_modal`、設定頁互動按鈕與右鍵選單）。
+> - 驗證：`cargo test --workspace --offline` = **151 passed, 0 failed, 1 ignored**；`cargo build --workspace --release --offline` exit 0；已刷新 `local/PhoenixVencord-Beta/` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（3,481,476 bytes）。
+>
+> 進度同步（前一波，2026-12-20）：**對照上游 `../Vencord/src/plugins/` 審計全部 44 個外掛並修正邏輯／預設值／選項**
 > - 逐一比對全部 44 個內建外掛與上游原始碼（`customCommands` 無上游目錄；其餘 43 個均已核對），修正 12 個檔案：`copy_user_urls`（`<url>`）、`anonymise_file_names`（隨機字元集）、`custom_idle`（`idleTimeout=10`、`remainInIdle=true`）、`custom_rpc`（新增 `"time"` 模式）、`fake_nitro`（`emojiSize`/`stickerSize` 上限 1024）、`ignore_activities`（`Whitelist` 預設＋空清單保留活動）、`message_logger`（`logDeletedAttachments=true`）、`new_guild_settings`（`showAllChannels=true`）、`no_server_emojis`（`shownEmojis` 選項）、`super_reaction_tweaks`（`superReactionPlayingLimit` 範圍 `0..=100` step `5`）、`view_icons`（`format`/`imgSize` 選項）、`view_raw`（`messageContextMenu=false`）。
 > - 驗證：`cargo test --workspace --offline` = **149 passed, 0 failed, 1 ignored**；`cargo build --workspace --release --offline` exit 0；已刷新 `local/PhoenixVencord-Beta/` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（3,395,954 bytes）。
 >

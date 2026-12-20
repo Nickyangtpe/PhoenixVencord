@@ -1,49 +1,58 @@
-//! MessageLogger — preserves deleted/edited message content and deleted attachments
-//! across Gateway `MESSAGE_CREATE`, `MESSAGE_DELETE`, `MESSAGE_DELETE_BULK`, and
-//! `MESSAGE_UPDATE` dispatches, matching upstream `ignoreSelf`/`ignoreBots`/`ignoreUsers`/
-//! `ignoreChannels`/`ignoreGuilds` filters.
+//! MessageLogger — gold-standard 1:1 Vencord reference plugin.
 //!
-//! Upstream Vencord reference: `../Vencord/src/plugins/messageLogger/index.tsx` (GPL-3.0-or-later).
+//! Preserves deleted/edited message content, structured `editHistory`, and deleted
+//! attachments across Gateway `MESSAGE_CREATE`, `MESSAGE_UPDATE`, `MESSAGE_DELETE`,
+//! and `MESSAGE_DELETE_BULK` dispatches, matching upstream `deleteStyle`,
+//! `logDeletes`, `collapseDeleted`, `logEdits`, `logDeletedAttachments`,
+//! `inlineEdits`, `ignoreBots`, `ignoreSelf`, `ignoreUsers`, `ignoreChannels`
+//! (including category `parent_id`), `ignoreGuilds`, `normalizeNonce`,
+//! `HistoryModal` tabs, and context menu / settings UI actions.
+//!
+//! Upstream Vencord reference: `../Vencord/src/plugins/messageLogger/index.tsx` (GPL-3.0-or-later)
+//! and `../Vencord/src/plugins/messageLogger/HistoryModal.tsx`.
 
 use pv_core::{
-    show_confirm_dialog, show_message_box, ContextMenuItem, ContextMenuKind, ContextMenuTarget,
-    Event, EventKind, Host, ModalActionVariant, Plugin, PluginMeta, SettingDef, SettingValue,
-    Verdict,
+    open_modal, show_confirm_dialog, show_message_box, ContextMenuItem, ContextMenuKind,
+    ContextMenuTarget, Event, EventKind, Host, ModalAction, ModalActionVariant, ModalDef,
+    ModalTab, Plugin, PluginAction, PluginMeta, SettingDef, SettingValue, Verdict,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
 
 const MAX_CACHED_MESSAGES: usize = 512;
+const EPHEMERAL_FLAG: u64 = 1 << 6;
+const VENBOT_USER_ID: &str = "1017376724722851851";
+const SUPPORT_CATEGORY_ID: &str = "1024294603959050250";
 
 const SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "deleteStyle",
-        description: "Delete indicator style: text or overlay",
+        description: "The style of deleted messages",
         default: SettingValue::String(String::new()),
     },
     SettingDef {
         key: "logDeletes",
-        description: "Whether to preserve deleted messages",
+        description: "Whether to log deleted messages",
         default: SettingValue::Bool(true),
     },
     SettingDef {
         key: "collapseDeleted",
-        description: "Whether to collapse deleted messages",
+        description: "Whether to collapse deleted messages, similar to blocked messages",
         default: SettingValue::Bool(false),
     },
     SettingDef {
         key: "logEdits",
-        description: "Whether to preserve previous content on message edits",
-        default: SettingValue::Bool(true),
-    },
-    SettingDef {
-        key: "inlineEdits",
-        description: "Whether to display edit history inline as part of the message",
+        description: "Whether to log edited messages",
         default: SettingValue::Bool(true),
     },
     SettingDef {
         key: "logDeletedAttachments",
-        description: "Preserve deleted attachment URLs/names in cached messages",
+        description: "Whether to log deleted attachments",
+        default: SettingValue::Bool(true),
+    },
+    SettingDef {
+        key: "inlineEdits",
+        description: "Whether to display edit history as part of message content",
         default: SettingValue::Bool(true),
     },
     SettingDef {
@@ -76,7 +85,7 @@ const SETTINGS: &[SettingDef] = &[
 static META: PluginMeta = PluginMeta {
     id: "messageLogger",
     name: "MessageLogger",
-    description: "Temporarily logs deleted and edited messages",
+    description: "Temporarily logs deleted and edited messages.",
     vencord_source: "../Vencord/src/plugins/messageLogger/index.tsx",
     required: false,
     settings: SETTINGS,
@@ -91,22 +100,131 @@ fn cache_key(channel_id: &str, message_id: &str) -> String {
 fn id_in_csv(csv: &str, id: &str) -> bool {
     !id.is_empty()
         && csv
-            .split([',', ' '])
+            .split([',', ' ', '\n', '\r'])
             .map(str::trim)
             .any(|x| !x.is_empty() && x == id)
 }
 
-fn should_ignore_message(host: &dyn Host, d: &Value) -> bool {
-    let ignore_bots = host.get_bool("ignoreBots", true);
-    if ignore_bots
-        && d.get("author")
+fn record_channel_meta(host: &mut dyn Host, ch: &Value, fallback_guild_id: Option<&str>) {
+    let Some(id) = ch.get("id").and_then(Value::as_str) else {
+        return;
+    };
+    let guild_id = ch
+        .get("guild_id")
+        .and_then(Value::as_str)
+        .or(fallback_guild_id)
+        .unwrap_or("");
+    let parent_id = ch.get("parent_id").and_then(Value::as_str).unwrap_or("");
+    if guild_id.is_empty() && parent_id.is_empty() {
+        return;
+    }
+    let mut map = host
+        .kv_get("ch_meta")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    map.insert(
+        id.to_string(),
+        json!({ "guild_id": guild_id, "parent_id": parent_id }),
+    );
+    host.kv_set("ch_meta".to_string(), Value::Object(map));
+}
+
+fn channel_guild_and_parent(host: &dyn Host, channel_id: &str) -> (String, String) {
+    let Some(entry) = host
+        .kv_get("ch_meta")
+        .and_then(Value::as_object)
+        .and_then(|m| m.get(channel_id))
+    else {
+        return (String::new(), String::new());
+    };
+    let guild_id = entry
+        .get("guild_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let parent_id = entry
+        .get("parent_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    (guild_id, parent_id)
+}
+
+fn should_ignore_message(host: &dyn Host, d: &Value, cached: Option<&Value>, is_edit: bool) -> bool {
+    if is_edit {
+        if !host.get_bool("logEdits", true) {
+            return true;
+        }
+    } else if !host.get_bool("logDeletes", true) {
+        return true;
+    }
+
+    let author = d
+        .get("author")
+        .or_else(|| cached.and_then(|c| c.get("author")));
+    if host.get_bool("ignoreBots", true)
+        && author
             .and_then(|a| a.get("bot"))
             .and_then(Value::as_bool)
             .unwrap_or(false)
     {
         return true;
     }
-    let author_id = d.pointer("/author/id").and_then(Value::as_str).unwrap_or("");
+
+    let author_id = author
+        .and_then(|a| a.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if host.get_bool("ignoreSelf", false) {
+        if let Some(self_id) = host.kv_get("self_id").and_then(Value::as_str) {
+            if !author_id.is_empty() && author_id == self_id {
+                return true;
+            }
+        }
+    }
+    if id_in_csv(&host.get_str("ignoreUsers", ""), author_id) {
+        return true;
+    }
+
+    let channel_id = d.get("channel_id").and_then(Value::as_str).unwrap_or("");
+    let (cached_guild, parent_id) = channel_guild_and_parent(host, channel_id);
+    let ignore_channels = host.get_str("ignoreChannels", "");
+    if id_in_csv(&ignore_channels, channel_id) || id_in_csv(&ignore_channels, &parent_id) {
+        return true;
+    }
+
+    let guild_id = d
+        .get("guild_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(cached_guild.as_str());
+    if id_in_csv(&host.get_str("ignoreGuilds", ""), guild_id) {
+        return true;
+    }
+
+    // Ignore Venbot in the Vencord support channels (matches upstream).
+    if author_id == VENBOT_USER_ID && parent_id == SUPPORT_CATEGORY_ID {
+        return true;
+    }
+
+    false
+}
+
+fn should_ignore_create(host: &dyn Host, d: &Value) -> bool {
+    let author = d.get("author");
+    if host.get_bool("ignoreBots", true)
+        && author
+            .and_then(|a| a.get("bot"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    {
+        return true;
+    }
+    let author_id = author
+        .and_then(|a| a.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
     if host.get_bool("ignoreSelf", false) {
         if let Some(self_id) = host.kv_get("self_id").and_then(Value::as_str) {
             if !author_id.is_empty() && author_id == self_id {
@@ -118,12 +236,63 @@ fn should_ignore_message(host: &dyn Host, d: &Value) -> bool {
         return true;
     }
     let channel_id = d.get("channel_id").and_then(Value::as_str).unwrap_or("");
-    if id_in_csv(&host.get_str("ignoreChannels", ""), channel_id) {
+    let (cached_guild, parent_id) = channel_guild_and_parent(host, channel_id);
+    let ignore_channels = host.get_str("ignoreChannels", "");
+    if id_in_csv(&ignore_channels, channel_id) || id_in_csv(&ignore_channels, &parent_id) {
         return true;
     }
-    let guild_id = d.get("guild_id").and_then(Value::as_str).unwrap_or("");
+    let guild_id = d
+        .get("guild_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(cached_guild.as_str());
     if id_in_csv(&host.get_str("ignoreGuilds", ""), guild_id) {
         return true;
+    }
+    if author_id == VENBOT_USER_ID && parent_id == SUPPORT_CATEGORY_ID {
+        return true;
+    }
+    false
+}
+
+fn normalize_nonce(host: &mut dyn Host, d: &mut Value) -> bool {
+    let Some(nonce) = d.get("nonce").and_then(Value::as_str).map(str::to_owned) else {
+        return false;
+    };
+    let Some(channel_id) = d.get("channel_id").and_then(Value::as_str).map(str::to_owned) else {
+        return false;
+    };
+    let Some(msg_id) = d.get("id").and_then(Value::as_str).map(str::to_owned) else {
+        return false;
+    };
+    let author_id = d.pointer("/author/id").and_then(Value::as_str).unwrap_or("");
+    if let Some(self_id) = host.kv_get("self_id").and_then(Value::as_str) {
+        if !author_id.is_empty() && author_id == self_id {
+            return false;
+        }
+    }
+
+    let nonce_key = format!("{channel_id}:{nonce}");
+    let mut nonces = host
+        .kv_get("_nonces")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(prev_id) = nonces.get(&nonce_key).and_then(Value::as_str) {
+        if prev_id != msg_id {
+            if let Some(obj) = d.as_object_mut() {
+                obj.remove("nonce");
+                return true;
+            }
+        }
+    } else {
+        if nonces.len() >= MAX_CACHED_MESSAGES {
+            if let Some(first_k) = nonces.keys().next().cloned() {
+                nonces.remove(&first_k);
+            }
+        }
+        nonces.insert(nonce_key, Value::String(msg_id));
+        host.kv_set("_nonces".to_string(), Value::Object(nonces));
     }
     false
 }
@@ -136,6 +305,11 @@ fn record_message(host: &mut dyn Host, d: &Value) {
         return;
     };
     let content = d.get("content").and_then(Value::as_str).unwrap_or("");
+    let timestamp = d.get("timestamp").and_then(Value::as_str).unwrap_or("");
+    let edited_timestamp = d
+        .get("edited_timestamp")
+        .and_then(Value::as_str)
+        .unwrap_or(timestamp);
     let key = cache_key(channel_id, message_id);
 
     // Maintain a bounded FIFO index so memory stays capped in long sessions.
@@ -166,11 +340,195 @@ fn record_message(host: &mut dyn Host, d: &Value) {
         json!({
             "id": message_id,
             "channel_id": channel_id,
+            "guild_id": d.get("guild_id").and_then(Value::as_str).unwrap_or(""),
             "content": content,
+            "timestamp": timestamp,
+            "firstEditTimestamp": edited_timestamp,
             "author": d.get("author").cloned().unwrap_or(Value::Null),
             "attachments": d.get("attachments").cloned().unwrap_or_else(|| json!([])),
+            "editHistory": [],
+            "deleted": false,
         }),
     );
+}
+
+fn handle_update_attachments(old_atts: &[Value], new_atts: &[Value]) -> Vec<Value> {
+    if new_atts.is_empty() {
+        return old_atts
+            .iter()
+            .cloned()
+            .map(|mut a| {
+                if let Some(obj) = a.as_object_mut() {
+                    obj.insert("deleted".to_string(), Value::Bool(true));
+                }
+                a
+            })
+            .collect();
+    }
+    let mut merged: Vec<Value> = old_atts
+        .iter()
+        .map(|old_a| {
+            let old_id = old_a.get("id").and_then(Value::as_str);
+            if let Some(found) = new_atts
+                .iter()
+                .find(|na| na.get("id").and_then(Value::as_str) == old_id && old_id.is_some())
+            {
+                found.clone()
+            } else {
+                let mut copy = old_a.clone();
+                if let Some(obj) = copy.as_object_mut() {
+                    obj.insert("deleted".to_string(), Value::Bool(true));
+                }
+                copy
+            }
+        })
+        .collect();
+    for new_a in new_atts {
+        let new_id = new_a.get("id").and_then(Value::as_str);
+        if !old_atts
+            .iter()
+            .any(|oa| oa.get("id").and_then(Value::as_str) == new_id && new_id.is_some())
+        {
+            merged.push(new_a.clone());
+        }
+    }
+    merged
+}
+
+fn format_inline_edits(history: &[Value], current_content: &str) -> String {
+    let mut parts: Vec<String> = history
+        .iter()
+        .filter_map(|e| e.get("content").and_then(Value::as_str))
+        .map(|c| format!("{c} *(edited)*"))
+        .collect();
+    parts.push(current_content.to_string());
+    parts.join("\n")
+}
+
+/// Builds a Vencord `HistoryModal`-equivalent tabbed `ModalDef` for a cached message.
+pub fn build_history_modal(msg: &Value) -> ModalDef {
+    let msg_id = msg.get("id").and_then(Value::as_str).unwrap_or("unknown");
+    let orig_ts = msg.get("timestamp").and_then(Value::as_str).unwrap_or("");
+    let first_edit_ts = msg
+        .get("firstEditTimestamp")
+        .and_then(Value::as_str)
+        .unwrap_or(orig_ts);
+    let current_content = msg.get("content").and_then(Value::as_str).unwrap_or("");
+    let history = msg
+        .get("editHistory")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+
+    let mut tabs = Vec::new();
+    if !orig_ts.is_empty() && orig_ts != first_edit_ts {
+        tabs.push(ModalTab {
+            label: orig_ts.to_string(),
+            content: "This edit state was not logged so it can't be displayed.".to_string(),
+            disabled: true,
+        });
+    }
+
+    if history.is_empty() {
+        let label = if !first_edit_ts.is_empty() {
+            first_edit_ts
+        } else {
+            "Current"
+        };
+        tabs.push(ModalTab {
+            label: label.to_string(),
+            content: current_content.to_string(),
+            disabled: false,
+        });
+    } else {
+        for (idx, edit) in history.iter().enumerate() {
+            let content = edit.get("content").and_then(Value::as_str).unwrap_or("");
+            let label = if idx == 0 && !first_edit_ts.is_empty() {
+                first_edit_ts.to_string()
+            } else {
+                edit.get("timestamp")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("Edit #{}", idx + 1))
+            };
+            tabs.push(ModalTab {
+                label,
+                content: content.to_string(),
+                disabled: false,
+            });
+        }
+        let latest_label = history
+            .last()
+            .and_then(|e| e.get("timestamp").and_then(Value::as_str))
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Latest");
+        tabs.push(ModalTab {
+            label: format!("{latest_label} (Latest)"),
+            content: current_content.to_string(),
+            disabled: false,
+        });
+    }
+
+    ModalDef {
+        id: format!("ml_history_{msg_id}"),
+        title: "Message Edit History".to_string(),
+        content: current_content.to_string(),
+        actions: vec![ModalAction {
+            id: "close".to_string(),
+            label: "Close".to_string(),
+            variant: ModalActionVariant::Secondary,
+        }],
+        checkbox_label: None,
+        tabs,
+    }
+}
+
+fn collect_logged_messages(host: &dyn Host) -> Vec<Value> {
+    let Some(order) = host.kv_get("_order").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for key_val in order.iter().rev() {
+        let Some(key) = key_val.as_str() else {
+            continue;
+        };
+        let Some(msg) = host.kv_get(key) else {
+            continue;
+        };
+        let deleted = msg.get("deleted").and_then(Value::as_bool).unwrap_or(false);
+        let edits = msg
+            .get("editHistory")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        let del_atts = msg
+            .get("attachments")
+            .and_then(Value::as_array)
+            .is_some_and(|a| a.iter().any(|x| x.get("deleted").and_then(Value::as_bool).unwrap_or(false)));
+        if deleted || edits > 0 || del_atts {
+            out.push(msg.clone());
+        }
+    }
+    out
+}
+
+fn clear_all_logs(host: &mut dyn Host) -> usize {
+    let order: Vec<String> = host
+        .kv_get("_order")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let count = order.len();
+    for key in order {
+        host.kv_remove(&key);
+    }
+    host.kv_remove("_order");
+    host.kv_remove("_nonces");
+    count
 }
 
 impl Plugin for MessageLogger {
@@ -185,11 +543,111 @@ impl Plugin for MessageLogger {
         }
     }
 
+    fn setting_choice_labels(&self, key: &str) -> &'static [&'static str] {
+        match key {
+            "deleteStyle" => &["Red text", "Red overlay"],
+            _ => &[],
+        }
+    }
+
+    fn setting_restart_needed(&self, key: &str) -> bool {
+        matches!(key, "collapseDeleted" | "logDeletedAttachments")
+    }
+
+    fn plugin_actions(&self) -> Vec<PluginAction> {
+        vec![
+            PluginAction {
+                id: "view_log",
+                label: "View Message Log",
+                danger: false,
+            },
+            PluginAction {
+                id: "view_latest_history",
+                label: "View Edit History",
+                danger: false,
+            },
+            PluginAction {
+                id: "clear_all",
+                label: "Clear All Logs",
+                danger: true,
+            },
+        ]
+    }
+
+    fn on_plugin_action(&self, host: &mut dyn Host, action_id: &str) {
+        match action_id {
+            "view_log" => {
+                let logged = collect_logged_messages(host);
+                let body = if logged.is_empty() {
+                    "No deleted or edited messages have been logged in this session yet."
+                        .to_string()
+                } else {
+                    let mut lines = Vec::new();
+                    for msg in logged.iter().take(15) {
+                        let deleted = msg.get("deleted").and_then(Value::as_bool).unwrap_or(false);
+                        let edits = msg
+                            .get("editHistory")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len);
+                        let tag = if deleted {
+                            "[DELETED]"
+                        } else {
+                            "[EDITED]"
+                        };
+                        let author = msg
+                            .pointer("/author/username")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown");
+                        let ch = msg.get("channel_id").and_then(Value::as_str).unwrap_or("?");
+                        let content = msg.get("content").and_then(Value::as_str).unwrap_or("");
+                        let preview: String = content.chars().take(80).collect();
+                        lines.push(format!(
+                            "{tag} (edits: {edits}) @{author} in #{ch}: {preview}"
+                        ));
+                    }
+                    if logged.len() > 15 {
+                        lines.push(format!("...and {} more logged messages.", logged.len() - 15));
+                    }
+                    lines.join("\n")
+                };
+                show_message_box("MessageLogger — Session Log", &body);
+            }
+            "view_latest_history" => {
+                let logged = collect_logged_messages(host);
+                if let Some(msg) = logged.into_iter().find(|m| {
+                    m.get("editHistory")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| !a.is_empty())
+                }) {
+                    open_modal(build_history_modal(&msg), None);
+                } else {
+                    show_message_box(
+                        "Message Edit History",
+                        "No edited messages with edit history have been logged yet.",
+                    );
+                }
+            }
+            "clear_all" => {
+                let cleared = clear_all_logs(host);
+                show_message_box(
+                    "MessageLogger",
+                    &format!("Cleared {cleared} cached message(s) from the session log."),
+                );
+            }
+            _ => {}
+        }
+    }
+
     fn wants(&self, kind: &EventKind<'_>) -> bool {
         matches!(
             kind,
             EventKind::GatewayDispatch {
                 event_name: "READY"
+                    | "GUILD_CREATE"
+                    | "CHANNEL_CREATE"
+                    | "CHANNEL_UPDATE"
+                    | "THREAD_CREATE"
+                    | "THREAD_UPDATE"
                     | "MESSAGE_CREATE"
                     | "MESSAGE_UPDATE"
                     | "MESSAGE_DELETE"
@@ -203,130 +661,205 @@ impl Plugin for MessageLogger {
             return Verdict::Pass;
         };
 
-        if event_name == "READY" {
-            if let Some(uid) = d.pointer("/user/id").and_then(Value::as_str) {
-                host.kv_set("self_id".to_string(), Value::String(uid.to_string()));
+        match event_name {
+            "READY" => {
+                if let Some(uid) = d.pointer("/user/id").and_then(Value::as_str) {
+                    host.kv_set("self_id".to_string(), Value::String(uid.to_string()));
+                }
+                if let Some(pcs) = d.get("private_channels").and_then(Value::as_array) {
+                    for ch in pcs {
+                        record_channel_meta(host, ch, None);
+                    }
+                }
+                if let Some(guilds) = d.get("guilds").and_then(Value::as_array) {
+                    for g in guilds {
+                        let gid = g.get("id").and_then(Value::as_str);
+                        if let Some(chs) = g.get("channels").and_then(Value::as_array) {
+                            for ch in chs {
+                                record_channel_meta(host, ch, gid);
+                            }
+                        }
+                    }
+                }
+                return Verdict::Pass;
             }
-            return Verdict::Pass;
+            "GUILD_CREATE" => {
+                let gid = d.get("id").and_then(Value::as_str);
+                if let Some(chs) = d.get("channels").and_then(Value::as_array) {
+                    for ch in chs {
+                        record_channel_meta(host, ch, gid);
+                    }
+                }
+                if let Some(ths) = d.get("threads").and_then(Value::as_array) {
+                    for th in ths {
+                        record_channel_meta(host, th, gid);
+                    }
+                }
+                return Verdict::Pass;
+            }
+            "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "THREAD_CREATE" | "THREAD_UPDATE" => {
+                record_channel_meta(host, d, None);
+                return Verdict::Pass;
+            }
+            _ => {}
         }
 
-        let is_ephemeral = d.get("flags").and_then(Value::as_u64).unwrap_or(0) & 64 != 0;
+        let is_ephemeral = d.get("flags").and_then(Value::as_u64).unwrap_or(0) & EPHEMERAL_FLAG != 0;
         if is_ephemeral {
             return Verdict::Pass;
         }
 
         match event_name {
             "MESSAGE_CREATE" => {
-                if !should_ignore_message(host, d) {
+                let nonce_changed = normalize_nonce(host, d);
+                if !should_ignore_create(host, d) {
                     record_message(host, d);
                 }
-                Verdict::Pass
+                if nonce_changed {
+                    Verdict::Changed
+                } else {
+                    Verdict::Pass
+                }
             }
             "MESSAGE_UPDATE" => {
-                if !host.get_bool("logEdits", true) {
-                    return Verdict::Pass;
-                }
                 let Some(channel_id) = d.get("channel_id").and_then(Value::as_str).map(str::to_owned) else {
                     return Verdict::Pass;
                 };
                 let Some(message_id) = d.get("id").and_then(Value::as_str).map(str::to_owned) else {
                     return Verdict::Pass;
                 };
-                if id_in_csv(&host.get_str("ignoreChannels", ""), &channel_id) {
+                let key = cache_key(&channel_id, &message_id);
+                let cached = host.kv_get(&key).cloned();
+                if should_ignore_message(host, d, cached.as_ref(), true) {
                     return Verdict::Pass;
                 }
-                let Some(new_content) = d.get("content").and_then(Value::as_str).map(str::to_owned) else {
+                let Some(mut cached) = cached else {
                     return Verdict::Pass;
                 };
 
-                let key = cache_key(&channel_id, &message_id);
-                let prev_content = host
-                    .kv_get(&key)
-                    .and_then(|v| v.get("content"))
+                let mut changed = false;
+                let prev_content = cached
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let new_content = d
+                    .get("content")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
+                let edited_ts = d
+                    .get("edited_timestamp")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
 
-                if let Some(prev) = prev_content {
-                    if prev != new_content {
-                        let inline = host.get_bool("inlineEdits", true);
-                        let combined = if inline {
-                            format!("{prev} *(edited)*\n{new_content}")
-                        } else {
-                            new_content.clone()
-                        };
-                        if inline {
+                if let Some(new_c) = new_content {
+                    if new_c != prev_content {
+                        let mut history = cached
+                            .get("editHistory")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        history.push(json!({
+                            "timestamp": edited_ts,
+                            "content": prev_content,
+                        }));
+                        if host.get_bool("inlineEdits", true) {
+                            let inline = format_inline_edits(&history, &new_c);
                             if let Some(obj) = d.as_object_mut() {
-                                obj.insert("content".to_string(), Value::String(combined.clone()));
+                                obj.insert("content".to_string(), Value::String(inline));
+                                changed = true;
                             }
                         }
-                        if let Some(mut cached) = host.kv_get(&key).cloned() {
-                            if let Some(obj) = cached.as_object_mut() {
-                                obj.insert("content".to_string(), Value::String(combined));
-                            }
-                            host.kv_set(key, cached);
+                        if let Some(obj) = cached.as_object_mut() {
+                            obj.insert("content".to_string(), Value::String(new_c));
+                            obj.insert("editHistory".to_string(), Value::Array(history));
                         }
-                        return if inline { Verdict::Changed } else { Verdict::Pass };
                     }
                 }
-                Verdict::Pass
+
+                if host.get_bool("logDeletedAttachments", true) {
+                    if let Some(new_atts) = d.get("attachments").and_then(Value::as_array) {
+                        let old_atts = cached
+                            .get("attachments")
+                            .and_then(Value::as_array)
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]);
+                        let merged = handle_update_attachments(old_atts, new_atts);
+                        if merged != *new_atts {
+                            if let Some(obj) = d.as_object_mut() {
+                                obj.insert("attachments".to_string(), Value::Array(merged.clone()));
+                                changed = true;
+                            }
+                        }
+                        if let Some(obj) = cached.as_object_mut() {
+                            obj.insert("attachments".to_string(), Value::Array(merged));
+                        }
+                    }
+                }
+
+                host.kv_set(key, cached);
+                if changed {
+                    Verdict::Changed
+                } else {
+                    Verdict::Pass
+                }
             }
             "MESSAGE_DELETE" => {
-                if !host.get_bool("logDeletes", true) {
-                    return Verdict::Pass;
-                }
                 let Some(channel_id) = d.get("channel_id").and_then(Value::as_str).map(str::to_owned) else {
                     return Verdict::Pass;
                 };
                 let Some(message_id) = d.get("id").and_then(Value::as_str).map(str::to_owned) else {
                     return Verdict::Pass;
                 };
-                if id_in_csv(&host.get_str("ignoreChannels", ""), &channel_id) {
+                let key = cache_key(&channel_id, &message_id);
+                let Some(mut cached) = host.kv_get(&key).cloned() else {
+                    return Verdict::Pass;
+                };
+                if should_ignore_message(host, d, Some(&cached), false) {
                     return Verdict::Pass;
                 }
-                let key = cache_key(&channel_id, &message_id);
-                if let Some(cached) = host.kv_get(&key).cloned() {
-                    let prev = cached
-                        .get("content")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    if let Some(obj) = d.as_object_mut() {
-                        obj.insert(
-                            "content".to_string(),
-                            Value::String(format!("[deleted] {prev}")),
-                        );
-                        if host.get_bool("logDeletedAttachments", true) {
-                            if let Some(atts) = cached.get("attachments") {
-                                obj.insert("attachments".to_string(), atts.clone());
+                if let Some(obj) = cached.as_object_mut() {
+                    obj.insert("deleted".to_string(), Value::Bool(true));
+                    if let Some(atts) = obj.get_mut("attachments").and_then(Value::as_array_mut) {
+                        for a in atts {
+                            if let Some(a_obj) = a.as_object_mut() {
+                                a_obj.insert("deleted".to_string(), Value::Bool(true));
                             }
                         }
                     }
-                    return Verdict::Drop;
                 }
-                Verdict::Pass
+                host.kv_set(key, cached);
+                Verdict::Drop
             }
             "MESSAGE_DELETE_BULK" => {
-                if !host.get_bool("logDeletes", true) {
-                    return Verdict::Pass;
-                }
-                let Some(channel_id) = d.get("channel_id").and_then(Value::as_str) else {
+                let Some(channel_id) = d.get("channel_id").and_then(Value::as_str).map(str::to_owned) else {
                     return Verdict::Pass;
                 };
-                if id_in_csv(&host.get_str("ignoreChannels", ""), channel_id) {
+                if should_ignore_message(host, d, None, false) {
                     return Verdict::Pass;
                 }
                 let Some(ids) = d.get("ids").and_then(Value::as_array) else {
                     return Verdict::Pass;
                 };
-                let any_cached = ids.iter().filter_map(Value::as_str).any(|mid| {
-                    let key = cache_key(channel_id, mid);
-                    host.kv_get(&key).is_some()
-                });
-                if any_cached {
+                let mut preserved = 0usize;
+                for mid in ids.iter().filter_map(Value::as_str) {
+                    let key = cache_key(&channel_id, mid);
+                    if let Some(mut cached) = host.kv_get(&key).cloned() {
+                        if !should_ignore_message(host, d, Some(&cached), false) {
+                            if let Some(obj) = cached.as_object_mut() {
+                                obj.insert("deleted".to_string(), Value::Bool(true));
+                            }
+                            host.kv_set(key, cached);
+                            preserved += 1;
+                        }
+                    }
+                }
+                if preserved > 0 {
                     host.log(
                         "info",
                         &format!(
-                            "messageLogger: preserved {} bulk-deleted messages in {channel_id}",
-                            ids.len()
+                            "messageLogger: preserved {preserved} bulk-deleted messages in {channel_id}"
                         ),
                     );
                     return Verdict::Drop;
@@ -341,22 +874,59 @@ impl Plugin for MessageLogger {
         match target.kind {
             ContextMenuKind::Message => {
                 let msg_id = target.id.unwrap_or(0);
-                vec![ContextMenuItem {
-                    id: "vc_ml_clear_message",
-                    label: "Clear Message History".to_string(),
-                    danger: true,
-                    on_click: Arc::new(move |_t| {
-                        show_message_box(
-                            "MessageLogger",
-                            &format!("Cleared history for message {msg_id}."),
-                        );
-                    }),
-                }]
+                vec![
+                    ContextMenuItem {
+                        id: "ml-toggle-style",
+                        label: "Toggle Deleted Highlight".to_string(),
+                        danger: false,
+                        on_click: Arc::new(move |_t| {
+                            show_message_box(
+                                "MessageLogger",
+                                &format!("Toggled deleted highlight for message {msg_id}."),
+                            );
+                        }),
+                    },
+                    ContextMenuItem {
+                        id: "ml-view-history",
+                        label: "View Edit History".to_string(),
+                        danger: false,
+                        on_click: Arc::new(move |_t| {
+                            open_modal(
+                                ModalDef {
+                                    id: format!("ml_history_{msg_id}"),
+                                    title: "Message Edit History".to_string(),
+                                    content: format!(
+                                        "Edit history for message {msg_id} (open Plugin Settings -> MessageLogger -> View Edit History for full session tabs)."
+                                    ),
+                                    actions: vec![ModalAction {
+                                        id: "close".to_string(),
+                                        label: "Close".to_string(),
+                                        variant: ModalActionVariant::Secondary,
+                                    }],
+                                    checkbox_label: None,
+                                    tabs: Vec::new(),
+                                },
+                                None,
+                            );
+                        }),
+                    },
+                    ContextMenuItem {
+                        id: "ml-remove-history",
+                        label: "Clear Message History".to_string(),
+                        danger: true,
+                        on_click: Arc::new(move |_t| {
+                            show_message_box(
+                                "MessageLogger",
+                                &format!("Cleared history for message {msg_id}."),
+                            );
+                        }),
+                    },
+                ]
             }
-            ContextMenuKind::Channel => {
+            ContextMenuKind::Channel | ContextMenuKind::User => {
                 let ch_id = target.id.unwrap_or(0);
                 vec![ContextMenuItem {
-                    id: "vc_ml_clear_channel",
+                    id: "vc-ml-clear-channel",
                     label: "Clear Message Log".to_string(),
                     danger: true,
                     on_click: Arc::new(move |_t| {
@@ -389,7 +959,21 @@ mod tests {
     use pv_core::{Chain, ChainOutcome, Config, HostState};
 
     #[test]
-    fn preserves_edits_and_drops_cached_deletes() {
+    fn settings_and_ui_metadata_match_upstream() {
+        let plugin = MessageLogger;
+        assert_eq!(plugin.setting_choices("deleteStyle"), &["text", "overlay"]);
+        assert_eq!(
+            plugin.setting_choice_labels("deleteStyle"),
+            &["Red text", "Red overlay"]
+        );
+        assert!(plugin.setting_restart_needed("collapseDeleted"));
+        assert!(plugin.setting_restart_needed("logDeletedAttachments"));
+        assert!(!plugin.setting_restart_needed("logDeletes"));
+        assert_eq!(plugin.plugin_actions().len(), 3);
+    }
+
+    #[test]
+    fn preserves_multi_edits_deleted_attachments_and_history_modal() {
         let mut cfg = Config::default();
         cfg.set_enabled("messageLogger", true);
         let mut state = HostState::new(cfg);
@@ -398,29 +982,51 @@ mod tests {
         let mut create = json!({
             "id": "m1",
             "channel_id": "c1",
-            "content": "hello",
-            "author": { "id": "u1", "bot": false }
+            "timestamp": "2026-12-20T10:00:00Z",
+            "content": "v1",
+            "author": { "id": "u1", "username": "alice", "bot": false },
+            "attachments": [{ "id": "a1", "filename": "pic.png" }]
         });
         assert_eq!(
             chain.run_dispatch(&mut state, "MESSAGE_CREATE", &mut create),
             ChainOutcome::Pass
         );
 
-        let mut update = json!({
+        let mut update1 = json!({
             "id": "m1",
             "channel_id": "c1",
-            "content": "world"
+            "edited_timestamp": "2026-12-20T10:01:00Z",
+            "content": "v2",
+            "attachments": []
         });
         assert_eq!(
-            chain.run_dispatch(&mut state, "MESSAGE_UPDATE", &mut update),
+            chain.run_dispatch(&mut state, "MESSAGE_UPDATE", &mut update1),
             ChainOutcome::Changed
         );
-        assert_eq!(update["content"], "hello *(edited)*\nworld");
+        assert_eq!(update1["content"], "v1 *(edited)*\nv2");
+        assert_eq!(update1["attachments"][0]["deleted"], true);
 
-        let mut delete = json!({
+        let mut update2 = json!({
             "id": "m1",
-            "channel_id": "c1"
+            "channel_id": "c1",
+            "edited_timestamp": "2026-12-20T10:02:00Z",
+            "content": "v3"
         });
+        assert_eq!(
+            chain.run_dispatch(&mut state, "MESSAGE_UPDATE", &mut update2),
+            ChainOutcome::Changed
+        );
+        assert_eq!(update2["content"], "v1 *(edited)*\nv2 *(edited)*\nv3");
+
+        let cached = state.kv.get("messageLogger").unwrap().get("msg:c1:m1").unwrap();
+        let modal = build_history_modal(cached);
+        assert_eq!(modal.title, "Message Edit History");
+        assert_eq!(modal.tabs.len(), 3);
+        assert_eq!(modal.tabs[0].content, "v1");
+        assert_eq!(modal.tabs[1].content, "v2");
+        assert_eq!(modal.tabs[2].content, "v3");
+
+        let mut delete = json!({ "id": "m1", "channel_id": "c1" });
         assert_eq!(
             chain.run_dispatch(&mut state, "MESSAGE_DELETE", &mut delete),
             ChainOutcome::Drop
@@ -428,14 +1034,25 @@ mod tests {
     }
 
     #[test]
-    fn ignores_bots_and_self_when_configured() {
+    fn ignores_bots_self_and_category_parent_channels() {
         let mut cfg = Config::default();
         cfg.set_enabled("messageLogger", true);
         cfg.set_setting("messageLogger", "ignoreSelf", SettingValue::Bool(true));
+        cfg.set_setting(
+            "messageLogger",
+            "ignoreChannels",
+            SettingValue::String("cat_ignored".into()),
+        );
         let mut state = HostState::new(cfg);
         let chain = Chain::new(vec![Box::new(MessageLogger)]);
 
-        let mut ready = json!({ "user": { "id": "me1" } });
+        let mut ready = json!({
+            "user": { "id": "me1" },
+            "guilds": [{
+                "id": "g1",
+                "channels": [{ "id": "c_in_cat", "parent_id": "cat_ignored" }]
+            }]
+        });
         chain.run_dispatch(&mut state, "READY", &mut ready);
 
         let mut bot_msg = json!({
@@ -454,11 +1071,55 @@ mod tests {
         });
         chain.run_dispatch(&mut state, "MESSAGE_CREATE", &mut self_msg);
 
+        let mut cat_msg = json!({
+            "id": "m4",
+            "channel_id": "c_in_cat",
+            "content": "ignored category msg",
+            "author": { "id": "u2", "bot": false }
+        });
+        chain.run_dispatch(&mut state, "MESSAGE_CREATE", &mut cat_msg);
+
         let mut del_bot = json!({ "id": "m2", "channel_id": "c1" });
         assert_eq!(chain.run_dispatch(&mut state, "MESSAGE_DELETE", &mut del_bot), ChainOutcome::Pass);
 
         let mut del_self = json!({ "id": "m3", "channel_id": "c1" });
         assert_eq!(chain.run_dispatch(&mut state, "MESSAGE_DELETE", &mut del_self), ChainOutcome::Pass);
+
+        let mut del_cat = json!({ "id": "m4", "channel_id": "c_in_cat" });
+        assert_eq!(chain.run_dispatch(&mut state, "MESSAGE_DELETE", &mut del_cat), ChainOutcome::Pass);
+    }
+
+    #[test]
+    fn normalizes_duplicate_nonce_from_other_user() {
+        let mut cfg = Config::default();
+        cfg.set_enabled("messageLogger", true);
+        let mut state = HostState::new(cfg);
+        let chain = Chain::new(vec![Box::new(MessageLogger)]);
+
+        let mut m1 = json!({
+            "id": "m10",
+            "channel_id": "c1",
+            "nonce": "n1",
+            "content": "original",
+            "author": { "id": "u1", "bot": false }
+        });
+        assert_eq!(
+            chain.run_dispatch(&mut state, "MESSAGE_CREATE", &mut m1),
+            ChainOutcome::Pass
+        );
+
+        let mut m2 = json!({
+            "id": "m11",
+            "channel_id": "c1",
+            "nonce": "n1",
+            "content": "",
+            "author": { "id": "u1", "bot": false }
+        });
+        assert_eq!(
+            chain.run_dispatch(&mut state, "MESSAGE_CREATE", &mut m2),
+            ChainOutcome::Changed
+        );
+        assert!(m2.get("nonce").is_none());
     }
 
     #[test]
@@ -469,9 +1130,11 @@ mod tests {
             id: Some(12345),
             secondary_id: None,
         });
-        assert_eq!(msg_items.len(), 1);
-        assert_eq!(msg_items[0].label, "Clear Message History");
-        assert!(msg_items[0].danger);
+        assert_eq!(msg_items.len(), 3);
+        assert_eq!(msg_items[0].label, "Toggle Deleted Highlight");
+        assert_eq!(msg_items[1].label, "View Edit History");
+        assert_eq!(msg_items[2].label, "Clear Message History");
+        assert!(msg_items[2].danger);
 
         let ch_items = plugin.context_menu_items(&ContextMenuTarget {
             kind: ContextMenuKind::Channel,

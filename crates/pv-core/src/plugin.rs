@@ -50,6 +50,13 @@ pub struct SettingDef {
     pub default: SettingValue,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct PluginAction {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub danger: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct PluginMeta {
     pub id: &'static str,
@@ -86,10 +93,24 @@ pub trait Plugin: Send + Sync {
     fn setting_choices(&self, _key: &str) -> &'static [&'static str] {
         &[]
     }
+    /// Optional display labels corresponding to `setting_choices(key)` (e.g. `"Red text"` for `"text"`).
+    fn setting_choice_labels(&self, _key: &str) -> &'static [&'static str] {
+        &[]
+    }
+    /// Whether changing `key` requires a restart to take full effect.
+    fn setting_restart_needed(&self, _key: &str) -> bool {
+        false
+    }
     /// Optional `(min, max, step)` bounds for an Integer setting key (rendered as `[-]` / `[+]`).
     fn setting_range(&self, _key: &str) -> Option<(i64, i64, i64)> {
         None
     }
+    /// Optional interactive UI action buttons shown in this plugin's settings card.
+    fn plugin_actions(&self) -> Vec<PluginAction> {
+        Vec::new()
+    }
+    /// Handles a click on a `PluginAction` button from the plugin settings card.
+    fn on_plugin_action(&self, _host: &mut dyn Host, _action_id: &str) {}
     fn wants(&self, kind: &EventKind<'_>) -> bool;
     fn on_event(&self, host: &mut dyn Host, event: Event<'_>) -> Verdict;
 

@@ -101,6 +101,7 @@ impl Plugin for ViewRaw {
                         },
                     ],
                     checkbox_label: None,
+                    tabs: Vec::new(),
                 };
 
                 open_modal(

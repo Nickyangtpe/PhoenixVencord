@@ -15,11 +15,11 @@ pub mod ui;
 pub use chain::{Chain, ChainOutcome, HostState};
 pub use config::{parse_css_color_vars, parse_hex_rgba, Config, PluginConfig, ThemeConfig};
 pub use event::{Event, EventKind, HttpMethod, Verdict};
-pub use plugin::{Host, Plugin, PluginMeta, SettingDef, SettingKind, SettingValue};
+pub use plugin::{Host, Plugin, PluginAction, PluginMeta, SettingDef, SettingKind, SettingValue};
 pub use route::{normalize_route, route_matches, split_query};
 pub use ui::{
     close_modal, collect_context_menu_items, copy_to_clipboard, dismiss_top_modal, get_top_modal,
     has_active_modal, open_modal, register_context_menu_provider, show_confirm_dialog,
     show_message_box, ContextMenuKind, ContextMenuItem, ContextMenuProvider, ContextMenuTarget,
-    ModalAction, ModalActionVariant, ModalDef, ModalResult,
+    ModalAction, ModalActionVariant, ModalDef, ModalResult, ModalTab,
 };

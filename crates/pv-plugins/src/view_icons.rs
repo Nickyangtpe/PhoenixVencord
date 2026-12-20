@@ -90,6 +90,7 @@ impl Plugin for ViewIcons {
                                         },
                                     ],
                                     checkbox_label: None,
+tabs: Vec::new(),
                                 },
                                 Some(Arc::new(move |res| {
                                     if res.action_id.as_deref() == Some("copy") {
@@ -125,6 +126,7 @@ impl Plugin for ViewIcons {
                                         },
                                     ],
                                     checkbox_label: None,
+tabs: Vec::new(),
                                 },
                                 Some(Arc::new(move |res| {
                                     if res.action_id.as_deref() == Some("copy") {
@@ -165,6 +167,7 @@ impl Plugin for ViewIcons {
                                         },
                                     ],
                                     checkbox_label: None,
+tabs: Vec::new(),
                                 },
                                 Some(Arc::new(move |res| {
                                     if res.action_id.as_deref() == Some("copy") {
@@ -200,6 +203,7 @@ impl Plugin for ViewIcons {
                                         },
                                     ],
                                     checkbox_label: None,
+tabs: Vec::new(),
                                 },
                                 Some(Arc::new(move |res| {
                                     if res.action_id.as_deref() == Some("copy") {
@@ -239,6 +243,7 @@ impl Plugin for ViewIcons {
                                     },
                                 ],
                                 checkbox_label: None,
+tabs: Vec::new(),
                             },
                             Some(Arc::new(move |res| {
                                 if res.action_id.as_deref() == Some("copy") {

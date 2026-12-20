@@ -7,7 +7,19 @@
 ## 1. 目前狀態
 
 - 目標：從零以 Rust 移植 Vencord（GPL-3.0-or-later，上游在 `../Vencord/`）到 Discord Phoenix（Rust + GPUI）。使用者強調核心是盡量還原 Vencord 的原始設計與 UX，包括把 Vencord 設定**嵌入 Discord 原生設定側欄與頁面**。
-- **最新工作（2026-12-20，對照上游 `../Vencord/src/plugins/` 逐一審計全部 44 個內建外掛並修正邏輯／預設值／選項）**：
+- **最新工作（2026-12-20，將 `message_logger.rs` 升級為 1:1 Vencord 完整範例，含設定介面／分頁 `HistoryModal`／右鍵選單與完整邏輯）**：
+  - **`pv-core` UI 與設定擴充**：
+    - `crates/pv-core/src/plugin.rs` 新增 `PluginAction` 與 `Plugin::setting_choice_labels`、`setting_restart_needed`、`plugin_actions`、`on_plugin_action`；`crates/pv-core/src/chain.rs` 新增 `HostState::run_plugin_action`。
+    - `crates/pv-core/src/ui.rs` 新增 `ModalTab` 與 `ModalDef::tabs`（`view_icons.rs`、`view_raw.rs` 同步補上 `tabs: Vec::new()`）。
+  - **嵌入式 GPUI 介面升級**：
+    - `crates/pv-loader/src/embedded/modal.rs` 實作 `KEY_MODAL_TAB_BASE`（`550..582`）與 `MODAL_ACTIVE_TAB` 分頁切換（預設選取最新啟用分頁，支援 disabled 分頁提示），對應 Vencord `HistoryModal.tsx`。
+    - `crates/pv-loader/src/embedded/pages.rs` 支援選項顯示標籤（如 `"Red text"` / `"Red overlay"`）、空字串時高亮預設選項（`choices[0]`）、`(Restart needed for this setting)` 標示，以及 `KEY_PLUGIN_ACTION_BASE`（`4000..4032`）外掛互動按鈕列。
+  - **`message_logger.rs` 1:1 對齊**：
+    - 11 項設定順序與描述完全對齊 Vencord（`deleteStyle` 標籤 `Red text` / `Red overlay`、`collapseDeleted` / `logDeletedAttachments` 標註重啟需求）。
+    - 追蹤 `ch_meta`（`guild_id` / `parent_id`）讓 `ignoreChannels`（含分類 `parent_id`）與 `ignoreGuilds` 在 `MESSAGE_UPDATE` / `MESSAGE_DELETE` / `MESSAGE_DELETE_BULK` 皆有效；支援 `VENBOT_USER_ID` + `SUPPORT_CATEGORY_ID`、`normalize_nonce`、結構化 `editHistory` 陣列、`handle_update_attachments`（保留已刪除附件 `deleted: true`）、以及 `build_history_modal` 分頁歷史彈窗。
+    - 內建設定頁按鈕（`View Message Log` / `View Edit History` / `Clear All Logs`）與右鍵選單（`Toggle Deleted Highlight` / `View Edit History` / `Clear Message History` / `Clear Message Log`）。
+  - **驗證**：`cargo test --workspace --offline` **151 passed, 0 failed, 1 ignored**（63 pv-plugins）；`cargo build --workspace --release --offline` exit 0；已刷新 `local/PhoenixVencord-Beta/` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（3,481,476 bytes）。
+- 前一最新工作（2026-12-20，對照上游 `../Vencord/src/plugins/` 逐一審計全部 44 個內建外掛並修正邏輯／預設值／選項）：
   - 審計範圍：`crates/pv-plugins/src/` 全部 44 個外掛（其中 `customCommands` 無上游目錄；其餘 43 個均逐一對照 `../Vencord/src/plugins/` 原始碼）。
   - 修正項目（12 個檔案）：
     - `copy_user_urls.rs`：複製格式改為 `<https://discord.com/users/{id}>`（對齊上游尖括號抑制 embed）。

@@ -11,11 +11,13 @@ use pv_core::{
     dismiss_top_modal, get_top_modal, ModalActionVariant, ModalDef,
 };
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 pub const KEY_MODAL_BACKDROP: u64 = 500;
 pub const KEY_MODAL_CHECKBOX: u64 = 501;
 pub const KEY_MODAL_ACTION_BASE: u64 = 510;
+pub const KEY_MODAL_TAB_BASE: u64 = 550;
 
 // Discord UI color palette
 const COLOR_SCRIM: Hsla = Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.7 };
@@ -29,6 +31,41 @@ const COLOR_BTN_SECONDARY: Hsla = Hsla { h: 0.63, s: 0.06, l: 0.33, a: 1.0 }; //
 const COLOR_BTN_CRITICAL: Hsla = Hsla { h: 0.99, s: 0.67, l: 0.54, a: 1.0 }; // #da373c
 
 static MODAL_CHECKBOX_STATE: AtomicBool = AtomicBool::new(false);
+static MODAL_ACTIVE_TAB: AtomicUsize = AtomicUsize::new(0);
+static LAST_MODAL_ID: Mutex<Option<String>> = Mutex::new(None);
+
+fn sync_modal_tab_state(modal: &ModalDef) -> usize {
+    if modal.tabs.is_empty() {
+        return 0;
+    }
+    let is_new = LAST_MODAL_ID
+        .lock()
+        .map(|mut g| {
+            if g.as_deref() != Some(modal.id.as_str()) {
+                *g = Some(modal.id.clone());
+                true
+            } else {
+                false
+            }
+        })
+        .unwrap_or(false);
+    if is_new {
+        // Default to the latest enabled tab (matches Vencord `HistoryModal` `useState(editHistory.length)`).
+        let default_tab = modal
+            .tabs
+            .iter()
+            .rposition(|t| !t.disabled)
+            .unwrap_or(0);
+        MODAL_ACTIVE_TAB.store(default_tab, Ordering::Release);
+        return default_tab;
+    }
+    let cur = MODAL_ACTIVE_TAB.load(Ordering::Acquire);
+    if cur < modal.tabs.len() {
+        cur
+    } else {
+        0
+    }
+}
 
 unsafe fn owned_text(b: &Builders, text: String, size: f32, color: Hsla) -> AnySlot {
     let ss = SharedString::from_owned(text);
@@ -49,11 +86,53 @@ unsafe fn render_modal_dialog(b: &Builders, modal: &ModalDef) -> AnySlot {
     // 1. Title
     let title_elem = owned_text(b, modal.title.clone(), 18.0, COLOR_TEXT_TITLE);
 
-    // 2. Content text
-    let content_elem = owned_text(b, modal.content.clone(), 14.0, COLOR_TEXT_BODY);
+    let mut middle_items = vec![title_elem];
 
-    // 3. Optional Checkbox
-    let mut middle_items = vec![title_elem, content_elem];
+    // 2. Optional Tabs (e.g. Message Edit History)
+    let body_text = if !modal.tabs.is_empty() {
+        let active_tab = sync_modal_tab_state(modal);
+        let mut tab_bar_st = Style::row();
+        tab_bar_st.wrap = true;
+        tab_bar_st.gap = Some(6.0);
+        tab_bar_st.width = Some(Length::Fraction(1.0));
+        let mut tab_elems = Vec::new();
+        for (idx, tab) in modal.tabs.iter().take(32).enumerate() {
+            let mut pill_st = Style::row();
+            pill_st.align = Some(ALIGN_CENTER);
+            pill_st.padding = Some([5.0, 10.0, 5.0, 10.0]);
+            pill_st.radius = Some(6.0);
+            pill_st.background = Some(if idx == active_tab {
+                COLOR_BTN_PRIMARY
+            } else {
+                COLOR_BTN_SECONDARY
+            });
+            pill_st.pointer = !tab.disabled;
+            let text_col = if tab.disabled {
+                COLOR_TEXT_MUTED
+            } else {
+                COLOR_TEXT_TITLE
+            };
+            let lbl = owned_text(b, tab.label.clone(), 12.0, text_col);
+            let click_key = if tab.disabled {
+                None
+            } else {
+                Some((KEY_MODAL_TAB_BASE + idx as u64, "modal_tab"))
+            };
+            tab_elems.push(b.div_box(Some(false), Some(&pill_st), click_key, vec![lbl]));
+        }
+        middle_items.push(b.div_box(Some(false), Some(&tab_bar_st), None, tab_elems));
+        modal
+            .tabs
+            .get(active_tab)
+            .map(|t| t.content.clone())
+            .unwrap_or_else(|| modal.content.clone())
+    } else {
+        modal.content.clone()
+    };
+
+    // 3. Content text
+    let content_elem = owned_text(b, body_text, 14.0, COLOR_TEXT_BODY);
+    middle_items.push(content_elem);
     if let Some(cb_label) = &modal.checkbox_label {
         let is_checked = MODAL_CHECKBOX_STATE.load(Ordering::Acquire);
         let check_mark = if is_checked { "[x] " } else { "[ ] " };
@@ -113,7 +192,7 @@ unsafe fn render_modal_dialog(b: &Builders, modal: &ModalDef) -> AnySlot {
     card_st.radius = Some(8.0);
     card_st.padding = Some([20.0, 24.0, 20.0, 24.0]);
     card_st.gap = Some(16.0);
-    card_st.width = Some(Length::Px(460.0));
+    card_st.width = Some(Length::Px(if modal.tabs.is_empty() { 460.0 } else { 580.0 }));
 
     let card = b.div_box(Some(false), Some(&card_st), None, middle_items);
 
@@ -147,6 +226,17 @@ pub fn handle_modal_click(key: u64) -> bool {
         let prev = MODAL_CHECKBOX_STATE.load(Ordering::Acquire);
         MODAL_CHECKBOX_STATE.store(!prev, Ordering::Release);
         notify_redraw();
+        return true;
+    }
+
+    if (KEY_MODAL_TAB_BASE..KEY_MODAL_TAB_BASE + 32).contains(&key) {
+        let tab_idx = (key - KEY_MODAL_TAB_BASE) as usize;
+        if let Some(top) = get_top_modal() {
+            if top.tabs.get(tab_idx).is_some_and(|t| !t.disabled) {
+                MODAL_ACTIVE_TAB.store(tab_idx, Ordering::Release);
+                notify_redraw();
+            }
+        }
         return true;
     }
 

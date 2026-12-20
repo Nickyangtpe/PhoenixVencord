@@ -45,6 +45,7 @@ const KEY_SETTING_TOGGLE_BASE: u64 = 3000; // + setting idx for selected plugin
 const KEY_SETTING_INT_DEC_BASE: u64 = 3200; // + setting idx
 const KEY_SETTING_INT_INC_BASE: u64 = 3300; // + setting idx
 const KEY_SETTING_CHOICE_BASE: u64 = 3400; // + setting_idx * 16 + choice_idx (max 32 settings * 16 choices)
+const KEY_PLUGIN_ACTION_BASE: u64 = 4000; // + action_idx for selected plugin (max 32 actions)
 
 const THEME_PRESETS: [&str; 4] = ["Default (None)", "Dark", "Light", "Midnight"];
 
@@ -325,6 +326,22 @@ fn handle_click(key: u64) {
                             set_status(format!("{}.{}: {choice}", meta.name, def.key));
                             notify_redraw();
                         }
+                    }
+                }
+            }
+        }
+        k if (KEY_PLUGIN_ACTION_BASE..KEY_PLUGIN_ACTION_BASE + 32).contains(&k) => {
+            let a_idx = (k - KEY_PLUGIN_ACTION_BASE) as usize;
+            let sel_idx = SELECTED_PLUGIN.lock().ok().and_then(|g| *g);
+            if let Some(p_idx) = sel_idx {
+                let plugins = plugin_chain().plugins();
+                if let Some(plugin) = plugins.get(p_idx) {
+                    if let Some(action) = plugin.plugin_actions().get(a_idx) {
+                        if let Ok(mut host) = host_state().lock() {
+                            host.run_plugin_action(plugin.as_ref(), action.id);
+                        }
+                        save_config_to_env();
+                        notify_redraw();
                     }
                 }
             }
@@ -823,6 +840,11 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
                     .plugins
                     .get(meta.id)
                     .and_then(|p| p.settings.get(def.key));
+                let restart_note = if plugin.setting_restart_needed(def.key) {
+                    format!("{} (Restart needed)", def.description)
+                } else {
+                    def.description.to_string()
+                };
                 match &def.default {
                     SettingValue::Bool(default_b) => {
                         let cur = stored.and_then(|v| v.as_bool()).unwrap_or(*default_b);
@@ -833,6 +855,14 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
                             cur,
                             KEY_SETTING_TOGGLE_BASE + s_idx as u64,
                         ));
+                        if plugin.setting_restart_needed(def.key) {
+                            card_children.push(label_text(
+                                b,
+                                "  (Restart needed for this setting)",
+                                10.5,
+                                TEXT_MUTED,
+                            ));
+                        }
                     }
                     SettingValue::Integer(default_i) => {
                         let cur = stored.and_then(|v| v.as_i64()).unwrap_or(*default_i);
@@ -895,24 +925,32 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
                             .and_then(|v| v.as_str())
                             .unwrap_or(default_s.as_str());
                         let choices = plugin.setting_choices(def.key);
+                        let choice_labels = plugin.setting_choice_labels(def.key);
                         let mut box_st = Style::column();
                         box_st.gap = Some(4.0);
                         box_st.padding = Some([4.0, 0.0, 4.0, 0.0]);
                         let mut inner = vec![
                             label_text(b, def.key, 12.0, TEXT_PRIMARY),
-                            label_text(b, def.description, 11.0, TEXT_MUTED),
+                            styled_text(
+                                b,
+                                SharedString::from_owned(restart_note.clone()),
+                                11.0,
+                                TEXT_MUTED,
+                            ),
                         ];
                         if !choices.is_empty() && s_idx < 32 {
+                            let effective = if cur.is_empty() { choices[0] } else { cur };
                             let mut pill_row = Style::row();
                             pill_row.wrap = true;
                             pill_row.gap = Some(6.0);
                             let mut pills = Vec::new();
                             for (c_idx, &choice) in choices.iter().take(16).enumerate() {
-                                let active = cur.eq_ignore_ascii_case(choice);
+                                let active = effective.eq_ignore_ascii_case(choice);
                                 let bg = if active { BG_ACCENT } else { BG_PILL };
+                                let label = choice_labels.get(c_idx).copied().unwrap_or(choice);
                                 pills.push(build_styled_button(
                                     b,
-                                    choice,
+                                    label,
                                     KEY_SETTING_CHOICE_BASE + (s_idx * 16 + c_idx) as u64,
                                     "pv_choice_pill",
                                     bg,
@@ -953,6 +991,25 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
                         card_children.push(b.div_box(Some(true), Some(&box_st), None, inner));
                     }
                 }
+            }
+            let actions = plugin.plugin_actions();
+            if !actions.is_empty() {
+                let mut act_row = Style::row();
+                act_row.wrap = true;
+                act_row.gap = Some(6.0);
+                act_row.padding = Some([6.0, 0.0, 2.0, 0.0]);
+                let mut act_btns = Vec::new();
+                for (a_idx, act) in actions.iter().take(32).enumerate() {
+                    let bg = if act.danger { BG_DANGER } else { BG_ACCENT };
+                    act_btns.push(build_styled_button(
+                        b,
+                        act.label,
+                        KEY_PLUGIN_ACTION_BASE + a_idx as u64,
+                        "pv_plugin_action",
+                        bg,
+                    ));
+                }
+                card_children.push(b.div_box(Some(false), Some(&act_row), None, act_btns));
             }
         }
 

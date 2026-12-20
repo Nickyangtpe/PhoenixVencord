@@ -55,6 +55,14 @@ pub struct ModalAction {
     pub variant: ModalActionVariant,
 }
 
+/// A selectable tab inside a `ModalDef` (e.g. Message Edit History versions).
+#[derive(Debug, Clone)]
+pub struct ModalTab {
+    pub label: String,
+    pub content: String,
+    pub disabled: bool,
+}
+
 /// Definition of a custom modal / message box.
 #[derive(Debug, Clone)]
 pub struct ModalDef {
@@ -63,6 +71,7 @@ pub struct ModalDef {
     pub content: String,
     pub actions: Vec<ModalAction>,
     pub checkbox_label: Option<String>,
+    pub tabs: Vec<ModalTab>,
 }
 
 /// Outcome when a modal action is triggered.
@@ -133,6 +142,7 @@ pub fn show_message_box(title: &str, message: &str) {
                 variant: ModalActionVariant::Primary,
             }],
             checkbox_label: None,
+            tabs: Vec::new(),
         },
         None,
     );
@@ -166,6 +176,7 @@ pub fn show_confirm_dialog(
                 },
             ],
             checkbox_label: None,
+            tabs: Vec::new(),
         },
         Some(Arc::new(move |res| {
             if res.action_id.as_deref() == Some("confirm") {

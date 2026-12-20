@@ -21,6 +21,16 @@ impl HostState {
             logs: Vec::new(),
         }
     }
+
+    pub fn run_plugin_action(&mut self, plugin: &dyn Plugin, action_id: &str) {
+        let meta = plugin.meta();
+        let mut host = ScopedHost {
+            plugin_id: meta.id,
+            defaults: meta.settings,
+            state: self,
+        };
+        plugin.on_plugin_action(&mut host, action_id);
+    }
 }
 
 struct ScopedHost<'a> {
