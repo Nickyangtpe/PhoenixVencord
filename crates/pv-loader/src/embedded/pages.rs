@@ -661,6 +661,7 @@ pub unsafe fn build_page(b: &Builders, page: VencordPage) -> AnySlot {
     root_st.width = Some(Length::Fraction(1.0));
     root_st.height = Some(Length::Fraction(1.0));
     root_st.min_height = Some(Length::Px(0.0));
+    root_st.background = Some(BG_SURFACE);
     root_st.scroll_y = true;
     root_st.clip = true;
     let page_content = b.div_scroll_box("pv_settings_page_scroll", &root_st, children);
@@ -678,7 +679,6 @@ pub unsafe fn build_page(b: &Builders, page: VencordPage) -> AnySlot {
         stack_st.width = Some(Length::Fraction(1.0));
         stack_st.height = Some(Length::Fraction(1.0));
         stack_st.min_height = Some(Length::Px(0.0));
-        stack_st.clip = true;
         b.div_box(Some(true), Some(&stack_st), None, vec![page_content, modal_overlay])
     } else {
         page_content
@@ -960,8 +960,8 @@ unsafe fn build_plugin_card(
     name_row_st.grow = Some(1.0);
     name_row_st.shrink = Some(1.0);
     name_row_st.min_width = Some(Length::Px(0.0));
-    name_row_st.clip = true;
-    let mut name_items = vec![label_text(b, meta.name, 15.0, TEXT_PRIMARY)];
+    let title_color = if is_required { TEXT_MUTED } else { TEXT_PRIMARY };
+    let mut name_items = vec![label_text(b, meta.name, 15.0, title_color)];
     if is_favorite {
         name_items.push(label_text(b, "★", 12.0, TEXT_FAVORITE));
     }
@@ -1000,12 +1000,13 @@ unsafe fn build_plugin_card(
     header_st.min_width = Some(Length::Px(0.0));
     let header = b.div_box(Some(false), Some(&header_st), None, vec![name_col, right]);
 
-    // .vc-addon-note { height: 36px; overflow: hidden; }
+    // .vc-addon-note { min-height: 36px; }
+    // Avoid nesting `overflow: clip` inside every card inside the scrolling container
+    // to prevent GPUI compositor mask thrashing / white flashes on Windows.
     let mut note_st = Style::column();
-    note_st.height = Some(Length::Px(36.0));
+    note_st.min_height = Some(Length::Px(36.0));
     note_st.width = Some(Length::Fraction(1.0));
     note_st.min_width = Some(Length::Px(0.0));
-    note_st.clip = true;
     let desc = b.div_box(
         Some(true),
         Some(&note_st),
@@ -1019,16 +1020,12 @@ unsafe fn build_plugin_card(
     card_st.gap = Some(8.0);
     card_st.padding = Some([12.0, 12.0, 12.0, 12.0]);
     card_st.radius = Some(8.0);
-    card_st.background = Some(BG_CARD);
+    card_st.background = Some(if is_required { BG_CARD_ALT } else { BG_CARD });
     card_st.border = Some((1.0, BORDER_SUBTLE));
     card_st.grow = Some(1.0);
     card_st.shrink = Some(1.0);
     card_st.width = Some(Length::Fraction(0.5));
     card_st.min_width = Some(Length::Px(0.0));
-    card_st.clip = true;
-    if is_required {
-        card_st.opacity = Some(0.6);
-    }
     b.div_box(Some(true), Some(&card_st), None, vec![header, desc])
 }
 
@@ -1350,7 +1347,6 @@ unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
     card_st.gap = Some(16.0);
     card_st.width = Some(Length::Px(620.0));
     card_st.max_height = Some(Length::Px(660.0));
-    card_st.clip = true;
     let card = b.div_box(
         Some(true),
         Some(&card_st),

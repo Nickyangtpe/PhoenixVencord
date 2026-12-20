@@ -355,6 +355,24 @@ struct ListenerVtable {
 static CLICK_HANDLER: OnceLock<fn(u64)> = OnceLock::new();
 static SWITCH_HANDLER: OnceLock<fn(u64, bool)> = OnceLock::new();
 static CALLBACK_BOXES: Mutex<Option<HashMap<u64, usize>>> = Mutex::new(None);
+static ELEMENT_ID_CACHE: Mutex<Option<HashMap<(u64, &'static str), &'static str>>> = Mutex::new(None);
+
+/// Returns a stable, unique `&'static str` ElementId for `(key, prefix)` so two
+/// controls with different callback keys (or a `switch_only` sharing a plugin name)
+/// never collide inside GPUI's element ID map.
+fn unique_click_element_id(key: u64, prefix: &'static str) -> &'static str {
+    let mut guard = ELEMENT_ID_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let map = guard.get_or_insert_with(HashMap::new);
+    if let Some(&cached) = map.get(&(key, prefix)) {
+        return cached;
+    }
+    if map.len() >= MAX_CALLBACKS {
+        return prefix;
+    }
+    let leaked: &'static str = Box::leak(format!("pv_{key}_{prefix}").into_boxed_str());
+    map.insert((key, prefix), leaked);
+    leaked
+}
 
 pub fn register_handlers(on_click: fn(u64), on_switch: fn(u64, bool)) {
     let _ = CLICK_HANDLER.set(on_click);
@@ -505,7 +523,8 @@ unsafe fn attach_click(
 
     std::ptr::write_bytes(id_addr as *mut u8, 0, ID_LEN);
     std::ptr::write(id_addr as *mut u8, ID_NAME_TAG);
-    std::ptr::write_unaligned((id_addr + 8) as *mut SharedString, SharedString::of(elem_id));
+    let unique_id = unique_click_element_id(key, elem_id);
+    std::ptr::write_unaligned((id_addr + 8) as *mut SharedString, SharedString::of(unique_id));
 
     std::ptr::write_unaligned(vec_addr as *mut usize, 1);
     std::ptr::write_unaligned((vec_addr + 8) as *mut usize, entry_buf);
@@ -566,6 +585,16 @@ mod tests {
         assert!(!holds_element(invalid_tail.as_ptr() as usize));
         let invalid_zero: [usize; 4] = [0, 0x2000, 0x3000, 0];
         assert!(!holds_element(invalid_zero.as_ptr() as usize));
+    }
+
+    #[test]
+    fn unique_click_element_id_avoids_collisions_and_reuses() {
+        let a1 = unique_click_element_id(300, "NoTrack");
+        let a2 = unique_click_element_id(300, "NoTrack");
+        let b = unique_click_element_id(301, "NoTrack");
+        assert_eq!(a1, a2);
+        assert_ne!(a1, b);
+        assert_ne!(a1, "NoTrack");
     }
 
     #[test]

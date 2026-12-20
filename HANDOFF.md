@@ -7,7 +7,13 @@
 ## 1. 目前狀態
 
 - 目標：從零以 Rust 移植 Vencord（GPL-3.0-or-later，上游在 `../Vencord/`）到 Discord Phoenix（Rust + GPUI）。使用者強調核心是盡量還原 Vencord 的原始設計與 UX，包括把 Vencord 設定**嵌入 Discord 原生設定側欄與頁面**。
-- **最新工作（2026-12-20，直接翻譯移植上游 Vencord `Plugins` 分頁與浮動 `PluginModal`）**：
+- **最新工作（2026-12-20，修正 GPUI 設定頁區塊白色閃爍與 `ElementId` 衝突）**：
+  - 根因排查發現 3 個會導致 GPUI 重繪不穩定與白色閃爍的問題：
+    1. **`ElementId` 衝突**：`build_plugin_card` 中 `info_btn` 與 `switch_only` 同時使用 `meta.name` 作為 `ElementId`（每幀 44 處衝突），且 `PluginModal`／`Themes` 內多個按鈕共用 `pv_int_dec`、`pv_int_inc`、`pv_choice_pill`、`pv_plugin_action`、`pv_theme_file`。已於 `crates/pv-loader/src/embedded/gpui.rs` 新增 `unique_click_element_id(key, prefix)`（快取於 `ELEMENT_ID_CACHE`，上限 `MAX_CALLBACKS`），確保每個可點擊控制項具備唯一且穩定的 `ElementId`，並補上單元測試 `unique_click_element_id_avoids_collisions_and_reuses`。
+    2. **過度巢狀 `overflow: clip` + `opacity`**：`build_plugin_card` 在捲動容器內對 44 張卡片的 `card_st`、`name_row_st`、`note_st` 全數開啟 `clip = true`（約 132 層 GPU 裁切遮罩），並對必要插件套用 `opacity: 0.6`；已於 `pages.rs` 與 `modal.rs` 移除外層/卡片內冗餘 `clip = true`（僅保留兩個捲動容器 `pv_settings_page_scroll` 與 `pv_plugin_modal_scroll`），並將必要插件改為較暗色底 `BG_CARD_ALT` 與 `TEXT_MUTED` 標題。
+    3. **捲動根容器無底色**：`build_page` 的 `root_st` 原本 `background = None`，重繪髒區時可能透出底層空白（白色閃爍）；已補上 `root_st.background = Some(BG_SURFACE)`。
+  - **驗證**：`cargo test --workspace --offline` **153 passed, 0 failed, 1 ignored**；`cargo build --workspace --release --offline` exit 0；已刷新 `local/PhoenixVencord-Beta/` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（3,497,178 bytes）。
+- 前一最新工作（2026-12-20，直接翻譯移植上游 Vencord `Plugins` 分頁與浮動 `PluginModal`）：
   - 完整對照 `../Vencord/src/components/settings/tabs/plugins/{index.tsx,styles.css,UIElements.tsx,PluginCard.tsx,PluginModal.tsx,PluginModal.css}` 與 `AddonCard.{tsx,css}` / `Card.{tsx,css}`，在 `crates/pv-loader/src/embedded/pages.rs` 直接翻譯移植：
     - **色票對齊 Discord 暗色主題 CSS 變數**：`BG_CARD` (`#2b2d31`)、`BG_MODAL` (`#313338`)、`BG_INPUT` (`#1e1f22`)、`BORDER_SUBTLE` (`#3f4147`)、`BG_ACCENT` (`#5865f2`)、`BG_WARN` / `BORDER_WARN` (`#f0b232`)、`BG_DANGER` (`#da373c`)、`BG_SUCCESS` (`#23a559`)、`TEXT_PRIMARY` (`#f2f3f5`)、`TEXT_MUTED` (`#949ba4`)。
     - **獨立浮動 `PluginModal`（不再於網格內展開卡片）**：點擊任一卡片的 `24×24` `⚙` / `i` 按鈕即於 `build_page` 覆蓋層顯示 620px 置中彈窗，含標題、`★ Favorite`（持久化於 `host.config` 之 `isFavorite`）、`Source`（開啟 GitHub 對應原始碼）、`×` 關閉、描述與圓角標籤、`Settings` 可捲動列表（`gap: 16px`、`max_height: 420px`）與 `plugin_actions()`。

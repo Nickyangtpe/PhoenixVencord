@@ -200,7 +200,6 @@ unsafe fn render_modal_dialog(b: &Builders, modal: &ModalDef) -> AnySlot {
     card_st.gap = Some(16.0);
     card_st.width = Some(Length::Px(if modal.tabs.is_empty() { 480.0 } else { 600.0 }));
     card_st.max_height = Some(Length::Px(640.0));
-    card_st.clip = true;
 
     let card = b.div_box(Some(false), Some(&card_st), None, middle_items);
 
