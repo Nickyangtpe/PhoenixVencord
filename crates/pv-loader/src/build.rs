@@ -116,6 +116,11 @@ pub struct BuildProfile {
     pub rva_vec_menu_grow_one: usize,
     pub menu_item_size: usize,
     pub menu_offset_variant: usize,
+
+    // PendingDelete::record (`lib.rs` — keeps own deleted messages in UI for MessageLogger)
+    pub rva_pending_delete_record: usize,
+    pub pending_delete_prologue: &'static [u8],
+    pub rva_pending_delete_drop_action: usize,
 }
 
 const PROLOGUE_PUSH_ALL: &[u8] = &[
@@ -244,6 +249,10 @@ pub static PROFILE_101652: BuildProfile = BuildProfile {
     rva_vec_menu_grow_one: 0x07c5_5c1b,
     menu_item_size: 0x218,
     menu_offset_variant: 0x206,
+
+    rva_pending_delete_record: 0,
+    pending_delete_prologue: &[],
+    rva_pending_delete_drop_action: 0,
 };
 
 pub static PROFILE_101989: BuildProfile = BuildProfile {
@@ -354,6 +363,10 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
     rva_vec_menu_grow_one: 0x08a3_3990,
     menu_item_size: 0x220,
     menu_offset_variant: 0x20e,
+
+    rva_pending_delete_record: 0x0c82_ff00,
+    pending_delete_prologue: PROLOGUE_PUSH_ALL,
+    rva_pending_delete_drop_action: 0x0c2d_5670,
 };
 
 static ACTIVE_PROFILE: OnceLock<&'static BuildProfile> = OnceLock::new();

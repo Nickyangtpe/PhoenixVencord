@@ -38,6 +38,21 @@ extern "system" {
     fn GetLastError() -> u32;
 }
 
+/// Allocates a 4 KiB RWX page for a detour stub and trampoline.
+pub(crate) unsafe fn alloc_exec_page() -> Option<*mut c_void> {
+    let page = VirtualAlloc(
+        std::ptr::null_mut(),
+        4096,
+        MEM_COMMIT | MEM_RESERVE,
+        PAGE_EXECUTE_READWRITE,
+    );
+    if page.is_null() {
+        None
+    } else {
+        Some(page)
+    }
+}
+
 /// Target descriptor for a known hook point.
 #[derive(Clone, Copy)]
 pub struct HookTarget {
