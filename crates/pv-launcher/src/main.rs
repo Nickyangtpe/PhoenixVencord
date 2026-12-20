@@ -101,8 +101,9 @@ pub fn discover_phoenix_under(discord_dir: &Path) -> Vec<PhoenixInstall> {
             continue;
         }
         // When the auto-inject shim is installed, `Discord.exe` is the shim and
-        // the real Phoenix binary is `Discord.exe.pv-backup`; launch/inject the
-        // real binary so the shim is not entered recursively.
+        // the real Phoenix binary is `Discord-original.exe` (legacy:
+        // `Discord.exe.pv-backup`); launch/inject the real binary so the shim
+        // is not entered recursively.
         let Some(exe) = pv_shim::phoenix_runtime_exe(&path) else {
             continue;
         };

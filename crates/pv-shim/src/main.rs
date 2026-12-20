@@ -22,7 +22,7 @@ fn main() {
     };
     if let Err(e) = result {
         pv_shim::show_error_dialog(&format!(
-            "PhoenixVencord could not start Discord.\n\n{e}\n\nRun `pv-launcher.exe setup` or restore `Discord.exe.pv-backup` in the Discord folder."
+            "PhoenixVencord could not start Discord.\n\n{e}\n\nRun `pv-launcher.exe setup` or restore `Discord-original.exe` in the Discord folder."
         ));
         std::process::exit(1);
     }

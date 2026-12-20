@@ -3,12 +3,15 @@
 //! The Installed edition places the shim over:
 //!
 //! - root `%LOCALAPPDATA%\Discord\Discord.exe` (official launcher backed up as
-//!   `Discord.exe.pv-backup`);
+//!   `Discord-original.exe`);
 //! - every `phoenix-*\\Discord.exe` (real Phoenix binary renamed in place to
-//!   `Discord.exe.pv-backup`, avoiding a second ~570 MB copy);
+//!   `Discord-original.exe`, avoiding a second ~570 MB copy);
 //! - every `app-*\\updater_launcher.exe` (backed up as
 //!   `updater_launcher.exe.pv-backup`), so an official self-heal that copies the
 //!   app updater launcher over root copies our shim instead of the official one.
+//!
+//! Existing installs that still use the legacy `Discord.exe.pv-backup` name are
+//! migrated automatically to `Discord-original.exe`.
 //!
 //! A root shim launch injects the newest Phoenix runtime through the bundled
 //! `pv-inject.exe`; a direct launch of a versioned `phoenix-*\\Discord.exe`
@@ -35,8 +38,9 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub const SHIM_FILENAME: &str = "pv-shim.exe";
-pub const BACKUP_FILENAME: &str = "Discord.exe.pv-backup";
-pub const PHOENIX_BACKUP_FILENAME: &str = "Discord.exe.pv-backup";
+pub const BACKUP_FILENAME: &str = "Discord-original.exe";
+pub const PHOENIX_BACKUP_FILENAME: &str = "Discord-original.exe";
+pub const LEGACY_BACKUP_FILENAME: &str = "Discord.exe.pv-backup";
 pub const APP_UPDATER_EXE: &str = "updater_launcher.exe";
 pub const APP_UPDATER_BACKUP_FILENAME: &str = "updater_launcher.exe.pv-backup";
 pub const STATE_FILENAME: &str = "auto-inject.json";
@@ -138,7 +142,7 @@ impl AutoInjectStatus {
                 "partially active (a new Phoenix version is not shimmed yet; run Install or setup to repair)"
             }
             AutoInjectStatus::BackupMissing => {
-                "degraded (backup Discord.exe.pv-backup is missing; run Install or setup to repair)"
+                "degraded (backup Discord-original.exe is missing; run Install or setup to repair)"
             }
             AutoInjectStatus::StateUnreadable => {
                 "state file is unreadable; run Install or setup to repair"
@@ -179,7 +183,8 @@ fn path_stack(path: &Path) -> Vec<String> {
 
 /// Existing official Phoenix executable layout:
 /// `...\AppData\Local\Discord\phoenix-<version>\Discord.exe`. The runtime
-/// target may also be the renamed real binary `Discord.exe.pv-backup`.
+/// target may also be the renamed real binary `Discord-original.exe` (or legacy
+/// `Discord.exe.pv-backup`).
 pub fn is_official_phoenix_exe(exe: &Path) -> bool {
     let stack = path_stack(exe);
     let n = stack.len();
@@ -189,18 +194,64 @@ pub fn is_official_phoenix_exe(exe: &Path) -> bool {
         && stack[n - 3] == "discord"
         && stack[n - 2].starts_with("phoenix-")
         && stack[n - 2].len() > "phoenix-".len()
-        && (stack[n - 1] == "discord.exe" || stack[n - 1] == "discord.exe.pv-backup")
+        && matches!(
+            stack[n - 1].as_str(),
+            "discord.exe" | "discord-original.exe" | "discord.exe.pv-backup"
+        )
+}
+
+/// Migrates a legacy `Discord.exe.pv-backup` sibling to `Discord-original.exe`.
+/// Returns `Ok(true)` if the file was renamed in place (or a stale legacy copy
+/// was removed after verifying the new backup exists).
+fn migrate_legacy_backup(dir: &Path, backup_name: &str) -> Result<bool, String> {
+    if backup_name != BACKUP_FILENAME {
+        return Ok(false);
+    }
+    let backup = dir.join(backup_name);
+    let legacy = dir.join(LEGACY_BACKUP_FILENAME);
+    if !legacy.is_file() {
+        return Ok(false);
+    }
+    if backup.is_file() && starts_with_mz(&backup) {
+        let _ = fs::remove_file(&legacy);
+        return Ok(true);
+    }
+    if !starts_with_mz(&legacy) {
+        return Ok(false);
+    }
+    if backup.exists() {
+        fs::remove_file(&backup)
+            .map_err(|e| format!("remove invalid backup {}: {e}", backup.display()))?;
+    }
+    fs::rename(&legacy, &backup)
+        .map_err(|e| format!("migrate {} to {}: {e}", legacy.display(), backup.display()))?;
+    Ok(true)
+}
+
+/// Resolves the backup executable in `dir`, preferring `Discord-original.exe`
+/// and falling back to legacy `Discord.exe.pv-backup` during transition.
+fn resolve_discord_backup(dir: &Path) -> PathBuf {
+    let backup = dir.join(BACKUP_FILENAME);
+    if backup.is_file() && starts_with_mz(&backup) {
+        return backup;
+    }
+    let legacy = dir.join(LEGACY_BACKUP_FILENAME);
+    if legacy.is_file() && starts_with_mz(&legacy) {
+        return legacy;
+    }
+    backup
 }
 
 /// Returns the launchable real Phoenix binary, accounting for our shim layout:
-/// `phoenix-*\Discord.exe` (real) or `Discord.exe` (shim) + `Discord.exe.pv-backup` (real).
+/// `phoenix-*\Discord.exe` (real) or `Discord.exe` (shim) + `Discord-original.exe`
+/// (or legacy `Discord.exe.pv-backup`).
 pub fn phoenix_runtime_exe(dir: &Path) -> Option<PathBuf> {
     let exe = dir.join("Discord.exe");
     if !exe.is_file() {
         return None;
     }
     if is_shim_file(&exe) {
-        let backup = dir.join(PHOENIX_BACKUP_FILENAME);
+        let backup = resolve_discord_backup(dir);
         if backup.is_file() && starts_with_mz(&backup) {
             Some(backup)
         } else {
@@ -491,7 +542,7 @@ pub fn classify_phoenix_args(args: &[String]) -> ArgDecision {
 /// Decides whether a root `Discord.exe` launch should inject Phoenix, or be
 /// handed to the official backup launcher.
 pub fn plan_launch(discord_dir: &Path, args: &[String]) -> LaunchPlan {
-    let backup = discord_dir.join(BACKUP_FILENAME);
+    let backup = resolve_discord_backup(discord_dir);
     let ArgDecision::Normal { client_args } = classify_launcher_args(args) else {
         return LaunchPlan::Delegate {
             backup,
@@ -921,6 +972,7 @@ fn ensure_child_shim(
     if !exe.is_file() {
         return Err(format!("missing executable {}", exe.display()));
     }
+    let migrated = migrate_legacy_backup(dir, backup_name)?;
     if is_shim_file(&exe) {
         if !backup.is_file() {
             return Err(format!(
@@ -937,7 +989,7 @@ fn ensure_child_shim(
             return Err(format!("{} is the shim itself, not the real binary", backup.display()));
         }
         let (cur_sha, _) = sha256_file(&exe)?;
-        let mut changed = false;
+        let mut changed = migrated;
         if cur_sha != shim_sha {
             write_atomic(&exe, shim_bytes)?;
             let (verify_sha, _) = sha256_file(&exe)?;
@@ -1118,6 +1170,7 @@ pub fn install_auto_inject(
         ));
     }
     let backup = discord_dir.join(BACKUP_FILENAME);
+    let root_migrated = migrate_legacy_backup(discord_dir, BACKUP_FILENAME)?;
     let root_is_shim = is_shim_file(&root);
 
     let (official_sha, official_size, repaired_backup, root_updated) = if root_is_shim {
@@ -1212,14 +1265,14 @@ pub fn install_auto_inject(
             backup.display()
         ));
     }
-    let any_changed = !root_is_shim || root_updated || any_child_changed;
+    let any_changed = !root_is_shim || root_updated || root_migrated || any_child_changed;
     if any_changed {
         notify_shell_icon_cache();
     }
     Ok(
         if root_updated && root_is_shim {
             AutoInjectOutcome::UpdatedShim
-        } else if !root_is_shim || repaired_backup || any_child_changed {
+        } else if !root_is_shim || root_migrated || repaired_backup || any_child_changed {
             AutoInjectOutcome::Applied
         } else {
             AutoInjectOutcome::AlreadyActive
@@ -1248,6 +1301,7 @@ fn restore_one_child(
     backup_name: &str,
     record: Option<&ShimRecord>,
 ) -> Result<ChildRestore, String> {
+    let _ = migrate_legacy_backup(dir, backup_name)?;
     let exe = dir.join(exe_name);
     let backup = dir.join(backup_name);
     let exe_is_file = exe.is_file();
@@ -1388,6 +1442,7 @@ fn uninstall_with_unreadable_state(
     let discord_dir = parent.join("Discord");
     restore_child_shims(&discord_dir, &[], &[])
         .map_err(|e| format!("auto-inject: state is unreadable; {e}"))?;
+    let _ = migrate_legacy_backup(&discord_dir, BACKUP_FILENAME);
     let root = discord_dir.join("Discord.exe");
     let backup = discord_dir.join(BACKUP_FILENAME);
     let root_is_shim = root.is_file() && is_shim_file(&root);
@@ -1434,6 +1489,7 @@ pub fn uninstall_auto_inject(bundle_dir: &Path) -> Result<UninstallOutcome, Stri
     // and state intact so a later uninstall can finish cleanly.
     restore_child_shims(&discord_dir, &state.phoenix, &state.app)?;
 
+    let _ = migrate_legacy_backup(&discord_dir, BACKUP_FILENAME);
     let root = discord_dir.join("Discord.exe");
     let backup = discord_dir.join(BACKUP_FILENAME);
     let root_is_shim = root.is_file() && is_shim_file(&root);
@@ -1508,7 +1564,7 @@ pub fn auto_inject_status(bundle_dir: &Path) -> AutoInjectStatus {
         Err(_) => return AutoInjectStatus::StateUnreadable,
     };
     let root = state.discord_dir.join("Discord.exe");
-    let backup = state.discord_dir.join(BACKUP_FILENAME);
+    let backup = resolve_discord_backup(&state.discord_dir);
     if !(root.is_file() && is_shim_file(&root)) {
         return AutoInjectStatus::OverwrittenByOfficialUpdate;
     }
@@ -1524,7 +1580,7 @@ pub fn auto_inject_status(bundle_dir: &Path) -> AutoInjectStatus {
             continue;
         }
         if is_shim_file(&exe) {
-            let b = dir.join(PHOENIX_BACKUP_FILENAME);
+            let b = resolve_discord_backup(&dir);
             if !(b.is_file() && starts_with_mz(&b)) {
                 missing_backup = true;
             }
@@ -1568,6 +1624,9 @@ fn self_heal_needed(discord_dir: &Path) -> bool {
             return true;
         }
     }
+    if discord_dir.join(LEGACY_BACKUP_FILENAME).is_file() {
+        return true;
+    }
     for (_, dir) in list_named_dirs(discord_dir, "phoenix-") {
         let exe = dir.join("Discord.exe");
         if !exe.is_file() {
@@ -1578,6 +1637,9 @@ fn self_heal_needed(discord_dir: &Path) -> bool {
         }
         let b = dir.join(PHOENIX_BACKUP_FILENAME);
         if !(b.is_file() && starts_with_mz(&b)) {
+            return true;
+        }
+        if dir.join(LEGACY_BACKUP_FILENAME).is_file() {
             return true;
         }
     }
@@ -1742,7 +1804,7 @@ fn run_root_shim(discord_dir: &Path, args: &[String]) -> Result<(), String> {
                         phoenix_exe.display()
                     ),
                 );
-                let backup = discord_dir.join(BACKUP_FILENAME);
+                let backup = resolve_discord_backup(discord_dir);
                 if backup.is_file() {
                     spawn_delegate(&backup, discord_dir, &raw_args)
                 } else {
@@ -1782,7 +1844,8 @@ fn run_root_shim(discord_dir: &Path, args: &[String]) -> Result<(), String> {
 }
 
 /// Direct launch of a shimmed `phoenix-*\\Discord.exe`: inject its own backed-up
-/// real binary (`Discord.exe.pv-backup`) without involving the root launcher.
+/// real binary (`Discord-original.exe`, or legacy `Discord.exe.pv-backup`)
+/// without involving the root launcher.
 fn run_phoenix_shim(
     discord_dir: &Path,
     phoenix_dir: &Path,
@@ -1791,7 +1854,7 @@ fn run_phoenix_shim(
     let bundle_for_log = bundle_dir_for(discord_dir);
     best_effort_self_heal(discord_dir, bundle_for_log.as_deref());
 
-    let backup = phoenix_dir.join(PHOENIX_BACKUP_FILENAME);
+    let backup = resolve_discord_backup(phoenix_dir);
     if !(backup.is_file() && starts_with_mz(&backup)) {
         return Err(format!(
             "PhoenixVencord shim at {} has no usable backup at {}; run pv-launcher.exe setup to repair",
@@ -1915,7 +1978,7 @@ fn run_app_updater_shim(
             if own_backup.is_file() {
                 spawn_delegate(&own_backup, app_dir, args)
             } else {
-                let root_backup = discord_dir.join(BACKUP_FILENAME);
+                let root_backup = resolve_discord_backup(discord_dir);
                 if root_backup.is_file() {
                     spawn_delegate(&root_backup, discord_dir, args)
                 } else {
@@ -2691,6 +2754,42 @@ mod tests {
         );
         assert_eq!(fs::read(&new_phoenix).unwrap(), b"MZ-new-phoenix-runtime");
         assert_eq!(fs::read(&new_app).unwrap(), b"MZ-new-app-updater");
+    }
+
+    #[test]
+    fn migrates_legacy_pv_backup_to_discord_original() {
+        let fx = Fixture::new("migrate_legacy");
+        fx.write_bundle(SHIM_BYTES_V1);
+        fx.write_settings("distribution = \"phoenix\"\n");
+        let root_official = b"MZ official root launcher legacy";
+        let phoenix_real = b"MZ-phoenix-runtime-legacy";
+        fs::write(fx.discord_dir.join("Discord.exe"), SHIM_BYTES_V1).unwrap();
+        fs::write(fx.discord_dir.join(LEGACY_BACKUP_FILENAME), root_official).unwrap();
+        let phoenix_dir = fx.discord_dir.join("phoenix-2.0.101989");
+        fs::create_dir_all(&phoenix_dir).unwrap();
+        fs::write(phoenix_dir.join("Discord.exe"), SHIM_BYTES_V1).unwrap();
+        fs::write(phoenix_dir.join(LEGACY_BACKUP_FILENAME), phoenix_real).unwrap();
+
+        assert!(self_heal_needed(&fx.discord_dir));
+        assert_eq!(
+            phoenix_runtime_exe(&phoenix_dir),
+            Some(phoenix_dir.join(LEGACY_BACKUP_FILENAME))
+        );
+
+        let outcome = install_auto_inject(&fx.discord_dir, &fx.bundle_dir).unwrap();
+        assert_eq!(outcome, AutoInjectOutcome::Applied);
+        assert!(!fx.discord_dir.join(LEGACY_BACKUP_FILENAME).exists());
+        assert_eq!(
+            fs::read(fx.discord_dir.join(BACKUP_FILENAME)).unwrap(),
+            root_official
+        );
+        assert!(!phoenix_dir.join(LEGACY_BACKUP_FILENAME).exists());
+        assert_eq!(
+            fs::read(phoenix_dir.join(PHOENIX_BACKUP_FILENAME)).unwrap(),
+            phoenix_real
+        );
+        assert!(!self_heal_needed(&fx.discord_dir));
+        assert_eq!(auto_inject_status(&fx.bundle_dir), AutoInjectStatus::Active);
     }
 
     #[test]
