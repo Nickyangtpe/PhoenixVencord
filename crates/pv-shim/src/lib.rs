@@ -586,7 +586,6 @@ pub fn injector_args(phoenix_exe: &Path, loader_dll: &Path, client_args: &[Strin
         phoenix_exe.as_os_str().to_os_string(),
         loader_dll.as_os_str().to_os_string(),
         "--".into(),
-        "--multi-instance".into(),
         "--no-store".into(),
         "--secrets".into(),
         "file".into(),
@@ -1743,7 +1742,6 @@ fn spawn_delegate(backup: &Path, discord_dir: &Path, args: &[String]) -> Result<
 
 fn spawn_direct_uninjected(phoenix_exe: &Path, client_args: &[String]) -> Result<(), String> {
     let mut args: Vec<String> = vec![
-        "--multi-instance".into(),
         "--no-store".into(),
         "--secrets".into(),
         "file".into(),
@@ -2274,7 +2272,7 @@ mod tests {
         assert_eq!(rendered[0], r"C:\X\phoenix-2.0.1\Discord.exe");
         assert_eq!(rendered[1], r"C:\X\pv_loader.dll");
         assert!(rendered.windows(2).any(|w| w == ["--secrets", "file"]));
-        assert!(rendered.contains(&"--multi-instance".to_string()));
+        assert!(!rendered.contains(&"--multi-instance".to_string()));
         assert!(rendered.contains(&"--no-store".to_string()));
         assert!(rendered.contains(&"--start-inactive".to_string()));
         assert!(!rendered.iter().any(|a| a.starts_with("--start-minimized")));
