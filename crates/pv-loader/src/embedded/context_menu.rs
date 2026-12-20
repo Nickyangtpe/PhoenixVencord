@@ -4,6 +4,7 @@
 //! classifies the menu kind (`Message`, `User`, `Channel`, `Guild`, etc.), and appends
 //! custom menu items registered via `pv_core::register_context_menu_provider`.
 
+use crate::build::{self, MenuVecArg};
 use crate::detour::{apply_patch, encode_abs_jmp_rax, encode_trampoline};
 use crate::embedded::gpui::SharedString;
 use crate::embedded::memory::is_readable;
@@ -13,29 +14,11 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-/// Observed RVAs on Phoenix 2.0.101652 (image base 0x140000000).
-pub const RVA_OPEN_CONTEXT_MENU: usize = 0x0549_781d;
-pub const RVA_VEC_MENU_GROW_ONE: usize = 0x07c5_5c1b;
-
-/// Expected 19-byte prologue of `open_context_menu` on 2.0.101652.
-pub const EXPECTED_PROLOGUE: [u8; 19] = [
-    0x55, // push rbp
-    0x56, // push rsi
-    0x57, // push rdi
-    0x53, // push rbx
-    0x48, 0x81, 0xec, 0xc8, 0x00, 0x00, 0x00, // sub rsp, 0xc8
-    0x48, 0x8d, 0xac, 0x24, 0x80, 0x00, 0x00, 0x00, // lea rbp, [rsp + 0x80]
-];
-
-/// Size of one `MenuItem` in Phoenix 2.0.101652.
-pub const MENU_ITEM_SIZE: usize = 0x218;
-
-/// Offsets inside `MenuItem`.
+/// Shared offsets inside `MenuItem`.
 pub const OFFSET_TAG: usize = 0x00;
 pub const OFFSET_CLOSURE_DATA: usize = 0x10;
 pub const OFFSET_VTABLE: usize = 0x18;
 pub const OFFSET_LABEL: usize = 0xb0;
-pub const OFFSET_VARIANT: usize = 0x206;
 
 /// In-memory representation of Rust's standard `Vec<MenuItem>` in Phoenix.
 #[repr(C)]
@@ -101,7 +84,8 @@ fn menu_item_vtable() -> &'static [usize; 6] {
 
 /// Inspects the label of a `MenuItem` at `offset 0xb0`.
 pub unsafe fn read_item_label(item_ptr: *const u8) -> Option<String> {
-    if !is_readable(item_ptr as usize, MENU_ITEM_SIZE) {
+    let item_size = build::current().menu_item_size;
+    if !is_readable(item_ptr as usize, item_size) {
         return None;
     }
     let label_ptr = item_ptr.add(OFFSET_LABEL);
@@ -156,6 +140,9 @@ pub fn classify_menu(labels: &[String]) -> ContextMenuTarget {
 
 /// Injects custom items into `vec` using `vec[0]` as template.
 pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
+    let prof = build::current();
+    let item_size = prof.menu_item_size;
+    let offset_variant = prof.menu_offset_variant;
     if vec.ptr.is_null() || vec.len == 0 {
         return;
     }
@@ -163,7 +150,7 @@ pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
     // Collect labels of existing items to identify menu kind
     let mut labels = Vec::with_capacity(vec.len);
     for i in 0..vec.len {
-        let item_ptr = vec.ptr.add(i * MENU_ITEM_SIZE);
+        let item_ptr = vec.ptr.add(i * item_size);
         if let Some(lbl) = read_item_label(item_ptr) {
             labels.push(lbl);
         }
@@ -200,8 +187,8 @@ pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
         }
 
         // Clone template from item 0
-        let dest = vec.ptr.add(vec.len * MENU_ITEM_SIZE);
-        std::ptr::copy_nonoverlapping(vec.ptr, dest, MENU_ITEM_SIZE);
+        let dest = vec.ptr.add(vec.len * item_size);
+        std::ptr::copy_nonoverlapping(vec.ptr, dest, item_size);
 
         // Allocate callback box
         let key = KEY_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -220,7 +207,7 @@ pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
         *(dest.add(OFFSET_LABEL) as *mut SharedString) = label_shared;
 
         // Set variant byte (2 = destructive/danger, 0 = default)
-        *(dest.add(OFFSET_VARIANT) as *mut u8) = if item.danger { 2 } else { 0 };
+        *(dest.add(offset_variant) as *mut u8) = if item.danger { 2 } else { 0 };
 
         // Save into registry
         action_registry()
@@ -241,16 +228,22 @@ unsafe extern "C" fn open_context_menu_detour(
     r8: usize,
     r9: usize,
 ) {
-    // The 5th argument passed on stack is at rsp + 0x28 (after ret_addr on entry)
-    let sp: usize;
-    std::arch::asm!("mov {}, rsp", out(reg) sp);
-    let arg5_ptr = (sp + 0x28) as *const usize;
-    if is_readable(arg5_ptr as usize, 8) {
-        let menu_vec_addr = *arg5_ptr;
-        if is_readable(menu_vec_addr, std::mem::size_of::<MenuVec>()) {
-            let vec = &mut *(menu_vec_addr as *mut MenuVec);
-            inject_custom_items(vec);
+    let menu_vec_addr = match build::current().menu_vec_arg {
+        MenuVecArg::Arg5Stack => {
+            let sp: usize;
+            std::arch::asm!("mov {}, rsp", out(reg) sp);
+            let arg5_ptr = (sp + 0x28) as *const usize;
+            if is_readable(arg5_ptr as usize, 8) {
+                *arg5_ptr
+            } else {
+                0
+            }
         }
+        MenuVecArg::Arg2Rdx => rdx,
+    };
+    if menu_vec_addr != 0 && is_readable(menu_vec_addr, std::mem::size_of::<MenuVec>()) {
+        let vec = &mut *(menu_vec_addr as *mut MenuVec);
+        inject_custom_items(vec);
     }
 
     if let Some(&tramp_addr) = TRAMPOLINE.get() {
@@ -280,20 +273,22 @@ pub fn install(base: usize) -> Result<(), String> {
         return Ok(());
     }
 
-    let target = base + RVA_OPEN_CONTEXT_MENU;
-    let grow_target = base + RVA_VEC_MENU_GROW_ONE;
+    let prof = build::current();
+    let target = base + prof.rva_open_context_menu;
+    let grow_target = base + prof.rva_vec_menu_grow_one;
+    let expected = &prof.open_context_menu_prologue;
 
-    if !is_readable(target, EXPECTED_PROLOGUE.len()) {
+    if !is_readable(target, expected.len()) {
         INSTALLED.store(false, Ordering::Release);
         return Err("open_context_menu address is not readable".into());
     }
 
-    let actual = unsafe { std::slice::from_raw_parts(target as *const u8, EXPECTED_PROLOGUE.len()) };
-    if actual != EXPECTED_PROLOGUE {
+    let actual = unsafe { std::slice::from_raw_parts(target as *const u8, expected.len()) };
+    if actual != expected {
         INSTALLED.store(false, Ordering::Release);
         return Err(format!(
             "open_context_menu prologue mismatch at {target:#x}: expected {:?}, found {:?}",
-            EXPECTED_PROLOGUE, actual
+            expected, actual
         ));
     }
 
@@ -318,10 +313,7 @@ pub fn install(base: usize) -> Result<(), String> {
     let page_addr = page as usize;
     let trampoline_addr = page_addr + 0x80;
 
-    let trampoline = encode_trampoline(
-        &EXPECTED_PROLOGUE,
-        (target + EXPECTED_PROLOGUE.len()) as u64,
-    );
+    let trampoline = encode_trampoline(expected, (target + expected.len()) as u64);
     unsafe {
         std::ptr::copy_nonoverlapping(
             trampoline.as_ptr(),
@@ -366,8 +358,10 @@ mod tests {
 
     #[test]
     fn menu_item_size_and_offsets_match_abi() {
-        assert_eq!(MENU_ITEM_SIZE, 0x218);
+        assert_eq!(build::PROFILE_101652.menu_item_size, 0x218);
+        assert_eq!(build::PROFILE_101989.menu_item_size, 0x220);
         assert_eq!(OFFSET_LABEL, 0xb0);
-        assert_eq!(OFFSET_VARIANT, 0x206);
+        assert_eq!(build::PROFILE_101652.menu_offset_variant, 0x206);
+        assert_eq!(build::PROFILE_101989.menu_offset_variant, 0x20e);
     }
 }

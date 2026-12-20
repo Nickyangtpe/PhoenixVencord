@@ -13,7 +13,10 @@ use super::selection::{
     read_and_validate_row_vtable, wrapper_vtable, RowVtable, VencordPage, CAPTURES_SIZE, CARRIER,
     CLIENT_PAGES, SELECTION,
 };
-use super::stub::{alloc_near, encode_call_patch, encode_list_call_entry};
+use super::stub::{
+    alloc_near, encode_call_patch, encode_list_call_entry, encode_list_call_entry_direct,
+};
+use crate::build::{self, ListCallMode};
 use crate::detour::apply_patch;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -67,22 +70,17 @@ static BASE_ADDR: AtomicUsize = AtomicUsize::new(0);
 static LOGGED_ONCE: AtomicBool = AtomicBool::new(false);
 
 pub fn install(base: usize) -> Result<(), String> {
-    let call_va = base + RVA_LIST_CALL;
+    let prof = build::current();
+    let call_va = base + prof.rva_list_call;
     let mut orig = [0u8; 6];
-    if !read_bytes(call_va, &mut orig) || orig != EXPECTED_LIST_CALL {
+    if !read_bytes(call_va, &mut orig) || orig != prof.expected_list_call {
         return Err(format!(
             "sidebar list call bytes mismatch at {:#x}",
-            RVA_LIST_CALL
+            prof.rva_list_call
         ));
     }
 
-    let cfg_slot = base + RVA_CFG_SLOT;
-    let cfg_target = read_word(cfg_slot).unwrap_or(0);
-    if cfg_target == 0 {
-        return Err(format!("sidebar CFG slot empty at {:#x}", RVA_CFG_SLOT));
-    }
-
-    let client_vt = read_and_validate_row_vtable(base + RVA_ROW_VTABLE)
+    let client_vt = read_and_validate_row_vtable(base + prof.rva_row_vtable)
         .ok_or_else(|| "sidebar client row vtable validation failed".to_string())?;
     for page in 0..=7u8 {
         if wrapper_vtable(client_vt, page).is_none() {
@@ -90,10 +88,20 @@ pub fn install(base: usize) -> Result<(), String> {
         }
     }
 
-    let stub = encode_list_call_entry(
-        on_list_call as *const () as usize as u64,
-        cfg_slot as u64,
-    );
+    let stub = match prof.list_call_mode {
+        ListCallMode::IndirectCfgSlot { cfg_slot_rva } => {
+            let cfg_slot = base + cfg_slot_rva;
+            let cfg_target = read_word(cfg_slot).unwrap_or(0);
+            if cfg_target == 0 {
+                return Err(format!("sidebar CFG slot empty at {:#x}", cfg_slot_rva));
+            }
+            encode_list_call_entry(on_list_call as *const () as usize as u64, cfg_slot as u64)
+        }
+        ListCallMode::DirectWrapper { target_rva } => encode_list_call_entry_direct(
+            on_list_call as *const () as usize as u64,
+            (base + target_rva) as u64,
+        ),
+    };
     let stub_addr = alloc_near(call_va, 4096)?;
     let patch = encode_call_patch(call_va, stub_addr)
         .ok_or_else(|| "sidebar stub out of rel32 range".to_string())?;
@@ -104,8 +112,9 @@ pub fn install(base: usize) -> Result<(), String> {
     }
     apply_patch(call_va, &patch)?;
     crate::early_log(format!(
-        "embedded sidebar hook installed at rva={:#x} stub={stub_addr:#x}",
-        RVA_LIST_CALL
+        "embedded sidebar hook installed ({}) at rva={:#x} stub={stub_addr:#x}",
+        prof.build.as_str(),
+        prof.rva_list_call
     ));
     Ok(())
 }
@@ -185,7 +194,7 @@ fn extend_sidebar_list(list_ptr: usize) {
         return;
     }
 
-    let expected_vt = base + RVA_ROW_VTABLE;
+    let expected_vt = base + build::current().rva_row_vtable;
     let Some(client_vt) = read_and_validate_row_vtable(expected_vt) else {
         crate::abi_log("[emb] sidebar client_vt validation failed at runtime".into());
         return;
@@ -349,7 +358,7 @@ fn clone_captures(base: usize, donor: usize, out: &mut CapturesBuf) -> bool {
             out.0.as_mut_ptr(),
             CAP_WEAK_OFFSET,
         );
-        let clone_weak: CloneWeakFn = std::mem::transmute(base + RVA_CLONE_WEAK);
+        let clone_weak: CloneWeakFn = std::mem::transmute(base + build::current().rva_clone_weak);
         clone_weak(
             out.0.as_mut_ptr().add(CAP_WEAK_OFFSET) as usize,
             donor + CAP_WEAK_OFFSET,
@@ -386,7 +395,7 @@ fn build_page_row(
     let mut out = ListItem([0u8; ITEM_LEN]);
 
     unsafe {
-        let builder: RowBuilderFn = std::mem::transmute(base + RVA_ROW_BUILDER);
+        let builder: RowBuilderFn = std::mem::transmute(base + build::current().rva_row_builder);
         builder(
             (&raw mut out) as usize,
             (&raw mut rust_id) as usize,
@@ -414,7 +423,7 @@ fn push_item(base: usize, list_ptr: usize, item: &ListItem) {
     };
     if len == cap {
         unsafe {
-            let grow: GrowFn = std::mem::transmute(base + RVA_GROW_LIST);
+            let grow: GrowFn = std::mem::transmute(base + build::current().rva_grow_list);
             grow(list_ptr);
         }
     }

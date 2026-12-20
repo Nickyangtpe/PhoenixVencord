@@ -13,21 +13,17 @@ use super::stub::{
     encode_abs_jmp_12, encode_abs_jmp_14, encode_developer_entry, encode_section_entry,
     encode_title_entry,
 };
+use crate::build;
 use crate::detour::apply_patch;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-pub const RVA_SETTINGS_SECTION: usize = 0x0012_8bb8;
-pub const RVA_DEVELOPER_RENDER: usize = 0x0e07_0dcd;
-pub const RVA_SETTINGS_TITLE: usize = 0x08ea_3206;
-pub const RVA_SETTINGS_TITLE_JT: usize = 0x162e_7398;
 pub const EXPECTED_TITLE_PROLOGUE: [u8; 14] = [
     0x56, 0x48, 0x83, 0xec, 0x50, 0x48, 0x89, 0xce, 0x0f, 0xb6, 0xc2, 0x48, 0x8d, 0x0d,
 ];
 pub const EXPECTED_PROLOGUE: [u8; 12] = [
     0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53,
 ];
-pub const PAGE_BYTE_OFFSET: usize = 0x614;
 
 const MEM_COMMIT: u32 = 0x0000_1000;
 const MEM_RESERVE: u32 = 0x0000_2000;
@@ -48,13 +44,13 @@ static LOGGED_ENTER: AtomicBool = AtomicBool::new(false);
 static LOGGED_DEV_ENTER: AtomicBool = AtomicBool::new(false);
 static LOGGED_RENDER: AtomicBool = AtomicBool::new(false);
 
-fn install_developer_render(base: usize) -> Result<(), String> {
-    let target = base + RVA_DEVELOPER_RENDER;
+fn install_developer_render(base: usize, dev_rva: usize) -> Result<(), String> {
+    let target = base + dev_rva;
     let mut orig = [0u8; 12];
     if !read_bytes(target, &mut orig) || orig != EXPECTED_PROLOGUE {
         return Err(format!(
             "developer_render prologue mismatch at {:#x}",
-            RVA_DEVELOPER_RENDER
+            dev_rva
         ));
     }
 
@@ -95,7 +91,7 @@ fn install_developer_render(base: usize) -> Result<(), String> {
     apply_patch(target, &patch)?;
     crate::early_log(format!(
         "embedded developer_render hook installed at rva={:#x} stub={page_addr:#x} tramp={tramp_addr:#x}",
-        RVA_DEVELOPER_RENDER
+        dev_rva
     ));
     Ok(())
 }
@@ -108,10 +104,6 @@ unsafe extern "C" fn on_developer_enter(_sret: usize, _a2: usize, _a3: usize, _a
 
 static TITLE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
-// Sidebar row builder calls `settings_title` at these RVAs (+5 for return addr).
-// Skip overriding when called from the sidebar so the original `開發人員` row keeps its label.
-const SIDEBAR_TITLE_CALLER_RVAS: [usize; 3] = [0x0015_5481, 0x0015_550e, 0x0015_56ac];
-
 unsafe extern "C" fn settings_title_detour(
     sret: *mut SharedString,
     page: u8,
@@ -120,7 +112,9 @@ unsafe extern "C" fn settings_title_detour(
     if page == CARRIER {
         let base = BASE_ADDR.load(Ordering::Acquire);
         let caller_rva = caller_ip.saturating_sub(base);
-        let is_sidebar = SIDEBAR_TITLE_CALLER_RVAS.contains(&caller_rva);
+        let is_sidebar = build::current()
+            .sidebar_title_caller_rvas
+            .contains(&caller_rva);
         if !is_sidebar {
             if let Some(vp) = SELECTION.current() {
                 if !sret.is_null() {
@@ -136,12 +130,13 @@ unsafe extern "C" fn settings_title_detour(
 }
 
 fn install_settings_title(base: usize) -> Result<(), String> {
-    let target = base + RVA_SETTINGS_TITLE;
+    let prof = build::current();
+    let target = base + prof.rva_settings_title;
     let mut orig = [0u8; 14];
     if !read_bytes(target, &mut orig) || orig != EXPECTED_TITLE_PROLOGUE {
         return Err(format!(
             "settings_title prologue mismatch at {:#x}",
-            RVA_SETTINGS_TITLE
+            prof.rva_settings_title
         ));
     }
 
@@ -159,7 +154,7 @@ fn install_settings_title(base: usize) -> Result<(), String> {
 
     let entry_addr = page as usize;
     let tramp_addr = entry_addr + 0x100;
-    let jt_addr = (base + RVA_SETTINGS_TITLE_JT) as u64;
+    let jt_addr = (base + prof.rva_settings_title_jt) as u64;
 
     let entry = encode_title_entry(settings_title_detour as *const () as usize as u64);
 
@@ -182,7 +177,7 @@ fn install_settings_title(base: usize) -> Result<(), String> {
     apply_patch(target, &patch)?;
     crate::early_log(format!(
         "embedded settings_title hook installed at rva={:#x} entry={entry_addr:#x} tramp={tramp_addr:#x}",
-        RVA_SETTINGS_TITLE
+        prof.rva_settings_title
     ));
     Ok(())
 }
@@ -234,12 +229,13 @@ unsafe extern "C" fn on_developer_post(sret: usize, _a2: usize, _window: usize, 
 }
 
 pub fn install(base: usize) -> Result<(), String> {
-    let target = base + RVA_SETTINGS_SECTION;
+    let prof = build::current();
+    let target = base + prof.rva_settings_section;
     let mut orig = [0u8; 12];
     if !read_bytes(target, &mut orig) || orig != EXPECTED_PROLOGUE {
         return Err(format!(
             "settings_section prologue mismatch at {:#x}",
-            RVA_SETTINGS_SECTION
+            prof.rva_settings_section
         ));
     }
 
@@ -281,10 +277,13 @@ pub fn install(base: usize) -> Result<(), String> {
     let patch = encode_abs_jmp_12(page_addr as u64);
     apply_patch(target, &patch)?;
     crate::early_log(format!(
-        "embedded settings_section hook installed at rva={:#x} stub={page_addr:#x} tramp={tramp_addr:#x}",
-        RVA_SETTINGS_SECTION
+        "embedded settings_section hook installed ({}) at rva={:#x} stub={page_addr:#x} tramp={tramp_addr:#x}",
+        prof.build.as_str(),
+        prof.rva_settings_section
     ));
-    install_developer_render(base)?;
+    if let Some(dev_rva) = prof.rva_developer_render {
+        install_developer_render(base, dev_rva)?;
+    }
     if let Err(e) = install_settings_title(base) {
         crate::early_log(format!("embedded settings_title hook skipped: {e}"));
     }
@@ -308,7 +307,7 @@ unsafe extern "C" fn on_section_post(
         if base == 0 || sret == 0 || self_ptr == 0 {
             return;
         }
-        let Some(client_page) = read_u8(self_ptr + PAGE_BYTE_OFFSET) else {
+        let Some(client_page) = read_u8(self_ptr + build::current().page_byte_offset) else {
             return;
         };
         let cur = SELECTION.current();

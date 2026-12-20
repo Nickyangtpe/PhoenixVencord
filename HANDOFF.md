@@ -7,7 +7,18 @@
 ## 1. 目前狀態
 
 - 目標：從零以 Rust 移植 Vencord（GPL-3.0-or-later，上游在 `../Vencord/`）到 Discord Phoenix（Rust + GPUI）。使用者強調核心是盡量還原 Vencord 的原始設計與 UX，包括把 Vencord 設定**嵌入 Discord 原生設定側欄與頁面**。
-- 最新工作（2026-12-20，GUI 單一 `Install` 合併與發布檔移出 repo 根目錄）：
+- 最新工作（2026-12-20，移植嵌入式 GPUI 設定／右鍵選單／網路與主題 observer 至 `2.0.101989`）：
+  - **版本分派架構**：新增 `crates/pv-loader/src/build.rs`（`PhoenixBuild`、`BuildProfile`、`PROFILE_101652`、`PROFILE_101989`、`detect_and_latch(base)`），以記憶體中 PE `TimeDateStamp` + `SizeOfImage` 辨識版本並 fail-closed；`embedded/{sidebar,section,gpui,stub,context_menu}.rs` 與 `lib.rs` 改由 `build::current()` 讀取 RVA 與結構偏移。
+  - **關鍵 ABI 差異**：
+    - `sidebar`：`2.0.101989` `RVA_LIST_CALL=0x176225` 為直接呼叫 wrapper `0x256368`（`E8 3E 01 0E 00 90`），`list_ptr` 在 **arg4 (`r9`)**（`stub.rs` 新增 `encode_list_call_entry_direct`）。
+    - `section`：`settings_section=0x140dcd`（`PAGE_BYTE_OFFSET=0x3e8`），`developer_render=None`，`settings_title=0xa0a0d46`（`JT=0x174de79c`、`sidebar_title_caller_rvas=[0x174757, 0x1747ee]`）。
+    - `gpui`：`interactivity_element_id=0x3c8`、`switch_row_len=0x260`、`switch_labelled_len=0x1f0`、`switch_on_change_offset=0x248`、`switch_into_div=0x213daa`。
+    - `context_menu`：`open_context_menu=0x0633bf23`（`MenuVecArg::Arg2Rdx`）、`vec_menu_grow_one=0x08a33990`、`menu_item_size=0x220`、`menu_offset_variant=0x20e`。
+    - `lib.rs`：`gateway_send_text=0x0f1cbf70`（prologue `sub rsp, 0x60`）；HTTP request 偏移（`0x78`/`0x80`/`0xb0`/`0xf8`）與 `ManaTheme` 偏移驗證與 `101652` 相同。
+  - **靜態與自動化驗證**：13/13 `2.0.101989` RVA prologue 位元組驗證 `ok=True`；`cargo test --workspace --offline` = **148 passed, 0 failed, 1 ignored**（exit 0，0 warnings）；`cargo build --workspace --release --offline` exit 0；`local/e2e-auto-inject/run-auto-inject-e2e.ps1` = `ALL AUTO-INJECT E2E CHECKS PASSED`。
+  - **封裝與文件**：更新 `local/PhoenixVencord-Beta/`（`pv_loader.dll` 1,575,424 bytes）與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（3,395,262 bytes）；新增技術報告 `docs/technical/embedded-gpui-settings-2.0.101989.md` 與索引。
+  - **未驗證**：尚未於活體 `2.0.101989` 程序動態實測點擊設定頁／右鍵選單／主題切換，待使用者重裝 Beta 後驗證。
+- 前一最新工作（2026-12-20，GUI 單一 `Install` 合併與發布檔移出 repo 根目錄）：
   - **需求**：使用者要求不要把發布檔案放到 repo 根目錄，並把 GUI 的 `Install` 與 `Install (Installed)` 合併。
   - **GUI 合併**：`crates/pv-launcher/src/gui.rs` 移除 `Install (Installed)` 按鈕與舊 `Install / Update`／Portable 分支，只保留單一 `Install`；安裝資料夾欄位改為唯讀 `%LOCALAPPDATA%\PhoenixVencord`；按下 `Install` 以背景 worker 呼叫 `install_installed_edition`（複製／更新二進位、寫入 `pv-edition.txt=installed`、建立捷徑、設定 Discord 預設 Phoenix、部署 `pv-shim` 自動注入）。Launch／Open folder／Uninstall 均以 Installed 目錄為準。
   - **CLI 對齊**：`pv-launcher install [exe]` 與 `setup [exe]` 同為安裝 Installed 版（`setup` 保留為別名）；`install-portable [dest] [exe]` 保留為開發／隔離用，只複製 bundle 不建捷徑／不改預設。使用說明同步更新。`pv-shim` 狀態字串改為提示重跑 `Install or setup`。

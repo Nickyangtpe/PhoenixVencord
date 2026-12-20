@@ -121,6 +121,33 @@ pub fn encode_list_call_entry(hook_fn: u64, cfg_slot: u64) -> Vec<u8> {
     s
 }
 
+/// Builds `list_call_entry` for `2.0.101989` where `list` is `arg4` (`r9`) and
+/// the patched call site directly calls `target` (`0x140256368`).
+/// `[rsp+0x20]` after `sub rsp, 0x20` holds the saved `r9` (`list`).
+pub fn encode_list_call_entry_direct(hook_fn: u64, target: u64) -> Vec<u8> {
+    let mut s = Vec::with_capacity(64);
+    s.push(0x50); // push rax
+    s.push(0x51); // push rcx
+    s.push(0x52); // push rdx
+    s.extend_from_slice(&[0x41, 0x50]); // push r8
+    s.extend_from_slice(&[0x41, 0x51]); // push r9
+    s.extend_from_slice(&[0x48, 0x83, 0xEC, 0x20]); // sub rsp, 0x20
+    s.extend_from_slice(&[0x48, 0x8B, 0x4C, 0x24, 0x20]); // mov rcx, [rsp+0x20] (saved r9)
+    s.extend_from_slice(&[0x48, 0xB8]); // mov rax, hook_fn
+    s.extend_from_slice(&hook_fn.to_le_bytes());
+    s.extend_from_slice(&[0xFF, 0xD0]); // call rax
+    s.extend_from_slice(&[0x48, 0x83, 0xC4, 0x20]); // add rsp, 0x20
+    s.extend_from_slice(&[0x41, 0x59]); // pop r9
+    s.extend_from_slice(&[0x41, 0x58]); // pop r8
+    s.push(0x5A); // pop rdx
+    s.push(0x59); // pop rcx
+    s.push(0x58); // pop rax
+    s.extend_from_slice(&[0x49, 0xBB]); // mov r11, target
+    s.extend_from_slice(&target.to_le_bytes());
+    s.extend_from_slice(&[0x41, 0xFF, 0xE3]); // jmp r11
+    s
+}
+
 /// Builds `settings_section` entry stub:
 /// - `push rsi; push rdi; sub rsp, 0x48` (total 0x58B; `[rsp+0x80]` = window, `[rsp+0x88]` = cx)
 /// - Saves `rcx -> rsi`, `rdx -> rdi`, `r8 -> [rsp+0x38]`, `r9 -> [rsp+0x40]`

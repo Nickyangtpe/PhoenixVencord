@@ -3,7 +3,13 @@
 > 持續更新的待辦清單，避免多輪對話後失焦。每完成一項就勾選並在 `HANDOFF.md` 記下證據；新發現的任務直接加進來。開始工作前先看這份清單與 `HANDOFF.md`。
 
 最後更新：2026-12-20
-> 進度同步（最新，2026-12-20）：**GUI `Install` 與 `Install (Installed)` 合併、發布檔移出 repo 根目錄**
+> 進度同步（最新，2026-12-20）：**`2.0.101989` 嵌入式 GPUI 設定／右鍵選單／網路與主題 observer 移植完成**
+> 1. 新增 `crates/pv-loader/src/build.rs` 版本分派（`PROFILE_101652` + `PROFILE_101989`，以 PE `TimeDateStamp` + `SizeOfImage` 辨識並 fail-closed），更新 `embedded/{sidebar,section,gpui,stub,context_menu}.rs` 與 `lib.rs`。
+> 2. 靜態確認 `2.0.101989` 全 13 個 hook prologue 位元組（13/13 `ok=True`）及 HTTP request／`ManaTheme`／`MenuItem` 結構偏移；技術報告寫入 `docs/technical/embedded-gpui-settings-2.0.101989.md`。
+> 3. 驗證通過：`cargo test --workspace --offline` = **148 passed, 0 failed, 1 ignored**（0 warnings）；`cargo build --workspace --release --offline` exit 0；`local/e2e-auto-inject/run-auto-inject-e2e.ps1` = `ALL AUTO-INJECT E2E CHECKS PASSED`。
+> 4. 已更新 `local/PhoenixVencord-Beta/`（`pv_loader.dll` 1,575,424 bytes）與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（3,395,262 bytes）。待使用者重裝後實測 `2.0.101989` 活體執行。
+>
+> 進度同步（前一波，2026-12-20）：**GUI `Install` 與 `Install (Installed)` 合併、發布檔移出 repo 根目錄**
 > 1. **GUI 合併**：`crates/pv-launcher/src/gui.rs` 移除 `Install (Installed)` 按鈕與舊 `Install / Update` 分支，只保留單一 `Install`；安裝資料夾欄位改為唯讀 `%LOCALAPPDATA%\PhoenixVencord`，按下後以 worker thread 呼叫 `install_installed_edition`（安裝／更新二進位、`pv-edition.txt`、捷徑、Discord 預設 Phoenix、`pv-shim` 自動注入）。Launch／Open folder／Uninstall 均以 Installed 目錄為準。
 > 2. **CLI 與測試隔離**：`pv-launcher install [exe]` 與 `setup [exe]` 皆安裝 Installed 版；`install-portable [dest] [exe]` 保留為開發／隔離用。`uninstall_bundle` 抽出 `uninstall_bundle_with_shortcuts` 並支援 `PV_SKIP_SHORTCUTS=1`，單元測試與隔離 e2e 不再碰真實桌面／開始功能表捷徑。
 > 3. **發布檔移出根目錄**：刪除 repo 根目錄的 `pv-inject.exe`、`pv-launcher.exe`、`pv-proxy.exe`、`pv-shim.exe`、`config.toml`、`Launch-PhoenixVencord.cmd`、`pv-loader.log` 與空 `PhoenixVencord-Beta/`；封裝只保留在 gitignore 的 `local/PhoenixVencord-Beta/` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`。本機根目錄 `pv_loader.dll` 因正被執行中的正式 Discord 行程載入而無法刪除（依安全規則不終止行程），關閉 Discord 後可移除。

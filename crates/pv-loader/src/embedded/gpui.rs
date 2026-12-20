@@ -6,38 +6,16 @@
 
 use super::memory::read_word;
 use super::style::{self, Style};
+use crate::build;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 pub const ANY_ELEMENT_WORDS: usize = 4;
 
-// Observed RVAs on Phoenix 2.0.101652 (image base 0x140000000).
-pub const RVA_RUST_ALLOC: usize = 0x0756_53b0;
-pub const RVA_DIV: usize = 0x0a71_7920;
-pub const RVA_DIV_FLEX: usize = 0x0a74_0e90;
-pub const RVA_DIV_FLEX_COL: usize = 0x0a74_1230;
-pub const RVA_INTO_ANY: usize = 0x0a74_13f0;
-pub const RVA_PUSH_CHILD: usize = 0x0a65_bf20;
-pub const RVA_ELEMENT_STYLE: usize = 0x0a72_dc70;
-pub const RVA_ELEMENT_GROUP: usize = 0x0a72_e8c0;
-pub const RVA_ELEMENT_TEXT: usize = 0x0a60_4820;
-pub const RVA_APP_NOTIFY: usize = 0x0a8f_9b60;
-
-// Switch row RVAs (2.0.101652).
-pub const RVA_SWITCH_NEW: usize = 0x0de9_be1b;
-pub const RVA_SWITCH_LABEL: usize = 0x0984_8c40;
-pub const RVA_SWITCH_DESC: usize = 0x0d47_f34d;
-pub const RVA_SWITCH_INTO_ANY: usize = 0x000b_0811;
-
-pub const SWITCH_ROW_LEN: usize = 0x258;
-pub const SWITCH_LABELLED_LEN: usize = 0x1e8;
-pub const SWITCH_ON_CHANGE_OFFSET: usize = 0x240;
-
-// Div / Interactivity offsets (2.0.101652).
+// Div / Interactivity shared constants.
 const DIV_CHILDREN_OFFSET: usize = 0x40;
-const INTERACTIVITY_CLICK_LISTENERS: usize = 0x2e8;
-const INTERACTIVITY_ELEMENT_ID: usize = 0x390;
+const MAX_SWITCH_ROW_LEN: usize = 0x260;
 const ID_LEN: usize = 0x28;
 const NO_ID: u8 = 0xff;
 const ID_NAME_TAG: u8 = 2;
@@ -114,7 +92,7 @@ impl AnySlot {
 }
 
 #[repr(C, align(16))]
-pub struct SwitchRowBuf(pub [u8; SWITCH_ROW_LEN]);
+pub struct SwitchRowBuf(pub [u8; MAX_SWITCH_ROW_LEN]);
 
 /// Verifies that `addr` holds a valid 32-byte `AnyElement` (`[arena, data, vtable, 0]`).
 pub fn holds_element(addr: usize) -> bool {
@@ -154,22 +132,23 @@ pub struct Builders {
 
 impl Builders {
     pub unsafe fn from_base(base: usize) -> Self {
+        let prof = build::current();
         Self {
             base,
-            rust_alloc: std::mem::transmute(base + RVA_RUST_ALLOC),
-            div: std::mem::transmute(base + RVA_DIV),
-            div_flex: std::mem::transmute(base + RVA_DIV_FLEX),
-            div_flex_col: std::mem::transmute(base + RVA_DIV_FLEX_COL),
-            into_any: std::mem::transmute(base + RVA_INTO_ANY),
-            push_child: std::mem::transmute(base + RVA_PUSH_CHILD),
-            element_style: std::mem::transmute(base + RVA_ELEMENT_STYLE),
-            element_group: std::mem::transmute(base + RVA_ELEMENT_GROUP),
-            element_text: std::mem::transmute(base + RVA_ELEMENT_TEXT),
-            switch_new: std::mem::transmute(base + RVA_SWITCH_NEW),
-            switch_label: std::mem::transmute(base + RVA_SWITCH_LABEL),
-            switch_desc: std::mem::transmute(base + RVA_SWITCH_DESC),
-            switch_into_any: std::mem::transmute(base + RVA_SWITCH_INTO_ANY),
-            app_notify: std::mem::transmute(base + RVA_APP_NOTIFY),
+            rust_alloc: std::mem::transmute(base + prof.rva_rust_alloc),
+            div: std::mem::transmute(base + prof.rva_div),
+            div_flex: std::mem::transmute(base + prof.rva_div_flex),
+            div_flex_col: std::mem::transmute(base + prof.rva_div_flex_col),
+            into_any: std::mem::transmute(base + prof.rva_into_any),
+            push_child: std::mem::transmute(base + prof.rva_push_child),
+            element_style: std::mem::transmute(base + prof.rva_element_style),
+            element_group: std::mem::transmute(base + prof.rva_element_group),
+            element_text: std::mem::transmute(base + prof.rva_element_text),
+            switch_new: std::mem::transmute(base + prof.rva_switch_new),
+            switch_label: std::mem::transmute(base + prof.rva_switch_label),
+            switch_desc: std::mem::transmute(base + prof.rva_switch_desc),
+            switch_into_any: std::mem::transmute(base + prof.rva_switch_into_div),
+            app_notify: std::mem::transmute(base + prof.rva_app_notify),
         }
     }
 
@@ -245,8 +224,9 @@ impl Builders {
         on: bool,
         key: u64,
     ) -> AnySlot {
-        let mut row = SwitchRowBuf([0u8; SWITCH_ROW_LEN]);
-        let mut labelled = SwitchRowBuf([0u8; SWITCH_ROW_LEN]);
+        let prof = build::current();
+        let mut row = SwitchRowBuf([0u8; MAX_SWITCH_ROW_LEN]);
+        let mut labelled = SwitchRowBuf([0u8; MAX_SWITCH_ROW_LEN]);
         let row_ptr = (&raw mut row) as usize;
         let lab_ptr = (&raw mut labelled) as usize;
 
@@ -254,7 +234,11 @@ impl Builders {
 
         let mut lbl = SharedString::of(label);
         (self.switch_label)(lab_ptr, row_ptr, (&raw mut lbl) as usize);
-        std::ptr::copy_nonoverlapping(labelled.0.as_ptr(), row.0.as_mut_ptr(), SWITCH_LABELLED_LEN);
+        std::ptr::copy_nonoverlapping(
+            labelled.0.as_ptr(),
+            row.0.as_mut_ptr(),
+            prof.switch_labelled_len,
+        );
 
         if let Some(desc_str) = desc {
             let mut d = SharedString::of(desc_str);
@@ -262,18 +246,23 @@ impl Builders {
             std::ptr::copy_nonoverlapping(
                 labelled.0.as_ptr(),
                 row.0.as_mut_ptr(),
-                SWITCH_LABELLED_LEN,
+                prof.switch_labelled_len,
             );
         }
 
-        // Write static RcBox + vtable at row + 0x240 / 0x248.
+        // Write static RcBox + vtable at row + switch_on_change_offset.
         let rc_ptr = callback_rc_ptr(key);
         let vt_ptr = switch_vtable() as *const ListenerVtable as usize;
-        std::ptr::write_unaligned((row_ptr + SWITCH_ON_CHANGE_OFFSET) as *mut usize, rc_ptr);
-        std::ptr::write_unaligned((row_ptr + SWITCH_ON_CHANGE_OFFSET + 8) as *mut usize, vt_ptr);
+        std::ptr::write_unaligned(
+            (row_ptr + prof.switch_on_change_offset) as *mut usize,
+            rc_ptr,
+        );
+        std::ptr::write_unaligned(
+            (row_ptr + prof.switch_on_change_offset + 8) as *mut usize,
+            vt_ptr,
+        );
 
-        // `switch_into_any` (0x000b_0811) actually returns a `0x88`-byte `Div`, NOT
-        // a `0x20`-byte `AnyElement`. Receive into a `DivSlot`, then call `into_any`.
+        // `switch_into_div` returns a `0x88`-byte `Div`, NOT a `0x20`-byte `AnyElement`.
         let mut div = DivSlot([0u8; 0x90]);
         let div_ptr = (&raw mut div) as usize;
         (self.switch_into_any)(div_ptr, row_ptr);
@@ -286,14 +275,21 @@ impl Builders {
     /// upstream Vencord's `AddonCard` header where the title sits on the left and
     /// `[Settings/Info] [Toggle]` sit on the right.
     pub unsafe fn switch_only(&self, id: &str, on: bool, key: u64) -> AnySlot {
-        let mut row = SwitchRowBuf([0u8; SWITCH_ROW_LEN]);
+        let prof = build::current();
+        let mut row = SwitchRowBuf([0u8; MAX_SWITCH_ROW_LEN]);
         let row_ptr = (&raw mut row) as usize;
         (self.switch_new)(row_ptr, id.as_ptr() as usize, id.len(), on as u8);
 
         let rc_ptr = callback_rc_ptr(key);
         let vt_ptr = switch_vtable() as *const ListenerVtable as usize;
-        std::ptr::write_unaligned((row_ptr + SWITCH_ON_CHANGE_OFFSET) as *mut usize, rc_ptr);
-        std::ptr::write_unaligned((row_ptr + SWITCH_ON_CHANGE_OFFSET + 8) as *mut usize, vt_ptr);
+        std::ptr::write_unaligned(
+            (row_ptr + prof.switch_on_change_offset) as *mut usize,
+            rc_ptr,
+        );
+        std::ptr::write_unaligned(
+            (row_ptr + prof.switch_on_change_offset + 8) as *mut usize,
+            vt_ptr,
+        );
 
         let mut div = DivSlot([0u8; 0x90]);
         let div_ptr = (&raw mut div) as usize;
@@ -424,8 +420,9 @@ unsafe fn attach_click(
     key: u64,
     elem_id: &'static str,
 ) -> bool {
-    let id_addr = interactivity + INTERACTIVITY_ELEMENT_ID;
-    let vec_addr = interactivity + INTERACTIVITY_CLICK_LISTENERS;
+    let prof = build::current();
+    let id_addr = interactivity + prof.interactivity_element_id;
+    let vec_addr = interactivity + prof.interactivity_click_listeners;
 
     // Only attach when element_id is None (first byte 0xff) and listeners Vec is empty [0, 8, 0].
     let Some(first_id_word) = read_word(id_addr) else {
@@ -495,7 +492,7 @@ pub fn notify_redraw() {
     let idx = entity as u32;
     let ver = (entity >> 32) as u32;
     unsafe {
-        let f: AppNotifyFn = std::mem::transmute(base + RVA_APP_NOTIFY);
+        let f: AppNotifyFn = std::mem::transmute(base + build::current().rva_app_notify);
         f(app, idx, ver);
     }
 }

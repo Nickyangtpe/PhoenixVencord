@@ -31,9 +31,10 @@ PhoenixVencord 以兩條路線重現 Vencord：
 ### 2.2 原生 UI 修改
 
 - **嵌入式 GPUI 設定頁（7 個分頁）**：`Vencord`、`Plugins`、`Themes`、`Updater`、`Cloud`、`Backup & Restore`、`Patch Helper`。
-  - Hook `DeveloperPage::render`（`RVA 0x0e07_0dcd`）、`settings_section`（`RVA 0x0012_8bb8`）、`settings_title`（`RVA 0x08ea_3206`）與 `settings_sidebar` list call（`RVA 0x157393`）。
+  - 透過 `crates/pv-loader/src/build.rs` 依 PE `TimeDateStamp` + `SizeOfImage` 自動分派並 fail-closed 驗證，同時支援 Discord Phoenix **`2.0.101652`** 與 **`2.0.101989`**（詳見 [`docs/technical/embedded-gpui-settings-2.0.101989.md`](docs/technical/embedded-gpui-settings-2.0.101989.md)）。
+  - Hook `DeveloperPage::render`（`101652`: `RVA 0x0e07_0dcd`；`101989`: optional `None`）、`settings_section`（`101652`: `0x0012_8bb8`；`101989`: `0x0014_0dcd`）、`settings_title`（`101652`: `0x08ea_3206`；`101989`: `0x0a0a_0d46`）與 `settings_sidebar` list call（`101652`: `0x157393`；`101989`: `0x176225` arg4 `r9`）。
   - 支援點擊即時重繪、外掛開關與設定（布林／整數／選項／文字）、本地 `.theme.css` 掃描、QuickCSS 檔案、JSON Backup & Restore。
-- **原生右鍵選單 Hook**：攔截 `open_context_menu`（2.0.101652 `RVA 0x0549_781d`），以 `MenuItem` 模板複製與 `Vec<MenuItem>::grow_one`（`RVA 0x07c5_5c1b`）追加外掛項目；已整合 `CopyUserURLs`、`ViewRaw`、`ViewIcons`、`MessageLogger`。
+- **原生右鍵選單 Hook**：攔截 `open_context_menu`（`101652`: `RVA 0x0549_781d` arg5 stack；`101989`: `RVA 0x0633_bf23` arg2 `rdx`），以 `MenuItem` 模板複製與 `Vec<MenuItem>::grow_one`（`101652`: `0x07c5_5c1b`；`101989`: `0x08a3_3990`）追加外掛項目；已整合 `CopyUserURLs`、`ViewRaw`、`ViewIcons`、`MessageLogger`。
 - **原生 Modal / MessageBox 引擎**：在 GPUI 畫面根層級渲染 scrim 遮罩與 Discord 風格對話框，支援 Primary / Secondary / Critical 按鈕、核取方塊、Escape／遮罩關閉；另提供系統剪貼簿 API 與跨執行緒 Win32 `MessageBoxW` fallback。
 - **主題／網路層**：in-process REST / Gateway / HTTP hook（`http_send`、`gateway_send_text`、`gateway_inflate`、`gateway_frame`）、ManaTheme 原生調色盤覆寫，以及可選的本地 MITM proxy crate。
 

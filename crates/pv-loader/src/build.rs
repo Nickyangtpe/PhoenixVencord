@@ -1,0 +1,411 @@
+//! Version-dispatched PE identities, RVAs, and struct layouts for Discord Phoenix.
+//!
+//! Each supported Phoenix build is identified by its PE `TimeDateStamp` and
+//! `SizeOfImage`, and every hook still validates its target prologue/bytes
+//! fail-closed before patching.
+
+use crate::embedded::memory::read_bytes;
+use std::sync::OnceLock;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhoenixBuild {
+    V2_0_101652,
+    V2_0_101989,
+}
+
+impl PhoenixBuild {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::V2_0_101652 => "2.0.101652",
+            Self::V2_0_101989 => "2.0.101989",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListCallMode {
+    /// 2.0.101652: `call qword ptr [rip+rel32]` through CFG slot; `list` is arg5 (`[rsp+0x70]` in stub).
+    IndirectCfgSlot { cfg_slot_rva: usize },
+    /// 2.0.101989: `call rel32; nop` to wrapper; `list` is arg4 (`r9`, `[rsp+0x20]` in stub).
+    DirectWrapper { target_rva: usize },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuVecArg {
+    /// 2.0.101652: `*mut MenuVec` passed as arg5 on stack (`[rsp + 0x28]`).
+    Arg5Stack,
+    /// 2.0.101989: `*mut MenuVec` passed as arg2 (`rdx`).
+    Arg2Rdx,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct HookSpec {
+    pub name: &'static str,
+    pub rva: usize,
+    pub expected_prologue: &'static [u8],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct BuildProfile {
+    pub build: PhoenixBuild,
+    pub timestamp: u32,
+    pub size_of_image: u32,
+
+    // Observer & theme RVAs (`lib.rs`)
+    pub http_send: HookSpec,
+    pub http_poll: HookSpec,
+    pub gateway_send_text: HookSpec,
+    pub gateway_inflate: HookSpec,
+    pub gateway_frame: HookSpec,
+    pub mana_set_global: HookSpec,
+    pub mana_theme_sync: HookSpec,
+    pub overlay_render: HookSpec,
+    pub rust_alloc_hook: HookSpec,
+    pub rva_bytes_static_vtable: usize,
+    pub rva_mana_theme_get_mut: usize,
+    pub rva_mana_get_global: usize,
+
+    // Sidebar (`embedded/sidebar.rs`)
+    pub rva_list_call: usize,
+    pub expected_list_call: [u8; 6],
+    pub list_call_mode: ListCallMode,
+    pub rva_grow_list: usize,
+    pub rva_row_builder: usize,
+    pub rva_row_vtable: usize,
+    pub rva_clone_weak: usize,
+
+    // Section & title (`embedded/section.rs`)
+    pub rva_settings_section: usize,
+    pub page_byte_offset: usize,
+    pub rva_developer_render: Option<usize>,
+    pub rva_settings_title: usize,
+    pub rva_settings_title_jt: usize,
+    pub sidebar_title_caller_rvas: &'static [usize],
+
+    // GPUI (`embedded/gpui.rs`)
+    pub rva_rust_alloc: usize,
+    pub rva_div: usize,
+    pub rva_div_flex: usize,
+    pub rva_div_flex_col: usize,
+    pub rva_into_any: usize,
+    pub rva_push_child: usize,
+    pub rva_element_style: usize,
+    pub rva_element_group: usize,
+    pub rva_element_text: usize,
+    pub rva_app_notify: usize,
+    pub rva_switch_new: usize,
+    pub rva_switch_label: usize,
+    pub rva_switch_desc: usize,
+    pub rva_switch_into_div: usize,
+    pub switch_row_len: usize,
+    pub switch_labelled_len: usize,
+    pub switch_on_change_offset: usize,
+    pub interactivity_click_listeners: usize,
+    pub interactivity_element_id: usize,
+
+    // Context menu (`embedded/context_menu.rs`)
+    pub rva_open_context_menu: usize,
+    pub open_context_menu_prologue: [u8; 19],
+    pub menu_vec_arg: MenuVecArg,
+    pub rva_vec_menu_grow_one: usize,
+    pub menu_item_size: usize,
+    pub menu_offset_variant: usize,
+}
+
+const PROLOGUE_PUSH_ALL: &[u8] = &[
+    0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53,
+];
+const PROLOGUE_GW_INFLATE: &[u8] = &[
+    0x55, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xc8, 0x00, 0x00, 0x00, 0x48, 0x8d, 0xac, 0x24, 0x80,
+    0x00, 0x00, 0x00,
+];
+const PROLOGUE_MANA_SET_GLOBAL: &[u8] = &[
+    0x55, 0x56, 0x57, 0x48, 0x81, 0xec, 0xa0, 0x00, 0x00, 0x00, 0x48, 0x8d, 0xac, 0x24, 0x80, 0x00,
+    0x00, 0x00,
+];
+const PROLOGUE_OVERLAY_RENDER: &[u8] = &[
+    0x56, 0x48, 0x83, 0xec, 0x30, 0x48, 0x89, 0xce, 0x48, 0x8b, 0x44, 0x24, 0x60,
+];
+const PROLOGUE_RUST_ALLOC: &[u8] = &[
+    0x56, 0x57, 0x48, 0x83, 0xec, 0x28, 0x48, 0x89, 0xd7, 0x48, 0x89, 0xce,
+];
+
+pub static PROFILE_101652: BuildProfile = BuildProfile {
+    build: PhoenixBuild::V2_0_101652,
+    timestamp: 0x72ee_2e38,
+    size_of_image: 0x1fe4_2000,
+
+    http_send: HookSpec {
+        name: "http_send",
+        rva: 0x0e98_2640,
+        expected_prologue: PROLOGUE_PUSH_ALL,
+    },
+    http_poll: HookSpec {
+        name: "http_poll",
+        rva: 0x0e9a_1940,
+        expected_prologue: PROLOGUE_PUSH_ALL,
+    },
+    gateway_send_text: HookSpec {
+        name: "gateway_send_text",
+        rva: 0x0e8b_bb20,
+        expected_prologue: &[
+            0x55, 0x56, 0x57, 0x48, 0x83, 0xec, 0x70, 0x48, 0x8d, 0x6c, 0x24, 0x70,
+        ],
+    },
+    gateway_inflate: HookSpec {
+        name: "gateway_inflate",
+        rva: 0x0e88_81c0,
+        expected_prologue: PROLOGUE_GW_INFLATE,
+    },
+    gateway_frame: HookSpec {
+        name: "gateway_frame",
+        rva: 0x0e8b_2020,
+        expected_prologue: PROLOGUE_PUSH_ALL,
+    },
+    mana_set_global: HookSpec {
+        name: "mana_set_global",
+        rva: 0x0a1e_9c90,
+        expected_prologue: PROLOGUE_MANA_SET_GLOBAL,
+    },
+    mana_theme_sync: HookSpec {
+        name: "mana_theme_sync",
+        rva: 0x0a12_f600,
+        expected_prologue: PROLOGUE_PUSH_ALL,
+    },
+    overlay_render: HookSpec {
+        name: "overlay_render",
+        rva: 0x079a_e4c1,
+        expected_prologue: PROLOGUE_OVERLAY_RENDER,
+    },
+    rust_alloc_hook: HookSpec {
+        name: "rust_alloc",
+        rva: 0x0756_53b0,
+        expected_prologue: PROLOGUE_RUST_ALLOC,
+    },
+    rva_bytes_static_vtable: 0x181f_b770,
+    rva_mana_theme_get_mut: 0x0d5c_e177,
+    rva_mana_get_global: 0x0a0e_75a0,
+
+    rva_list_call: 0x0015_7393,
+    expected_list_call: [0xFF, 0x15, 0xDF, 0xFA, 0x35, 0x19],
+    list_call_mode: ListCallMode::IndirectCfgSlot {
+        cfg_slot_rva: 0x194b_6e78,
+    },
+    rva_grow_list: 0x0034_f2f0,
+    rva_row_builder: 0x002a_0592,
+    rva_row_vtable: 0x130b_d410,
+    rva_clone_weak: 0x0a8d_8bd0,
+
+    rva_settings_section: 0x0012_8bb8,
+    page_byte_offset: 0x614,
+    rva_developer_render: Some(0x0e07_0dcd),
+    rva_settings_title: 0x08ea_3206,
+    rva_settings_title_jt: 0x162e_7398,
+    sidebar_title_caller_rvas: &[0x0015_5481, 0x0015_550e, 0x0015_56ac],
+
+    rva_rust_alloc: 0x0756_53b0,
+    rva_div: 0x0a71_7920,
+    rva_div_flex: 0x0a74_0e90,
+    rva_div_flex_col: 0x0a74_1230,
+    rva_into_any: 0x0a74_13f0,
+    rva_push_child: 0x0a65_bf20,
+    rva_element_style: 0x0a72_dc70,
+    rva_element_group: 0x0a72_e8c0,
+    rva_element_text: 0x0a60_4820,
+    rva_app_notify: 0x0a8f_9b60,
+    rva_switch_new: 0x0de9_be1b,
+    rva_switch_label: 0x0984_8c40,
+    rva_switch_desc: 0x0d47_f34d,
+    rva_switch_into_div: 0x000b_0811,
+    switch_row_len: 0x258,
+    switch_labelled_len: 0x1e8,
+    switch_on_change_offset: 0x240,
+    interactivity_click_listeners: 0x2e8,
+    interactivity_element_id: 0x390,
+
+    rva_open_context_menu: 0x0549_781d,
+    open_context_menu_prologue: [
+        0x55, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xc8, 0x00, 0x00, 0x00, 0x48, 0x8d, 0xac, 0x24,
+        0x80, 0x00, 0x00, 0x00,
+    ],
+    menu_vec_arg: MenuVecArg::Arg5Stack,
+    rva_vec_menu_grow_one: 0x07c5_5c1b,
+    menu_item_size: 0x218,
+    menu_offset_variant: 0x206,
+};
+
+pub static PROFILE_101989: BuildProfile = BuildProfile {
+    build: PhoenixBuild::V2_0_101989,
+    timestamp: 0x061f_bae0,
+    size_of_image: 0x21f0_7000,
+
+    http_send: HookSpec {
+        name: "http_send",
+        rva: 0x102f_f1e0,
+        expected_prologue: PROLOGUE_PUSH_ALL,
+    },
+    http_poll: HookSpec {
+        name: "http_poll",
+        rva: 0x102e_a720,
+        expected_prologue: PROLOGUE_PUSH_ALL,
+    },
+    gateway_send_text: HookSpec {
+        name: "gateway_send_text",
+        rva: 0x0f1c_bf70,
+        expected_prologue: &[
+            0x55, 0x56, 0x57, 0x48, 0x83, 0xec, 0x60, 0x48, 0x8d, 0x6c, 0x24, 0x60,
+        ],
+    },
+    gateway_inflate: HookSpec {
+        name: "gateway_inflate",
+        rva: 0x0f19_9d50,
+        expected_prologue: PROLOGUE_GW_INFLATE,
+    },
+    gateway_frame: HookSpec {
+        name: "gateway_frame",
+        rva: 0x0f1c_2e40,
+        expected_prologue: PROLOGUE_PUSH_ALL,
+    },
+    mana_set_global: HookSpec {
+        name: "mana_set_global",
+        rva: 0x0b11_6fd0,
+        expected_prologue: PROLOGUE_MANA_SET_GLOBAL,
+    },
+    mana_theme_sync: HookSpec {
+        name: "mana_theme_sync",
+        rva: 0x0b72_d7c0,
+        expected_prologue: PROLOGUE_PUSH_ALL,
+    },
+    overlay_render: HookSpec {
+        name: "overlay_render",
+        rva: 0x089e_7b76,
+        expected_prologue: PROLOGUE_OVERLAY_RENDER,
+    },
+    rust_alloc_hook: HookSpec {
+        name: "rust_alloc",
+        rva: 0x0699_01c0,
+        expected_prologue: PROLOGUE_RUST_ALLOC,
+    },
+    rva_bytes_static_vtable: 0x19a6_8878,
+    rva_mana_theme_get_mut: 0x0d3b_deff,
+    rva_mana_get_global: 0x0b12_9680,
+
+    rva_list_call: 0x0017_6225,
+    expected_list_call: [0xE8, 0x3E, 0x01, 0x0E, 0x00, 0x90],
+    list_call_mode: ListCallMode::DirectWrapper {
+        target_rva: 0x0025_6368,
+    },
+    rva_grow_list: 0x0025_f600,
+    rva_row_builder: 0x0020_9331,
+    rva_row_vtable: 0x1413_3d68,
+    rva_clone_weak: 0x0b8f_97a0,
+
+    rva_settings_section: 0x0014_0dcd,
+    page_byte_offset: 0x3e8,
+    rva_developer_render: None,
+    rva_settings_title: 0x0a0a_0d46,
+    rva_settings_title_jt: 0x174d_e79c,
+    sidebar_title_caller_rvas: &[0x0017_4757, 0x0017_47ee],
+
+    rva_rust_alloc: 0x0699_01c0,
+    rva_div: 0x0cfd_50a0,
+    rva_div_flex: 0x0cff_d720,
+    rva_div_flex_col: 0x0cff_dac0,
+    rva_into_any: 0x0cff_dc80,
+    rva_push_child: 0x0cf3_94b0,
+    rva_element_style: 0x0cfe_9580,
+    rva_element_group: 0x0cfe_a780,
+    rva_element_text: 0x0ce9_dfe0,
+    rva_app_notify: 0x0b92_9330,
+    rva_switch_new: 0x0f52_a588,
+    rva_switch_label: 0x0ab4_2510,
+    rva_switch_desc: 0x0f50_83ea,
+    rva_switch_into_div: 0x0021_3daa,
+    switch_row_len: 0x260,
+    switch_labelled_len: 0x1f0,
+    switch_on_change_offset: 0x248,
+    interactivity_click_listeners: 0x2e8,
+    interactivity_element_id: 0x3c8,
+
+    rva_open_context_menu: 0x0633_bf23,
+    open_context_menu_prologue: [
+        0x55, 0x56, 0x48, 0x83, 0xec, 0x68, 0x48, 0x8d, 0x6c, 0x24, 0x60, 0x48, 0xc7, 0x45, 0x00,
+        0xfe, 0xff, 0xff, 0xff,
+    ],
+    menu_vec_arg: MenuVecArg::Arg2Rdx,
+    rva_vec_menu_grow_one: 0x08a3_3990,
+    menu_item_size: 0x220,
+    menu_offset_variant: 0x20e,
+};
+
+static ACTIVE_PROFILE: OnceLock<&'static BuildProfile> = OnceLock::new();
+
+#[allow(dead_code)]
+pub fn profile_for(build: PhoenixBuild) -> &'static BuildProfile {
+    match build {
+        PhoenixBuild::V2_0_101652 => &PROFILE_101652,
+        PhoenixBuild::V2_0_101989 => &PROFILE_101989,
+    }
+}
+
+/// Detects the Phoenix build from the in-memory PE header at `base` and
+/// latches it for the process lifetime. Fails closed on any mismatch.
+pub fn detect_and_latch(base: usize) -> Result<&'static BuildProfile, String> {
+    if let Some(&p) = ACTIVE_PROFILE.get() {
+        return Ok(p);
+    }
+    let prof = detect_from_pe(base)?;
+    let _ = ACTIVE_PROFILE.set(prof);
+    Ok(ACTIVE_PROFILE.get().copied().unwrap_or(prof))
+}
+
+/// Returns the latched build profile, falling back to `PROFILE_101652` only
+/// if called before `detect_and_latch` (e.g. in unit tests).
+pub fn current() -> &'static BuildProfile {
+    ACTIVE_PROFILE.get().copied().unwrap_or(&PROFILE_101652)
+}
+
+pub fn detect_from_pe(base: usize) -> Result<&'static BuildProfile, String> {
+    let mut dos = [0u8; 0x40];
+    if !read_bytes(base, &mut dos) || &dos[0..2] != b"MZ" {
+        return Err("PE header unreadable or missing MZ".into());
+    }
+    let lfanew = u32::from_le_bytes(dos[0x3c..0x40].try_into().unwrap()) as usize;
+    let mut nt = [0u8; 0x60];
+    if !read_bytes(base + lfanew, &mut nt) || &nt[0..4] != b"PE\0\0" {
+        return Err("NT header unreadable or missing PE signature".into());
+    }
+    let timestamp = u32::from_le_bytes(nt[8..12].try_into().unwrap());
+    let opt = 24usize;
+    let magic = u16::from_le_bytes(nt[opt..opt + 2].try_into().unwrap());
+    if magic != 0x20b {
+        return Err(format!("unexpected PE optional header magic {magic:#x}"));
+    }
+    let size_of_image = u32::from_le_bytes(nt[opt + 56..opt + 60].try_into().unwrap());
+
+    for prof in [&PROFILE_101652, &PROFILE_101989] {
+        if prof.timestamp == timestamp && prof.size_of_image == size_of_image {
+            return Ok(prof);
+        }
+    }
+    Err(format!(
+        "unsupported Phoenix PE identity (timestamp={timestamp:#x} size_of_image={size_of_image:#x})"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profiles_have_distinct_identities_and_valid_layouts() {
+        assert_ne!(PROFILE_101652.timestamp, PROFILE_101989.timestamp);
+        assert_ne!(PROFILE_101652.size_of_image, PROFILE_101989.size_of_image);
+        for p in [&PROFILE_101652, &PROFILE_101989] {
+            assert!(p.switch_row_len <= 0x260);
+            assert!(p.switch_labelled_len < p.switch_row_len);
+            assert!(p.switch_on_change_offset + 16 <= p.switch_row_len);
+            assert!(p.menu_offset_variant < p.menu_item_size);
+        }
+    }
+}

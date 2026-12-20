@@ -15,6 +15,7 @@
 //! Nothing here reads account data or tokens.
 
 mod access_gate;
+mod build;
 mod detour;
 mod embedded;
 mod sigscan;
@@ -58,71 +59,7 @@ static ALLOC_MODE: Mutex<bool> = Mutex::new(false);
 static ABI_PROBE_MODE: Mutex<bool> = Mutex::new(false);
 static NET_ACTIVE_MODE: Mutex<bool> = Mutex::new(false);
 
-// Oracle RVAs for Phoenix 2.0.101652 (confirmed by our PE scanner and the
-// read-only PhoeCord `check` reference output). Only applied after verifying
-// the target prologue bytes; a different build fails closed.
-const TARGET_HTTP_SEND: HookTarget = HookTarget {
-    name: "http_send",
-    rva: 0x0e982640,
-    expected_prologue: &[0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53],
-    fallback_sig: None,
-};
-const TARGET_HTTP_POLL: HookTarget = HookTarget {
-    name: "http_poll",
-    rva: 0x0e9a1940,
-    expected_prologue: &[0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53],
-    fallback_sig: None,
-};
-const TARGET_GATEWAY_SEND_TEXT: HookTarget = HookTarget {
-    name: "gateway_send_text",
-    rva: 0x0e8bbb20,
-    expected_prologue: &[0x55, 0x56, 0x57, 0x48, 0x83, 0xec, 0x70, 0x48, 0x8d, 0x6c, 0x24, 0x70],
-    fallback_sig: None,
-};
-const TARGET_GATEWAY_INFLATE: HookTarget = HookTarget {
-    name: "gateway_inflate",
-    rva: 0x0e8881c0,
-    expected_prologue: &[
-        0x55, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xc8, 0x00, 0x00, 0x00, 0x48, 0x8d, 0xac, 0x24,
-        0x80, 0x00, 0x00, 0x00,
-    ],
-    fallback_sig: None,
-};
-const TARGET_GATEWAY_FRAME: HookTarget = HookTarget {
-    name: "gateway_frame",
-    rva: 0x0e8b2020,
-    expected_prologue: &[0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53],
-    fallback_sig: None,
-};
-const TARGET_MANA_SET_GLOBAL: HookTarget = HookTarget {
-    name: "mana_set_global",
-    rva: 0x0a1e9c90,
-    expected_prologue: &[
-        0x55, 0x56, 0x57, 0x48, 0x81, 0xec, 0xa0, 0x00, 0x00, 0x00, 0x48, 0x8d, 0xac, 0x24, 0x80,
-        0x00, 0x00, 0x00,
-    ],
-    fallback_sig: None,
-};
-const TARGET_MANA_THEME_SYNC: HookTarget = HookTarget {
-    name: "mana_theme_sync",
-    rva: 0x0a12f600,
-    expected_prologue: &[0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53],
-    fallback_sig: None,
-};
-const TARGET_OVERLAY_RENDER: HookTarget = HookTarget {
-    name: "overlay_render",
-    rva: 0x079ae4c1,
-    expected_prologue: &[
-        0x56, 0x48, 0x83, 0xec, 0x30, 0x48, 0x89, 0xce, 0x48, 0x8b, 0x44, 0x24, 0x60,
-    ],
-    fallback_sig: None,
-};
-const TARGET_RUST_ALLOC: HookTarget = HookTarget {
-    name: "rust_alloc",
-    rva: 0x075653b0,
-    expected_prologue: &[0x56, 0x57, 0x48, 0x83, 0xec, 0x28, 0x48, 0x89, 0xd7, 0x48, 0x89, 0xce],
-    fallback_sig: None,
-};
+// Target metadata is now version-dispatched via `crate::build::BuildProfile`.
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -526,10 +463,6 @@ unsafe fn try_read_bytes_slice<'a>(base_ptr: usize) -> Option<&'a [u8]> {
     }
 }
 
-const RVA_BYTES_STATIC_VTABLE: usize = 0x181fb770;
-const RVA_RUST_ALLOC: usize = 0x075653b0;
-const RVA_MANA_THEME_GET_MUT: usize = 0x0d5ce177;
-const RVA_MANA_GET_GLOBAL: usize = 0x0a0e75a0;
 const MANA_THEME_SIZE: usize = 0xc0;
 const MANA_COLORS_SIZE: usize = 0xbc0;
 const MANA_COLORS_REF_OFFSET: usize = 0x10;
@@ -742,7 +675,7 @@ unsafe fn apply_palette(
         return (0, 0);
     }
     let get_mut: extern "C" fn(usize, *const u8, usize) -> *mut u32 =
-        std::mem::transmute(base + RVA_MANA_THEME_GET_MUT);
+        std::mem::transmute(base + build::current().rva_mana_theme_get_mut);
     ensure_table_state(table_at, arc_ptr, tag);
     let Ok(mut tables) = THEME_TABLES.lock() else {
         return (0, 0);
@@ -863,7 +796,7 @@ unsafe fn try_rewrite_bytes_in_place(base_ptr: usize, new_bytes: &[u8]) -> bool 
     if base == 0 {
         return false;
     }
-    let static_vt = base + RVA_BYTES_STATIC_VTABLE;
+    let static_vt = base + build::current().rva_bytes_static_vtable;
     let leaked: &'static mut [u8] = Box::leak(new_bytes.to_vec().into_boxed_slice());
     words[0] = static_vt;
     words[1] = leaked.as_ptr() as usize;
@@ -894,7 +827,7 @@ unsafe fn try_rewrite_rust_string(base_ptr: usize, new_str: &str) -> bool {
         return false;
     }
     let alloc_fn: extern "C" fn(usize, usize) -> *mut u8 =
-        std::mem::transmute(base + RVA_RUST_ALLOC);
+        std::mem::transmute(base + build::current().rva_rust_alloc);
     let new_cap = new_str.len().next_power_of_two().max(64);
     let new_ptr = alloc_fn(new_cap, 1);
     if new_ptr.is_null() {
@@ -1173,7 +1106,7 @@ extern "C" fn observe_mana_theme_sync(cx: usize, _r2: usize, _r3: usize, _r4: us
         let base = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
         if base != 0 {
             let get_global: extern "C" fn(usize) -> usize =
-                unsafe { std::mem::transmute(base + RVA_MANA_GET_GLOBAL) };
+                unsafe { std::mem::transmute(base + build::current().rva_mana_get_global) };
             let theme_ptr = get_global(cx);
             if looks_like_user_ptr(theme_ptr) {
                 applied = apply_theme_to_ptr(theme_ptr);
@@ -1322,20 +1255,33 @@ fn install_gate_bypass(image: &Image, mode: &str) -> Result<(), String> {
     }
 }
 
+fn hook_target(spec: &'static build::HookSpec) -> HookTarget {
+    HookTarget {
+        name: spec.name,
+        rva: spec.rva,
+        expected_prologue: spec.expected_prologue,
+        fallback_sig: None,
+    }
+}
+
 fn early_install(mode: &str) -> Result<(), String> {
     let base = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
     if base == 0 {
         return Err("GetModuleHandleW(NULL) failed".into());
     }
     early_log(format!("image base = {base:#x}"));
+    let prof = build::detect_and_latch(base)?;
+    early_log(format!("detected Phoenix build {}", prof.build.as_str()));
+
     if mode == "net-hook" {
         for (spec, counter) in [
-            (&TARGET_HTTP_SEND, &HTTP_SEND_HITS),
-            (&TARGET_HTTP_POLL, &HTTP_POLL_HITS),
-            (&TARGET_GATEWAY_SEND_TEXT, &GW_SEND_TEXT_HITS),
-            (&TARGET_GATEWAY_INFLATE, &GW_INFLATE_HITS),
+            (&prof.http_send, &HTTP_SEND_HITS),
+            (&prof.http_poll, &HTTP_POLL_HITS),
+            (&prof.gateway_send_text, &GW_SEND_TEXT_HITS),
+            (&prof.gateway_inflate, &GW_INFLATE_HITS),
         ] {
-            let (page, tramp) = install_counting_detour(base, spec, counter)?;
+            let target = hook_target(spec);
+            let (page, tramp) = install_counting_detour(base, &target, counter)?;
             early_log(format!(
                 "installed {} detour rva={:#x} page={page:#x} trampoline={tramp:#x}",
                 spec.name, spec.rva
@@ -1347,21 +1293,22 @@ fn early_install(mode: &str) -> Result<(), String> {
         for (name, spec, obs) in [
             (
                 "mana_set_global",
-                &TARGET_MANA_SET_GLOBAL,
+                &prof.mana_set_global,
                 observe_mana_set_global as extern "C" fn(usize, usize, usize, usize),
             ),
             (
                 "mana_theme_sync",
-                &TARGET_MANA_THEME_SYNC,
+                &prof.mana_theme_sync,
                 observe_mana_theme_sync as extern "C" fn(usize, usize, usize, usize),
             ),
             (
                 "overlay_render",
-                &TARGET_OVERLAY_RENDER,
+                &prof.overlay_render,
                 observe_overlay_render as extern "C" fn(usize, usize, usize, usize),
             ),
         ] {
-            let (page, tramp) = install_observer_detour(base, spec, obs)?;
+            let target = hook_target(spec);
+            let (page, tramp) = install_observer_detour(base, &target, obs)?;
             early_log(format!(
                 "installed {name} observer rva={:#x} page={page:#x} trampoline={tramp:#x}",
                 spec.rva
@@ -1387,34 +1334,35 @@ fn early_install(mode: &str) -> Result<(), String> {
             }
         }
         for (name, spec, obs) in [
-            ("http_send", &TARGET_HTTP_SEND, observe_http_send as extern "C" fn(usize, usize, usize, usize)),
+            ("http_send", &prof.http_send, observe_http_send as extern "C" fn(usize, usize, usize, usize)),
             (
                 "gateway_send_text",
-                &TARGET_GATEWAY_SEND_TEXT,
+                &prof.gateway_send_text,
                 observe_gateway_send_text as extern "C" fn(usize, usize, usize, usize),
             ),
             (
                 "gateway_inflate",
-                &TARGET_GATEWAY_INFLATE,
+                &prof.gateway_inflate,
                 observe_gateway_inflate as extern "C" fn(usize, usize, usize, usize),
             ),
             (
                 "gateway_frame",
-                &TARGET_GATEWAY_FRAME,
+                &prof.gateway_frame,
                 observe_gateway_frame as extern "C" fn(usize, usize, usize, usize),
             ),
             (
                 "mana_set_global",
-                &TARGET_MANA_SET_GLOBAL,
+                &prof.mana_set_global,
                 observe_mana_set_global as extern "C" fn(usize, usize, usize, usize),
             ),
             (
                 "mana_theme_sync",
-                &TARGET_MANA_THEME_SYNC,
+                &prof.mana_theme_sync,
                 observe_mana_theme_sync as extern "C" fn(usize, usize, usize, usize),
             ),
         ] {
-            match install_observer_detour(base, spec, obs) {
+            let target = hook_target(spec);
+            match install_observer_detour(base, &target, obs) {
                 Ok((page, tramp)) => early_log(format!(
                     "installed {name} observer rva={:#x} page={page:#x} trampoline={tramp:#x}",
                     spec.rva
@@ -1434,10 +1382,11 @@ fn early_install(mode: &str) -> Result<(), String> {
         return gate_result;
     }
     if mode == "alloc-hook" {
-        let (page, tramp) = install_counting_detour(base, &TARGET_RUST_ALLOC, &ALLOC_HITS)?;
+        let target = hook_target(&prof.rust_alloc_hook);
+        let (page, tramp) = install_counting_detour(base, &target, &ALLOC_HITS)?;
         early_log(format!(
             "installed {} detour rva={:#x} page={page:#x} trampoline={tramp:#x}",
-            TARGET_RUST_ALLOC.name, TARGET_RUST_ALLOC.rva
+            target.name, target.rva
         ));
         return Ok(());
     }
