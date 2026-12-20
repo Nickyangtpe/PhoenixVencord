@@ -121,6 +121,16 @@ pub struct BuildProfile {
     pub rva_pending_delete_record: usize,
     pub pending_delete_prologue: &'static [u8],
     pub rva_pending_delete_drop_action: usize,
+
+    // Native MessageLogger row & body-color hooks (`embedded/message_logger_ui.rs`)
+    pub rva_message_row_render: usize,
+    pub message_row_render_prologue: &'static [u8],
+    pub message_row_rc_offset: usize,
+    pub message_row_msg_id_offset: usize,
+    pub rva_body_colors_build: usize,
+    pub body_colors_build_prologue: &'static [u8],
+    pub body_colors_msg_id_offset: usize,
+    pub body_colors_row_colors_offset: usize,
 }
 
 const PROLOGUE_PUSH_ALL: &[u8] = &[
@@ -253,6 +263,15 @@ pub static PROFILE_101652: BuildProfile = BuildProfile {
     rva_pending_delete_record: 0,
     pending_delete_prologue: &[],
     rva_pending_delete_drop_action: 0,
+
+    rva_message_row_render: 0,
+    message_row_render_prologue: &[],
+    message_row_rc_offset: 0,
+    message_row_msg_id_offset: 0,
+    rva_body_colors_build: 0,
+    body_colors_build_prologue: &[],
+    body_colors_msg_id_offset: 0,
+    body_colors_row_colors_offset: 0,
 };
 
 pub static PROFILE_101989: BuildProfile = BuildProfile {
@@ -367,6 +386,15 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
     rva_pending_delete_record: 0x0c82_ff00,
     pending_delete_prologue: PROLOGUE_PUSH_ALL,
     rva_pending_delete_drop_action: 0x0c2d_5670,
+
+    rva_message_row_render: 0x0df3_1426,
+    message_row_render_prologue: PROLOGUE_PUSH_ALL,
+    message_row_rc_offset: 0x7e0,
+    message_row_msg_id_offset: 0x1f8,
+    rva_body_colors_build: 0x07f7_c7cd,
+    body_colors_build_prologue: PROLOGUE_PUSH_ALL,
+    body_colors_msg_id_offset: 0x1f8,
+    body_colors_row_colors_offset: 0x170,
 };
 
 static ACTIVE_PROFILE: OnceLock<&'static BuildProfile> = OnceLock::new();

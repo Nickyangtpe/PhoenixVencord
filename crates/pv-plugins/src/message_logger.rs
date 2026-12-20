@@ -885,7 +885,11 @@ impl Plugin for MessageLogger {
                             "timestamp": edited_ts,
                             "content": prev_content,
                         }));
-                        if host.get_bool("inlineEdits", true) {
+                        let native_ui = host
+                            .kv_get("_pv_native_ui")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        if !native_ui && host.get_bool("inlineEdits", true) {
                             let inline = format_inline_edits(&history, &new_c);
                             if let Some(obj) = d.as_object_mut() {
                                 obj.insert("content".to_string(), Value::String(inline));
@@ -975,6 +979,16 @@ impl Plugin for MessageLogger {
                     record_message(host, &entry);
                 }
                 host.kv_set(key, entry.clone());
+                let native_ui = host
+                    .kv_get("_pv_native_ui")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if native_ui {
+                    // With native Phoenix row/body hooks installed, drop MESSAGE_DELETE
+                    // completely so the original message stays untouched in the store and
+                    // GPUI paints it red (text or 15% overlay) matching upstream Vencord.
+                    return Verdict::Drop;
+                }
                 if was_cached {
                     let delete_style = host.get_str("deleteStyle", "text");
                     let collapse_deleted = host.get_bool("collapseDeleted", false);

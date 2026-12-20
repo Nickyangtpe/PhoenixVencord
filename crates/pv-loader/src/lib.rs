@@ -1164,8 +1164,86 @@ extern "C" fn observe_gateway_frame(_sret: usize, _state: usize, payload_ptr: us
     if op == Some(0) {
         let mut rewrite_t: Option<String> = None;
         if let (Some(ref ev_name), Some(d_val)) = (t_owned.as_deref(), v.get_mut("d")) {
+            let native_ui = embedded::message_logger_ui::is_native_ui_installed();
+            let pre_ev = ev_name.to_string();
+            let pre_msg_id = d_val
+                .get("id")
+                .and_then(|x| x.as_str())
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0);
+            let pre_bulk_ids: Vec<u64> = if pre_ev == "MESSAGE_DELETE_BULK" {
+                d_val
+                    .get("ids")
+                    .and_then(|x| x.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let pre_ch_id = d_val
+                .get("channel_id")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+
             if let Ok(mut hs) = host_state().try_lock() {
+                embedded::message_logger_ui::sync_config_from_host(&hs.config);
+                hs.kv
+                    .entry("messageLogger".to_string())
+                    .or_default()
+                    .insert(
+                        "_pv_native_ui".to_string(),
+                        serde_json::Value::Bool(native_ui),
+                    );
                 outcome = plugin_chain().run_dispatch(&mut hs, ev_name, d_val);
+                if native_ui {
+                    match pre_ev.as_str() {
+                        "MESSAGE_DELETE" if matches!(outcome, ChainOutcome::Drop) && pre_msg_id != 0 => {
+                            embedded::message_logger_ui::mark_deleted(pre_msg_id);
+                        }
+                        "MESSAGE_DELETE_BULK" if matches!(outcome, ChainOutcome::Drop) => {
+                            for id in pre_bulk_ids {
+                                embedded::message_logger_ui::mark_deleted(id);
+                            }
+                        }
+                        "MESSAGE_UPDATE" if pre_msg_id != 0 && !pre_ch_id.is_empty() => {
+                            let key = format!("msg:{pre_ch_id}:{pre_msg_id}");
+                            if let Some(edits) = hs
+                                .kv
+                                .get("messageLogger")
+                                .and_then(|m| m.get(&key))
+                                .and_then(|m| m.get("editHistory"))
+                                .and_then(|a| a.as_array())
+                            {
+                                if !edits.is_empty() {
+                                    let entries = edits
+                                        .iter()
+                                        .map(|e| embedded::message_logger_ui::EditEntry {
+                                            content: e
+                                                .get("content")
+                                                .and_then(|x| x.as_str())
+                                                .unwrap_or("")
+                                                .to_string(),
+                                            timestamp: e
+                                                .get("timestamp")
+                                                .and_then(|x| x.as_str())
+                                                .unwrap_or("")
+                                                .to_string(),
+                                        })
+                                        .collect();
+                                    embedded::message_logger_ui::set_edit_history(
+                                        pre_msg_id, entries,
+                                    );
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 if !hs.logs.is_empty() {
                     plugin_logs.append(&mut hs.logs);
                 }

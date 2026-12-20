@@ -14,6 +14,7 @@
 
 pub mod gpui;
 pub mod memory;
+pub mod message_logger_ui;
 pub mod modal;
 pub mod pages;
 pub mod section;
@@ -43,6 +44,9 @@ pub fn install(base: usize) -> Result<(), String> {
     }
     if let Err(e) = context_menu::install(base) {
         crate::early_log(format!("context_menu hook install note: {e}"));
+    }
+    if let Err(e) = message_logger_ui::install(base) {
+        crate::early_log(format!("message_logger_ui hook install note: {e}"));
     }
     Ok(())
 }
