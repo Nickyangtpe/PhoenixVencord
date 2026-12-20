@@ -32,7 +32,7 @@ use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -955,6 +955,34 @@ extern "C" fn observe_gateway_inflate(_sret: usize, _buf: usize, ptr: usize, len
     }
 }
 
+unsafe fn rust_alloc_copy_cap(bytes: &[u8]) -> Option<(usize, usize)> {
+    let base = GetModuleHandleW(std::ptr::null()) as usize;
+    if base == 0 {
+        return None;
+    }
+    let alloc_fn: extern "C" fn(usize, usize) -> *mut u8 =
+        std::mem::transmute(base + build::current().rva_rust_alloc);
+    let new_cap = bytes.len().next_power_of_two().max(64);
+    let new_ptr = alloc_fn(new_cap, 1);
+    if new_ptr.is_null() {
+        return None;
+    }
+    std::ptr::copy_nonoverlapping(bytes.as_ptr(), new_ptr, bytes.len());
+    Some((new_cap, new_ptr as usize))
+}
+
+static GW_REWRITE_IDX: AtomicUsize = AtomicUsize::new(0);
+static GW_REWRITE_RING: OnceLock<[Mutex<Vec<u8>>; 16]> = OnceLock::new();
+
+fn stash_gw_frame_bytes(bytes: &[u8]) -> (usize, usize) {
+    let ring = GW_REWRITE_RING.get_or_init(|| std::array::from_fn(|_| Mutex::new(Vec::new())));
+    let idx = GW_REWRITE_IDX.fetch_add(1, Ordering::Relaxed) % ring.len();
+    let mut slot = ring[idx].lock().unwrap_or_else(|e| e.into_inner());
+    slot.clear();
+    slot.extend_from_slice(bytes);
+    (slot.as_ptr() as usize, slot.len())
+}
+
 extern "C" fn observe_gateway_frame(_sret: usize, _state: usize, payload_ptr: usize, _meta: usize) {
     let n = GW_FRAME_HITS.fetch_add(1, Ordering::Relaxed);
     if !looks_like_user_ptr(payload_ptr) {
@@ -1023,12 +1051,36 @@ extern "C" fn observe_gateway_frame(_sret: usize, _state: usize, payload_ptr: us
             }
             ChainOutcome::Changed => {
                 if let Ok(new_bytes) = serde_json::to_vec(&v) {
-                    if new_bytes.len() <= len {
+                    if w[0] == 0 {
+                        let inner = unsafe { std::slice::from_raw_parts_mut(w[1] as *mut usize, 3) };
+                        let cap = inner[0];
+                        if new_bytes.len() <= cap {
+                            unsafe {
+                                std::ptr::copy_nonoverlapping(
+                                    new_bytes.as_ptr(),
+                                    inner[1] as *mut u8,
+                                    new_bytes.len(),
+                                );
+                                inner[2] = new_bytes.len();
+                            }
+                            acted = " [gw-dispatch-rewritten]";
+                        } else if let Some((new_cap, new_ptr)) = unsafe { rust_alloc_copy_cap(&new_bytes) } {
+                            inner[0] = new_cap;
+                            inner[1] = new_ptr;
+                            inner[2] = new_bytes.len();
+                            acted = " [gw-dispatch-rewritten-alloc]";
+                        } else {
+                            acted = " [gw-dispatch-too-large]";
+                        }
+                    } else if new_bytes.len() <= len {
                         slice[..new_bytes.len()].copy_from_slice(&new_bytes);
                         unsafe { *len_slot = new_bytes.len() };
                         acted = " [gw-dispatch-rewritten]";
                     } else {
-                        acted = " [gw-dispatch-too-large]";
+                        let (new_ptr, new_len) = stash_gw_frame_bytes(&new_bytes);
+                        w[0] = new_ptr;
+                        w[1] = new_len;
+                        acted = " [gw-dispatch-rewritten-alloc]";
                     }
                 }
             }

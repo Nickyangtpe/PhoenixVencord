@@ -712,7 +712,14 @@ impl Plugin for MessageLogger {
         match event_name {
             "MESSAGE_CREATE" => {
                 let nonce_changed = normalize_nonce(host, d);
-                if !should_ignore_create(host, d) {
+                if should_ignore_create(host, d) {
+                    if let (Some(ch), Some(mid)) = (
+                        d.get("channel_id").and_then(Value::as_str),
+                        d.get("id").and_then(Value::as_str),
+                    ) {
+                        host.kv_set(cache_key(ch, mid), json!({ "_ignored": true }));
+                    }
+                } else {
                     record_message(host, d);
                 }
                 if nonce_changed {
@@ -730,10 +737,23 @@ impl Plugin for MessageLogger {
                 };
                 let key = cache_key(&channel_id, &message_id);
                 let cached = host.kv_get(&key).cloned();
+                if cached
+                    .as_ref()
+                    .and_then(|v| v.get("_ignored"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    return Verdict::Pass;
+                }
                 if should_ignore_message(host, d, cached.as_ref(), true) {
                     return Verdict::Pass;
                 }
                 let Some(mut cached) = cached else {
+                    // Message was loaded via REST history before this session; seed the cache
+                    // on its first content edit so subsequent edits or deletion are logged.
+                    if d.get("content").and_then(Value::as_str).is_some() {
+                        record_message(host, d);
+                    }
                     return Verdict::Pass;
                 };
 
@@ -813,13 +833,33 @@ impl Plugin for MessageLogger {
                     return Verdict::Pass;
                 };
                 let key = cache_key(&channel_id, &message_id);
-                let Some(mut cached) = host.kv_get(&key).cloned() else {
-                    return Verdict::Pass;
-                };
-                if should_ignore_message(host, d, Some(&cached), false) {
+                let cached = host.kv_get(&key).cloned();
+                if cached
+                    .as_ref()
+                    .and_then(|v| v.get("_ignored"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
                     return Verdict::Pass;
                 }
-                if let Some(obj) = cached.as_object_mut() {
+                if should_ignore_message(host, d, cached.as_ref(), false) {
+                    return Verdict::Pass;
+                }
+                let mut entry = cached.unwrap_or_else(|| {
+                    json!({
+                        "id": message_id,
+                        "channel_id": channel_id,
+                        "guild_id": d.get("guild_id").and_then(Value::as_str).unwrap_or(""),
+                        "content": "[deleted message]",
+                        "timestamp": "",
+                        "firstEditTimestamp": "",
+                        "author": Value::Null,
+                        "attachments": [],
+                        "editHistory": [],
+                        "deleted": true,
+                    })
+                });
+                if let Some(obj) = entry.as_object_mut() {
                     obj.insert("deleted".to_string(), Value::Bool(true));
                     if let Some(atts) = obj.get_mut("attachments").and_then(Value::as_array_mut) {
                         for a in atts {
@@ -829,7 +869,10 @@ impl Plugin for MessageLogger {
                         }
                     }
                 }
-                host.kv_set(key, cached);
+                if host.kv_get(&key).is_none() {
+                    record_message(host, &entry);
+                }
+                host.kv_set(key, entry);
                 Verdict::Drop
             }
             "MESSAGE_DELETE_BULK" => {
@@ -846,6 +889,13 @@ impl Plugin for MessageLogger {
                 for mid in ids.iter().filter_map(Value::as_str) {
                     let key = cache_key(&channel_id, mid);
                     if let Some(mut cached) = host.kv_get(&key).cloned() {
+                        if cached
+                            .get("_ignored")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                        {
+                            continue;
+                        }
                         if !should_ignore_message(host, d, Some(&cached), false) {
                             if let Some(obj) = cached.as_object_mut() {
                                 obj.insert("deleted".to_string(), Value::Bool(true));
@@ -853,6 +903,22 @@ impl Plugin for MessageLogger {
                             host.kv_set(key, cached);
                             preserved += 1;
                         }
+                    } else {
+                        let entry = json!({
+                            "id": mid,
+                            "channel_id": channel_id,
+                            "guild_id": d.get("guild_id").and_then(Value::as_str).unwrap_or(""),
+                            "content": "[deleted message]",
+                            "timestamp": "",
+                            "firstEditTimestamp": "",
+                            "author": Value::Null,
+                            "attachments": [],
+                            "editHistory": [],
+                            "deleted": true,
+                        });
+                        record_message(host, &entry);
+                        host.kv_set(key, entry);
+                        preserved += 1;
                     }
                 }
                 if preserved > 0 {
@@ -1144,5 +1210,48 @@ mod tests {
         assert_eq!(ch_items.len(), 1);
         assert_eq!(ch_items[0].label, "Clear Message Log");
         assert!(ch_items[0].danger);
+    }
+
+    #[test]
+    fn preserves_uncached_delete_and_seeds_uncached_update() {
+        let mut cfg = Config::default();
+        cfg.set_enabled("messageLogger", true);
+        let mut state = HostState::new(cfg);
+        let chain = Chain::new(vec![Box::new(MessageLogger)]);
+
+        // Uncached REST-history message deleted before any MESSAGE_CREATE was seen.
+        let mut del_uncached = json!({ "id": "m_rest_1", "channel_id": "c1" });
+        assert_eq!(
+            chain.run_dispatch(&mut state, "MESSAGE_DELETE", &mut del_uncached),
+            ChainOutcome::Drop
+        );
+
+        // Uncached REST-history message edited once, then edited again -> inlineEdits triggers.
+        let mut upd1 = json!({
+            "id": "m_rest_2",
+            "channel_id": "c1",
+            "content": "first seen edit",
+            "edited_timestamp": "2026-12-20T00:00:00Z",
+            "author": { "id": "u9", "bot": false }
+        });
+        assert_eq!(
+            chain.run_dispatch(&mut state, "MESSAGE_UPDATE", &mut upd1),
+            ChainOutcome::Pass
+        );
+        let mut upd2 = json!({
+            "id": "m_rest_2",
+            "channel_id": "c1",
+            "content": "second edit",
+            "edited_timestamp": "2026-12-20T00:01:00Z",
+            "author": { "id": "u9", "bot": false }
+        });
+        assert_eq!(
+            chain.run_dispatch(&mut state, "MESSAGE_UPDATE", &mut upd2),
+            ChainOutcome::Changed
+        );
+        assert!(upd2["content"]
+            .as_str()
+            .unwrap()
+            .contains("first seen edit"));
     }
 }
