@@ -155,8 +155,12 @@ struct Field {
     bytes: Vec<u8>,
 }
 
+fn byte_field_unset(at: usize, unset: u8, value: u8) -> Field {
+    Field { tag_at: at, unset: Unset::Byte(unset), at, bytes: vec![value] }
+}
+
 fn byte_field(at: usize, value: u8) -> Field {
-    Field { tag_at: at, unset: Unset::Byte(NO_ENUM), at, bytes: vec![value] }
+    byte_field_unset(at, NO_ENUM, value)
 }
 
 fn word_field(tag_at: usize, unset: u32, at: usize, bytes: Vec<u8>) -> Field {
@@ -284,7 +288,7 @@ impl Style {
             }
         }
         if let Some(inset) = self.inset {
-            out.push(byte_field(POSITION, ABSOLUTE));
+            out.push(byte_field_unset(POSITION, NO_POSITION, ABSOLUTE));
             for (at, edge) in INSETS.into_iter().zip(inset) {
                 if let Some(px) = edge {
                     out.push(length_field(at, Length::Px(px)));
@@ -467,6 +471,25 @@ mod tests {
             assert_eq!(f32::from_le_bytes(buf[at + 4..at + 8].try_into().unwrap()), 8.0);
         }
         assert_eq!(buf[CURSOR], NO_ENUM);
+    }
+
+    #[test]
+    fn writes_scroll_and_absolute_inset() {
+        let mut buf = fresh();
+        let style = Style {
+            scroll_y: true,
+            clip: true,
+            inset: Some([Some(0.0); 4]),
+            height: Some(Length::Fraction(1.0)),
+            ..Style::column()
+        };
+        assert!(unsafe { write(buf.as_mut_ptr(), &style) });
+        assert_eq!(buf[POSITION], ABSOLUTE);
+        assert_eq!(buf[OVERFLOW_X], CLIP);
+        assert_eq!(buf[OVERFLOW_Y], SCROLL);
+        for at in INSETS {
+            assert_eq!(&buf[at..at + 4], &PIXELS.to_le_bytes());
+        }
     }
 
     #[test]

@@ -3,7 +3,13 @@
 > 持續更新的待辦清單，避免多輪對話後失焦。每完成一項就勾選並在 `HANDOFF.md` 記下證據；新發現的任務直接加進來。開始工作前先看這份清單與 `HANDOFF.md`。
 
 最後更新：2026-12-20
-> 進度同步（最新，2026-12-20）：**`message_logger.rs` 升級為 1:1 Vencord 完整範例（設定介面／分頁 `HistoryModal`／右鍵選單／完整 Gateway 邏輯）**
+> 進度同步（最新，2026-12-20）：**修正嵌入式 GPUI 設定介面（上下滑動、浮動彈窗、重開設定重設高亮、按鈕／開關與版面）**
+> - `sidebar.rs`：偵測 client 目前選中非 `CARRIER (17)` 頁面時自動 `SELECTION.select(None)`，修復重開設定後舊的 Vencord 側欄項目仍維持高亮的問題。
+> - `style.rs`：修復 `POSITION` 寫入檢查 `NO_POSITION=2`（原誤用 `NO_ENUM=0xff`），讓 `inset` 絕對定位可生效。
+> - `gpui.rs` / `pages.rs` / `modal.rs`：新增 `div_scroll_box` 並套用至頁面根容器與彈窗內文，`modal_overlay` 改用 `inset: 0` 浮動置中覆蓋；修復 `Enable Custom CSS` 與多個原本誤接 `KEY_QUICK_LOG` / `KEY_QUICK_WIN32_UI` 的按鈕／開關；補齊分隔線、移除底部巨型 Status 卡片、修正 Plugins 兩欄溢出、動態顯示 `build::current()` 版本與實際 RVAs。
+> - 驗證：`cargo test --workspace --offline` = **152 passed, 0 failed, 1 ignored**；`cargo build --workspace --release --offline` exit 0；已刷新 `local/PhoenixVencord-Beta/` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（3,484,513 bytes）。
+>
+> 進度同步（前一波，2026-12-20）：**`message_logger.rs` 升級為 1:1 Vencord 完整範例（設定介面／分頁 `HistoryModal`／右鍵選單／完整 Gateway 邏輯）**
 > - `pv-core` 新增 `PluginAction`、`setting_choice_labels`、`setting_restart_needed`、`plugin_actions`/`on_plugin_action`、`ModalTab`/`ModalDef::tabs` 與 `HostState::run_plugin_action`。
 > - `pv-loader/src/embedded/{modal,pages}.rs` 實作分頁 `HistoryModal`（預設最新分頁、disabled 分頁）、選項顯示標籤與預設高亮、`Restart needed` 標示、及外掛互動按鈕列。
 > - `crates/pv-plugins/src/message_logger.rs` 完整對齊 Vencord `messageLogger`（11 項設定、分類 `parent_id`/`ignoreGuilds` 追蹤、`normalize_nonce`、多段 `editHistory`、已刪除附件 `deleted: true`、`build_history_modal`、設定頁互動按鈕與右鍵選單）。

@@ -216,6 +216,41 @@ impl Builders {
         out
     }
 
+    /// Build a scrollable column `Div` with an attached GPUI `ElementId` so
+    /// scroll state is preserved across redraws without registering a click handler.
+    pub unsafe fn div_scroll_box(
+        &self,
+        elem_id: &'static str,
+        st: &Style,
+        mut children: Vec<AnySlot>,
+    ) -> AnySlot {
+        let mut div = DivSlot([0u8; 0x90]);
+        let div_ptr = (&raw mut div) as usize;
+        let loc_ptr = (&raw const STATIC_LOCATION) as usize;
+        (self.div)(div_ptr, loc_ptr);
+        let style_ptr = (self.element_style)(div_ptr);
+        if style_ptr != 0 {
+            let ok = style::write(style_ptr as *mut u8, st);
+            if !ok {
+                static LOGGED_FAIL: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
+                if !LOGGED_FAIL.swap(true, Ordering::AcqRel) {
+                    crate::abi_log("[emb] div_scroll_box style::write returned false".into());
+                }
+            }
+        }
+        let group_ptr = (self.element_group)(div_ptr);
+        if group_ptr != 0 {
+            let _ = attach_element_id(group_ptr, elem_id);
+        }
+        for child in &mut children {
+            (self.push_child)(div_ptr + DIV_CHILDREN_OFFSET, (&raw mut *child) as usize);
+        }
+        let mut out = AnySlot::zeroed();
+        (self.into_any)((&raw mut out) as usize, div_ptr);
+        out
+    }
+
     pub unsafe fn switch_row(
         &self,
         id: &'static str,
@@ -412,6 +447,21 @@ fn switch_vtable() -> &'static ListenerVtable {
             call: f,
         }
     })
+}
+
+unsafe fn attach_element_id(interactivity: usize, elem_id: &'static str) -> bool {
+    let prof = build::current();
+    let id_addr = interactivity + prof.interactivity_element_id;
+    let Some(first_id_word) = read_word(id_addr) else {
+        return false;
+    };
+    if (first_id_word & 0xff) as u8 != NO_ID {
+        return false;
+    }
+    std::ptr::write_bytes(id_addr as *mut u8, 0, ID_LEN);
+    std::ptr::write(id_addr as *mut u8, ID_NAME_TAG);
+    std::ptr::write_unaligned((id_addr + 8) as *mut SharedString, SharedString::of(elem_id));
+    true
 }
 
 unsafe fn attach_click(

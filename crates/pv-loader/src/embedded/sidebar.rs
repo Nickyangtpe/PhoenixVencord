@@ -8,7 +8,7 @@
 //! upstream Vencord's `aboveNitro` placement).
 
 use super::gpui::SharedString;
-use super::memory::{is_readable, read_bytes, read_u16, read_u32, read_word};
+use super::memory::{is_readable, read_bytes, read_u16, read_u32, read_u8, read_word};
 use super::selection::{
     read_and_validate_row_vtable, wrapper_vtable, RowVtable, VencordPage, CAPTURES_SIZE, CARRIER,
     CLIENT_PAGES, SELECTION,
@@ -210,6 +210,7 @@ fn extend_sidebar_list(list_ptr: usize) {
     let mut row_count = 0usize;
     let mut skipped_vt = 0usize;
     let mut skipped_cap = 0usize;
+    let mut selected_client_page: Option<u8> = None;
 
     for i in 0..len {
         let item = items_ptr + i * ITEM_LEN;
@@ -245,6 +246,9 @@ fn extend_sidebar_list(list_ptr: usize) {
         }
         let page = read_word(captures + CAP_PAGE_OFFSET).unwrap_or(0) as u8;
         let icon = read_u16(row + ROW_ICON_OFFSET).unwrap_or(0);
+        if read_u8(row + ROW_SELECTED_OFFSET).unwrap_or(0) != 0 {
+            selected_client_page = Some(page);
+        }
         if icon_count < page_icons.len() {
             page_icons[icon_count] = (page, icon);
             icon_count += 1;
@@ -266,8 +270,15 @@ fn extend_sidebar_list(list_ptr: usize) {
         return;
     };
 
+    // If the client reopened Settings (or navigated) onto any non-carrier page,
+    // clear any stale Vencord selection so our row does not stay highlighted.
+    let mut active_ours = SELECTION.current();
+    if active_ours.is_some() && selected_client_page.is_some_and(|p| p != CARRIER) {
+        SELECTION.select(None);
+        active_ours = None;
+    }
+
     // Wrap all client rows with wrapper[0] and clear client selection if ours is active.
-    let active_ours = SELECTION.current();
     let wrap0_addr = (wrap0 as *const RowVtable) as usize;
     unsafe {
         for &row in &row_addrs[..row_count] {

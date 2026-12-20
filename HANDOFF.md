@@ -7,7 +7,18 @@
 ## 1. 目前狀態
 
 - 目標：從零以 Rust 移植 Vencord（GPL-3.0-or-later，上游在 `../Vencord/`）到 Discord Phoenix（Rust + GPUI）。使用者強調核心是盡量還原 Vencord 的原始設計與 UX，包括把 Vencord 設定**嵌入 Discord 原生設定側欄與頁面**。
-- **最新工作（2026-12-20，將 `message_logger.rs` 升級為 1:1 Vencord 完整範例，含設定介面／分頁 `HistoryModal`／右鍵選單與完整邏輯）**：
+- **最新工作（2026-12-20，修正嵌入式 GPUI 設定介面：滾動條、浮動彈窗、重開設定重設選項、及無效按鈕／開關）**：
+  - **重開設定側欄高亮殘留修正**（`crates/pv-loader/src/embedded/sidebar.rs`）：掃描 client rows 時記錄目前實際選中的 `selected_client_page`；若 `SELECTION.current()` 非空且 client 目前位於非 `CARRIER (17)` 頁面（如重開設定預設進入 `My Account`），立即呼叫 `SELECTION.select(None)` 避免舊的 Vencord 側欄項目維持高亮。
+  - **介面與彈窗無法上下滑動修正**：
+    - `crates/pv-loader/src/embedded/style.rs`：修正 `POSITION` 寫入錯誤（原本誤用 `byte_field` 檢查 `NO_ENUM=0xff`，實際預設值為 `NO_POSITION=2`，導致 `inset` 永遠 fail-safe 不寫入），新增 `writes_scroll_and_absolute_inset` 單元測試。
+    - `crates/pv-loader/src/embedded/gpui.rs`：新增 `div_scroll_box`（掛載靜態 `ElementId` 但不綁定 click listener，讓 GPUI 跨重繪保存滾動偏移）。
+    - `crates/pv-loader/src/embedded/pages.rs`：`build_page` 根容器改用 `div_scroll_box("pv_settings_page_scroll", ...)` 並設定 `height: Fraction(1.0)`、`min_height: Px(0.0)`、`scroll_y: true`、`clip: true`。
+    - `crates/pv-loader/src/embedded/modal.rs`：遮罩加上 `inset: Some([Some(0.0); 4])` 真正浮動覆蓋於頁面中央，內文改用 `div_scroll_box("pv_modal_body_scroll", ...)`（`max_height: 360px`）支援捲動。
+  - **設定介面與按鈕／開關修正**（`crates/pv-loader/src/embedded/pages.rs`）：
+    - `Enable Custom CSS` 開關改接獨立 `KEY_ENABLE_CSS`（實際啟閉 QuickCSS 並重刷主題）；新增 `KEY_DONATE_INFO`、`KEY_OPEN_SOURCE`、`KEY_NOTIF_SETTINGS`、`KEY_UPDATER_BUILD_INFO`、`KEY_CLOUD_INFO`；`KEY_QUICK_LOG` 改為開啟顯示 `host_state().logs` 最近 30 筆的彈窗。
+    - `Vencord` 分頁補齊 `<Divider />` 分隔線並移除底部突兀的巨型 `Status` 卡片；`Plugins` 分頁顯示數量統計、兩欄卡片加上 `min_width: 0` / `shrink: 1` / `clip` 防止溢出，展開時改佔滿全寬；`Updater` 與 `Patch Helper` 改為動態顯示 `build::current()` 版本與實際 RVAs（不再寫死 `2.0.101652`）。
+  - **驗證**：`cargo test --workspace --offline` **152 passed, 0 failed, 1 ignored**；`cargo build --workspace --release --offline` exit 0；已刷新 `local/PhoenixVencord-Beta/` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（3,484,513 bytes）。
+- 前一最新工作（2026-12-20，將 `message_logger.rs` 升級為 1:1 Vencord 完整範例，含設定介面／分頁 `HistoryModal`／右鍵選單與完整邏輯）：
   - **`pv-core` UI 與設定擴充**：
     - `crates/pv-core/src/plugin.rs` 新增 `PluginAction` 與 `Plugin::setting_choice_labels`、`setting_restart_needed`、`plugin_actions`、`on_plugin_action`；`crates/pv-core/src/chain.rs` 新增 `HostState::run_plugin_action`。
     - `crates/pv-core/src/ui.rs` 新增 `ModalTab` 與 `ModalDef::tabs`（`view_icons.rs`、`view_raw.rs` 同步補上 `tabs: Vec::new()`）。

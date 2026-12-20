@@ -9,7 +9,7 @@ use super::gpui::{notify_redraw, register_handlers, AnySlot, Builders, SharedStr
 use super::selection::{VencordPage, SELECTION};
 use super::style::{Hsla, Length, Style, ALIGN_CENTER, JUSTIFY_SPACE_BETWEEN};
 use crate::{
-    ensure_quickcss_file, export_settings_json, host_state, import_settings_json,
+    build, ensure_quickcss_file, export_settings_json, host_state, import_settings_json,
     list_local_themes, mark_theme_dirty, open_path_in_shell, plugin_chain,
     refresh_theme_overlay_from_host, reload_quickcss, save_config_to_env, settings_dir, themes_dir,
 };
@@ -25,6 +25,12 @@ const KEY_QUICK_LOG: u64 = 200;
 const KEY_QUICK_WIN32_UI: u64 = 201;
 const KEY_QUICK_ANALYTICS: u64 = 202;
 const KEY_QUICK_BADGE_TRACK: u64 = 203;
+const KEY_ENABLE_CSS: u64 = 204;
+const KEY_DONATE_INFO: u64 = 205;
+const KEY_OPEN_SOURCE: u64 = 206;
+const KEY_NOTIF_SETTINGS: u64 = 207;
+const KEY_UPDATER_BUILD_INFO: u64 = 208;
+const KEY_CLOUD_INFO: u64 = 209;
 const KEY_FILTER_ALL: u64 = 210;
 const KEY_FILTER_ENABLED: u64 = 211;
 const KEY_FILTER_DISABLED: u64 = 212;
@@ -99,7 +105,73 @@ fn handle_click(key: u64) {
             notify_redraw();
         }
         KEY_QUICK_LOG => {
-            set_status("Notification Log: check %LOCALAPPDATA%\\DiscordPhoenix\\pv-loader.log");
+            let body = host_state()
+                .lock()
+                .map(|h| {
+                    if h.logs.is_empty() {
+                        "No notifications or plugin events have been logged in this session yet.\n\nLoader log file: %LOCALAPPDATA%\\DiscordPhoenix\\pv-loader.log".to_string()
+                    } else {
+                        let start = h.logs.len().saturating_sub(30);
+                        h.logs[start..].join("\n")
+                    }
+                })
+                .unwrap_or_else(|_| "Unable to read session log buffer.".to_string());
+            show_message_box("Notification Log", &body);
+            notify_redraw();
+        }
+        KEY_DONATE_INFO => {
+            show_message_box(
+                "Support Vencord / PhoenixVencord",
+                "PhoenixVencord is an independent native Rust + GPUI port inspired by upstream Vencord (GPL-3.0-or-later).\n\nUpstream Vencord: https://github.com/Vendicated/Vencord\nPhoenixVencord: https://github.com/Nickyangtpe/PhoenixVencord",
+            );
+            notify_redraw();
+        }
+        KEY_OPEN_SOURCE => {
+            let url = std::path::Path::new("https://github.com/Nickyangtpe/PhoenixVencord");
+            open_path_in_shell(url);
+            set_status("Opened PhoenixVencord GitHub repository.");
+            notify_redraw();
+        }
+        KEY_NOTIF_SETTINGS => {
+            show_message_box(
+                "Notification Settings",
+                "In-app notifications on Discord Phoenix use native GPUI modal dialogs.\n\nUse 'View Notification Log' to inspect recent plugin & loader events.",
+            );
+            notify_redraw();
+        }
+        KEY_UPDATER_BUILD_INFO => {
+            let prof = build::current();
+            let (en, total) = host_state()
+                .lock()
+                .map(|h| {
+                    let plugins = plugin_chain().plugins();
+                    let en = plugins
+                        .iter()
+                        .filter(|p| h.config.is_enabled(p.meta().id, p.meta().required))
+                        .count();
+                    (en, plugins.len())
+                })
+                .unwrap_or((0, 0));
+            show_message_box(
+                "Build Information",
+                &format!(
+                    "PhoenixVencord Native (pv-loader)\nTarget Client: Discord Phoenix {}\nPE TimeDateStamp: {:#010x}\nPE SizeOfImage: {:#010x}\nEnabled Plugins: {}/{}\nSidebar Hook RVA: {:#x}\nSettings Section RVA: {:#x}",
+                    prof.build.as_str(),
+                    prof.timestamp,
+                    prof.size_of_image,
+                    en,
+                    total,
+                    prof.rva_list_call,
+                    prof.rva_settings_section
+                ),
+            );
+            notify_redraw();
+        }
+        KEY_CLOUD_INFO => {
+            show_message_box(
+                "Cloud Integrations",
+                "Vencord Cloud sync is not yet active on native Discord Phoenix builds.\n\nUse 'Backup & Restore' to export or import your settings as JSON locally.",
+            );
             notify_redraw();
         }
         KEY_FILTER_ALL => {
@@ -351,6 +423,31 @@ fn handle_click(key: u64) {
 }
 
 fn handle_switch(key: u64, on: bool) {
+    if key == KEY_ENABLE_CSS {
+        if let Ok(mut host) = host_state().lock() {
+            if on {
+                let p = ensure_quickcss_file();
+                host.config.theme.css_file = Some(p.to_string_lossy().to_string());
+                let _ = reload_quickcss();
+            } else {
+                host.config.theme.css_file = None;
+                host.config.theme.css = None;
+            }
+        }
+        save_config_to_env();
+        refresh_theme_overlay_from_host();
+        mark_theme_dirty();
+        notify_redraw();
+        return;
+    }
+    if key == KEY_CLOUD_INFO {
+        show_message_box(
+            "Cloud Integrations",
+            "Vencord Cloud sync is not yet active on native Discord Phoenix builds.\n\nUse 'Backup & Restore' to export or import your settings as JSON locally.",
+        );
+        notify_redraw();
+        return;
+    }
     if key == KEY_QUICK_ANALYTICS {
         if let Ok(mut host) = host_state().lock() {
             host.config
@@ -446,31 +543,34 @@ pub unsafe fn build_page(b: &Builders, page: VencordPage) -> AnySlot {
         VencordPage::PatchHelper => children.push(build_patch_helper_tab(b)),
     }
 
-    if let Ok(g) = LAST_ACTION_STATUS.lock() {
-        if let Some(ref msg) = *g {
-            children.push(build_card(
-                b,
-                "Status",
-                Some(SharedString::from_owned(msg.clone())),
-                Vec::new(),
-            ));
-        }
-    }
-
     let mut root_st = Style::column();
     root_st.gap = Some(14.0);
-    root_st.padding = Some([20.0, 28.0, 28.0, 28.0]);
+    root_st.padding = Some([20.0, 28.0, 48.0, 28.0]);
     root_st.width = Some(Length::Fraction(1.0));
-    let page_content = b.div_box(Some(true), Some(&root_st), None, children);
+    root_st.height = Some(Length::Fraction(1.0));
+    root_st.min_height = Some(Length::Px(0.0));
+    root_st.scroll_y = true;
+    root_st.clip = true;
+    let page_content = b.div_scroll_box("pv_settings_page_scroll", &root_st, children);
 
     if let Some(modal_overlay) = super::modal::build_modal_layer(b) {
         let mut stack_st = Style::column();
         stack_st.width = Some(Length::Fraction(1.0));
         stack_st.height = Some(Length::Fraction(1.0));
+        stack_st.min_height = Some(Length::Px(0.0));
+        stack_st.clip = true;
         b.div_box(Some(true), Some(&stack_st), None, vec![page_content, modal_overlay])
     } else {
         page_content
     }
+}
+
+unsafe fn build_divider(b: &Builders) -> AnySlot {
+    let mut st = Style::default();
+    st.width = Some(Length::Fraction(1.0));
+    st.height = Some(Length::Px(1.0));
+    st.background = Some(BORDER_SUBTLE);
+    b.div_box(None, Some(&st), None, Vec::new())
 }
 
 unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
@@ -525,7 +625,7 @@ unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
             st.background = Some(TEXT_PRIMARY);
             st.pointer = true;
             let txt = label_text(b, "Donate / Info", 12.0, TEXT_ON_SPECIAL);
-            b.div_box(Some(false), Some(&st), Some((KEY_QUICK_LOG, "pv_btn_donate")), vec![txt])
+            b.div_box(Some(false), Some(&st), Some((KEY_DONATE_INFO, "pv_btn_donate")), vec![txt])
         };
         let mut btn_row = Style::row();
         btn_row.gap = Some(8.0);
@@ -582,7 +682,7 @@ unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
                 build_styled_button(
                     b,
                     "View Source Code",
-                    KEY_QUICK_LOG,
+                    KEY_OPEN_SOURCE,
                     "pv_qa_source",
                     BG_PILL,
                 ),
@@ -619,7 +719,7 @@ unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
             "Enable Custom CSS",
             Some("Apply your configured QuickCSS / ManaTheme overrides."),
             css_on,
-            KEY_QUICK_WIN32_UI,
+            KEY_ENABLE_CSS,
         );
         let sw_analytics = b.switch_row(
             "pv_notrack_analytics",
@@ -671,7 +771,7 @@ unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
                 build_styled_button(
                     b,
                     "Notification Settings",
-                    KEY_QUICK_WIN32_UI,
+                    KEY_NOTIF_SETTINGS,
                     "pv_notif_settings",
                     BG_ACCENT,
                 ),
@@ -713,7 +813,9 @@ unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
         vec![
             support_card,
             quick_actions_section,
+            build_divider(b),
             settings_section,
+            build_divider(b),
             notifications_section,
         ],
     )
@@ -1019,13 +1121,23 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
         card_st.radius = Some(8.0);
         card_st.background = Some(BG_CARD);
         card_st.border = Some((1.0, BORDER_SUBTLE));
-        card_st.grow = Some(1.0);
-        card_st.width = Some(Length::Fraction(0.5));
+        card_st.min_width = Some(Length::Px(0.0));
+        card_st.clip = true;
+        if selected_idx == Some(idx) {
+            card_st.width = Some(Length::Fraction(1.0));
+        } else {
+            card_st.grow = Some(1.0);
+            card_st.shrink = Some(1.0);
+            card_st.width = Some(Length::Fraction(0.5));
+        }
         cards.push((
             idx,
             b.div_box(Some(true), Some(&card_st), None, card_children),
         ));
     }
+
+    let visible_count = cards.len();
+    let total_count = plugins.len();
 
     // Build 2-column grid matching upstream Vencord's Plugins tab.
     let mut grid_rows = Vec::new();
@@ -1044,6 +1156,7 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
                 let mut pair_st = Style::row();
                 pair_st.gap = Some(12.0);
                 pair_st.width = Some(Length::Fraction(1.0));
+                pair_st.min_width = Some(Length::Px(0.0));
                 grid_rows.push(b.div_box(Some(false), Some(&pair_st), None, vec![c1, c2]));
             }
         } else {
@@ -1054,7 +1167,12 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
     let mut children = vec![
         info_card,
         filter_section,
-        label_text(b, "Plugins", 14.0, TEXT_PRIMARY),
+        styled_text(
+            b,
+            SharedString::from_owned(format!("Plugins ({visible_count}/{total_count})")),
+            14.0,
+            TEXT_PRIMARY,
+        ),
     ];
     children.extend(grid_rows);
     let mut col_st = Style::column();
@@ -1288,12 +1406,14 @@ unsafe fn build_themes_tab(b: &Builders) -> AnySlot {
 }
 
 unsafe fn build_updater_tab(b: &Builders) -> AnySlot {
+    let prof = build::current();
     let repo_card = build_card(
         b,
         "Repo",
-        Some(SharedString::of(
-            "Nickyangtpe/PhoenixVencord — Native Rust/GPUI build (pv-loader / pv-proxy). Target client: Discord Phoenix 2.0.101652.",
-        )),
+        Some(SharedString::from_owned(format!(
+            "Nickyangtpe/PhoenixVencord — Native Rust/GPUI build (pv-loader / pv-proxy). Target client: Discord Phoenix {}.",
+            prof.build.as_str()
+        ))),
         Vec::new(),
     );
     let updates_card = build_card(
@@ -1304,10 +1424,10 @@ unsafe fn build_updater_tab(b: &Builders) -> AnySlot {
         )),
         vec![build_styled_button(
             b,
-            "Log Build Info",
-            KEY_QUICK_LOG,
+            "Show Build Info",
+            KEY_UPDATER_BUILD_INFO,
             "pv_updater_log",
-            BG_PILL,
+            BG_ACCENT,
         )],
     );
     let mut col_st = Style::column();
@@ -1322,7 +1442,7 @@ unsafe fn build_cloud_tab(b: &Builders) -> AnySlot {
             "Enable Cloud Integrations",
             Some("This will request authorization if you have not yet set up cloud integrations (not active in PhoenixVencord yet)."),
             false,
-            KEY_QUICK_LOG,
+            KEY_CLOUD_INFO,
         );
 
         let backend_box = {
@@ -1359,7 +1479,7 @@ unsafe fn build_cloud_tab(b: &Builders) -> AnySlot {
                 build_styled_button(
                     b,
                     "Reauthorise (Not yet active on Phoenix)",
-                    KEY_QUICK_LOG,
+                    KEY_CLOUD_INFO,
                     "pv_cloud_reauth",
                     BG_ACCENT,
                 ),
@@ -1373,7 +1493,7 @@ unsafe fn build_cloud_tab(b: &Builders) -> AnySlot {
             "Enable Settings Sync",
             Some("Save your Vencord settings to the cloud so you can easily keep them the same on all your devices."),
             false,
-            KEY_QUICK_LOG,
+            KEY_CLOUD_INFO,
         );
         let mut row_st = Style::row();
         row_st.gap = Some(10.0);
@@ -1424,14 +1544,14 @@ unsafe fn build_cloud_tab(b: &Builders) -> AnySlot {
                 build_styled_button(
                     b,
                     "Delete Settings from Cloud",
-                    KEY_QUICK_LOG,
+                    KEY_CLOUD_INFO,
                     "pv_cloud_del_settings",
                     BG_DANGER,
                 ),
                 build_styled_button(
                     b,
                     "Delete your Cloud Account",
-                    KEY_QUICK_LOG,
+                    KEY_CLOUD_INFO,
                     "pv_cloud_del_acct",
                     BG_DANGER,
                 ),
@@ -1458,6 +1578,7 @@ unsafe fn build_cloud_tab(b: &Builders) -> AnySlot {
 }
 
 unsafe fn build_patch_helper_tab(b: &Builders) -> AnySlot {
+    let prof = build::current();
     let info_card = build_card(
         b,
         "Patch Helper",
@@ -1466,12 +1587,29 @@ unsafe fn build_patch_helper_tab(b: &Builders) -> AnySlot {
         )),
         Vec::new(),
     );
+    let dev_rva_str = prof
+        .rva_developer_render
+        .map(|r| format!("{r:#x}"))
+        .unwrap_or_else(|| "none".to_string());
+    let hooks_body = format!(
+        "— http_send ({:#x}) / gateway_send_text ({:#x}) / gateway_inflate ({:#x}) / gateway_frame ({:#x})\n— mana_set_global ({:#x}) / mana_theme_sync ({:#x})\n— settings_sidebar ({:#x})\n— settings_section ({:#x})\n— developer_render ({dev_rva_str})\n— settings_title ({:#x})",
+        prof.http_send.rva,
+        prof.gateway_send_text.rva,
+        prof.gateway_inflate.rva,
+        prof.gateway_frame.rva,
+        prof.mana_set_global.rva,
+        prof.mana_theme_sync.rva,
+        prof.rva_list_call,
+        prof.rva_settings_section,
+        prof.rva_settings_title,
+    );
     let hooks_card = build_card(
         b,
-        "Active Native Hooks (2.0.101652)",
-        Some(SharedString::of(
-            "— http_send / gateway_send_text / gateway_inflate / gateway_frame\n— mana_set_global / mana_theme_sync\n— settings_sidebar (0x157393)\n— settings_section (0x128bb8)\n— developer_render (0x0e070dcd)\n— settings_title (0x08ea3206)",
-        )),
+        "Active Native Hooks",
+        Some(SharedString::from_owned(format!(
+            "Target build: Discord Phoenix {}\n{hooks_body}",
+            prof.build.as_str()
+        ))),
         Vec::new(),
     );
     let mut col_st = Style::column();

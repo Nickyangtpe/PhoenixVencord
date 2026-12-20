@@ -6,7 +6,7 @@
 //! - Win32 native fallback `MessageBoxW` for out-of-render-loop prompts.
 
 use super::gpui::{notify_redraw, AnySlot, Builders, SharedString};
-use super::style::{Hsla, Length, Style, ALIGN_CENTER, JUSTIFY_END};
+use super::style::{Hsla, Length, Style, ALIGN_CENTER, JUSTIFY_CENTER, JUSTIFY_END};
 use pv_core::{
     dismiss_top_modal, get_top_modal, ModalActionVariant, ModalDef,
 };
@@ -130,9 +130,15 @@ unsafe fn render_modal_dialog(b: &Builders, modal: &ModalDef) -> AnySlot {
         modal.content.clone()
     };
 
-    // 3. Content text
+    // 3. Content text inside a scrollable body container
     let content_elem = owned_text(b, body_text, 14.0, COLOR_TEXT_BODY);
-    middle_items.push(content_elem);
+    let mut body_st = Style::column();
+    body_st.width = Some(Length::Fraction(1.0));
+    body_st.max_height = Some(Length::Px(360.0));
+    body_st.scroll_y = true;
+    body_st.clip = true;
+    body_st.padding = Some([4.0, 4.0, 4.0, 0.0]);
+    middle_items.push(b.div_scroll_box("pv_modal_body_scroll", &body_st, vec![content_elem]));
     if let Some(cb_label) = &modal.checkbox_label {
         let is_checked = MODAL_CHECKBOX_STATE.load(Ordering::Acquire);
         let check_mark = if is_checked { "[x] " } else { "[ ] " };
@@ -192,15 +198,18 @@ unsafe fn render_modal_dialog(b: &Builders, modal: &ModalDef) -> AnySlot {
     card_st.radius = Some(8.0);
     card_st.padding = Some([20.0, 24.0, 20.0, 24.0]);
     card_st.gap = Some(16.0);
-    card_st.width = Some(Length::Px(if modal.tabs.is_empty() { 460.0 } else { 580.0 }));
+    card_st.width = Some(Length::Px(if modal.tabs.is_empty() { 480.0 } else { 600.0 }));
+    card_st.max_height = Some(Length::Px(640.0));
+    card_st.clip = true;
 
     let card = b.div_box(Some(false), Some(&card_st), None, middle_items);
 
-    // 6. Full-screen scrim backdrop
+    // 6. Full-screen floating scrim backdrop
     let mut scrim_st = Style::column();
+    scrim_st.inset = Some([Some(0.0); 4]);
     scrim_st.background = Some(COLOR_SCRIM);
     scrim_st.align = Some(ALIGN_CENTER);
-    scrim_st.justify = Some(ALIGN_CENTER);
+    scrim_st.justify = Some(JUSTIFY_CENTER);
     scrim_st.width = Some(Length::Fraction(1.0));
     scrim_st.height = Some(Length::Fraction(1.0));
     scrim_st.pointer = true;
