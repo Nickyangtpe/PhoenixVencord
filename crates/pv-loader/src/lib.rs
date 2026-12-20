@@ -50,6 +50,7 @@ static GW_SEND_TEXT_HITS: AtomicU64 = AtomicU64::new(0);
 static GW_INFLATE_HITS: AtomicU64 = AtomicU64::new(0);
 static GW_FRAME_HITS: AtomicU64 = AtomicU64::new(0);
 static PENDING_DELETE_SUPPRESSED: AtomicU64 = AtomicU64::new(0);
+static HIT_TEST_REENTRY_SKIPPED: AtomicU64 = AtomicU64::new(0);
 static MANA_SET_HITS: AtomicU64 = AtomicU64::new(0);
 static MANA_SYNC_HITS: AtomicU64 = AtomicU64::new(0);
 static OVERLAY_RENDER_HITS: AtomicU64 = AtomicU64::new(0);
@@ -1121,6 +1122,125 @@ fn install_pending_delete_hook(base: usize, prof: &build::BuildProfile) -> Resul
     Ok((page_addr, trampoline_addr))
 }
 
+fn read_usize_safe(addr: usize) -> Option<usize> {
+    let mut buf = [0u8; std::mem::size_of::<usize>()];
+    if embedded::memory::read_bytes(addr, &mut buf) {
+        Some(usize::from_le_bytes(buf))
+    } else {
+        None
+    }
+}
+
+/// Checks whether the GPUI `App` `RefCell` referenced by `hit_test_window_controls(ctx)`
+/// is already mutably borrowed (`[app_box + 0x78] != 0`). When true, skipping the call
+/// and returning `0xff` avoids the `RefCell already borrowed` error-logging storm during
+/// voice calls / window restoration without altering refcounts or caller drop behavior.
+extern "C" fn should_skip_hit_test_window_controls(ctx: usize) -> u8 {
+    if !looks_like_user_ptr(ctx) {
+        return 0;
+    }
+    let Some(app_box) = read_usize_safe(ctx + 0x28) else {
+        return 0;
+    };
+    if app_box == usize::MAX || !looks_like_user_ptr(app_box) {
+        return 0;
+    }
+    let Some(strong) = read_usize_safe(app_box) else {
+        return 0;
+    };
+    if strong == 0 {
+        return 0;
+    }
+    let Some(borrow_flag) = read_usize_safe(app_box + 0x78) else {
+        return 0;
+    };
+    if borrow_flag != 0 {
+        let n = HIT_TEST_REENTRY_SKIPPED.fetch_add(1, Ordering::Relaxed) + 1;
+        if n <= 5 || n % 500 == 0 {
+            early_log(format!(
+                "hit_test_window_controls: skipped re-entrant RefCell borrow #{n} (flag={borrow_flag:#x})"
+            ));
+        }
+        1
+    } else {
+        0
+    }
+}
+
+fn encode_hit_test_reentry_detour(check_fn: u64, trampoline_addr: u64) -> Vec<u8> {
+    let mut s = Vec::with_capacity(64);
+    // endbr64
+    s.extend_from_slice(&[0xF3, 0x0F, 0x1E, 0xFA]);
+    // push rcx, rdx, r8, r9 (RSP % 16 == 8)
+    s.extend_from_slice(&[0x51, 0x52, 0x41, 0x50, 0x41, 0x51]);
+    // sub rsp, 0x28 (shadow space + align -> RSP % 16 == 0)
+    s.extend_from_slice(&[0x48, 0x83, 0xEC, 0x28]);
+    // mov rax, check_fn; call rax
+    s.extend_from_slice(&[0x48, 0xB8]);
+    s.extend_from_slice(&check_fn.to_le_bytes());
+    s.extend_from_slice(&[0xFF, 0xD0]);
+    // add rsp, 0x28; pop r9, r8, rdx, rcx
+    s.extend_from_slice(&[0x48, 0x83, 0xC4, 0x28]);
+    s.extend_from_slice(&[0x41, 0x59, 0x41, 0x58, 0x5A, 0x59]);
+    // test al, al; jnz .skip (skip 12-byte abs jmp)
+    s.extend_from_slice(&[0x84, 0xC0, 0x75, 0x0C]);
+    // mov rax, trampoline_addr; jmp rax
+    s.extend_from_slice(&[0x48, 0xB8]);
+    s.extend_from_slice(&trampoline_addr.to_le_bytes());
+    s.extend_from_slice(&[0xFF, 0xE0]);
+    // .skip: mov al, 0xff; ret
+    s.extend_from_slice(&[0xB0, 0xFF, 0xC3]);
+    s
+}
+
+fn install_hit_test_reentry_guard(
+    base: usize,
+    prof: &build::BuildProfile,
+) -> Result<(usize, usize), String> {
+    if prof.rva_hit_test_window_controls == 0 || prof.hit_test_window_controls_prologue.len() < 12 {
+        return Err("hit_test_window_controls layout unavailable for this build".into());
+    }
+    let target = base + prof.rva_hit_test_window_controls;
+    let expected = prof.hit_test_window_controls_prologue;
+    if !embedded::memory::is_readable(target, expected.len()) {
+        return Err(format!("hit_test_window_controls unreadable at {target:#x}"));
+    }
+    let actual = unsafe { std::slice::from_raw_parts(target as *const u8, expected.len()) };
+    if actual != expected {
+        return Err(format!(
+            "hit_test_window_controls prologue mismatch at {target:#x}"
+        ));
+    }
+    let page = unsafe {
+        detour::alloc_exec_page()
+            .ok_or_else(|| "VirtualAlloc failed for hit_test_window_controls guard".to_string())?
+    };
+    let page_addr = page as usize;
+    let trampoline_addr = page_addr + 0x80;
+    let stub = encode_hit_test_reentry_detour(
+        should_skip_hit_test_window_controls as *const () as usize as u64,
+        trampoline_addr as u64,
+    );
+    if stub.len() > 0x80 {
+        return Err("hit_test_window_controls guard stub exceeds 0x80 bytes".into());
+    }
+    let trampoline = detour::encode_trampoline(expected, (target + expected.len()) as u64);
+    if 0x80 + trampoline.len() > 4096 {
+        return Err("hit_test_window_controls trampoline exceeds page".into());
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(stub.as_ptr(), page as *mut u8, stub.len());
+        std::ptr::copy_nonoverlapping(
+            trampoline.as_ptr(),
+            trampoline_addr as *mut u8,
+            trampoline.len(),
+        );
+    }
+    let patch = detour::encode_abs_jmp_rax(page_addr as u64);
+    apply_patch(target, &patch)?;
+    Ok((page_addr, trampoline_addr))
+}
+
 extern "C" fn observe_gateway_frame(_sret: usize, _state: usize, payload_ptr: usize, _meta: usize) {
     let n = GW_FRAME_HITS.fetch_add(1, Ordering::Relaxed);
     if !looks_like_user_ptr(payload_ptr) {
@@ -1586,6 +1706,19 @@ fn early_install(mode: &str) -> Result<(), String> {
                     early_log(format!("skipped pending_delete_record detour (fail-closed): {e}"));
                 }
             }
+            if std::env::var_os("PV_NO_HIT_TEST_GUARD").is_none() {
+                match install_hit_test_reentry_guard(base, prof) {
+                    Ok((page, tramp)) => early_log(format!(
+                        "installed hit_test_window_controls guard rva={:#x} page={page:#x} trampoline={tramp:#x}",
+                        prof.rva_hit_test_window_controls
+                    )),
+                    Err(e) => {
+                        early_log(format!(
+                            "skipped hit_test_window_controls guard (fail-closed): {e}"
+                        ));
+                    }
+                }
+            }
         }
         if mode == "net-active" && std::env::var_os("PV_NO_EMBEDDED_UI").is_none() {
             match embedded::install(base) {
@@ -1882,6 +2015,19 @@ mod tests {
         let after_jmp = jnz_pos + 4 + 12;
         assert_eq!(stub[after_jmp], 0x51, "push rcx at .suppressed");
         assert_eq!(&stub[stub.len() - 4..], &[0x5A, 0x31, 0xC0, 0xC3]);
+    }
+
+    #[test]
+    fn encodes_hit_test_reentry_detour_with_exact_branch_offset() {
+        let stub = encode_hit_test_reentry_detour(0x1111, 0x2222);
+        assert!(stub.len() <= 0x80);
+        assert_eq!(&stub[0..4], &[0xF3, 0x0F, 0x1E, 0xFA]);
+        let jnz_pos = stub
+            .windows(4)
+            .position(|w| w == [0x84, 0xC0, 0x75, 0x0C])
+            .expect("test al, al; jnz .skip");
+        let after_jmp = jnz_pos + 4 + 12;
+        assert_eq!(&stub[after_jmp..], &[0xB0, 0xFF, 0xC3]);
     }
 
     #[test]
