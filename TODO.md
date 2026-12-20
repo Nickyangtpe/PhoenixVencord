@@ -3,7 +3,11 @@
 > 持續更新的待辦清單，避免多輪對話後失焦。每完成一項就勾選並在 `HANDOFF.md` 記下證據；新發現的任務直接加進來。開始工作前先看這份清單與 `HANDOFF.md`。
 
 最後更新：2026-12-20
-> 進度同步（最新，2026-12-20）：**直接對照上游 Vencord 源碼還原 `Plugins` 分頁介面範例**
+> 進度同步（最新，2026-12-20）：**直接翻譯移植上游 Vencord `Plugins` 分頁 + 獨立浮動 `PluginModal` + 下拉式 `Select` 篩選**
+> - 在 `crates/pv-loader/src/embedded/pages.rs` 對齊 Discord 暗色主題 CSS 變數色票、移除網格內展開改為真正的 620px 浮動 `PluginModal`（含 `★ Favorite` 持久化、`Source`、`×`、可捲動 `Settings` 與 `plugin_actions()`）、新增下拉式 `Select`（`All` / `Favorites` / `Enabled` / `Disabled`）、字母排序＋收藏置頂、末列半寬佔位與固定 `height: 36px` 描述區。
+> - 驗證：`cargo test --workspace --offline` = **152 passed, 0 failed, 1 ignored**；`cargo build --workspace --release --offline` exit 0；已刷新 `local/PhoenixVencord-Beta/` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（3,495,305 bytes）。
+>
+> 進度同步（前一波，2026-12-20）：**直接對照上游 Vencord 源碼還原 `Plugins` 分頁介面範例**
 > - 參考 `../Vencord/src/components/settings/tabs/plugins/{index.tsx,styles.css,UIElements.tsx,PluginCard.tsx,PluginModal.css}` 與 `AddonCard.{tsx,css}` / `Card.{tsx,css}`，重構 `crates/pv-loader/src/embedded/pages.rs` 的 `build_plugins_tab`：
 >   - `ReloadRequiredCard`（中性預設／`restartNeeded` 警告卡片）、`UIElementsButton` 卡片、40px 搜尋框 + 兩欄 `Filters` 列、`Plugins` / `Required Plugins` 兩欄分區（`gap: 16px`、固定 `24×24` `⚙`/`i` 按鈕、`min_height: 36px` 描述對齊、必要插件 `opacity: 0.6` 且鎖定開關）、展開後顯示 `Source` 標籤與完整設定／按鈕。
 > - 驗證：`cargo test --workspace --offline` = **152 passed, 0 failed, 1 ignored**；`cargo build --workspace --release --offline` exit 0；已刷新 `local/PhoenixVencord-Beta/` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（3,488,513 bytes）。

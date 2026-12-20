@@ -7,7 +7,14 @@
 ## 1. 目前狀態
 
 - 目標：從零以 Rust 移植 Vencord（GPL-3.0-or-later，上游在 `../Vencord/`）到 Discord Phoenix（Rust + GPUI）。使用者強調核心是盡量還原 Vencord 的原始設計與 UX，包括把 Vencord 設定**嵌入 Discord 原生設定側欄與頁面**。
-- **最新工作（2026-12-20，對照上游 Vencord 源碼還原 `Plugins` 分頁介面範例）**：
+- **最新工作（2026-12-20，直接翻譯移植上游 Vencord `Plugins` 分頁與浮動 `PluginModal`）**：
+  - 完整對照 `../Vencord/src/components/settings/tabs/plugins/{index.tsx,styles.css,UIElements.tsx,PluginCard.tsx,PluginModal.tsx,PluginModal.css}` 與 `AddonCard.{tsx,css}` / `Card.{tsx,css}`，在 `crates/pv-loader/src/embedded/pages.rs` 直接翻譯移植：
+    - **色票對齊 Discord 暗色主題 CSS 變數**：`BG_CARD` (`#2b2d31`)、`BG_MODAL` (`#313338`)、`BG_INPUT` (`#1e1f22`)、`BORDER_SUBTLE` (`#3f4147`)、`BG_ACCENT` (`#5865f2`)、`BG_WARN` / `BORDER_WARN` (`#f0b232`)、`BG_DANGER` (`#da373c`)、`BG_SUCCESS` (`#23a559`)、`TEXT_PRIMARY` (`#f2f3f5`)、`TEXT_MUTED` (`#949ba4`)。
+    - **獨立浮動 `PluginModal`（不再於網格內展開卡片）**：點擊任一卡片的 `24×24` `⚙` / `i` 按鈕即於 `build_page` 覆蓋層顯示 620px 置中彈窗，含標題、`★ Favorite`（持久化於 `host.config` 之 `isFavorite`）、`Source`（開啟 GitHub 對應原始碼）、`×` 關閉、描述與圓角標籤、`Settings` 可捲動列表（`gap: 16px`、`max_height: 420px`）與 `plugin_actions()`。
+    - **`Filters` 改為真正的下拉式 `Select`**：左半部 `Show All ▾` 可展開選項清單（`Show All` / `Show Favorites` / `Show Enabled` / `Show Disabled` 並標記 `✓`）；右半部顯示 `Active: X / Y ▾`；插件清單依字母排序且收藏置頂。
+    - **統一等高兩欄 `AddonCard` 網格**：卡片固定 `height: 36px` 描述區與 `gap: 16px`，奇數末列補透明佔位保持半寬，必要插件套用 `opacity: 0.6` 且保留原生開關視覺（`handle_switch` 仍鎖定禁止關閉）。
+  - **驗證**：`cargo test --workspace --offline` **152 passed, 0 failed, 1 ignored**；`cargo build --workspace --release --offline` exit 0；已刷新 `local/PhoenixVencord-Beta/` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（3,495,305 bytes）。
+- 前一最新工作（2026-12-20，對照上游 Vencord 源碼還原 `Plugins` 分頁介面範例）：
   - 參考檔案：`../Vencord/src/components/settings/tabs/plugins/{index.tsx,styles.css,UIElements.tsx,PluginCard.tsx,PluginModal.css}`、`../Vencord/src/components/{AddonCard.tsx,AddonCard.css,Card.tsx,Card.css}`。
   - **版面與樣式還原**（`crates/pv-loader/src/embedded/pages.rs`）：
     - `ReloadRequiredCard`：預設改為中性卡片（`BG_CARD` + `BORDER_SUBTLE`，不再用綠色底）；若變更了標記 `setting_restart_needed` 的設定，自動切換為 `BG_WARN` / `BORDER_WARN` 警告卡片並顯示 `Restart` 按鈕（`KEY_PLUGIN_RESTART_NOTICE`）。
