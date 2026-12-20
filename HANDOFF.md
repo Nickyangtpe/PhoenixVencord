@@ -7,7 +7,16 @@
 ## 1. 目前狀態
 
 - 目標：從零以 Rust 移植 Vencord（GPL-3.0-or-later，上游在 `../Vencord/`）到 Discord Phoenix（Rust + GPUI）。使用者強調核心是盡量還原 Vencord 的原始設計與 UX，包括把 Vencord 設定**嵌入 Discord 原生設定側欄與頁面**。
-- **最新工作（2026-12-20，修正嵌入式 GPUI 設定介面：滾動條、浮動彈窗、重開設定重設選項、及無效按鈕／開關）**：
+- **最新工作（2026-12-20，對照上游 Vencord 源碼還原 `Plugins` 分頁介面範例）**：
+  - 參考檔案：`../Vencord/src/components/settings/tabs/plugins/{index.tsx,styles.css,UIElements.tsx,PluginCard.tsx,PluginModal.css}`、`../Vencord/src/components/{AddonCard.tsx,AddonCard.css,Card.tsx,Card.css}`。
+  - **版面與樣式還原**（`crates/pv-loader/src/embedded/pages.rs`）：
+    - `ReloadRequiredCard`：預設改為中性卡片（`BG_CARD` + `BORDER_SUBTLE`，不再用綠色底）；若變更了標記 `setting_restart_needed` 的設定，自動切換為 `BG_WARN` / `BORDER_WARN` 警告卡片並顯示 `Restart` 按鈕（`KEY_PLUGIN_RESTART_NOTICE`）。
+    - 新增 `UIElementsButton` 卡片（`Manage plugin UI elements` / `Allows you to hide buttons you don't like` + `>` 箭頭，`KEY_PLUGIN_UI_ELEMENTS`）。
+    - `Filters` 區塊改為 40px 搜尋框外觀（點擊開啟 Win32 搜尋視窗 `Ctrl+Shift+V`）搭配兩欄篩選列（`Show All / Enabled / Disabled` 與 `Active Plugins X / Y`）。
+    - `AddonCard` 兩欄網格（`gap: 16px`、`padding: 12px`）：所有卡片右側固定 `24×24` 的 `⚙`（有設定）或 `i`（無設定）按鈕與開關，描述區 `min_height: 36px` 對齊列高；展開時佔滿全寬並顯示 `Source: <vencord_source>` 標籤、完整設定與 `plugin_actions()`。
+    - 新增 `Divider` + `Required Plugins` 獨立區塊，必要插件卡片套用 `opacity: 0.6`、顯示 `Required` 標籤且禁止透過 `handle_switch` 關閉。
+  - **驗證**：`cargo test --workspace --offline` **152 passed, 0 failed, 1 ignored**；`cargo build --workspace --release --offline` exit 0；已刷新 `local/PhoenixVencord-Beta/` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（3,488,513 bytes）。
+- 前一最新工作（2026-12-20，修正嵌入式 GPUI 設定介面：滾動條、浮動彈窗、重開設定重設選項、及無效按鈕／開關）：
   - **重開設定側欄高亮殘留修正**（`crates/pv-loader/src/embedded/sidebar.rs`）：掃描 client rows 時記錄目前實際選中的 `selected_client_page`；若 `SELECTION.current()` 非空且 client 目前位於非 `CARRIER (17)` 頁面（如重開設定預設進入 `My Account`），立即呼叫 `SELECTION.select(None)` 避免舊的 Vencord 側欄項目維持高亮。
   - **介面與彈窗無法上下滑動修正**：
     - `crates/pv-loader/src/embedded/style.rs`：修正 `POSITION` 寫入錯誤（原本誤用 `byte_field` 檢查 `NO_ENUM=0xff`，實際預設值為 `NO_POSITION=2`，導致 `inset` 永遠 fail-safe 不寫入），新增 `writes_scroll_and_absolute_inset` 單元測試。

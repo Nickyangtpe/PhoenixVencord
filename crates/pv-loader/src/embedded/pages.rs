@@ -7,7 +7,7 @@
 
 use super::gpui::{notify_redraw, register_handlers, AnySlot, Builders, SharedString};
 use super::selection::{VencordPage, SELECTION};
-use super::style::{Hsla, Length, Style, ALIGN_CENTER, JUSTIFY_SPACE_BETWEEN};
+use super::style::{Hsla, Length, Style, ALIGN_CENTER, JUSTIFY_CENTER, JUSTIFY_SPACE_BETWEEN};
 use crate::{
     build, ensure_quickcss_file, export_settings_json, host_state, import_settings_json,
     list_local_themes, mark_theme_dirty, open_path_in_shell, plugin_chain,
@@ -34,6 +34,8 @@ const KEY_CLOUD_INFO: u64 = 209;
 const KEY_FILTER_ALL: u64 = 210;
 const KEY_FILTER_ENABLED: u64 = 211;
 const KEY_FILTER_DISABLED: u64 = 212;
+const KEY_PLUGIN_UI_ELEMENTS: u64 = 213;
+const KEY_PLUGIN_RESTART_NOTICE: u64 = 214;
 const KEY_CLEAR_THEME: u64 = 220;
 const KEY_THEME_TAB_LOCAL: u64 = 221;
 const KEY_THEME_TAB_ONLINE: u64 = 222;
@@ -65,6 +67,7 @@ enum PluginFilter {
 static HANDLERS_INIT: AtomicBool = AtomicBool::new(false);
 static PLUGIN_FILTER: AtomicU8 = AtomicU8::new(0);
 static THEME_SUBTAB: AtomicU8 = AtomicU8::new(0); // 0 = Local, 1 = Online
+static RESTART_REQUIRED: AtomicBool = AtomicBool::new(false);
 static SELECTED_PLUGIN: Mutex<Option<usize>> = Mutex::new(None);
 static LAST_ACTION_STATUS: Mutex<Option<String>> = Mutex::new(None);
 
@@ -184,6 +187,21 @@ fn handle_click(key: u64) {
         }
         KEY_FILTER_DISABLED => {
             PLUGIN_FILTER.store(2, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_PLUGIN_UI_ELEMENTS => {
+            show_message_box(
+                "Manage plugin UI elements",
+                "Chatbar Buttons & Message Popover Buttons\n\nOn Discord Phoenix (native Rust + GPUI), plugin UI actions are integrated directly into native context menus and the Plugins tab.\n\nNo extra chatbar or hover popover buttons are currently registered.",
+            );
+            notify_redraw();
+        }
+        KEY_PLUGIN_RESTART_NOTICE => {
+            RESTART_REQUIRED.store(false, Ordering::Release);
+            show_message_box(
+                "Restart Required",
+                "One or more changed plugin settings require restarting Discord Phoenix to take full effect.\n\nPlease close and reopen Discord Phoenix when ready.",
+            );
             notify_redraw();
         }
         KEY_THEME_TAB_LOCAL => {
@@ -368,6 +386,9 @@ fn handle_click(key: u64) {
                                 host.config
                                     .set_setting(meta.id, def.key, SettingValue::Integer(next));
                             }
+                            if plugin.setting_restart_needed(def.key) {
+                                RESTART_REQUIRED.store(true, Ordering::Release);
+                            }
                             save_config_to_env();
                             notify_redraw();
                         }
@@ -393,6 +414,9 @@ fn handle_click(key: u64) {
                                     def.key,
                                     SettingValue::String(choice.to_string()),
                                 );
+                            }
+                            if plugin.setting_restart_needed(def.key) {
+                                RESTART_REQUIRED.store(true, Ordering::Release);
                             }
                             save_config_to_env();
                             set_status(format!("{}.{}: {choice}", meta.name, def.key));
@@ -470,6 +494,10 @@ fn handle_switch(key: u64, on: bool) {
         let idx = (key - KEY_PLUGIN_TOGGLE_BASE) as usize;
         let plugins = plugin_chain().plugins();
         if let Some(plugin) = plugins.get(idx) {
+            if plugin.meta().required {
+                notify_redraw();
+                return;
+            }
             let id = plugin.meta().id.to_string();
             let name = plugin.meta().name.to_string();
             if let Ok(mut host) = host_state().lock() {
@@ -497,6 +525,9 @@ fn handle_switch(key: u64, on: bool) {
                     if let Ok(mut host) = host_state().lock() {
                         host.config
                             .set_setting(meta.id, def.key, SettingValue::Bool(on));
+                    }
+                    if plugin.setting_restart_needed(def.key) {
+                        RESTART_REQUIRED.store(true, Ordering::Release);
                     }
                     save_config_to_env();
                     notify_redraw();
@@ -821,122 +852,140 @@ unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
     )
 }
 
-unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
-    let info_card = build_colored_card(
-        b,
-        "Plugin Management",
-        Some(SharedString::of(
-            "Press Settings or the toggle switch to configure a plugin.\nPlugins with Settings have options you can modify immediately!",
-        )),
-        BG_INFO_GREEN,
-        BORDER_INFO_GREEN,
-        Vec::new(),
+unsafe fn build_plugin_card(
+    b: &Builders,
+    idx: usize,
+    plugin: &dyn pv_core::Plugin,
+    enabled: bool,
+    is_required: bool,
+    is_expanded: bool,
+    config_snap: &pv_core::Config,
+) -> AnySlot {
+    let meta = plugin.meta();
+
+    // Header row matching upstream AddonCard.tsx / AddonCard.css:
+    //   [ PluginName (flex-grow, clipped) ] [ ⚙/i 24×24 button ] [ Switch ]
+    let mut name_col_st = Style::column();
+    name_col_st.grow = Some(1.0);
+    name_col_st.shrink = Some(1.0);
+    name_col_st.min_width = Some(Length::Px(0.0));
+    name_col_st.clip = true;
+    let title = label_text(b, meta.name, 14.0, TEXT_PRIMARY);
+    let name_col = b.div_box(Some(true), Some(&name_col_st), None, vec![title]);
+
+    let icon_glyph = if is_expanded {
+        "×"
+    } else if !meta.settings.is_empty() {
+        "⚙"
+    } else {
+        "i"
+    };
+    let mut info_btn_st = Style::row();
+    info_btn_st.align = Some(ALIGN_CENTER);
+    info_btn_st.justify = Some(JUSTIFY_CENTER);
+    info_btn_st.width = Some(Length::Px(24.0));
+    info_btn_st.height = Some(Length::Px(24.0));
+    info_btn_st.radius = Some(4.0);
+    info_btn_st.shrink = Some(0.0);
+    if is_expanded {
+        info_btn_st.background = Some(BG_ACCENT);
+    }
+    info_btn_st.pointer = true;
+    let info_color = if is_expanded { TEXT_PRIMARY } else { TEXT_MUTED };
+    let info_btn = b.div_box(
+        Some(false),
+        Some(&info_btn_st),
+        Some((KEY_PLUGIN_SELECT_BASE + idx as u64, meta.name)),
+        vec![label_text(b, icon_glyph, 13.0, info_color)],
     );
 
-    let filter = current_filter();
-    let filter_section = {
-        let mut st = Style::row();
-        st.gap = Some(8.0);
-        let b_all = build_styled_button(
-            b,
-            "Show All",
-            KEY_FILTER_ALL,
-            "pv_filter_all",
-            if filter == PluginFilter::All { BG_ACCENT } else { BG_PILL },
-        );
-        let b_en = build_styled_button(
-            b,
-            "Show Enabled",
-            KEY_FILTER_ENABLED,
-            "pv_filter_enabled",
-            if filter == PluginFilter::Enabled { BG_ACCENT } else { BG_PILL },
-        );
-        let b_dis = build_styled_button(
-            b,
-            "Show Disabled",
-            KEY_FILTER_DISABLED,
-            "pv_filter_disabled",
-            if filter == PluginFilter::Disabled { BG_ACCENT } else { BG_PILL },
-        );
-        let row = b.div_box(Some(false), Some(&st), None, vec![b_all, b_en, b_dis]);
-
-        let mut sec_st = Style::column();
-        sec_st.gap = Some(8.0);
-        b.div_box(
-            Some(true),
-            Some(&sec_st),
+    let mut right_items = vec![info_btn];
+    if is_required {
+        let mut req_st = Style::row();
+        req_st.align = Some(ALIGN_CENTER);
+        req_st.justify = Some(JUSTIFY_CENTER);
+        req_st.padding = Some([3.0, 8.0, 3.0, 8.0]);
+        req_st.radius = Some(999.0);
+        req_st.background = Some(BG_PILL);
+        req_st.shrink = Some(0.0);
+        right_items.push(b.div_box(
+            Some(false),
+            Some(&req_st),
             None,
-            vec![label_text(b, "Filters", 14.0, TEXT_PRIMARY), row],
-        )
-    };
+            vec![label_text(b, "Required", 10.5, TEXT_MUTED)],
+        ));
+    } else {
+        right_items.push(b.switch_only(meta.name, enabled, KEY_PLUGIN_TOGGLE_BASE + idx as u64));
+    }
 
-    let plugins = plugin_chain().plugins();
-    let config_snap = host_state()
-        .lock()
-        .map(|h| h.config.clone())
-        .unwrap_or_default();
-    let selected_idx = SELECTED_PLUGIN.lock().ok().and_then(|g| *g);
+    let mut right_st = Style::row();
+    right_st.align = Some(ALIGN_CENTER);
+    right_st.gap = Some(8.0);
+    right_st.shrink = Some(0.0);
+    let right = b.div_box(Some(false), Some(&right_st), None, right_items);
 
-    // Exact upstream AddonCard layout:
-    //   [ PluginName (left) ]  ...spacer...  [ ⚙/i btn ] [ Toggle ]
-    //   Description underneath
-    let mut cards = Vec::new();
-    for (idx, plugin) in plugins.iter().enumerate() {
-        let meta = plugin.meta();
-        let enabled = config_snap.is_enabled(meta.id, meta.required);
-        match filter {
-            PluginFilter::Enabled if !enabled => continue,
-            PluginFilter::Disabled if enabled => continue,
-            _ => {}
-        }
+    let mut header_st = Style::row();
+    header_st.align = Some(ALIGN_CENTER);
+    header_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+    header_st.gap = Some(8.0);
+    header_st.width = Some(Length::Fraction(1.0));
+    header_st.min_width = Some(Length::Px(0.0));
+    let header = b.div_box(Some(false), Some(&header_st), None, vec![name_col, right]);
 
-        let title = label_text(b, meta.name, 14.0, TEXT_PRIMARY);
-        let sw = b.switch_only(meta.name, enabled, KEY_PLUGIN_TOGGLE_BASE + idx as u64);
+    // Description matching .vc-addon-note (min-height 36px so paired cards align).
+    let mut note_st = Style::column();
+    note_st.min_height = Some(Length::Px(36.0));
+    note_st.width = Some(Length::Fraction(1.0));
+    note_st.min_width = Some(Length::Px(0.0));
+    note_st.clip = true;
+    let desc = b.div_box(
+        Some(true),
+        Some(&note_st),
+        None,
+        vec![label_text(b, meta.description, 12.0, TEXT_MUTED)],
+    );
 
-        let mut right_items = Vec::new();
-        if !meta.settings.is_empty() {
-            let icon_label = if selected_idx == Some(idx) {
-                "Close"
-            } else {
-                "Settings"
-            };
-            let btn_bg = if selected_idx == Some(idx) {
-                BG_ACCENT
-            } else {
-                BG_PILL
-            };
-            let mut btn_st = Style::row();
-            btn_st.align = Some(ALIGN_CENTER);
-            btn_st.padding = Some([3.0, 8.0, 3.0, 8.0]);
-            btn_st.radius = Some(6.0);
-            btn_st.background = Some(btn_bg);
-            btn_st.pointer = true;
-            let txt = label_text(b, icon_label, 11.0, TEXT_PRIMARY);
-            right_items.push(b.div_box(
-                Some(false),
-                Some(&btn_st),
-                Some((KEY_PLUGIN_SELECT_BASE + idx as u64, meta.name)),
-                vec![txt],
+    let mut card_children = vec![header, desc];
+
+    if is_expanded {
+        card_children.push(build_divider(b));
+
+        // Plugin source badge matching PluginModal metadata header.
+        let mut meta_row_st = Style::row();
+        meta_row_st.align = Some(ALIGN_CENTER);
+        meta_row_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+        meta_row_st.gap = Some(8.0);
+        meta_row_st.width = Some(Length::Fraction(1.0));
+        let mut tag_st = Style::row();
+        tag_st.padding = Some([3.0, 10.0, 3.0, 10.0]);
+        tag_st.radius = Some(999.0);
+        tag_st.border = Some((1.0, BORDER_SUBTLE));
+        let src_tag = b.div_box(
+            Some(false),
+            Some(&tag_st),
+            None,
+            vec![styled_text(
+                b,
+                SharedString::from_owned(format!("Source: {}", meta.vencord_source)),
+                10.5,
+                TEXT_MUTED,
+            )],
+        );
+        card_children.push(b.div_box(
+            Some(false),
+            Some(&meta_row_st),
+            None,
+            vec![label_text(b, "Plugin Info & Settings", 12.5, TEXT_PRIMARY), src_tag],
+        ));
+
+        if meta.settings.is_empty() {
+            card_children.push(label_text(
+                b,
+                "There are no settings for this plugin.",
+                12.0,
+                TEXT_MUTED,
             ));
-        }
-        right_items.push(sw);
-
-        let mut right_st = Style::row();
-        right_st.align = Some(ALIGN_CENTER);
-        right_st.gap = Some(8.0);
-        let right = b.div_box(Some(false), Some(&right_st), None, right_items);
-
-        let mut header_st = Style::row();
-        header_st.align = Some(ALIGN_CENTER);
-        header_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
-        header_st.gap = Some(8.0);
-        header_st.width = Some(Length::Fraction(1.0));
-        let header = b.div_box(Some(false), Some(&header_st), None, vec![title, right]);
-
-        let desc = label_text(b, meta.description, 12.0, TEXT_MUTED);
-        let mut card_children = vec![header, desc];
-
-        if selected_idx == Some(idx) {
+        } else {
             for (s_idx, def) in meta.settings.iter().enumerate() {
                 let stored = config_snap
                     .plugins
@@ -971,18 +1020,25 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
                         let mut left_col = Style::column();
                         left_col.gap = Some(2.0);
                         left_col.grow = Some(1.0);
+                        left_col.min_width = Some(Length::Px(0.0));
                         let left = b.div_box(
                             Some(true),
                             Some(&left_col),
                             None,
                             vec![
                                 label_text(b, def.key, 12.0, TEXT_PRIMARY),
-                                label_text(b, def.description, 11.0, TEXT_MUTED),
+                                styled_text(
+                                    b,
+                                    SharedString::from_owned(restart_note.clone()),
+                                    11.0,
+                                    TEXT_MUTED,
+                                ),
                             ],
                         );
                         let mut ctrl_st = Style::row();
                         ctrl_st.align = Some(ALIGN_CENTER);
                         ctrl_st.gap = Some(6.0);
+                        ctrl_st.shrink = Some(0.0);
                         let ctrls = b.div_box(
                             Some(false),
                             Some(&ctrl_st),
@@ -1094,57 +1150,59 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
                     }
                 }
             }
-            let actions = plugin.plugin_actions();
-            if !actions.is_empty() {
-                let mut act_row = Style::row();
-                act_row.wrap = true;
-                act_row.gap = Some(6.0);
-                act_row.padding = Some([6.0, 0.0, 2.0, 0.0]);
-                let mut act_btns = Vec::new();
-                for (a_idx, act) in actions.iter().take(32).enumerate() {
-                    let bg = if act.danger { BG_DANGER } else { BG_ACCENT };
-                    act_btns.push(build_styled_button(
-                        b,
-                        act.label,
-                        KEY_PLUGIN_ACTION_BASE + a_idx as u64,
-                        "pv_plugin_action",
-                        bg,
-                    ));
-                }
-                card_children.push(b.div_box(Some(false), Some(&act_row), None, act_btns));
-            }
         }
 
-        let mut card_st = Style::column();
-        card_st.gap = Some(6.0);
-        card_st.padding = Some([12.0, 14.0, 12.0, 14.0]);
-        card_st.radius = Some(8.0);
-        card_st.background = Some(BG_CARD);
-        card_st.border = Some((1.0, BORDER_SUBTLE));
-        card_st.min_width = Some(Length::Px(0.0));
-        card_st.clip = true;
-        if selected_idx == Some(idx) {
-            card_st.width = Some(Length::Fraction(1.0));
-        } else {
-            card_st.grow = Some(1.0);
-            card_st.shrink = Some(1.0);
-            card_st.width = Some(Length::Fraction(0.5));
+        let actions = plugin.plugin_actions();
+        if !actions.is_empty() {
+            let mut act_row = Style::row();
+            act_row.wrap = true;
+            act_row.gap = Some(6.0);
+            act_row.padding = Some([6.0, 0.0, 2.0, 0.0]);
+            let mut act_btns = Vec::new();
+            for (a_idx, act) in actions.iter().take(32).enumerate() {
+                let bg = if act.danger { BG_DANGER } else { BG_ACCENT };
+                act_btns.push(build_styled_button(
+                    b,
+                    act.label,
+                    KEY_PLUGIN_ACTION_BASE + a_idx as u64,
+                    "pv_plugin_action",
+                    bg,
+                ));
+            }
+            card_children.push(b.div_box(Some(false), Some(&act_row), None, act_btns));
         }
-        cards.push((
-            idx,
-            b.div_box(Some(true), Some(&card_st), None, card_children),
-        ));
     }
 
-    let visible_count = cards.len();
-    let total_count = plugins.len();
+    let mut card_st = Style::column();
+    card_st.gap = Some(8.0);
+    card_st.padding = Some([12.0, 12.0, 12.0, 12.0]);
+    card_st.radius = Some(8.0);
+    card_st.background = Some(BG_CARD);
+    card_st.border = Some((1.0, BORDER_SUBTLE));
+    card_st.min_width = Some(Length::Px(0.0));
+    card_st.clip = true;
+    if is_required && !is_expanded {
+        card_st.opacity = Some(0.6);
+    }
+    if is_expanded {
+        card_st.width = Some(Length::Fraction(1.0));
+    } else {
+        card_st.grow = Some(1.0);
+        card_st.shrink = Some(1.0);
+        card_st.width = Some(Length::Fraction(0.5));
+    }
+    b.div_box(Some(true), Some(&card_st), None, card_children)
+}
 
-    // Build 2-column grid matching upstream Vencord's Plugins tab.
+unsafe fn build_plugin_grid_rows(
+    b: &Builders,
+    cards: Vec<(usize, AnySlot)>,
+    selected_idx: Option<usize>,
+) -> Vec<AnySlot> {
     let mut grid_rows = Vec::new();
     let mut iter = cards.into_iter();
     while let Some((i1, c1)) = iter.next() {
-        let is_expanded = selected_idx == Some(i1);
-        if is_expanded {
+        if selected_idx == Some(i1) {
             grid_rows.push(c1);
             continue;
         }
@@ -1154,7 +1212,7 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
                 grid_rows.push(c2);
             } else {
                 let mut pair_st = Style::row();
-                pair_st.gap = Some(12.0);
+                pair_st.gap = Some(16.0);
                 pair_st.width = Some(Length::Fraction(1.0));
                 pair_st.min_width = Some(Length::Px(0.0));
                 grid_rows.push(b.div_box(Some(false), Some(&pair_st), None, vec![c1, c2]));
@@ -1163,20 +1221,294 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             grid_rows.push(c1);
         }
     }
+    grid_rows
+}
+
+unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
+    // 1. ReloadRequiredCard (matches upstream Card variant="normal" / "warning").
+    let restart_needed = RESTART_REQUIRED.load(Ordering::Acquire);
+    let info_card = if restart_needed {
+        build_colored_card(
+            b,
+            "Restart required!",
+            Some(SharedString::of(
+                "Restart now to apply new plugins and their settings",
+            )),
+            BG_WARN,
+            BORDER_WARN,
+            vec![build_styled_button(
+                b,
+                "Restart",
+                KEY_PLUGIN_RESTART_NOTICE,
+                "pv_plugins_restart",
+                BORDER_WARN,
+            )],
+        )
+    } else {
+        build_colored_card(
+            b,
+            "Plugin Management",
+            Some(SharedString::of(
+                "Press the cog wheel or info icon to get more info on a plugin\nPlugins with a cog wheel have settings you can modify!",
+            )),
+            BG_CARD,
+            BORDER_SUBTLE,
+            Vec::new(),
+        )
+    };
+
+    // 2. UIElementsButton card (matches upstream UIElements.tsx).
+    let ui_elements_card = {
+        let mut left_st = Style::column();
+        left_st.gap = Some(2.0);
+        left_st.grow = Some(1.0);
+        let left = b.div_box(
+            Some(true),
+            Some(&left_st),
+            None,
+            vec![
+                label_text(b, "Manage plugin UI elements", 14.0, TEXT_PRIMARY),
+                label_text(
+                    b,
+                    "Allows you to hide buttons you don't like",
+                    12.0,
+                    TEXT_MUTED,
+                ),
+            ],
+        );
+        let arrow = label_text(b, ">", 16.0, TEXT_MUTED);
+        let mut card_st = Style::row();
+        card_st.align = Some(ALIGN_CENTER);
+        card_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+        card_st.padding = Some([14.0, 16.0, 14.0, 16.0]);
+        card_st.radius = Some(8.0);
+        card_st.background = Some(BG_CARD);
+        card_st.border = Some((1.0, BORDER_SUBTLE));
+        card_st.width = Some(Length::Fraction(1.0));
+        card_st.pointer = true;
+        b.div_box(
+            Some(false),
+            Some(&card_st),
+            Some((KEY_PLUGIN_UI_ELEMENTS, "pv_ui_elements")),
+            vec![left, arrow],
+        )
+    };
+
+    let plugins = plugin_chain().plugins();
+    let config_snap = host_state()
+        .lock()
+        .map(|h| h.config.clone())
+        .unwrap_or_default();
+    let selected_idx = SELECTED_PLUGIN.lock().ok().and_then(|g| *g);
+    let enabled_total = plugins
+        .iter()
+        .filter(|p| config_snap.is_enabled(p.meta().id, p.meta().required))
+        .count();
+
+    // 3. Filters section matching upstream TextInput + 2-column filter-controls.
+    let filter = current_filter();
+    let filter_section = {
+        let mut search_st = Style::row();
+        search_st.align = Some(ALIGN_CENTER);
+        search_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+        search_st.height = Some(Length::Px(40.0));
+        search_st.padding = Some([0.0, 12.0, 0.0, 12.0]);
+        search_st.radius = Some(8.0);
+        search_st.background = Some(BG_INPUT);
+        search_st.border = Some((1.0, BORDER_SUBTLE));
+        search_st.width = Some(Length::Fraction(1.0));
+        search_st.pointer = true;
+        let search_box = b.div_box(
+            Some(false),
+            Some(&search_st),
+            Some((KEY_QUICK_WIN32_UI, "pv_plugin_search_box")),
+            vec![
+                label_text(b, "Search for a plugin...", 13.0, TEXT_MUTED),
+                label_text(b, "Ctrl+Shift+V", 11.0, TEXT_MUTED),
+            ],
+        );
+
+        let mut status_box_st = Style::row();
+        status_box_st.align = Some(ALIGN_CENTER);
+        status_box_st.gap = Some(6.0);
+        status_box_st.height = Some(Length::Px(40.0));
+        status_box_st.padding = Some([0.0, 8.0, 0.0, 8.0]);
+        status_box_st.radius = Some(8.0);
+        status_box_st.background = Some(BG_INPUT);
+        status_box_st.border = Some((1.0, BORDER_SUBTLE));
+        status_box_st.grow = Some(1.0);
+        status_box_st.shrink = Some(1.0);
+        status_box_st.min_width = Some(Length::Px(0.0));
+        let status_box = b.div_box(
+            Some(false),
+            Some(&status_box_st),
+            None,
+            vec![
+                build_styled_button(
+                    b,
+                    "Show All",
+                    KEY_FILTER_ALL,
+                    "pv_filter_all",
+                    if filter == PluginFilter::All { BG_ACCENT } else { BG_PILL },
+                ),
+                build_styled_button(
+                    b,
+                    "Enabled",
+                    KEY_FILTER_ENABLED,
+                    "pv_filter_enabled",
+                    if filter == PluginFilter::Enabled { BG_ACCENT } else { BG_PILL },
+                ),
+                build_styled_button(
+                    b,
+                    "Disabled",
+                    KEY_FILTER_DISABLED,
+                    "pv_filter_disabled",
+                    if filter == PluginFilter::Disabled { BG_ACCENT } else { BG_PILL },
+                ),
+            ],
+        );
+
+        let mut summary_box_st = Style::row();
+        summary_box_st.align = Some(ALIGN_CENTER);
+        summary_box_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+        summary_box_st.height = Some(Length::Px(40.0));
+        summary_box_st.padding = Some([0.0, 12.0, 0.0, 12.0]);
+        summary_box_st.radius = Some(8.0);
+        summary_box_st.background = Some(BG_INPUT);
+        summary_box_st.border = Some((1.0, BORDER_SUBTLE));
+        summary_box_st.grow = Some(1.0);
+        summary_box_st.shrink = Some(1.0);
+        summary_box_st.min_width = Some(Length::Px(0.0));
+        let summary_box = b.div_box(
+            Some(false),
+            Some(&summary_box_st),
+            None,
+            vec![
+                label_text(b, "Active Plugins", 12.5, TEXT_MUTED),
+                styled_text(
+                    b,
+                    SharedString::from_owned(format!("{enabled_total} / {}", plugins.len())),
+                    12.5,
+                    TEXT_PRIMARY,
+                ),
+            ],
+        );
+
+        let mut ctrl_row_st = Style::row();
+        ctrl_row_st.gap = Some(10.0);
+        ctrl_row_st.width = Some(Length::Fraction(1.0));
+        let ctrl_row = b.div_box(Some(false), Some(&ctrl_row_st), None, vec![status_box, summary_box]);
+
+        let mut sec_st = Style::column();
+        sec_st.gap = Some(8.0);
+        sec_st.padding = Some([6.0, 0.0, 4.0, 0.0]);
+        b.div_box(
+            Some(true),
+            Some(&sec_st),
+            None,
+            vec![label_text(b, "Filters", 14.0, TEXT_PRIMARY), search_box, ctrl_row],
+        )
+    };
+
+    // 4. Split plugins into optional & required (matching upstream index.tsx).
+    let mut optional_cards = Vec::new();
+    let mut required_cards = Vec::new();
+    for (idx, plugin) in plugins.iter().enumerate() {
+        let meta = plugin.meta();
+        let enabled = config_snap.is_enabled(meta.id, meta.required);
+        match filter {
+            PluginFilter::Enabled if !enabled => continue,
+            PluginFilter::Disabled if enabled => continue,
+            _ => {}
+        }
+        let card = build_plugin_card(
+            b,
+            idx,
+            plugin.as_ref(),
+            enabled,
+            meta.required,
+            selected_idx == Some(idx),
+            &config_snap,
+        );
+        if meta.required {
+            required_cards.push((idx, card));
+        } else {
+            optional_cards.push((idx, card));
+        }
+    }
+
+    let opt_count = optional_cards.len();
+    let req_count = required_cards.len();
+
+    let mut plugins_hdr_st = Style::row();
+    plugins_hdr_st.align = Some(ALIGN_CENTER);
+    plugins_hdr_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+    plugins_hdr_st.width = Some(Length::Fraction(1.0));
+    let plugins_hdr = b.div_box(
+        Some(false),
+        Some(&plugins_hdr_st),
+        None,
+        vec![
+            label_text(b, "Plugins", 14.0, TEXT_PRIMARY),
+            styled_text(
+                b,
+                SharedString::from_owned(format!("{opt_count} shown")),
+                12.0,
+                TEXT_MUTED,
+            ),
+        ],
+    );
 
     let mut children = vec![
         info_card,
+        ui_elements_card,
         filter_section,
-        styled_text(
-            b,
-            SharedString::from_owned(format!("Plugins ({visible_count}/{total_count})")),
-            14.0,
-            TEXT_PRIMARY,
-        ),
+        plugins_hdr,
     ];
-    children.extend(grid_rows);
+    if optional_cards.is_empty() {
+        children.push(label_text(
+            b,
+            "No plugins meet the search criteria.",
+            12.5,
+            TEXT_MUTED,
+        ));
+    } else {
+        children.extend(build_plugin_grid_rows(b, optional_cards, selected_idx));
+    }
+
+    // 5. Divider + Required Plugins section matching upstream.
+    children.push(build_divider(b));
+    let mut req_hdr_st = Style::row();
+    req_hdr_st.align = Some(ALIGN_CENTER);
+    req_hdr_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+    req_hdr_st.width = Some(Length::Fraction(1.0));
+    children.push(b.div_box(
+        Some(false),
+        Some(&req_hdr_st),
+        None,
+        vec![
+            label_text(b, "Required Plugins", 14.0, TEXT_PRIMARY),
+            styled_text(
+                b,
+                SharedString::from_owned(format!("{req_count} required")),
+                12.0,
+                TEXT_MUTED,
+            ),
+        ],
+    ));
+    if required_cards.is_empty() {
+        children.push(label_text(
+            b,
+            "No plugins meet the search criteria.",
+            12.5,
+            TEXT_MUTED,
+        ));
+    } else {
+        children.extend(build_plugin_grid_rows(b, required_cards, selected_idx));
+    }
+
     let mut col_st = Style::column();
-    col_st.gap = Some(12.0);
+    col_st.gap = Some(16.0);
     b.div_box(Some(true), Some(&col_st), None, children)
 }
 
