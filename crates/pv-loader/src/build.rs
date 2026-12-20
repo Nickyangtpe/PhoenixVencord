@@ -125,12 +125,6 @@ pub struct BuildProfile {
     // GPUI hit_test_window_controls wrapper (`lib.rs` — temporary workaround for VC RefCell re-entrancy)
     pub rva_hit_test_window_controls: usize,
     pub hit_test_window_controls_prologue: &'static [u8],
-
-    // GPUI handle_resize / handle_move wrappers (`lib.rs` — temporary workaround for first-restore VC RefCell re-entrancy)
-    pub rva_handle_resize: usize,
-    pub handle_resize_prologue: &'static [u8],
-    pub rva_handle_move: usize,
-    pub handle_move_prologue: &'static [u8],
 }
 
 const PROLOGUE_PUSH_ALL: &[u8] = &[
@@ -266,11 +260,6 @@ pub static PROFILE_101652: BuildProfile = BuildProfile {
 
     rva_hit_test_window_controls: 0,
     hit_test_window_controls_prologue: &[],
-
-    rva_handle_resize: 0,
-    handle_resize_prologue: &[],
-    rva_handle_move: 0,
-    handle_move_prologue: &[],
 };
 
 pub static PROFILE_101989: BuildProfile = BuildProfile {
@@ -389,17 +378,6 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
     rva_hit_test_window_controls: 0x0b8a_b2f0,
     hit_test_window_controls_prologue: &[
         0x55, 0x56, 0x57, 0x48, 0x81, 0xec, 0xb0, 0x00, 0x00, 0x00, 0x48, 0x8d, 0xac, 0x24, 0x80,
-        0x00, 0x00, 0x00,
-    ],
-
-    rva_handle_resize: 0x0b8a_a620,
-    handle_resize_prologue: &[
-        0x55, 0x56, 0x57, 0x48, 0x81, 0xec, 0xa0, 0x00, 0x00, 0x00, 0x48, 0x8d, 0xac, 0x24, 0x80,
-        0x00, 0x00, 0x00,
-    ],
-    rva_handle_move: 0x0b8a_a770,
-    handle_move_prologue: &[
-        0x55, 0x56, 0x57, 0x48, 0x81, 0xec, 0xa0, 0x00, 0x00, 0x00, 0x48, 0x8d, 0xac, 0x24, 0x80,
         0x00, 0x00, 0x00,
     ],
 };
