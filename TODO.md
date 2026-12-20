@@ -3,7 +3,12 @@
 > 持續更新的待辦清單，避免多輪對話後失焦。每完成一項就勾選並在 `HANDOFF.md` 記下證據；新發現的任務直接加進來。開始工作前先看這份清單與 `HANDOFF.md`。
 
 最後更新：2026-12-20
-> 進度同步（最新，2026-12-20）：**`2.0.101989` 嵌入式 GPUI 設定／右鍵選單／網路與主題 observer 移植完成**
+> 進度同步（最新，2026-12-20）：**修正 `2.0.101989` 點選 Vencord 側欄顯示開發者設定頁的問題**
+> - 原因：`PROFILE_101989.rva_developer_render` 原設為 `None`，但 `2.0.101989` 的 `settings_section` `case 17` 仍走獨立 view 渲染（`DeveloperPage::render` = `RVA 0x077c_5729`）。
+> - 修正：在 `crates/pv-loader/src/build.rs` 填入 `rva_developer_render: Some(0x077c_5729)`；已重建 `local/PhoenixVencord-Beta/pv_loader.dll`（1,575,424 bytes）與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（3,395,262 bytes）。
+> - 驗證：`cargo test --workspace --offline` = **148 passed, 0 failed, 1 ignored**；`cargo build --workspace --release --offline` exit 0。
+>
+> 進度同步（前一波，2026-12-20）：**`2.0.101989` 嵌入式 GPUI 設定／右鍵選單／網路與主題 observer 移植完成**
 > 1. 新增 `crates/pv-loader/src/build.rs` 版本分派（`PROFILE_101652` + `PROFILE_101989`，以 PE `TimeDateStamp` + `SizeOfImage` 辨識並 fail-closed），更新 `embedded/{sidebar,section,gpui,stub,context_menu}.rs` 與 `lib.rs`。
 > 2. 靜態確認 `2.0.101989` 全 13 個 hook prologue 位元組（13/13 `ok=True`）及 HTTP request／`ManaTheme`／`MenuItem` 結構偏移；技術報告寫入 `docs/technical/embedded-gpui-settings-2.0.101989.md`。
 > 3. 驗證通過：`cargo test --workspace --offline` = **148 passed, 0 failed, 1 ignored**（0 warnings）；`cargo build --workspace --release --offline` exit 0；`local/e2e-auto-inject/run-auto-inject-e2e.ps1` = `ALL AUTO-INJECT E2E CHECKS PASSED`。

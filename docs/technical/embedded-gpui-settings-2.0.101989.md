@@ -59,7 +59,7 @@
   - `RVA_GROW_LIST`: `0x0025f600`；`RVA_ROW_BUILDER`: `0x00209331`；`RVA_ROW_VTABLE`: `0x14133d68`；`RVA_CLONE_WEAK`: `0x0b8f97a0`。Row stride (`0xa8`) 與 captures (`0x60`) 不變。
 - **Settings Section & Title (`embedded/section.rs`)**：
   - `RVA_SETTINGS_SECTION`: `0x00140dcd`（12B prologue 相同），`PAGE_BYTE_OFFSET = 0x3e8`（`101652` 為 `0x614`）。
-  - `RVA_DEVELOPER_RENDER`: `None`（`2.0.101989` 僅依賴 `settings_section` 路由 `CARRIER = 17`，不需額外 hook `developer_render`）。
+  - `RVA_DEVELOPER_RENDER`: **`Some(0x077c_5729)`**（**2026-12-20 修正**：`2.0.101989` 的 `settings_section` `case 17` 仍走獨立 empty/view 路徑 `0x140141259`，真正的開發者頁面由獨立函式 `0x1477c5729`（len `0x7f9`，prologue `55 41 57 41 56 41 55 41 54 56 57 53`）渲染。定位鏈：`developer-page` / `Developer Mode exposes context menu` → `0x147944d0f` → `0x1477b041b` → `0x1477b0e84` → `0x1477ac808` → `0x1477c59bf` → `0x1477c5729`，由 wrapper `0x1477abcc5` 轉呼叫，再由 GPUI view vtable `0x1400f8050`（`.rdata` `0x15411b500` / `0x15411b528`）呼叫；回傳 32-byte `AnyElement`）。
   - `RVA_SETTINGS_TITLE`: `0x0a0a0d46`（14B prologue 相同），`RVA_SETTINGS_TITLE_JT = 0x174de79c`；sidebar 標題呼叫點返回位址為 `[0x00174757, 0x001747ee]`。
 
 ### 2.3 GPUI Builders / Switch / Style（`embedded/gpui.rs`, `embedded/style.rs`）

@@ -302,7 +302,7 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
 
     rva_settings_section: 0x0014_0dcd,
     page_byte_offset: 0x3e8,
-    rva_developer_render: None,
+    rva_developer_render: Some(0x077c_5729),
     rva_settings_title: 0x0a0a_0d46,
     rva_settings_title_jt: 0x174d_e79c,
     sidebar_title_caller_rvas: &[0x0017_4757, 0x0017_47ee],

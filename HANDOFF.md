@@ -7,7 +7,12 @@
 ## 1. 目前狀態
 
 - 目標：從零以 Rust 移植 Vencord（GPL-3.0-or-later，上游在 `../Vencord/`）到 Discord Phoenix（Rust + GPUI）。使用者強調核心是盡量還原 Vencord 的原始設計與 UX，包括把 Vencord 設定**嵌入 Discord 原生設定側欄與頁面**。
-- 最新工作（2026-12-20，移植嵌入式 GPUI 設定／右鍵選單／網路與主題 observer 至 `2.0.101989`）：
+- **最新工作（2026-12-20，修正 `2.0.101989` 點選 Vencord 側欄卻顯示「開發者設定」而非 Vencord 頁面）**：
+  - 根因：`PROFILE_101989.rva_developer_render` 原設為 `None`，但 `2.0.101989` 的 `settings_section`（`0x0014_0dcd`）`case 17` 仍走 `0x140141259` → `0x14a636360`（empty/view），真正的開發者頁面由獨立函式 `0x1477c5729`（RVA `0x077c_5729`）渲染。
+  - 定位鏈（從 `.rdata` 字串 `developer-page` / `Developer Mode exposes context menu` 追出）：`0x147944d0f` → caller `0x1477b041b` → `0x1477b0e84` → `0x1477ac808` → `0x1477c59bf` → **`0x1477c5729`**（RVA `0x077c_5729`，len `0x7f9`，prologue `55 41 57 41 56 41 55 41 54 56 57 53`），由 wrapper `0x1477abcc5` 轉呼叫，再由 GPUI view vtable `0x1400f8050`（`.rdata` `0x15411b500`、`0x15411b528`）呼叫；回傳 32-byte `AnyElement`（`0x143865ae0` copy）。
+  - 修正：`crates/pv-loader/src/build.rs` 將 `PROFILE_101989.rva_developer_render` 設為 `Some(0x077c_5729)`。
+  - 驗證：`cargo test --workspace --offline` **148 passed, 0 failed, 1 ignored**；`cargo build --workspace --release --offline` exit 0；已更新 `local/PhoenixVencord-Beta/pv_loader.dll`（1,575,424 bytes）與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（3,395,262 bytes）。
+- 前一最新工作（2026-12-20，移植嵌入式 GPUI 設定／右鍵選單／網路與主題 observer 至 `2.0.101989`）：
   - **版本分派架構**：新增 `crates/pv-loader/src/build.rs`（`PhoenixBuild`、`BuildProfile`、`PROFILE_101652`、`PROFILE_101989`、`detect_and_latch(base)`），以記憶體中 PE `TimeDateStamp` + `SizeOfImage` 辨識版本並 fail-closed；`embedded/{sidebar,section,gpui,stub,context_menu}.rs` 與 `lib.rs` 改由 `build::current()` 讀取 RVA 與結構偏移。
   - **關鍵 ABI 差異**：
     - `sidebar`：`2.0.101989` `RVA_LIST_CALL=0x176225` 為直接呼叫 wrapper `0x256368`（`E8 3E 01 0E 00 90`），`list_ptr` 在 **arg4 (`r9`)**（`stub.rs` 新增 `encode_list_call_entry_direct`）。
