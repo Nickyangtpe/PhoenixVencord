@@ -211,50 +211,6 @@ fn should_ignore_message(host: &dyn Host, d: &Value, cached: Option<&Value>, is_
     false
 }
 
-fn should_ignore_create(host: &dyn Host, d: &Value) -> bool {
-    let author = d.get("author");
-    if host.get_bool("ignoreBots", true)
-        && author
-            .and_then(|a| a.get("bot"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-    {
-        return true;
-    }
-    let author_id = author
-        .and_then(|a| a.get("id"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if host.get_bool("ignoreSelf", false) {
-        if let Some(self_id) = host.kv_get("self_id").and_then(Value::as_str) {
-            if !author_id.is_empty() && author_id == self_id {
-                return true;
-            }
-        }
-    }
-    if id_in_csv(&host.get_str("ignoreUsers", ""), author_id) {
-        return true;
-    }
-    let channel_id = d.get("channel_id").and_then(Value::as_str).unwrap_or("");
-    let (cached_guild, parent_id) = channel_guild_and_parent(host, channel_id);
-    let ignore_channels = host.get_str("ignoreChannels", "");
-    if id_in_csv(&ignore_channels, channel_id) || id_in_csv(&ignore_channels, &parent_id) {
-        return true;
-    }
-    let guild_id = d
-        .get("guild_id")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(cached_guild.as_str());
-    if id_in_csv(&host.get_str("ignoreGuilds", ""), guild_id) {
-        return true;
-    }
-    if author_id == VENBOT_USER_ID && parent_id == SUPPORT_CATEGORY_ID {
-        return true;
-    }
-    false
-}
-
 fn normalize_nonce(host: &mut dyn Host, d: &mut Value) -> bool {
     let Some(nonce) = d.get("nonce").and_then(Value::as_str).map(str::to_owned) else {
         return false;
@@ -813,16 +769,10 @@ impl Plugin for MessageLogger {
         match event_name {
             "MESSAGE_CREATE" => {
                 let nonce_changed = normalize_nonce(host, d);
-                if should_ignore_create(host, d) {
-                    if let (Some(ch), Some(mid)) = (
-                        d.get("channel_id").and_then(Value::as_str),
-                        d.get("id").and_then(Value::as_str),
-                    ) {
-                        host.kv_set(cache_key(ch, mid), json!({ "_ignored": true }));
-                    }
-                } else {
-                    record_message(host, d);
-                }
+                // Always record the message author/metadata so toggling ignoreSelf,
+                // ignoreBots, ignoreUsers, or ignoreChannels takes effect accurately
+                // without stale `_ignored` cache entries.
+                record_message(host, d);
                 if nonce_changed {
                     Verdict::Changed
                 } else {
@@ -951,6 +901,13 @@ impl Plugin for MessageLogger {
                     return Verdict::Pass;
                 }
                 let was_cached = cached.is_some();
+                if !was_cached && host.get_bool("ignoreSelf", false) {
+                    // Discord Gateway MESSAGE_DELETE omits `author`. If the message was
+                    // never seen in MESSAGE_CREATE/MESSAGE_UPDATE, we cannot confirm it
+                    // belongs to another user; when ignoreSelf is on, do not resurrect an
+                    // uncached message (it may be our own deleted message).
+                    return Verdict::Pass;
+                }
                 let mut entry = cached.unwrap_or_else(|| {
                     json!({
                         "id": message_id,
@@ -1058,6 +1015,7 @@ impl Plugin for MessageLogger {
                 let Some(ids) = d.get("ids").and_then(Value::as_array) else {
                     return Verdict::Pass;
                 };
+                let ignore_self = host.get_bool("ignoreSelf", false);
                 let mut preserved = 0usize;
                 for mid in ids.iter().filter_map(Value::as_str) {
                     let key = cache_key(&channel_id, mid);
@@ -1076,7 +1034,7 @@ impl Plugin for MessageLogger {
                             host.kv_set(key, cached);
                             preserved += 1;
                         }
-                    } else {
+                    } else if !ignore_self {
                         let entry = json!({
                             "id": mid,
                             "channel_id": channel_id,
@@ -1489,6 +1447,66 @@ mod tests {
 
         let mut del_cat = json!({ "id": "m4", "channel_id": "c_in_cat" });
         assert_eq!(chain.run_dispatch(&mut state, "MESSAGE_DELETE", &mut del_cat), ChainOutcome::Pass);
+
+        // Uncached delete while ignoreSelf is enabled must Pass (cannot confirm it's not ours).
+        let mut del_uncached = json!({ "id": "m_unknown", "channel_id": "c1" });
+        assert_eq!(chain.run_dispatch(&mut state, "MESSAGE_DELETE", &mut del_uncached), ChainOutcome::Pass);
+
+        // Toggling ignoreSelf off after creation should allow preserving the cached self message
+        // (no stale `_ignored` cache entry).
+        state.config.set_setting("messageLogger", "ignoreSelf", SettingValue::Bool(false));
+        let mut del_self_again = json!({ "id": "m3", "channel_id": "c1" });
+        assert_eq!(chain.run_dispatch(&mut state, "MESSAGE_DELETE", &mut del_self_again), ChainOutcome::Changed);
+    }
+
+    #[test]
+    fn ignore_self_toggle_on_after_create_ignores_delete_and_edit() {
+        let mut cfg = Config::default();
+        cfg.set_enabled("messageLogger", true);
+        cfg.set_setting("messageLogger", "ignoreSelf", SettingValue::Bool(false));
+        let mut state = HostState::new(cfg);
+        state
+            .kv
+            .entry("messageLogger".to_string())
+            .or_default()
+            .insert("_pv_native_ui".to_string(), json!(true));
+        let chain = Chain::new(vec![Box::new(MessageLogger)]);
+
+        let mut ready = json!({ "user": { "id": "me1" }, "guilds": [] });
+        chain.run_dispatch(&mut state, "READY", &mut ready);
+
+        let mut my_msg = json!({
+            "id": "m_self_1",
+            "channel_id": "c1",
+            "content": "hello",
+            "author": { "id": "me1", "bot": false }
+        });
+        chain.run_dispatch(&mut state, "MESSAGE_CREATE", &mut my_msg);
+
+        let mut other_msg = json!({
+            "id": "m_other_1",
+            "channel_id": "c1",
+            "content": "hi",
+            "author": { "id": "u2", "bot": false }
+        });
+        chain.run_dispatch(&mut state, "MESSAGE_CREATE", &mut other_msg);
+
+        // User enables ignoreSelf after messages were already created.
+        state.config.set_setting("messageLogger", "ignoreSelf", SettingValue::Bool(true));
+
+        let mut upd_self = json!({
+            "id": "m_self_1",
+            "channel_id": "c1",
+            "content": "hello edited",
+            "edited_timestamp": "2026-12-20T00:00:00Z"
+        });
+        assert_eq!(chain.run_dispatch(&mut state, "MESSAGE_UPDATE", &mut upd_self), ChainOutcome::Pass);
+
+        let mut del_self = json!({ "id": "m_self_1", "channel_id": "c1" });
+        assert_eq!(chain.run_dispatch(&mut state, "MESSAGE_DELETE", &mut del_self), ChainOutcome::Pass);
+
+        let mut del_other = json!({ "id": "m_other_1", "channel_id": "c1" });
+        assert_eq!(chain.run_dispatch(&mut state, "MESSAGE_DELETE", &mut del_other), ChainOutcome::Drop);
     }
 
     #[test]
