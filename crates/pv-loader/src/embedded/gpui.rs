@@ -32,6 +32,7 @@ pub type Two = unsafe extern "C-unwind" fn(usize, usize);
 pub type OneRet = unsafe extern "C-unwind" fn(usize) -> usize;
 pub type SwitchNewFn = unsafe extern "C-unwind" fn(usize, usize, usize, u8);
 pub type SwitchSetFn = unsafe extern "C-unwind" fn(usize, usize, usize);
+pub type SvgPathFn = unsafe extern "C-unwind" fn(usize, usize, *const u8, usize);
 pub type AppNotifyFn = unsafe extern "C-unwind" fn(usize, u32, u32);
 pub type RustAllocFn = unsafe extern "C-unwind" fn(usize, usize) -> usize;
 
@@ -94,6 +95,9 @@ impl AnySlot {
 #[repr(C, align(16))]
 pub struct SwitchRowBuf(pub [u8; MAX_SWITCH_ROW_LEN]);
 
+#[repr(C, align(16))]
+struct SvgSlot([u8; 0x1000]);
+
 /// Verifies that `addr` holds a valid 32-byte `AnyElement` (`[arena, data, vtable, 0]`).
 pub fn holds_element(addr: usize) -> bool {
     let Some(w0) = read_word(addr) else {
@@ -123,6 +127,11 @@ pub struct Builders {
     pub element_style: OneRet,
     pub element_group: OneRet,
     pub element_text: Two,
+    pub svg_new: Two,
+    pub svg_path: SvgPathFn,
+    pub svg_into_any: Two,
+    pub svg_size: usize,
+    pub svg_style_box: usize,
     pub switch_new: SwitchNewFn,
     pub switch_label: SwitchSetFn,
     pub switch_desc: SwitchSetFn,
@@ -144,6 +153,11 @@ impl Builders {
             element_style: std::mem::transmute(base + prof.rva_element_style),
             element_group: std::mem::transmute(base + prof.rva_element_group),
             element_text: std::mem::transmute(base + prof.rva_element_text),
+            svg_new: std::mem::transmute(base + prof.rva_svg_new),
+            svg_path: std::mem::transmute(base + prof.rva_svg_path),
+            svg_into_any: std::mem::transmute(base + prof.rva_svg_into_any),
+            svg_size: prof.svg_size,
+            svg_style_box: prof.svg_style_box,
             switch_new: std::mem::transmute(base + prof.rva_switch_new),
             switch_label: std::mem::transmute(base + prof.rva_switch_label),
             switch_desc: std::mem::transmute(base + prof.rva_switch_desc),
@@ -332,6 +346,36 @@ impl Builders {
         let mut out = AnySlot::zeroed();
         (self.into_any)((&raw mut out) as usize, div_ptr);
         out
+    }
+
+    /// Build a Discord bundled vector `Svg` icon (e.g. `"icons/CircleInformation.svg"`
+    /// or `"icons/Settings.svg"`), sized `size x size` pixels and tinted `color`.
+    pub unsafe fn icon(&self, path: &'static str, size: f32, color: style::Hsla) -> Option<AnySlot> {
+        if self.svg_size > 0x1000 || self.svg_style_box + 8 > self.svg_size {
+            return None;
+        }
+        let loc_ptr = (&raw const STATIC_LOCATION) as usize;
+        let mut first = Box::new(SvgSlot([0u8; 0x1000]));
+        let mut second = Box::new(SvgSlot([0u8; 0x1000]));
+        let first_ptr = (&raw mut first.0) as usize;
+        let second_ptr = (&raw mut second.0) as usize;
+        (self.svg_new)(first_ptr, loc_ptr);
+        (self.svg_path)(second_ptr, first_ptr, path.as_ptr(), path.len());
+        let boxed = *((second_ptr + self.svg_style_box) as *const usize);
+        if boxed < 0x10000 {
+            return None;
+        }
+        let st = Style {
+            width: Some(style::Length::Px(size)),
+            height: Some(style::Length::Px(size)),
+            shrink: Some(0.0),
+            text_color: Some(color),
+            ..Style::default()
+        };
+        style::write(boxed as *mut u8, &st);
+        let mut out = AnySlot::zeroed();
+        (self.svg_into_any)((&raw mut out) as usize, second_ptr);
+        Some(out)
     }
 }
 

@@ -7,7 +7,12 @@
 ## 1. 目前狀態
 
 - 目標：從零以 Rust 移植 Vencord（GPL-3.0-or-later，上游在 `../Vencord/`）到 Discord Phoenix（Rust + GPUI）。使用者強調核心是盡量還原 Vencord 的原始設計與 UX，包括把 Vencord 設定**嵌入 Discord 原生設定側欄與頁面**。
-- **最新工作（2026-12-20，Plugins 分頁字重、卡片排版與細節對齊示範圖）**：
+- **最新工作（2026-12-20，對齊 `pasted-image-1.png` 與原生 GPUI `Svg` 向量圖標）**：
+  - 於 `crates/pv-loader/src/build.rs` 補齊 `2.0.101652`（`0x0a71_7b20` / `0x0a1c_2070` / `0x0a59_fe40`、`size=0x560`、`style_box=0x410`）與 `2.0.101989`（`0x0cfd_52a0` / `0x0b0d_2450` / `0x0b52_6590`、`size=0x5a8`、`style_box=0x448`）的 GPUI `Svg` 建構器 RVA 與欄位偏移。
+  - 於 `crates/pv-loader/src/embedded/gpui.rs` 新增 `Builders::icon(path, size, color)` 直接建構 Discord 內建 `icons/*.svg` 向量圖標；於 `pages.rs` 將卡片設定/資訊圖標（`icons/Settings.svg`、`icons/CircleInformation.svg`）、我的最愛（`icons/Star.svg`）、`Manage plugin UI elements` 箭頭（`icons/ChevronSmallRight.svg`）、篩選下拉箭頭（`icons/ChevronSmallDown.svg` / `Up`）與勾選（`icons/CheckmarkSmallBold.svg`）全數改用原生向量圖標。
+  - 並微調 `Plugin Management` 亮色內文、卡片 `note_st.height = 36px` 搭配 `truncate_card_desc(92)` 統一兩欄高度、搜尋框與 `Filter by Tags` 標籤。
+  - **驗證**：`cargo test --workspace --offline` **153 passed, 0 failed, 1 ignored**；`cargo build --workspace --release --offline` exit 0；已更新 `local/PhoenixVencord-Beta/` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（3,499,547 bytes）。
+- 前一最新工作（2026-12-20，Plugins 分頁字重、卡片排版與細節對齊示範圖）：
   - 依 `pasted-image-1.png` 與 `pasted-image-2.png` 對比，為 `crates/pv-loader/src/embedded/style.rs` 補上 `StyleRefinement` 的 `FONT_WEIGHT`（offset `0x30`，`WEIGHT_MEDIUM=500` / `WEIGHT_SEMIBOLD=600` / `WEIGHT_BOLD=700`）並納入單元測試。
   - 更新 `crates/pv-loader/src/embedded/pages.rs`：
     - 為區塊標題（`Plugin Management`、`Filters`、`Plugins`、`Required Plugins`、`Manage plugin UI elements`）、插件卡片標題與彈窗標題套用粗體／半粗體。

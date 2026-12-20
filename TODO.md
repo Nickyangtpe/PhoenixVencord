@@ -3,7 +3,11 @@
 > 持續更新的待辦清單，避免多輪對話後失焦。每完成一項就勾選並在 `HANDOFF.md` 記下證據；新發現的任務直接加進來。開始工作前先看這份清單與 `HANDOFF.md`。
 
 最後更新：2026-12-20
-> 進度同步（最新，2026-12-20）：**Plugins 分頁字重、卡片高度對齊與細節對齊上游示範圖**
+> 進度同步（最新，2026-12-20）：**Plugins 分頁改用原生 GPUI `Svg` 向量圖標並對齊截圖**
+> - 於 `build.rs`、`gpui.rs`、`pages.rs` 實作 `Builders::icon`，將 `Settings.svg`、`CircleInformation.svg`、`Star.svg`、`ChevronSmallRight.svg`、`ChevronSmallDown.svg`、`CheckmarkSmallBold.svg` 直接接上 Discord 原生向量圖標，並對齊卡片高度與排版細節。
+> - 驗證：`cargo test --workspace --offline` = **153 passed, 0 failed, 1 ignored**；`cargo build --workspace --release --offline` exit 0；已更新 `local/PhoenixVencord-Beta/` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`。
+>
+> 進度同步（前一波，2026-12-20）：**Plugins 分頁字重、卡片高度對齊與細節對齊上游示範圖**
 > - 於 `crates/pv-loader/src/embedded/style.rs` 新增 `FONT_WEIGHT`（offset `0x30`）支援，為 `pages.rs` 標題與卡片名稱補上 `WEIGHT_BOLD` / `WEIGHT_SEMIBOLD`。
 > - 卡片簡介改以 `truncate_card_desc` 截斷至固定 2 行 `36px`（對齊 `AddonCard.css` 的 `line-clamp: 2` 且不觸發巢狀 clip），搜尋框與右側下拉標籤改回上游純文字（`Search for a plugin...`、`Filter by Tags ▾`），`info_btn` 改用 `ⓘ`/`⚙`，底色調深至 `#1a1b1f`。
 > - 驗證：`cargo test --workspace --offline` = **153 passed, 0 failed, 1 ignored**；`cargo build --workspace --release --offline` exit 0；已更新 `local/PhoenixVencord-Beta/` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`。

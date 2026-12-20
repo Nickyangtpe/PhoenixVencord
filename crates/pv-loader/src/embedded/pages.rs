@@ -966,12 +966,16 @@ unsafe fn build_plugin_card(
     let title_color = if is_required { TEXT_MUTED } else { TEXT_PRIMARY };
     let mut name_items = vec![label_text_bold(b, meta.name, 14.5, title_color)];
     if is_favorite {
-        name_items.push(label_text(b, "★", 12.0, TEXT_FAVORITE));
+        name_items.push(icon_or_text(b, "icons/Star.svg", 14.0, TEXT_FAVORITE, "★"));
     }
     let name_col = b.div_box(Some(false), Some(&name_row_st), None, name_items);
 
     // .vc-plugins-info-button { width: 24px; height: 24px; padding: 0; background: transparent; }
-    let icon_glyph = if !meta.settings.is_empty() { "⚙" } else { "ⓘ" };
+    let (icon_path, fallback_glyph) = if !meta.settings.is_empty() {
+        ("icons/Settings.svg", "⚙")
+    } else {
+        ("icons/CircleInformation.svg", "ⓘ")
+    };
     let mut info_btn_st = Style::row();
     info_btn_st.align = Some(ALIGN_CENTER);
     info_btn_st.justify = Some(JUSTIFY_CENTER);
@@ -984,14 +988,14 @@ unsafe fn build_plugin_card(
         Some(false),
         Some(&info_btn_st),
         Some((KEY_PLUGIN_SELECT_BASE + idx as u64, meta.name)),
-        vec![label_text(b, icon_glyph, 16.0, TEXT_MUTED)],
+        vec![icon_or_text(b, icon_path, 20.0, TEXT_MUTED, fallback_glyph)],
     );
 
     let sw = b.switch_only(meta.name, enabled, KEY_PLUGIN_TOGGLE_BASE + idx as u64);
 
     let mut right_st = Style::row();
     right_st.align = Some(ALIGN_CENTER);
-    right_st.gap = Some(6.0);
+    right_st.gap = Some(8.0);
     right_st.shrink = Some(0.0);
     let right = b.div_box(Some(false), Some(&right_st), None, vec![info_btn, sw]);
 
@@ -1019,13 +1023,13 @@ unsafe fn build_plugin_card(
         Some(true),
         Some(&note_st),
         None,
-        vec![styled_text(b, truncate_card_desc(meta.description), 13.0, desc_color)],
+        vec![styled_text(b, truncate_card_desc(meta.description), 13.8, desc_color)],
     );
 
     // .vc-addon-card { background: --card-background-default; border: 1px solid --border-subtle;
     //                  border-radius: 8px; padding: 12px; width: 100%; }
     let mut card_st = Style::column();
-    card_st.gap = Some(6.0);
+    card_st.gap = Some(8.0);
     card_st.padding = Some([12.0, 12.0, 12.0, 12.0]);
     card_st.radius = Some(8.0);
     card_st.background = Some(if is_required { BG_CARD_ALT } else { BG_CARD });
@@ -1414,7 +1418,6 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
         let mut st = Style::column();
         st.gap = Some(4.0);
         st.padding = Some([16.0, 16.0, 16.0, 16.0]);
-        st.min_height = Some(Length::Px(112.0));
         st.radius = Some(8.0);
         st.width = Some(Length::Fraction(1.0));
         if restart_needed {
@@ -1430,7 +1433,7 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
                         b,
                         "Restart now to apply new plugins and their settings",
                         13.5,
-                        TEXT_MUTED,
+                        TEXT_PRIMARY,
                     ),
                     build_styled_button(
                         b,
@@ -1454,13 +1457,13 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
                         b,
                         "Press the cog wheel or info icon to get more info on a plugin",
                         13.5,
-                        TEXT_MUTED,
+                        TEXT_PRIMARY,
                     ),
                     label_text(
                         b,
                         "Plugins with a cog wheel have settings you can modify!",
                         13.5,
-                        TEXT_MUTED,
+                        TEXT_PRIMARY,
                     ),
                 ],
             )
@@ -1486,7 +1489,7 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
                 ),
             ],
         );
-        let arrow = label_text(b, ">", 18.0, TEXT_MUTED);
+        let arrow = icon_or_text(b, "icons/ChevronSmallRight.svg", 22.0, TEXT_MUTED, ">");
         let mut card_st = Style::row();
         card_st.align = Some(ALIGN_CENTER);
         card_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
@@ -1551,7 +1554,17 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             Some((KEY_FILTER_DROPDOWN_TOGGLE, "pv_filter_select")),
             vec![
                 label_text(b, filter.label(), 13.5, TEXT_PRIMARY),
-                label_text(b, if dropdown_open { "▴" } else { "▾" }, 13.0, TEXT_MUTED),
+                icon_or_text(
+                    b,
+                    if dropdown_open {
+                        "icons/ChevronSmallUp.svg"
+                    } else {
+                        "icons/ChevronSmallDown.svg"
+                    },
+                    18.0,
+                    TEXT_MUTED,
+                    if dropdown_open { "▴" } else { "▾" },
+                ),
             ],
         );
 
@@ -1574,7 +1587,7 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             None,
             vec![
                 label_text(b, "Filter by Tags", 13.5, TEXT_MUTED),
-                label_text(b, "▾", 13.0, TEXT_MUTED),
+                icon_or_text(b, "icons/ChevronSmallDown.svg", 18.0, TEXT_MUTED, "▾"),
             ],
         );
 
@@ -1617,7 +1630,11 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
                     Some((key, elem_id)),
                     vec![
                         label_text(b, opt.label(), 13.0, TEXT_PRIMARY),
-                        label_text(b, if active { "✓" } else { "" }, 13.0, BG_ACCENT),
+                        if active {
+                            icon_or_text(b, "icons/CheckmarkSmallBold.svg", 16.0, BG_ACCENT, "✓")
+                        } else {
+                            label_text(b, "", 13.0, BG_ACCENT)
+                        },
                     ],
                 ));
             }
@@ -1673,9 +1690,13 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
         })
         .collect();
 
+    let mut top_cards_st = Style::column();
+    top_cards_st.gap = Some(8.0);
+    top_cards_st.width = Some(Length::Fraction(1.0));
+    let top_cards = b.div_box(Some(true), Some(&top_cards_st), None, vec![info_card, ui_elements_card]);
+
     let mut children = vec![
-        info_card,
-        ui_elements_card,
+        top_cards,
         filter_section,
         label_text_bold(b, "Plugins", 16.0, TEXT_PRIMARY),
     ];
@@ -2288,6 +2309,17 @@ unsafe fn build_styled_button(
     b.div_box(Some(false), Some(&st), Some((key, elem_id)), vec![txt])
 }
 
+unsafe fn icon_or_text(
+    b: &Builders,
+    path: &'static str,
+    size: f32,
+    color: Hsla,
+    fallback: &'static str,
+) -> AnySlot {
+    b.icon(path, size, color)
+        .unwrap_or_else(|| label_text(b, fallback, size, color))
+}
+
 unsafe fn label_text(b: &Builders, text: &'static str, size: f32, color: Hsla) -> AnySlot {
     styled_text(b, SharedString::of(text), size, color)
 }
@@ -2320,7 +2352,7 @@ unsafe fn styled_text_weighted(
 }
 
 fn truncate_card_desc(desc: &'static str) -> SharedString {
-    const MAX_CHARS: usize = 74;
+    const MAX_CHARS: usize = 92;
     if desc.chars().count() <= MAX_CHARS {
         return SharedString::of(desc);
     }
