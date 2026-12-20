@@ -157,7 +157,8 @@ pub fn is_isolated_local_exe(exe: &Path) -> bool {
 
 /// Checks whether a candidate path is the existing official Discord Phoenix
 /// layout: `...\AppData\Local\Discord\phoenix-<version>\Discord.exe` (or the
-/// shim's renamed real binary `Discord.exe.pv-backup`).
+/// shim's renamed real binary `Discord-original.exe` / legacy
+/// `Discord.exe.pv-backup`).
 pub fn is_official_phoenix_exe(exe: &Path) -> bool {
     let stack = path_stack(exe);
     let n = stack.len();
@@ -167,7 +168,10 @@ pub fn is_official_phoenix_exe(exe: &Path) -> bool {
         && stack[n - 3] == "discord"
         && stack[n - 2].starts_with("phoenix-")
         && stack[n - 2].len() > "phoenix-".len()
-        && (stack[n - 1] == "discord.exe" || stack[n - 1] == "discord.exe.pv-backup")
+        && matches!(
+            stack[n - 1].as_str(),
+            "discord.exe" | "discord-original.exe" | "discord.exe.pv-backup"
+        )
 }
 
 /// Product-supported Phoenix executable: isolated local test copy or existing
@@ -957,6 +961,12 @@ mod tests {
         )));
         assert!(is_official_phoenix_exe(Path::new(
             r"C:\Users\Test\AppData\Local\Discord\phoenix-2.0.101989\Discord.exe"
+        )));
+        assert!(is_official_phoenix_exe(Path::new(
+            r"C:\Users\Test\AppData\Local\Discord\phoenix-2.0.101989\Discord-original.exe"
+        )));
+        assert!(is_allowed_phoenix_exe(Path::new(
+            r"C:\Users\Test\AppData\Local\Discord\phoenix-2.0.101989\Discord-original.exe"
         )));
         assert!(is_allowed_phoenix_exe(Path::new(
             r"C:\Users\Test\AppData\Local\Discord\phoenix-2.0.101989\Discord.exe"

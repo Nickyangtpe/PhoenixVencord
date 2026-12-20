@@ -633,6 +633,9 @@ unsafe extern "system" fn wnd_proc(
             );
             if let Some(phoenix) = find_preferred_phoenix() {
                 set_text(PHOENIX_HWND, &phoenix.to_string_lossy());
+            } else if let Some(discord_dir) = default_discord_dir() {
+                let fallback = discord_dir.join("phoenix");
+                set_text(PHOENIX_HWND, &fallback.to_string_lossy());
             }
             0
         }
