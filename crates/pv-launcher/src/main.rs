@@ -100,10 +100,12 @@ pub fn discover_phoenix_under(discord_dir: &Path) -> Vec<PhoenixInstall> {
         if !name.starts_with("phoenix-") {
             continue;
         }
-        let exe = path.join("Discord.exe");
-        if !exe.is_file() {
+        // When the auto-inject shim is installed, `Discord.exe` is the shim and
+        // the real Phoenix binary is `Discord.exe.pv-backup`; launch/inject the
+        // real binary so the shim is not entered recursively.
+        let Some(exe) = pv_shim::phoenix_runtime_exe(&path) else {
             continue;
-        }
+        };
         let version = name.strip_prefix("phoenix-").unwrap_or(name).to_string();
         found.push(PhoenixInstall {
             channel: "phoenix".to_string(),
@@ -153,7 +155,8 @@ pub fn is_isolated_local_exe(exe: &Path) -> bool {
 }
 
 /// Checks whether a candidate path is the existing official Discord Phoenix
-/// layout: `...\AppData\Local\Discord\phoenix-<version>\Discord.exe`.
+/// layout: `...\AppData\Local\Discord\phoenix-<version>\Discord.exe` (or the
+/// shim's renamed real binary `Discord.exe.pv-backup`).
 pub fn is_official_phoenix_exe(exe: &Path) -> bool {
     let stack = path_stack(exe);
     let n = stack.len();
@@ -163,7 +166,7 @@ pub fn is_official_phoenix_exe(exe: &Path) -> bool {
         && stack[n - 3] == "discord"
         && stack[n - 2].starts_with("phoenix-")
         && stack[n - 2].len() > "phoenix-".len()
-        && stack[n - 1] == "discord.exe"
+        && (stack[n - 1] == "discord.exe" || stack[n - 1] == "discord.exe.pv-backup")
 }
 
 /// Product-supported Phoenix executable: isolated local test copy or existing

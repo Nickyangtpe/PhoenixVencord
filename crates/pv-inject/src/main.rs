@@ -153,7 +153,9 @@ fn is_isolated_local_exe(exe: &std::path::Path) -> bool {
 }
 
 /// Existing official Phoenix install at its original path:
-/// `...\AppData\Local\Discord\phoenix-<version>\Discord.exe`.
+/// `...\AppData\Local\Discord\phoenix-<version>\Discord.exe`, or the renamed
+/// real Phoenix binary `Discord.exe.pv-backup` placed there by the auto-inject
+/// versioned shim.
 fn is_official_phoenix_exe(exe: &std::path::Path) -> bool {
     let stack = path_stack(exe);
     let n = stack.len();
@@ -163,7 +165,7 @@ fn is_official_phoenix_exe(exe: &std::path::Path) -> bool {
         && stack[n - 3] == "discord"
         && stack[n - 2].starts_with("phoenix-")
         && stack[n - 2].len() > "phoenix-".len()
-        && stack[n - 1] == "discord.exe"
+        && (stack[n - 1] == "discord.exe" || stack[n - 1] == "discord.exe.pv-backup")
 }
 
 fn is_allowed_phoenix_exe(exe: &std::path::Path) -> bool {
@@ -216,7 +218,7 @@ fn main() {
     let dll = &args[1];
     if !is_allowed_phoenix_exe(std::path::Path::new(exe)) {
         eprintln!(
-            "refusing to inject unsupported executable: {exe}\nExpected an existing %LOCALAPPDATA%\\Discord\\phoenix-*\\Discord.exe install or an isolated PhoenixVencord\\local\\ copy."
+            "refusing to inject unsupported executable: {exe}\nExpected an existing %LOCALAPPDATA%\\Discord\\phoenix-*\\Discord.exe (or its .pv-backup) install or an isolated PhoenixVencord\\local\\ copy."
         );
         std::process::exit(1);
     }
@@ -368,6 +370,15 @@ mod tests {
     fn product_guard_accepts_existing_official_phoenix_only() {
         assert!(is_allowed_phoenix_exe(Path::new(
             r"C:\Users\Test\AppData\Local\Discord\phoenix-2.0.101989\Discord.exe"
+        )));
+        assert!(is_allowed_phoenix_exe(Path::new(
+            r"C:\Users\Test\AppData\Local\Discord\phoenix-2.0.101989\Discord.exe.pv-backup"
+        )));
+        assert!(!is_allowed_phoenix_exe(Path::new(
+            r"C:\Users\Test\AppData\Local\Discord\phoenix-2.0.101989\other.exe.pv-backup"
+        )));
+        assert!(!is_allowed_phoenix_exe(Path::new(
+            r"C:\Users\Test\AppData\Local\Discord\app-1.0.9275\Discord.exe.pv-backup"
         )));
         assert!(is_allowed_phoenix_exe(Path::new(
             r"C:\Users\Test\Downloads\Vencord\PhoenixVencord\local\phoenix-2.0.101652\Discord.exe"

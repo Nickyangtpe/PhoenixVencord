@@ -1,5 +1,6 @@
 //! Windows-subsystem entry point for the auto-inject shim installed as
-//! `%LOCALAPPDATA%\Discord\Discord.exe`.
+//! `%LOCALAPPDATA%\Discord\Discord.exe`, every `phoenix-*\Discord.exe`, and
+//! every `app-*\updater_launcher.exe`.
 
 #![windows_subsystem = "windows"]
 
@@ -14,9 +15,10 @@ fn main() {
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    let result = match exe.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => pv_shim::run_shim(dir, &args),
-        _ => Err("could not determine the Discord directory for the shim".to_string()),
+    let result = if exe.as_os_str().is_empty() {
+        Err("could not determine the path of the PhoenixVencord shim".to_string())
+    } else {
+        pv_shim::run_shim_for_exe(&exe, &args)
     };
     if let Err(e) = result {
         pv_shim::show_error_dialog(&format!(
