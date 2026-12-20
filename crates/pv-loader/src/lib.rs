@@ -1020,10 +1020,11 @@ extern "C" fn observe_gateway_frame(_sret: usize, _state: usize, payload_ptr: us
     };
 
     let op = v.get("op").and_then(|x| x.as_u64());
-    let t_owned = v.get("t").and_then(|x| x.as_str()).map(str::to_string);
+    let mut t_owned = v.get("t").and_then(|x| x.as_str()).map(str::to_string);
     let mut outcome = ChainOutcome::Pass;
     let mut plugin_logs = Vec::new();
     if op == Some(0) {
+        let mut rewrite_t: Option<String> = None;
         if let (Some(ref ev_name), Some(d_val)) = (t_owned.as_deref(), v.get_mut("d")) {
             if let Ok(mut hs) = host_state().try_lock() {
                 outcome = plugin_chain().run_dispatch(&mut hs, ev_name, d_val);
@@ -1031,6 +1032,18 @@ extern "C" fn observe_gateway_frame(_sret: usize, _state: usize, payload_ptr: us
                     plugin_logs.append(&mut hs.logs);
                 }
             }
+            if matches!(outcome, ChainOutcome::Changed) {
+                rewrite_t = d_val
+                    .as_object_mut()
+                    .and_then(|obj| obj.remove("_pv_rewrite_t"))
+                    .and_then(|val| val.as_str().map(str::to_string));
+            }
+        }
+        if let Some(new_t) = rewrite_t {
+            if let Some(v_obj) = v.as_object_mut() {
+                v_obj.insert("t".to_string(), serde_json::Value::String(new_t.clone()));
+            }
+            t_owned = Some(new_t);
         }
     }
     for line in plugin_logs {

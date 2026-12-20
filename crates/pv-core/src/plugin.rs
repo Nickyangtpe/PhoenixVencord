@@ -118,4 +118,14 @@ pub trait Plugin: Send + Sync {
     fn context_menu_items(&self, _target: &crate::ui::ContextMenuTarget) -> Vec<crate::ui::ContextMenuItem> {
         Vec::new()
     }
+    /// Optional handler for context menu item clicks with full `Host` access.
+    /// Returns `true` if handled (suppresses fallback `item.on_click`).
+    fn on_context_menu_action(
+        &self,
+        _host: &mut dyn Host,
+        _action_id: &str,
+        _target: &crate::ui::ContextMenuTarget,
+    ) -> bool {
+        false
+    }
 }

@@ -405,6 +405,107 @@ fn format_inline_edits(history: &[Value], current_content: &str) -> String {
     parts.join("\n")
 }
 
+const DELETED_EMBED_COLOR: u64 = 0xF04747; // Discord --status-danger red
+
+fn format_deleted_content(content: &str, delete_style: &str, collapse_deleted: bool) -> String {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return if collapse_deleted {
+            "||*(deleted message)*||".to_string()
+        } else {
+            "*(deleted message)*".to_string()
+        };
+    }
+    if collapse_deleted {
+        let preview = if trimmed.chars().count() > 60 {
+            let head: String = trimmed.chars().take(60).collect();
+            format!("{head}...")
+        } else {
+            trimmed.to_string()
+        };
+        return format!("||~~{preview}~~|| *(deleted)*");
+    }
+    match delete_style {
+        "overlay" => format!("> ~~{content}~~ *(deleted)*"),
+        _ => format!("~~{content}~~ *(deleted)*"),
+    }
+}
+
+fn build_deleted_embeds(
+    entry: &Value,
+    cur_content: &str,
+    delete_style: &str,
+    collapse_deleted: bool,
+    log_deleted_attachments: bool,
+) -> Vec<Value> {
+    let mut embeds = Vec::new();
+    if let Some(orig) = entry.get("embeds").and_then(Value::as_array) {
+        for e in orig {
+            let mut cloned = e.clone();
+            if let Some(obj) = cloned.as_object_mut() {
+                obj.insert("color".to_string(), Value::from(DELETED_EMBED_COLOR));
+            }
+            embeds.push(cloned);
+        }
+    }
+
+    let att_names: Vec<&str> = if log_deleted_attachments {
+        entry
+            .get("attachments")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|a| a.get("filename").and_then(Value::as_str))
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let mut desc = if delete_style == "overlay" {
+        let trimmed = cur_content.trim();
+        if trimmed.is_empty() {
+            "*(empty message)*".to_string()
+        } else if collapse_deleted {
+            let preview = if trimmed.chars().count() > 60 {
+                let head: String = trimmed.chars().take(60).collect();
+                format!("{head}...")
+            } else {
+                trimmed.to_string()
+            };
+            format!("||~~{preview}~~||")
+        } else {
+            format!("~~{cur_content}~~")
+        }
+    } else if collapse_deleted {
+        "🗑️ **Deleted message (collapsed)**".to_string()
+    } else {
+        "🗑️ **Deleted message**".to_string()
+    };
+
+    if !att_names.is_empty() {
+        desc.push_str("\n📎 ");
+        desc.push_str(&att_names.join(", "));
+    }
+
+    let mut marker = json!({
+        "type": "rich",
+        "color": DELETED_EMBED_COLOR,
+        "description": desc,
+    });
+    if delete_style == "overlay" {
+        if let Some(obj) = marker.as_object_mut() {
+            obj.insert(
+                "footer".to_string(),
+                json!({ "text": "🗑️ Deleted message • MessageLogger" }),
+            );
+        }
+    }
+    embeds.push(marker);
+    embeds
+}
+
 /// Builds a Vencord `HistoryModal`-equivalent tabbed `ModalDef` for a cached message.
 pub fn build_history_modal(msg: &Value) -> ModalDef {
     let msg_id = msg.get("id").and_then(Value::as_str).unwrap_or("unknown");
@@ -845,6 +946,7 @@ impl Plugin for MessageLogger {
                 if should_ignore_message(host, d, cached.as_ref(), false) {
                     return Verdict::Pass;
                 }
+                let was_cached = cached.is_some();
                 let mut entry = cached.unwrap_or_else(|| {
                     json!({
                         "id": message_id,
@@ -869,11 +971,68 @@ impl Plugin for MessageLogger {
                         }
                     }
                 }
-                if host.kv_get(&key).is_none() {
+                if !was_cached {
                     record_message(host, &entry);
                 }
-                host.kv_set(key, entry);
-                Verdict::Drop
+                host.kv_set(key, entry.clone());
+                if was_cached {
+                    let delete_style = host.get_str("deleteStyle", "text");
+                    let collapse_deleted = host.get_bool("collapseDeleted", false);
+                    let log_deleted_attachments = host.get_bool("logDeletedAttachments", true);
+                    let cur_content = entry
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let history = entry
+                        .get("editHistory")
+                        .and_then(Value::as_array)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    let inline_edits = host.get_bool("inlineEdits", true);
+                    let display_content = if delete_style == "overlay" {
+                        if inline_edits && !history.is_empty() {
+                            format_inline_edits(history, "")
+                                .trim_end()
+                                .to_string()
+                        } else {
+                            String::new()
+                        }
+                    } else {
+                        let styled =
+                            format_deleted_content(cur_content, &delete_style, collapse_deleted);
+                        if inline_edits && !history.is_empty() {
+                            format_inline_edits(history, &styled)
+                        } else {
+                            styled
+                        }
+                    };
+                    let deleted_embeds = build_deleted_embeds(
+                        &entry,
+                        cur_content,
+                        &delete_style,
+                        collapse_deleted,
+                        log_deleted_attachments,
+                    );
+                    if let Some(d_obj) = d.as_object_mut() {
+                        d_obj.insert(
+                            "_pv_rewrite_t".to_string(),
+                            Value::String("MESSAGE_UPDATE".to_string()),
+                        );
+                        d_obj.insert("content".to_string(), Value::String(display_content));
+                        d_obj.insert("embeds".to_string(), Value::Array(deleted_embeds));
+                        if let Some(atts) = entry.get("attachments").and_then(Value::as_array) {
+                            if !atts.is_empty() {
+                                d_obj.insert(
+                                    "attachments".to_string(),
+                                    Value::Array(atts.clone()),
+                                );
+                            }
+                        }
+                    }
+                    Verdict::Changed
+                } else {
+                    Verdict::Drop
+                }
             }
             "MESSAGE_DELETE_BULK" => {
                 let Some(channel_id) = d.get("channel_id").and_then(Value::as_str).map(str::to_owned) else {
@@ -1017,6 +1176,114 @@ impl Plugin for MessageLogger {
             _ => Vec::new(),
         }
     }
+
+    fn on_context_menu_action(
+        &self,
+        host: &mut dyn Host,
+        action_id: &str,
+        target: &ContextMenuTarget,
+    ) -> bool {
+        let msg_id_str = target.id.map(|id| id.to_string());
+        let logged = collect_logged_messages(host);
+        let find_target_msg = || -> Option<Value> {
+            if let Some(ref mid) = msg_id_str {
+                if let Some(found) = logged
+                    .iter()
+                    .find(|m| m.get("id").and_then(Value::as_str) == Some(mid.as_str()))
+                {
+                    return Some(found.clone());
+                }
+            }
+            logged
+                .iter()
+                .rev()
+                .find(|m| {
+                    m.get("editHistory")
+                        .and_then(Value::as_array)
+                        .is_some_and(|h| !h.is_empty())
+                })
+                .cloned()
+                .or_else(|| logged.last().cloned())
+        };
+
+        match action_id {
+            "ml-view-history" => {
+                if let Some(msg) = find_target_msg() {
+                    open_modal(build_history_modal(&msg), None);
+                } else {
+                    show_message_box(
+                        "MessageLogger",
+                        "No edited or deleted messages have been logged in this session yet.",
+                    );
+                }
+                true
+            }
+            "ml-remove-history" => {
+                if let Some(msg) = find_target_msg() {
+                    let ch = msg.get("channel_id").and_then(Value::as_str).unwrap_or("");
+                    let mid = msg.get("id").and_then(Value::as_str).unwrap_or("");
+                    if !ch.is_empty() && !mid.is_empty() {
+                        let key = cache_key(ch, mid);
+                        if let Some(mut entry) = host.kv_get(&key).cloned() {
+                            if let Some(obj) = entry.as_object_mut() {
+                                obj.insert("editHistory".to_string(), Value::Array(Vec::new()));
+                                obj.insert("deleted".to_string(), Value::Bool(false));
+                            }
+                            host.kv_set(key, entry);
+                        }
+                        show_message_box(
+                            "MessageLogger",
+                            &format!("Cleared logged history for message {mid}."),
+                        );
+                        return true;
+                    }
+                }
+                show_message_box("MessageLogger", "No message history found to clear.");
+                true
+            }
+            "vc-ml-clear-channel" => {
+                let mut cleared = 0usize;
+                let ch_filter = msg_id_str.as_deref();
+                let keys: Vec<String> = logged
+                    .iter()
+                    .filter_map(|m| {
+                        let ch = m.get("channel_id").and_then(Value::as_str)?;
+                        let mid = m.get("id").and_then(Value::as_str)?;
+                        if ch_filter.is_none_or(|f| f == "0" || f == ch) {
+                            Some(cache_key(ch, mid))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                for k in keys {
+                    if host.kv_remove(&k).is_some() {
+                        cleared += 1;
+                    }
+                }
+                show_message_box(
+                    "MessageLogger",
+                    &format!("Cleared {cleared} logged message(s)."),
+                );
+                true
+            }
+            "ml-toggle-style" => {
+                if let Some(msg) = find_target_msg() {
+                    let ch = msg.get("channel_id").and_then(Value::as_str).unwrap_or("");
+                    let mid = msg.get("id").and_then(Value::as_str).unwrap_or("");
+                    let content = msg.get("content").and_then(Value::as_str).unwrap_or("");
+                    show_message_box(
+                        "MessageLogger",
+                        &format!("Message {mid} in #{ch}:\n{content}"),
+                    );
+                } else {
+                    show_message_box("MessageLogger", "No logged messages in this session yet.");
+                }
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1095,8 +1362,63 @@ mod tests {
         let mut delete = json!({ "id": "m1", "channel_id": "c1" });
         assert_eq!(
             chain.run_dispatch(&mut state, "MESSAGE_DELETE", &mut delete),
-            ChainOutcome::Drop
+            ChainOutcome::Changed
         );
+        assert_eq!(delete["_pv_rewrite_t"], "MESSAGE_UPDATE");
+        assert_eq!(
+            delete["content"],
+            "v1 *(edited)*\nv2 *(edited)*\n~~v3~~ *(deleted)*"
+        );
+        assert_eq!(delete["embeds"][0]["color"], DELETED_EMBED_COLOR);
+        assert!(delete["embeds"][0]["description"]
+            .as_str()
+            .unwrap()
+            .contains("pic.png"));
+    }
+
+    #[test]
+    fn formats_deleted_message_styles_and_collapse() {
+        let mut cfg = Config::default();
+        cfg.set_enabled("messageLogger", true);
+        cfg.set_setting("messageLogger", "deleteStyle", SettingValue::String("overlay".into()));
+        let mut state = HostState::new(cfg);
+        let chain = Chain::new(vec![Box::new(MessageLogger)]);
+
+        let mut create = json!({
+            "id": "m10",
+            "channel_id": "c1",
+            "content": "secret text",
+            "author": { "id": "u1", "bot": false }
+        });
+        chain.run_dispatch(&mut state, "MESSAGE_CREATE", &mut create);
+
+        let mut del = json!({ "id": "m10", "channel_id": "c1" });
+        assert_eq!(
+            chain.run_dispatch(&mut state, "MESSAGE_DELETE", &mut del),
+            ChainOutcome::Changed
+        );
+        assert_eq!(del["_pv_rewrite_t"], "MESSAGE_UPDATE");
+        assert_eq!(del["content"], "");
+        assert_eq!(del["embeds"][0]["color"], DELETED_EMBED_COLOR);
+        assert_eq!(del["embeds"][0]["description"], "~~secret text~~");
+
+        state
+            .config
+            .set_setting("messageLogger", "collapseDeleted", SettingValue::Bool(true));
+        let mut create2 = json!({
+            "id": "m11",
+            "channel_id": "c1",
+            "content": "collapsed text",
+            "author": { "id": "u1", "bot": false }
+        });
+        chain.run_dispatch(&mut state, "MESSAGE_CREATE", &mut create2);
+        let mut del2 = json!({ "id": "m11", "channel_id": "c1" });
+        assert_eq!(
+            chain.run_dispatch(&mut state, "MESSAGE_DELETE", &mut del2),
+            ChainOutcome::Changed
+        );
+        assert_eq!(del2["embeds"][0]["color"], DELETED_EMBED_COLOR);
+        assert_eq!(del2["embeds"][0]["description"], "||~~collapsed text~~||");
     }
 
     #[test]

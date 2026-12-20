@@ -134,7 +134,9 @@ unsafe fn render_modal_dialog(b: &Builders, modal: &ModalDef) -> AnySlot {
     let content_elem = owned_text(b, body_text, 14.0, COLOR_TEXT_BODY);
     let mut body_st = Style::column();
     body_st.width = Some(Length::Fraction(1.0));
+    body_st.min_height = Some(Length::Px(0.0));
     body_st.max_height = Some(Length::Px(360.0));
+    body_st.shrink = Some(1.0);
     body_st.scroll_y = true;
     body_st.clip = true;
     body_st.padding = Some([4.0, 4.0, 4.0, 0.0]);
@@ -201,24 +203,31 @@ unsafe fn render_modal_dialog(b: &Builders, modal: &ModalDef) -> AnySlot {
     card_st.width = Some(Length::Px(if modal.tabs.is_empty() { 480.0 } else { 600.0 }));
     card_st.max_height = Some(Length::Px(640.0));
 
-    let card = b.div_box(Some(false), Some(&card_st), None, middle_items);
+    let card = b.div_box_occlude(Some(true), Some(&card_st), None, middle_items);
 
-    // 6. Full-screen floating scrim backdrop
-    let mut scrim_st = Style::column();
-    scrim_st.inset = Some([Some(0.0); 4]);
-    scrim_st.background = Some(COLOR_SCRIM);
-    scrim_st.align = Some(ALIGN_CENTER);
-    scrim_st.justify = Some(JUSTIFY_CENTER);
-    scrim_st.width = Some(Length::Fraction(1.0));
-    scrim_st.height = Some(Length::Fraction(1.0));
-    scrim_st.pointer = true;
-
-    b.div_box(
-        Some(true),
-        Some(&scrim_st),
+    // 6. Full-screen floating overlay: backdrop is a sibling behind `card` so
+    //    clicks inside `card` never bubble to the backdrop dismiss handler.
+    let mut backdrop_st = Style::default();
+    backdrop_st.inset = Some([Some(0.0); 4]);
+    backdrop_st.background = Some(COLOR_SCRIM);
+    backdrop_st.width = Some(Length::Fraction(1.0));
+    backdrop_st.height = Some(Length::Fraction(1.0));
+    backdrop_st.pointer = true;
+    let backdrop = b.div_box(
+        None,
+        Some(&backdrop_st),
         Some((KEY_MODAL_BACKDROP, "modal_backdrop")),
-        vec![card],
-    )
+        Vec::new(),
+    );
+
+    let mut overlay_st = Style::column();
+    overlay_st.inset = Some([Some(0.0); 4]);
+    overlay_st.align = Some(ALIGN_CENTER);
+    overlay_st.justify = Some(JUSTIFY_CENTER);
+    overlay_st.width = Some(Length::Fraction(1.0));
+    overlay_st.height = Some(Length::Fraction(1.0));
+
+    b.div_box(Some(true), Some(&overlay_st), None, vec![backdrop, card])
 }
 
 /// Handles click keys routed from the modal overlay.

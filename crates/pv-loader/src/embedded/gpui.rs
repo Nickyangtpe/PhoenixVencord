@@ -230,6 +230,55 @@ impl Builders {
         out
     }
 
+    /// Same as `div_box`, plus marks `Interactivity::blocks_hits = true` (`occlude`)
+    /// so pointer hits inside this container do not pass through to siblings behind it.
+    pub unsafe fn div_box_occlude(
+        &self,
+        flex_col: Option<bool>,
+        st: Option<&Style>,
+        click: Option<(u64, &'static str)>,
+        children: Vec<AnySlot>,
+    ) -> AnySlot {
+        let mut div = DivSlot([0u8; 0x90]);
+        let div_ptr = (&raw mut div) as usize;
+        let loc_ptr = (&raw const STATIC_LOCATION) as usize;
+        (self.div)(div_ptr, loc_ptr);
+        let style_sets_flex = st.is_some_and(|s| s.flex.is_some());
+        if let Some(st) = st {
+            let style_ptr = (self.element_style)(div_ptr);
+            if style_ptr != 0 {
+                let _ = style::write(style_ptr as *mut u8, st);
+            }
+        }
+        if !style_sets_flex {
+            if let Some(is_col) = flex_col {
+                let mut next = DivSlot([0u8; 0x90]);
+                let next_ptr = (&raw mut next) as usize;
+                if is_col {
+                    (self.div_flex_col)(next_ptr, div_ptr);
+                } else {
+                    (self.div_flex)(next_ptr, div_ptr);
+                }
+                std::ptr::copy_nonoverlapping(next.0.as_ptr(), div.0.as_mut_ptr(), 0x88);
+            }
+        }
+        let group_ptr = (self.element_group)(div_ptr);
+        if group_ptr != 0 {
+            let prof = build::current();
+            std::ptr::write((group_ptr + prof.interactivity_blocks_hits) as *mut u8, 1);
+            if let Some((key, elem_id)) = click {
+                let _ = attach_click(self.rust_alloc, group_ptr, key, elem_id);
+            }
+        }
+        let mut children = children;
+        for child in &mut children {
+            (self.push_child)(div_ptr + DIV_CHILDREN_OFFSET, (&raw mut *child) as usize);
+        }
+        let mut out = AnySlot::zeroed();
+        (self.into_any)((&raw mut out) as usize, div_ptr);
+        out
+    }
+
     /// Build a scrollable column `Div` with an attached GPUI `ElementId` so
     /// scroll state is preserved across redraws without registering a click handler.
     pub unsafe fn div_scroll_box(

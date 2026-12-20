@@ -251,4 +251,26 @@ impl Chain {
             ChainOutcome::Pass
         }
     }
+
+    pub fn dispatch_context_menu_action(
+        &self,
+        state: &mut HostState,
+        plugin_id: &str,
+        action_id: &str,
+        target: &crate::ui::ContextMenuTarget,
+    ) -> bool {
+        let Some(plugin) = self.plugins.iter().find(|p| p.meta().id == plugin_id) else {
+            return false;
+        };
+        let meta = plugin.meta();
+        if !state.config.is_enabled(meta.id, meta.required) {
+            return false;
+        }
+        let mut host = ScopedHost {
+            plugin_id: meta.id,
+            defaults: meta.settings,
+            state,
+        };
+        plugin.on_context_menu_action(&mut host, action_id, target)
+    }
 }

@@ -1046,6 +1046,27 @@ fn collect_child_shims(
 /// `phoenix-*\\Discord.exe`, and every `app-*\\updater_launcher.exe`, backing up
 /// the official binaries first. Idempotent; if an official update replaced a
 /// shim, the new official binary becomes the backup and the shim is reinstalled.
+#[cfg(windows)]
+fn notify_shell_icon_cache() {
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHChangeNotify(
+            w_event_id: i32,
+            u_flags: u32,
+            dw_item1: *const std::ffi::c_void,
+            dw_item2: *const std::ffi::c_void,
+        );
+    }
+    const SHCNE_ASSOCCHANGED: i32 = 0x0800_0000;
+    const SHCNF_IDLIST: u32 = 0x0000;
+    unsafe {
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, std::ptr::null(), std::ptr::null());
+    }
+}
+
+#[cfg(not(windows))]
+fn notify_shell_icon_cache() {}
+
 pub fn install_auto_inject(
     discord_dir: &Path,
     bundle_dir: &Path,
@@ -1190,6 +1211,10 @@ pub fn install_auto_inject(
             "auto-inject shim installed but state could not be written ({e}); backup is at {}",
             backup.display()
         ));
+    }
+    let any_changed = !root_is_shim || root_updated || any_child_changed;
+    if any_changed {
+        notify_shell_icon_cache();
     }
     Ok(
         if root_updated && root_is_shim {

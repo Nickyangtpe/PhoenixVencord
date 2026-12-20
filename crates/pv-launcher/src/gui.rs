@@ -173,6 +173,7 @@ extern "system" {
     fn BeginPaint(h_wnd: Hwnd, lp_paint: *mut PaintStruct) -> *mut c_void;
     fn EndPaint(h_wnd: Hwnd, lp_paint: *const PaintStruct) -> i32;
     fn LoadCursorW(h_instance: Hinstance, lp_cursor_name: *const u16) -> *mut c_void;
+    fn LoadIconW(h_instance: Hinstance, lp_icon_name: *const u16) -> *mut c_void;
 }
 
 #[link(name = "comdlg32")]
@@ -774,6 +775,7 @@ pub fn run_gui() {
         if BG_BRUSH.is_null() {
             BG_BRUSH = CreateSolidBrush(BG_COLOR_REF);
         }
+        let icon = LoadIconW(hinst, 1 as usize as *const u16);
         let cls = wide("PhoenixVencordLauncher");
         let wc = WndClassExW {
             cb_size: std::mem::size_of::<WndClassExW>() as u32,
@@ -782,12 +784,12 @@ pub fn run_gui() {
             cb_cls_extra: 0,
             cb_wnd_extra: 0,
             h_instance: hinst,
-            h_icon: std::ptr::null_mut(),
+            h_icon: icon,
             h_cursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW as *const u16),
             h_br_background: BG_BRUSH,
             lpsz_menu_name: std::ptr::null(),
             lpsz_class_name: cls.as_ptr(),
-            h_icon_sm: std::ptr::null_mut(),
+            h_icon_sm: icon,
         };
         RegisterClassExW(&wc);
         let title = wide("PhoenixVencord Launcher");
@@ -808,6 +810,10 @@ pub fn run_gui() {
         if hwnd.is_null() {
             eprintln!("failed to create launcher window");
             return;
+        }
+        if !icon.is_null() {
+            SendMessageW(hwnd, 0x0080 /* WM_SETICON */, 0 /* ICON_SMALL */, icon as isize);
+            SendMessageW(hwnd, 0x0080 /* WM_SETICON */, 1 /* ICON_BIG */, icon as isize);
         }
         ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);

@@ -7,3 +7,4 @@ target/
 *.pfx
 *.log
 *.har
+*.ico

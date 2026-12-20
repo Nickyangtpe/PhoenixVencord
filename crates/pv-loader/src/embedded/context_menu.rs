@@ -41,11 +41,13 @@ static GROW_ONE: OnceLock<GrowOneFn> = OnceLock::new();
 static TRAMPOLINE: OnceLock<usize> = OnceLock::new();
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
-static ACTION_REGISTRY: OnceLock<Mutex<HashMap<u64, (ContextMenuItem, ContextMenuTarget)>>> =
-    OnceLock::new();
+static ACTION_REGISTRY: OnceLock<
+    Mutex<HashMap<u64, (Option<&'static str>, ContextMenuItem, ContextMenuTarget)>>,
+> = OnceLock::new();
 static KEY_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-fn action_registry() -> &'static Mutex<HashMap<u64, (ContextMenuItem, ContextMenuTarget)>> {
+fn action_registry(
+) -> &'static Mutex<HashMap<u64, (Option<&'static str>, ContextMenuItem, ContextMenuTarget)>> {
     ACTION_REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -62,9 +64,29 @@ unsafe extern "C-unwind" fn on_menu_item_click(
             return;
         }
         let key = unsafe { (*closure_data).key };
-        let mut guard = action_registry().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((item, target)) = guard.remove(&key) {
-            (item.on_click)(target);
+        let entry = {
+            let mut guard = action_registry().lock().unwrap_or_else(|e| e.into_inner());
+            guard.remove(&key)
+        };
+        if let Some((plugin_id, item, target)) = entry {
+            let handled = if let Some(pid) = plugin_id {
+                crate::host_state()
+                    .lock()
+                    .map(|mut hs| {
+                        crate::plugin_chain().dispatch_context_menu_action(
+                            &mut hs,
+                            pid,
+                            item.id,
+                            &target,
+                        )
+                    })
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            if !handled {
+                (item.on_click)(target);
+            }
         }
     });
 }
@@ -157,7 +179,11 @@ pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
     }
 
     let target = classify_menu(&labels);
-    let mut custom_items = collect_context_menu_items(&target);
+    let mut custom_items: Vec<(Option<&'static str>, ContextMenuItem)> =
+        collect_context_menu_items(&target)
+            .into_iter()
+            .map(|item| (None, item))
+            .collect();
 
     // Also collect context menu items from enabled plugins
     for plugin in crate::plugin_chain().plugins() {
@@ -167,7 +193,9 @@ pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
             .map(|h| h.config.is_enabled(meta.id, meta.required))
             .unwrap_or(false);
         if enabled {
-            custom_items.extend(plugin.context_menu_items(&target));
+            for item in plugin.context_menu_items(&target) {
+                custom_items.push((Some(meta.id), item));
+            }
         }
     }
 
@@ -175,7 +203,7 @@ pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
         return;
     }
 
-    for item in custom_items {
+    for (plugin_id, item) in custom_items {
         // Ensure capacity
         if vec.len >= vec.cap {
             if let Some(grow_fn) = GROW_ONE.get() {
@@ -213,7 +241,7 @@ pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
         action_registry()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(key, (item, target.clone()));
+            .insert(key, (plugin_id, item, target.clone()));
 
         vec.len += 1;
     }

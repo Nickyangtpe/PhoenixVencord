@@ -389,14 +389,6 @@ const FOLDERID_DESKTOP: Guid = Guid {
     data4: [0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41],
 };
 
-// FOLDERID_Programs {A77F5D77-2E2B-44C3-A6A2-ABA601054A51}
-const FOLDERID_PROGRAMS: Guid = Guid {
-    data1: 0xA77F_5D77,
-    data2: 0x2E2B,
-    data3: 0x44C3,
-    data4: [0xA6, 0xA2, 0xAB, 0xA6, 0x01, 0x05, 0x4A, 0x51],
-};
-
 #[link(name = "shell32")]
 extern "system" {
     fn SHGetKnownFolderPath(
@@ -440,33 +432,31 @@ fn known_folder(id: &Guid) -> Option<PathBuf> {
     path
 }
 
-fn shortcut_paths() -> Vec<PathBuf> {
-    if env::var_os("PV_SKIP_SHORTCUTS").is_some_and(|v| v == "1") {
-        return Vec::new();
-    }
-    let mut paths = Vec::new();
+pub fn clean_desktop_shortcuts() {
     let desktop = known_folder(&FOLDERID_DESKTOP).or_else(|| {
         env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("Desktop"))
     });
     if let Some(desktop) = desktop {
-        paths.push(desktop.join("PhoenixVencord.lnk"));
-    }
-    let programs = known_folder(&FOLDERID_PROGRAMS).or_else(|| {
-        env::var_os("APPDATA").map(|p| {
-            PathBuf::from(p)
-                .join("Microsoft")
-                .join("Windows")
-                .join("Start Menu")
-                .join("Programs")
-        })
-    });
-    if let Some(programs) = programs {
-        let link = programs.join("PhoenixVencord.lnk");
-        if !paths.contains(&link) {
-            paths.push(link);
+        for name in [
+            "PhoenixVencord.lnk",
+            "PhoenixVencord.cmd",
+            "Launch-PhoenixVencord.cmd",
+        ] {
+            let p = desktop.join(name);
+            if p.is_file() {
+                let _ = fs::remove_file(&p);
+            }
         }
     }
-    paths
+}
+
+fn shortcut_paths() -> Vec<PathBuf> {
+    if env::var_os("PV_SKIP_SHORTCUTS").is_some_and(|v| v == "1") {
+        return Vec::new();
+    }
+    // Omit extra shortcuts: auto-inject shim allows opening directly via
+    // official Discord shortcuts without cluttering Desktop or Start Menu.
+    Vec::new()
 }
 
 fn ps_quote(value: &str) -> String {
@@ -528,6 +518,7 @@ pub fn install_installed_edition(
     };
     let mut shortcuts = Vec::new();
     if create_shortcuts {
+        clean_desktop_shortcuts();
         let target = dest_dir.join("Launch-PhoenixVencord.cmd");
         for link in shortcut_paths() {
             create_shortcut(&link, &target, dest_dir)?;

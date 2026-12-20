@@ -107,6 +107,7 @@ pub struct BuildProfile {
     pub switch_on_change_offset: usize,
     pub interactivity_click_listeners: usize,
     pub interactivity_element_id: usize,
+    pub interactivity_blocks_hits: usize,
 
     // Context menu (`embedded/context_menu.rs`)
     pub rva_open_context_menu: usize,
@@ -232,6 +233,7 @@ pub static PROFILE_101652: BuildProfile = BuildProfile {
     switch_on_change_offset: 0x240,
     interactivity_click_listeners: 0x2e8,
     interactivity_element_id: 0x390,
+    interactivity_blocks_hits: 0x4e7,
 
     rva_open_context_menu: 0x0549_781d,
     open_context_menu_prologue: [
@@ -341,6 +343,7 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
     switch_on_change_offset: 0x248,
     interactivity_click_listeners: 0x2e8,
     interactivity_element_id: 0x3c8,
+    interactivity_blocks_hits: 0x4ef,
 
     rva_open_context_menu: 0x0633_bf23,
     open_context_menu_prologue: [

@@ -56,7 +56,7 @@ const KEY_BACKUP_IMPORT: u64 = 228;
 const KEY_PLUGIN_SEARCH_FOCUS: u64 = 229;
 const KEY_PLUGIN_SEARCH_CLEAR: u64 = 230;
 const KEY_THEME_PRESET_BASE: u64 = 300; // + idx
-const KEY_THEME_FILE_BASE: u64 = 400; // + idx in list_local_themes()
+const KEY_THEME_FILE_BASE: u64 = 600; // + idx in list_local_themes() (disjoint from modal.rs 500..582)
 const KEY_PLUGIN_TOGGLE_BASE: u64 = 1000; // + plugin index
 const KEY_PLUGIN_SELECT_BASE: u64 = 2000; // + plugin index
 const KEY_SETTING_TOGGLE_BASE: u64 = 3000; // + setting idx for selected plugin
@@ -363,6 +363,7 @@ fn handle_click(key: u64) {
         }
         k if (KEY_TAB_BASE + 1..=KEY_TAB_BASE + 7).contains(&k) => {
             if let Some(page) = VencordPage::of_number((k - KEY_TAB_BASE) as u8) {
+                FILTER_DROPDOWN_OPEN.store(false, Ordering::Release);
                 SELECTION.select(Some(page));
                 notify_redraw();
             }
@@ -662,6 +663,7 @@ fn handle_click(key: u64) {
         }
         k if (KEY_PLUGIN_SELECT_BASE..KEY_PLUGIN_SELECT_BASE + 512).contains(&k) => {
             let idx = (k - KEY_PLUGIN_SELECT_BASE) as usize;
+            FILTER_DROPDOWN_OPEN.store(false, Ordering::Release);
             if let Ok(mut sel) = SELECTED_PLUGIN.lock() {
                 *sel = if *sel == Some(idx) { None } else { Some(idx) };
             }
@@ -1289,7 +1291,16 @@ unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
     let is_fav = is_plugin_favorite(&config_snap, meta.id);
 
     // 1. Header: title (left) + [Favorite ★] [Source] [Close ×] (right).
-    let title = label_text_bold(b, meta.name, 20.0, TEXT_PRIMARY);
+    let mut title_wrap_st = Style::row();
+    title_wrap_st.grow = Some(1.0);
+    title_wrap_st.shrink = Some(1.0);
+    title_wrap_st.min_width = Some(Length::Px(0.0));
+    let title = b.div_box(
+        Some(false),
+        Some(&title_wrap_st),
+        None,
+        vec![label_text_bold(b, meta.name, 20.0, TEXT_PRIMARY)],
+    );
 
     let fav_btn = build_styled_button(
         b,
@@ -1578,7 +1589,9 @@ unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
     let mut body_st = Style::column();
     body_st.gap = Some(16.0);
     body_st.width = Some(Length::Fraction(1.0));
+    body_st.min_height = Some(Length::Px(0.0));
     body_st.max_height = Some(Length::Px(420.0));
+    body_st.shrink = Some(1.0);
     body_st.scroll_y = true;
     body_st.clip = true;
     body_st.padding = Some([4.0, 4.0, 4.0, 0.0]);
@@ -1593,27 +1606,39 @@ unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
     card_st.gap = Some(16.0);
     card_st.width = Some(Length::Px(620.0));
     card_st.max_height = Some(Length::Px(660.0));
-    let card = b.div_box(
+    let card = b.div_box_occlude(
         Some(true),
         Some(&card_st),
         None,
         vec![header, subtitle, build_divider(b), body],
     );
 
-    // 5. Full-screen floating scrim backdrop (click backdrop closes modal).
-    let mut scrim_st = Style::column();
-    scrim_st.inset = Some([Some(0.0); 4]);
-    scrim_st.background = Some(BG_SCRIM);
-    scrim_st.align = Some(ALIGN_CENTER);
-    scrim_st.justify = Some(JUSTIFY_CENTER);
-    scrim_st.width = Some(Length::Fraction(1.0));
-    scrim_st.height = Some(Length::Fraction(1.0));
-    scrim_st.pointer = true;
+    // 5. Full-screen floating overlay: backdrop is a sibling behind `card` so
+    //    clicks inside `card` never bubble to the backdrop close handler.
+    let mut backdrop_st = Style::default();
+    backdrop_st.inset = Some([Some(0.0); 4]);
+    backdrop_st.background = Some(BG_SCRIM);
+    backdrop_st.width = Some(Length::Fraction(1.0));
+    backdrop_st.height = Some(Length::Fraction(1.0));
+    backdrop_st.pointer = true;
+    let backdrop = b.div_box(
+        None,
+        Some(&backdrop_st),
+        Some((KEY_PLUGIN_MODAL_CLOSE, "pv_plugin_modal_scrim")),
+        Vec::new(),
+    );
+
+    let mut overlay_st = Style::column();
+    overlay_st.inset = Some([Some(0.0); 4]);
+    overlay_st.align = Some(ALIGN_CENTER);
+    overlay_st.justify = Some(JUSTIFY_CENTER);
+    overlay_st.width = Some(Length::Fraction(1.0));
+    overlay_st.height = Some(Length::Fraction(1.0));
     Some(b.div_box(
         Some(true),
-        Some(&scrim_st),
-        Some((KEY_PLUGIN_MODAL_CLOSE, "pv_plugin_modal_scrim")),
-        vec![card],
+        Some(&overlay_st),
+        None,
+        vec![backdrop, card],
     ))
 }
 
