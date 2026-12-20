@@ -68,7 +68,8 @@ pub fn split_extension(name: &str) -> (&str, &str) {
 }
 
 fn random_alnum(len: usize) -> String {
-    const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    // Matches upstream Vencord `anonymiseFileNames` random character set.
+    const CHARS: &[u8] = b"0123456789bdfhjkmnpqrstvwxz";
     let mut seed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0x9e37_79b9_7f4a_7c15, |d| d.as_nanos() as u64)

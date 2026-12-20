@@ -7,7 +7,24 @@
 ## 1. 目前狀態
 
 - 目標：從零以 Rust 移植 Vencord（GPL-3.0-or-later，上游在 `../Vencord/`）到 Discord Phoenix（Rust + GPUI）。使用者強調核心是盡量還原 Vencord 的原始設計與 UX，包括把 Vencord 設定**嵌入 Discord 原生設定側欄與頁面**。
-- **最新工作（2026-12-20，修正 `2.0.101989` 點選 Vencord 側欄卻顯示「開發者設定」而非 Vencord 頁面）**：
+- **最新工作（2026-12-20，對照上游 `../Vencord/src/plugins/` 逐一審計全部 44 個內建外掛並修正邏輯／預設值／選項）**：
+  - 審計範圍：`crates/pv-plugins/src/` 全部 44 個外掛（其中 `customCommands` 無上游目錄；其餘 43 個均逐一對照 `../Vencord/src/plugins/` 原始碼）。
+  - 修正項目（12 個檔案）：
+    - `copy_user_urls.rs`：複製格式改為 `<https://discord.com/users/{id}>`（對齊上游尖括號抑制 embed）。
+    - `anonymise_file_names.rs`：隨機字元集改為 `0123456789bdfhjkmnpqrstvwxz`。
+    - `custom_idle.rs`：`idleTimeout` 預設改為 `10`、`remainInIdle` 預設改為 `true`。
+    - `custom_rpc.rs`：`timestampMode` 新增 `"time"`（當日 UTC 00:00 時間戳）。
+    - `fake_nitro.rs`：`emojiSize` / `stickerSize` 範圍對齊 `(16, 1024, 16)`。
+    - `ignore_activities.rs`：`listMode` 預設改為 `Whitelist`，且 `idsList` 為空時不誤殺活動（新增單元測試 `whitelist_default_keeps_activities_when_filters_empty`）。
+    - `message_logger.rs`：`logDeletedAttachments` 預設改為 `true`。
+    - `new_guild_settings.rs`：`showAllChannels` 預設改為 `true`。
+    - `no_server_emojis.rs`：新增 `shownEmojis`（`onlyUnicode` / `currentServer` / `all`）選項支援。
+    - `super_reaction_tweaks.rs`：`superReactionPlayingLimit` 範圍對齊 `(0, 100, 5)`。
+    - `view_icons.rs`：補上 `format`（`webp`/`png`/`jpg`）與 `imgSize`（`1024`/`128`/`256`/`512`/`2048`/`4096`）`setting_choices`。
+    - `view_raw.rs`：`messageContextMenu` 預設改為 `false`。
+  - 說明：`SettingDef` 的字串型預設值受限於 Rust `static` 僅能使用 `String::new()`，實際執行期預設值由 `host.get_str(key, default)` 提供；`view_icons.rs` 目前 `context_menu_items` 介面未傳入 `Host`，URL 格式／大小暫維持預設 `png?size=1024`。
+  - 驗證：`cargo test --workspace --offline` **149 passed, 0 failed, 1 ignored**（61 pv-plugins）；`cargo build --workspace --release --offline` exit 0；已刷新 `local/PhoenixVencord-Beta/` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（3,395,954 bytes）。
+- 前一最新工作（2026-12-20，修正 `2.0.101989` 點選 Vencord 側欄卻顯示「開發者設定」而非 Vencord 頁面）：
   - 根因：`PROFILE_101989.rva_developer_render` 原設為 `None`，但 `2.0.101989` 的 `settings_section`（`0x0014_0dcd`）`case 17` 仍走 `0x140141259` → `0x14a636360`（empty/view），真正的開發者頁面由獨立函式 `0x1477c5729`（RVA `0x077c_5729`）渲染。
   - 定位鏈（從 `.rdata` 字串 `developer-page` / `Developer Mode exposes context menu` 追出）：`0x147944d0f` → caller `0x1477b041b` → `0x1477b0e84` → `0x1477ac808` → `0x1477c59bf` → **`0x1477c5729`**（RVA `0x077c_5729`，len `0x7f9`，prologue `55 41 57 41 56 41 55 41 54 56 57 53`），由 wrapper `0x1477abcc5` 轉呼叫，再由 GPUI view vtable `0x1400f8050`（`.rdata` `0x15411b500`、`0x15411b528`）呼叫；回傳 32-byte `AnyElement`（`0x143865ae0` copy）。
   - 修正：`crates/pv-loader/src/build.rs` 將 `PROFILE_101989.rva_developer_render` 設為 `Some(0x077c_5729)`。

@@ -39,6 +39,14 @@ impl Plugin for ViewIcons {
         &META
     }
 
+    fn setting_choices(&self, key: &str) -> &'static [&'static str] {
+        match key {
+            "format" => &["webp", "png", "jpg"],
+            "imgSize" => &["1024", "128", "256", "512", "2048", "4096"],
+            _ => &[],
+        }
+    }
+
     fn wants(&self, _kind: &EventKind<'_>) -> bool {
         false
     }

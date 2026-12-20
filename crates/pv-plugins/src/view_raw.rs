@@ -15,7 +15,7 @@ const SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "messageContextMenu",
         description: "Show 'View Raw' in message context menu",
-        default: SettingValue::Bool(true),
+        default: SettingValue::Bool(false),
     },
     SettingDef {
         key: "sortKeys",

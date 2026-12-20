@@ -160,7 +160,7 @@ impl Plugin for CustomRpc {
 
     fn setting_choices(&self, key: &str) -> &'static [&'static str] {
         match key {
-            "timestampMode" => &["none", "now", "custom"],
+            "timestampMode" => &["none", "now", "time", "custom"],
             _ => &[],
         }
     }
@@ -225,6 +225,13 @@ impl Plugin for CustomRpc {
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis() as i64);
                 act.insert("timestamps".to_string(), json!({ "start": now_ms }));
+            }
+            "time" => {
+                let now_ms = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as i64);
+                let day_start_ms = now_ms - (now_ms % 86_400_000);
+                act.insert("timestamps".to_string(), json!({ "start": day_start_ms }));
             }
             "custom" => {
                 let start = host.get_i64("startTime", 0);

@@ -154,8 +154,7 @@ impl Plugin for FakeNitro {
 
     fn setting_range(&self, key: &str) -> Option<(i64, i64, i64)> {
         match key {
-            "emojiSize" => Some((16, 128, 16)),
-            "stickerSize" => Some((64, 320, 32)),
+            "emojiSize" | "stickerSize" => Some((16, 1024, 16)),
             _ => None,
         }
     }

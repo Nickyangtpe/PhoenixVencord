@@ -18,12 +18,12 @@ static SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "idleTimeout",
         description: "Minutes before Discord goes idle (0 = disable auto-idle)",
-        default: SettingValue::Integer(0),
+        default: SettingValue::Integer(10),
     },
     SettingDef {
         key: "remainInIdle",
         description: "Remain idle when returning until manually changed",
-        default: SettingValue::Bool(false),
+        default: SettingValue::Bool(true),
     },
     SettingDef {
         key: "preventAutoIdle",
@@ -63,9 +63,9 @@ impl Plugin for CustomIdle {
         let Event::GatewaySend { op: 3, frame } = event else {
             return Verdict::Pass;
         };
-        let timeout = host.get_i64("idleTimeout", 0);
+        let timeout = host.get_i64("idleTimeout", 10);
         let prevent = host.get_bool("preventAutoIdle", true) && timeout == 0;
-        let remain_in_idle = host.get_bool("remainInIdle", false);
+        let remain_in_idle = host.get_bool("remainInIdle", true);
 
         let Some(obj) = frame.get_mut("d").and_then(Value::as_object_mut) else {
             return Verdict::Pass;
@@ -109,6 +109,7 @@ mod tests {
     fn rewrites_idle_presence_to_online() {
         let mut cfg = Config::default();
         cfg.set_enabled("customIdle", true);
+        cfg.set_setting("customIdle", "idleTimeout", SettingValue::Integer(0));
         let mut state = HostState::new(cfg);
         let chain = Chain::new(vec![Box::new(CustomIdle)]);
         let mut frame = json!({ "op": 3, "d": { "status": "idle", "afk": true, "activities": [] } });

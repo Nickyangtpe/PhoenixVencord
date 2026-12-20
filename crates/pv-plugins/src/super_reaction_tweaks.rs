@@ -80,7 +80,7 @@ impl Plugin for SuperReactionTweaks {
 
     fn setting_range(&self, key: &str) -> Option<(i64, i64, i64)> {
         match key {
-            "superReactionPlayingLimit" => Some((0, 20, 1)),
+            "superReactionPlayingLimit" => Some((0, 100, 5)),
             _ => None,
         }
     }

@@ -44,9 +44,9 @@ impl Plugin for CopyUserUrls {
                 on_click: Arc::new(move |t| {
                     let id = t.id.or(user_id).unwrap_or(0);
                     let url = if id != 0 {
-                        format!("https://discord.com/users/{id}")
+                        format!("<https://discord.com/users/{id}>")
                     } else {
-                        "https://discord.com/users/@me".to_string()
+                        "<https://discord.com/users/@me>".to_string()
                     };
                     copy_to_clipboard(&url);
                     show_message_box("PhoenixVencord", &format!("Copied user URL to clipboard:\n{url}"));

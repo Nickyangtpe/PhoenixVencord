@@ -44,7 +44,7 @@ const SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "logDeletedAttachments",
         description: "Preserve deleted attachment URLs/names in cached messages",
-        default: SettingValue::Bool(false),
+        default: SettingValue::Bool(true),
     },
     SettingDef {
         key: "ignoreBots",
@@ -294,7 +294,7 @@ impl Plugin for MessageLogger {
                             "content".to_string(),
                             Value::String(format!("[deleted] {prev}")),
                         );
-                        if host.get_bool("logDeletedAttachments", false) {
+                        if host.get_bool("logDeletedAttachments", true) {
                             if let Some(atts) = cached.get("attachments") {
                                 obj.insert("attachments".to_string(), atts.clone());
                             }

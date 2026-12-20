@@ -72,7 +72,7 @@ impl Plugin for IgnoreActivities {
 
     fn setting_choices(&self, key: &str) -> &'static [&'static str] {
         match key {
-            "listMode" => &["Blacklist", "Whitelist"],
+            "listMode" => &["Whitelist", "Blacklist"],
             _ => &[],
         }
     }
@@ -87,12 +87,15 @@ impl Plugin for IgnoreActivities {
         };
 
         let mode_str = host.get_str("listMode", "");
-        let whitelist = if mode_str.eq_ignore_ascii_case("Whitelist") {
-            true
-        } else if mode_str.eq_ignore_ascii_case("Blacklist") {
+        let whitelist = if mode_str.eq_ignore_ascii_case("Blacklist") {
             false
+        } else if mode_str.eq_ignore_ascii_case("Whitelist") {
+            true
+        } else if host.get_bool("whitelistMode", false) {
+            true
         } else {
-            host.get_bool("whitelistMode", false)
+            // Upstream Vencord defaults `listMode` to FilterMode.Whitelist.
+            true
         };
 
         let ignore_playing = host.get_bool("ignorePlaying", false);
@@ -133,7 +136,7 @@ impl Plugin for IgnoreActivities {
                 return false;
             }
             if filters.is_empty() {
-                return !whitelist;
+                return true;
             }
             let act_name = act
                 .get("name")
@@ -174,6 +177,11 @@ mod tests {
         cfg.set_enabled("ignoreActivities", true);
         cfg.set_setting(
             "ignoreActivities",
+            "listMode",
+            SettingValue::String("Blacklist".into()),
+        );
+        cfg.set_setting(
+            "ignoreActivities",
             "ignoredNames",
             SettingValue::String("SecretGame".into()),
         );
@@ -198,5 +206,22 @@ mod tests {
         assert_eq!(chain.run_send(&mut host, 3, &mut payload), ChainOutcome::Changed);
         assert_eq!(payload["d"]["activities"].as_array().unwrap().len(), 1);
         assert_eq!(payload["d"]["activities"][0]["name"], "AllowedGame");
+    }
+
+    #[test]
+    fn whitelist_default_keeps_activities_when_filters_empty() {
+        let mut cfg = Config::default();
+        cfg.set_enabled("ignoreActivities", true);
+        let mut host = HostState::new(cfg);
+        let chain = Chain::new(vec![Box::new(IgnoreActivities)]);
+
+        let mut payload = json!({
+            "op": 3,
+            "d": {
+                "activities": [{ "name": "AllowedGame", "type": 0 }]
+            }
+        });
+        assert_eq!(chain.run_send(&mut host, 3, &mut payload), ChainOutcome::Pass);
+        assert_eq!(payload["d"]["activities"].as_array().unwrap().len(), 1);
     }
 }

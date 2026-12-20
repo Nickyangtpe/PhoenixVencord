@@ -43,7 +43,7 @@ static SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "showAllChannels",
         description: "Automatically enable Show All Channels when joining",
-        default: SettingValue::Bool(false),
+        default: SettingValue::Bool(true),
     },
 ];
 

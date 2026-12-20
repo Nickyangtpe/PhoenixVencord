@@ -6,11 +6,18 @@
 use pv_core::{Event, EventKind, Host, Plugin, PluginMeta, SettingDef, SettingValue, Verdict};
 use serde_json::Value;
 
-static SETTINGS: &[SettingDef] = &[SettingDef {
-    key: "stripInGateway",
-    description: "Strip custom server emojis from READY/GUILD_CREATE/GUILD_EMOJIS_UPDATE",
-    default: SettingValue::Bool(true),
-}];
+static SETTINGS: &[SettingDef] = &[
+    SettingDef {
+        key: "shownEmojis",
+        description: "Emojis to show: onlyUnicode, currentServer, or all",
+        default: SettingValue::String(String::new()),
+    },
+    SettingDef {
+        key: "stripInGateway",
+        description: "Strip custom server emojis from READY/GUILD_CREATE/GUILD_EMOJIS_UPDATE",
+        default: SettingValue::Bool(true),
+    },
+];
 
 static META: PluginMeta = PluginMeta {
     id: "noServerEmojis",
@@ -39,6 +46,13 @@ impl Plugin for NoServerEmojis {
         &META
     }
 
+    fn setting_choices(&self, key: &str) -> &'static [&'static str] {
+        match key {
+            "shownEmojis" => &["onlyUnicode", "currentServer", "all"],
+            _ => &[],
+        }
+    }
+
     fn wants(&self, kind: &EventKind<'_>) -> bool {
         matches!(
             kind,
@@ -52,7 +66,9 @@ impl Plugin for NoServerEmojis {
         let Event::GatewayDispatch { event_name, d } = event else {
             return Verdict::Pass;
         };
-        if !host.get_bool("stripInGateway", true) {
+        if !host.get_bool("stripInGateway", true)
+            || host.get_str("shownEmojis", "onlyUnicode").eq_ignore_ascii_case("all")
+        {
             return Verdict::Pass;
         }
         let changed = match event_name {
