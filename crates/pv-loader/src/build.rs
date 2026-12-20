@@ -121,10 +121,6 @@ pub struct BuildProfile {
     pub rva_pending_delete_record: usize,
     pub pending_delete_prologue: &'static [u8],
     pub rva_pending_delete_drop_action: usize,
-
-    // GPUI hit_test_window_controls wrapper (`lib.rs` — temporary workaround for VC RefCell re-entrancy)
-    pub rva_hit_test_window_controls: usize,
-    pub hit_test_window_controls_prologue: &'static [u8],
 }
 
 const PROLOGUE_PUSH_ALL: &[u8] = &[
@@ -257,9 +253,6 @@ pub static PROFILE_101652: BuildProfile = BuildProfile {
     rva_pending_delete_record: 0,
     pending_delete_prologue: &[],
     rva_pending_delete_drop_action: 0,
-
-    rva_hit_test_window_controls: 0,
-    hit_test_window_controls_prologue: &[],
 };
 
 pub static PROFILE_101989: BuildProfile = BuildProfile {
@@ -374,12 +367,6 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
     rva_pending_delete_record: 0x0c82_ff00,
     pending_delete_prologue: PROLOGUE_PUSH_ALL,
     rva_pending_delete_drop_action: 0x0c2d_5670,
-
-    rva_hit_test_window_controls: 0x0b8a_b2f0,
-    hit_test_window_controls_prologue: &[
-        0x55, 0x56, 0x57, 0x48, 0x81, 0xec, 0xb0, 0x00, 0x00, 0x00, 0x48, 0x8d, 0xac, 0x24, 0x80,
-        0x00, 0x00, 0x00,
-    ],
 };
 
 static ACTIVE_PROFILE: OnceLock<&'static BuildProfile> = OnceLock::new();
