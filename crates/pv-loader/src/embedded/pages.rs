@@ -19,7 +19,7 @@ use crate::{
 use pv_core::{
     show_confirm_dialog, show_message_box, ModalActionVariant, SettingValue,
 };
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 // Callback key spaces (disjoint, <= MAX_CALLBACKS = 4096 total).
@@ -53,6 +53,8 @@ const KEY_EDIT_QUICKCSS: u64 = 225;
 const KEY_RELOAD_THEMES: u64 = 226;
 const KEY_BACKUP_EXPORT: u64 = 227;
 const KEY_BACKUP_IMPORT: u64 = 228;
+const KEY_PLUGIN_SEARCH_FOCUS: u64 = 229;
+const KEY_PLUGIN_SEARCH_CLEAR: u64 = 230;
 const KEY_THEME_PRESET_BASE: u64 = 300; // + idx
 const KEY_THEME_FILE_BASE: u64 = 400; // + idx in list_local_themes()
 const KEY_PLUGIN_TOGGLE_BASE: u64 = 1000; // + plugin index
@@ -91,6 +93,222 @@ static THEME_SUBTAB: AtomicU8 = AtomicU8::new(0); // 0 = Local, 1 = Online
 static RESTART_REQUIRED: AtomicBool = AtomicBool::new(false);
 static SELECTED_PLUGIN: Mutex<Option<usize>> = Mutex::new(None);
 static LAST_ACTION_STATUS: Mutex<Option<String>> = Mutex::new(None);
+static PLUGIN_SEARCH_FOCUSED: AtomicBool = AtomicBool::new(false);
+static PLUGIN_SEARCH_QUERY: Mutex<String> = Mutex::new(String::new());
+static SEARCH_SUBCLASS_HWND: AtomicUsize = AtomicUsize::new(0);
+static SEARCH_ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+static SEARCH_HIGH_SURROGATE: std::sync::atomic::AtomicU16 =
+    std::sync::atomic::AtomicU16::new(0);
+
+const GWLP_WNDPROC: i32 = -4;
+const WM_KILLFOCUS: u32 = 0x0008;
+const WM_KEYDOWN: u32 = 0x0100;
+const WM_CHAR: u32 = 0x0102;
+const WM_LBUTTONDOWN: u32 = 0x0201;
+const WM_RBUTTONDOWN: u32 = 0x0204;
+const VK_RETURN: usize = 0x0D;
+const VK_ESCAPE: usize = 0x1B;
+const VK_CONTROL: i32 = 0x11;
+const VK_V: usize = 0x56;
+const CF_UNICODETEXT: u32 = 13;
+
+#[link(name = "user32")]
+extern "system" {
+    fn GetActiveWindow() -> *mut std::ffi::c_void;
+    fn GetForegroundWindow() -> *mut std::ffi::c_void;
+    fn SetWindowLongPtrW(
+        hwnd: *mut std::ffi::c_void,
+        n_index: i32,
+        new_long: isize,
+    ) -> isize;
+    fn CallWindowProcW(
+        prev: isize,
+        hwnd: *mut std::ffi::c_void,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize;
+    fn GetKeyState(n_virt_key: i32) -> i16;
+    fn OpenClipboard(hwnd: *mut std::ffi::c_void) -> i32;
+    fn GetClipboardData(format: u32) -> *mut std::ffi::c_void;
+    fn CloseClipboard() -> i32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GlobalLock(hmem: *mut std::ffi::c_void) -> *const u16;
+    fn GlobalUnlock(hmem: *mut std::ffi::c_void) -> i32;
+}
+
+unsafe fn read_clipboard_text() -> Option<String> {
+    if OpenClipboard(std::ptr::null_mut()) == 0 {
+        return None;
+    }
+    let h = GetClipboardData(CF_UNICODETEXT);
+    let out = if !h.is_null() {
+        let ptr = GlobalLock(h);
+        if !ptr.is_null() {
+            let mut len = 0usize;
+            while *ptr.add(len) != 0 && len < 4096 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(ptr, len);
+            let s = String::from_utf16_lossy(slice);
+            GlobalUnlock(h);
+            Some(s)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    CloseClipboard();
+    out
+}
+
+unsafe extern "system" fn search_wnd_proc(
+    hwnd: *mut std::ffi::c_void,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    let orig = SEARCH_ORIG_WNDPROC.load(Ordering::Acquire);
+    if !PLUGIN_SEARCH_FOCUSED.load(Ordering::Acquire) {
+        return if orig != 0 {
+            CallWindowProcW(orig, hwnd, msg, wparam, lparam)
+        } else {
+            0
+        };
+    }
+
+    match msg {
+        WM_KILLFOCUS => {
+            PLUGIN_SEARCH_FOCUSED.store(false, Ordering::Release);
+            SEARCH_HIGH_SURROGATE.store(0, Ordering::Release);
+            notify_redraw();
+        }
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
+            PLUGIN_SEARCH_FOCUSED.store(false, Ordering::Release);
+            SEARCH_HIGH_SURROGATE.store(0, Ordering::Release);
+            notify_redraw();
+        }
+        WM_KEYDOWN => {
+            if wparam == VK_ESCAPE || wparam == VK_RETURN {
+                PLUGIN_SEARCH_FOCUSED.store(false, Ordering::Release);
+                SEARCH_HIGH_SURROGATE.store(0, Ordering::Release);
+                notify_redraw();
+                return 0;
+            }
+            if wparam == VK_V && GetKeyState(VK_CONTROL) < 0 {
+                if let Some(clip) = read_clipboard_text() {
+                    if let Ok(mut q) = PLUGIN_SEARCH_QUERY.lock() {
+                        for ch in clip.chars() {
+                            if !ch.is_control() && q.chars().count() < 120 {
+                                q.push(ch);
+                            }
+                        }
+                    }
+                    notify_redraw();
+                }
+                return 0;
+            }
+        }
+        WM_CHAR => {
+            let code = wparam as u32;
+            if code == 0x08 {
+                SEARCH_HIGH_SURROGATE.store(0, Ordering::Release);
+                if let Ok(mut q) = PLUGIN_SEARCH_QUERY.lock() {
+                    q.pop();
+                }
+                notify_redraw();
+                return 0;
+            }
+            if code == 0x0D || code == 0x1B || code < 0x20 || code == 0x7F {
+                return 0;
+            }
+            let unit = code as u16;
+            if (0xD800..=0xDBFF).contains(&unit) {
+                SEARCH_HIGH_SURROGATE.store(unit, Ordering::Release);
+                return 0;
+            }
+            let ch_opt = if (0xDC00..=0xDFFF).contains(&unit) {
+                let hi = SEARCH_HIGH_SURROGATE.swap(0, Ordering::AcqRel);
+                if (0xD800..=0xDBFF).contains(&hi) {
+                    let cp = 0x10000 + (((hi as u32 - 0xD800) << 10) | (unit as u32 - 0xDC00));
+                    char::from_u32(cp)
+                } else {
+                    None
+                }
+            } else {
+                SEARCH_HIGH_SURROGATE.store(0, Ordering::Release);
+                char::from_u32(code)
+            };
+            if let Some(ch) = ch_opt {
+                if let Ok(mut q) = PLUGIN_SEARCH_QUERY.lock() {
+                    if q.chars().count() < 120 {
+                        q.push(ch);
+                    }
+                }
+                notify_redraw();
+            }
+            return 0;
+        }
+        _ => {}
+    }
+
+    if orig != 0 {
+        CallWindowProcW(orig, hwnd, msg, wparam, lparam)
+    } else {
+        0
+    }
+}
+
+fn ensure_search_wndproc_installed() {
+    unsafe {
+        let mut hwnd = GetActiveWindow();
+        if hwnd.is_null() {
+            hwnd = GetForegroundWindow();
+        }
+        if hwnd.is_null() {
+            return;
+        }
+        let hwnd_addr = hwnd as usize;
+        if SEARCH_SUBCLASS_HWND.load(Ordering::Acquire) == hwnd_addr {
+            return;
+        }
+        if SEARCH_SUBCLASS_HWND
+            .compare_exchange(0, hwnd_addr, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            let prev = SetWindowLongPtrW(
+                hwnd,
+                GWLP_WNDPROC,
+                search_wnd_proc as *const () as usize as isize,
+            );
+            if prev != 0 {
+                SEARCH_ORIG_WNDPROC.store(prev, Ordering::Release);
+            } else {
+                SEARCH_SUBCLASS_HWND.store(0, Ordering::Release);
+            }
+        }
+    }
+}
+
+fn current_search_query() -> String {
+    PLUGIN_SEARCH_QUERY
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+pub(crate) fn plugin_matches_query(meta: &pv_core::PluginMeta, query_lower: &str) -> bool {
+    if query_lower.is_empty() {
+        return true;
+    }
+    meta.name.to_lowercase().contains(query_lower)
+        || meta.id.to_lowercase().contains(query_lower)
+        || meta.description.to_lowercase().contains(query_lower)
+}
 
 pub fn ensure_handlers_registered() {
     if !HANDLERS_INIT.swap(true, Ordering::AcqRel) {
@@ -126,7 +344,23 @@ fn handle_click(key: u64) {
     if super::modal::handle_modal_click(key) {
         return;
     }
+    if key != KEY_PLUGIN_SEARCH_FOCUS && key != KEY_PLUGIN_SEARCH_CLEAR {
+        PLUGIN_SEARCH_FOCUSED.store(false, Ordering::Release);
+    }
     match key {
+        KEY_PLUGIN_SEARCH_FOCUS => {
+            ensure_search_wndproc_installed();
+            PLUGIN_SEARCH_FOCUSED.store(true, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_PLUGIN_SEARCH_CLEAR => {
+            if let Ok(mut q) = PLUGIN_SEARCH_QUERY.lock() {
+                q.clear();
+            }
+            ensure_search_wndproc_installed();
+            PLUGIN_SEARCH_FOCUSED.store(true, Ordering::Release);
+            notify_redraw();
+        }
         k if (KEY_TAB_BASE + 1..=KEY_TAB_BASE + 7).contains(&k) => {
             if let Some(page) = VencordPage::of_number((k - KEY_TAB_BASE) as u8) {
                 SELECTION.select(Some(page));
@@ -1516,6 +1750,9 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
     // 3. Filters section (direct translation of index.tsx lines 267-308 + .vc-plugins-filter-controls).
     let filter = current_filter();
     let dropdown_open = FILTER_DROPDOWN_OPEN.load(Ordering::Acquire);
+    let search_focused = PLUGIN_SEARCH_FOCUSED.load(Ordering::Acquire);
+    let search_query = current_search_query();
+    let search_query_lower = search_query.trim().to_lowercase();
     let filter_section = {
         let mut search_st = Style::row();
         search_st.align = Some(ALIGN_CENTER);
@@ -1524,14 +1761,43 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
         search_st.padding = Some([0.0, 12.0, 0.0, 12.0]);
         search_st.radius = Some(8.0);
         search_st.background = Some(BG_INPUT);
-        search_st.border = Some((1.0, BORDER_SUBTLE));
+        search_st.border = Some((1.0, if search_focused { BG_ACCENT } else { BORDER_SUBTLE }));
         search_st.width = Some(Length::Fraction(1.0));
         search_st.pointer = true;
+        let search_text = if search_query.is_empty() {
+            if search_focused {
+                styled_text(b, SharedString::of("|"), 14.0, TEXT_PRIMARY)
+            } else {
+                label_text(b, "Search for a plugin...", 14.0, TEXT_MUTED)
+            }
+        } else {
+            let display = if search_focused {
+                format!("{search_query}|")
+            } else {
+                search_query.clone()
+            };
+            styled_text(b, SharedString::from_owned(display), 14.0, TEXT_PRIMARY)
+        };
+        let mut search_children = vec![search_text];
+        if !search_query.is_empty() {
+            let mut clear_st = Style::row();
+            clear_st.align = Some(ALIGN_CENTER);
+            clear_st.justify = Some(JUSTIFY_CENTER);
+            clear_st.padding = Some([2.0, 6.0, 2.0, 6.0]);
+            clear_st.radius = Some(4.0);
+            clear_st.pointer = true;
+            search_children.push(b.div_box(
+                Some(false),
+                Some(&clear_st),
+                Some((KEY_PLUGIN_SEARCH_CLEAR, "pv_plugin_search_clear")),
+                vec![label_text(b, "×", 16.0, TEXT_MUTED)],
+            ));
+        }
         let search_box = b.div_box(
             Some(false),
             Some(&search_st),
-            Some((KEY_QUICK_WIN32_UI, "pv_plugin_search_box")),
-            vec![label_text(b, "Search for a plugin...", 14.0, TEXT_MUTED)],
+            Some((KEY_PLUGIN_SEARCH_FOCUS, "pv_plugin_search_box")),
+            search_children,
         );
 
         // Left half: Select dropdown matching upstream Select ("Show All ▾").
@@ -1667,6 +1933,9 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             PluginFilter::Enabled if !enabled => continue,
             PluginFilter::Disabled if enabled => continue,
             _ => {}
+        }
+        if !plugin_matches_query(meta, &search_query_lower) {
+            continue;
         }
         if meta.required {
             required_entries.push((is_fav, meta.name, idx, plugin, enabled));
@@ -2369,4 +2638,27 @@ fn truncate_card_desc(desc: &'static str) -> SharedString {
     }
     let cut = if last_space > end / 2 { last_space } else { end };
     SharedString::from_owned(format!("{}...", desc[..cut].trim_end()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plugin_matches_query;
+    use pv_core::PluginMeta;
+
+    const TEST_META: PluginMeta = PluginMeta {
+        id: "messageLogger",
+        name: "MessageLogger",
+        description: "Logs deleted and edited messages.",
+        vencord_source: "src/plugins/messageLogger/index.tsx",
+        required: false,
+        settings: &[],
+    };
+
+    #[test]
+    fn plugin_search_matches_name_id_and_description_case_insensitively() {
+        assert!(plugin_matches_query(&TEST_META, ""));
+        assert!(plugin_matches_query(&TEST_META, "messagelog"));
+        assert!(plugin_matches_query(&TEST_META, "deleted"));
+        assert!(!plugin_matches_query(&TEST_META, "fakenitro"));
+    }
 }
