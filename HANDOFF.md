@@ -7,7 +7,14 @@
 ## 1. 目前狀態
 
 - 目標：從零以 Rust 移植 Vencord（GPL-3.0-or-later，上游在 `../Vencord/`）到 Discord Phoenix（Rust + GPUI）。使用者強調核心是盡量還原 Vencord 的原始設計與 UX，包括把 Vencord 設定**嵌入 Discord 原生設定側欄與頁面**。
-- **最新工作（2026-12-20，修正 GPUI 設定頁區塊白色閃爍與 `ElementId` 衝突）**：
+- **最新工作（2026-12-20，Plugins 分頁字重、卡片排版與細節對齊示範圖）**：
+  - 依 `pasted-image-1.png` 與 `pasted-image-2.png` 對比，為 `crates/pv-loader/src/embedded/style.rs` 補上 `StyleRefinement` 的 `FONT_WEIGHT`（offset `0x30`，`WEIGHT_MEDIUM=500` / `WEIGHT_SEMIBOLD=600` / `WEIGHT_BOLD=700`）並納入單元測試。
+  - 更新 `crates/pv-loader/src/embedded/pages.rs`：
+    - 為區塊標題（`Plugin Management`、`Filters`、`Plugins`、`Required Plugins`、`Manage plugin UI elements`）、插件卡片標題與彈窗標題套用粗體／半粗體。
+    - 卡片簡介改由 `truncate_card_desc` 穩定截斷至單卡 2 行高度（`36px`），確保兩欄每列高度完全對齊，不再因長簡介撐開單側卡片；`info_btn` 改用 `ⓘ`（無設定）/`⚙`（有設定）。
+    - 搜尋框移除右側多餘的 `Ctrl+Shift+V` 文字，右側下拉佔位改回上游的 `Filter by Tags ▾`，`BG_SURFACE` 調深為 `#1a1b1f` 以貼近 Phoenix 深色設定背景。
+  - **驗證**：`cargo test --workspace --offline` **153 passed, 0 failed, 1 ignored**；`cargo build --workspace --release --offline` exit 0；已更新 `local/PhoenixVencord-Beta/` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`（3,497,893 bytes）。
+- 前一最新工作（2026-12-20，修正 GPUI 設定頁區塊白色閃爍與 `ElementId` 衝突）：
   - 根因排查發現 3 個會導致 GPUI 重繪不穩定與白色閃爍的問題：
     1. **`ElementId` 衝突**：`build_plugin_card` 中 `info_btn` 與 `switch_only` 同時使用 `meta.name` 作為 `ElementId`（每幀 44 處衝突），且 `PluginModal`／`Themes` 內多個按鈕共用 `pv_int_dec`、`pv_int_inc`、`pv_choice_pill`、`pv_plugin_action`、`pv_theme_file`。已於 `crates/pv-loader/src/embedded/gpui.rs` 新增 `unique_click_element_id(key, prefix)`（快取於 `ELEMENT_ID_CACHE`，上限 `MAX_CALLBACKS`），確保每個可點擊控制項具備唯一且穩定的 `ElementId`，並補上單元測試 `unique_click_element_id_avoids_collisions_and_reuses`。
     2. **過度巢狀 `overflow: clip` + `opacity`**：`build_plugin_card` 在捲動容器內對 44 張卡片的 `card_st`、`name_row_st`、`note_st` 全數開啟 `clip = true`（約 132 層 GPU 裁切遮罩），並對必要插件套用 `opacity: 0.6`；已於 `pages.rs` 與 `modal.rs` 移除外層/卡片內冗餘 `clip = true`（僅保留兩個捲動容器 `pv_settings_page_scroll` 與 `pv_plugin_modal_scroll`），並將必要插件改為較暗色底 `BG_CARD_ALT` 與 `TEXT_MUTED` 標題。

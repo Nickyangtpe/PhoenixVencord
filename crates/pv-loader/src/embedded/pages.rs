@@ -7,7 +7,10 @@
 
 use super::gpui::{notify_redraw, register_handlers, AnySlot, Builders, SharedString};
 use super::selection::{VencordPage, SELECTION};
-use super::style::{Hsla, Length, Style, ALIGN_CENTER, JUSTIFY_CENTER, JUSTIFY_SPACE_BETWEEN};
+use super::style::{
+    Hsla, Length, Style, ALIGN_CENTER, JUSTIFY_CENTER, JUSTIFY_SPACE_BETWEEN, WEIGHT_BOLD,
+    WEIGHT_SEMIBOLD,
+};
 use crate::{
     build, ensure_quickcss_file, export_settings_json, host_state, import_settings_json,
     list_local_themes, mark_theme_dirty, open_path_in_shell, plugin_chain,
@@ -617,7 +620,7 @@ fn handle_switch(key: u64, on: bool) {
 
 // Exact Discord dark-theme palette matching upstream Vencord CSS variables
 // (--card-background-default, --background-floating, --border-subtle, --brand-500, etc.).
-const BG_SURFACE: Hsla = Hsla { h: 0.62, s: 0.04, l: 0.14, a: 1.0 }; // #222327
+const BG_SURFACE: Hsla = Hsla { h: 0.62, s: 0.05, l: 0.11, a: 1.0 }; // #1a1b1f (matches Phoenix dark settings surface)
 const BG_CARD: Hsla = Hsla { h: 0.62, s: 0.06, l: 0.18, a: 1.0 }; // #2b2d31
 const BG_CARD_ALT: Hsla = Hsla { h: 0.62, s: 0.05, l: 0.16, a: 1.0 }; // #27282c
 const BG_MODAL: Hsla = Hsla { h: 0.61, s: 0.05, l: 0.20, a: 1.0 }; // #313338
@@ -961,14 +964,14 @@ unsafe fn build_plugin_card(
     name_row_st.shrink = Some(1.0);
     name_row_st.min_width = Some(Length::Px(0.0));
     let title_color = if is_required { TEXT_MUTED } else { TEXT_PRIMARY };
-    let mut name_items = vec![label_text(b, meta.name, 15.0, title_color)];
+    let mut name_items = vec![label_text_bold(b, meta.name, 14.5, title_color)];
     if is_favorite {
         name_items.push(label_text(b, "★", 12.0, TEXT_FAVORITE));
     }
     let name_col = b.div_box(Some(false), Some(&name_row_st), None, name_items);
 
     // .vc-plugins-info-button { width: 24px; height: 24px; padding: 0; background: transparent; }
-    let icon_glyph = if !meta.settings.is_empty() { "⚙" } else { "i" };
+    let icon_glyph = if !meta.settings.is_empty() { "⚙" } else { "ⓘ" };
     let mut info_btn_st = Style::row();
     info_btn_st.align = Some(ALIGN_CENTER);
     info_btn_st.justify = Some(JUSTIFY_CENTER);
@@ -981,14 +984,14 @@ unsafe fn build_plugin_card(
         Some(false),
         Some(&info_btn_st),
         Some((KEY_PLUGIN_SELECT_BASE + idx as u64, meta.name)),
-        vec![label_text(b, icon_glyph, 14.0, TEXT_MUTED)],
+        vec![label_text(b, icon_glyph, 16.0, TEXT_MUTED)],
     );
 
     let sw = b.switch_only(meta.name, enabled, KEY_PLUGIN_TOGGLE_BASE + idx as u64);
 
     let mut right_st = Style::row();
     right_st.align = Some(ALIGN_CENTER);
-    right_st.gap = Some(8.0);
+    right_st.gap = Some(6.0);
     right_st.shrink = Some(0.0);
     let right = b.div_box(Some(false), Some(&right_st), None, vec![info_btn, sw]);
 
@@ -1000,24 +1003,29 @@ unsafe fn build_plugin_card(
     header_st.min_width = Some(Length::Px(0.0));
     let header = b.div_box(Some(false), Some(&header_st), None, vec![name_col, right]);
 
-    // .vc-addon-note { min-height: 36px; }
-    // Avoid nesting `overflow: clip` inside every card inside the scrolling container
-    // to prevent GPUI compositor mask thrashing / white flashes on Windows.
+    // .vc-addon-note { height: 36px; overflow: hidden; }
+    // Clamp description text length in Rust rather than using nested `overflow: clip`
+    // so every card keeps uniform 2-line height without GPUI clip-mask thrashing.
     let mut note_st = Style::column();
-    note_st.min_height = Some(Length::Px(36.0));
+    note_st.height = Some(Length::Px(36.0));
     note_st.width = Some(Length::Fraction(1.0));
     note_st.min_width = Some(Length::Px(0.0));
+    let desc_color = if is_required {
+        Hsla { a: 0.6, ..TEXT_MUTED }
+    } else {
+        TEXT_MUTED
+    };
     let desc = b.div_box(
         Some(true),
         Some(&note_st),
         None,
-        vec![label_text(b, meta.description, 13.0, TEXT_MUTED)],
+        vec![styled_text(b, truncate_card_desc(meta.description), 13.0, desc_color)],
     );
 
     // .vc-addon-card { background: --card-background-default; border: 1px solid --border-subtle;
     //                  border-radius: 8px; padding: 12px; width: 100%; }
     let mut card_st = Style::column();
-    card_st.gap = Some(8.0);
+    card_st.gap = Some(6.0);
     card_st.padding = Some([12.0, 12.0, 12.0, 12.0]);
     card_st.radius = Some(8.0);
     card_st.background = Some(if is_required { BG_CARD_ALT } else { BG_CARD });
@@ -1043,7 +1051,7 @@ unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
     let is_fav = is_plugin_favorite(&config_snap, meta.id);
 
     // 1. Header: title (left) + [Favorite ★] [Source] [Close ×] (right).
-    let title = label_text(b, meta.name, 20.0, TEXT_PRIMARY);
+    let title = label_text_bold(b, meta.name, 20.0, TEXT_PRIMARY);
 
     let fav_btn = build_styled_button(
         b,
@@ -1417,7 +1425,7 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
                 Some(&st),
                 None,
                 vec![
-                    label_text(b, "Restart required!", 16.0, TEXT_PRIMARY),
+                    label_text_bold(b, "Restart required!", 16.0, TEXT_PRIMARY),
                     label_text(
                         b,
                         "Restart now to apply new plugins and their settings",
@@ -1441,7 +1449,7 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
                 Some(&st),
                 None,
                 vec![
-                    label_text(b, "Plugin Management", 16.0, TEXT_PRIMARY),
+                    label_text_bold(b, "Plugin Management", 16.0, TEXT_PRIMARY),
                     label_text(
                         b,
                         "Press the cog wheel or info icon to get more info on a plugin",
@@ -1469,7 +1477,7 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             Some(&left_st),
             None,
             vec![
-                label_text(b, "Manage plugin UI elements", 14.0, TEXT_PRIMARY),
+                label_text_semibold(b, "Manage plugin UI elements", 14.0, TEXT_PRIMARY),
                 label_text(
                     b,
                     "Allows you to hide buttons you don't like",
@@ -1501,10 +1509,6 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
         .lock()
         .map(|h| h.config.clone())
         .unwrap_or_default();
-    let enabled_total = plugins
-        .iter()
-        .filter(|p| config_snap.is_enabled(p.meta().id, p.meta().required))
-        .count();
 
     // 3. Filters section (direct translation of index.tsx lines 267-308 + .vc-plugins-filter-controls).
     let filter = current_filter();
@@ -1524,10 +1528,7 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             Some(false),
             Some(&search_st),
             Some((KEY_QUICK_WIN32_UI, "pv_plugin_search_box")),
-            vec![
-                label_text(b, "Search for a plugin...", 14.0, TEXT_MUTED),
-                label_text(b, "Ctrl+Shift+V", 11.5, TEXT_MUTED),
-            ],
+            vec![label_text(b, "Search for a plugin...", 14.0, TEXT_MUTED)],
         );
 
         // Left half: Select dropdown matching upstream Select ("Show All ▾").
@@ -1572,12 +1573,7 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             Some(&tags_box_st),
             None,
             vec![
-                styled_text(
-                    b,
-                    SharedString::from_owned(format!("Active: {enabled_total} / {}", plugins.len())),
-                    13.5,
-                    TEXT_MUTED,
-                ),
+                label_text(b, "Filter by Tags", 13.5, TEXT_MUTED),
                 label_text(b, "▾", 13.0, TEXT_MUTED),
             ],
         );
@@ -1589,7 +1585,7 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             b.div_box(Some(false), Some(&ctrl_row_st), None, vec![select_box, tags_box]);
 
         let mut sec_items = vec![
-            label_text(b, "Filters", 16.0, TEXT_PRIMARY),
+            label_text_bold(b, "Filters", 16.0, TEXT_PRIMARY),
             search_box,
             ctrl_row,
         ];
@@ -1681,7 +1677,7 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
         info_card,
         ui_elements_card,
         filter_section,
-        label_text(b, "Plugins", 16.0, TEXT_PRIMARY),
+        label_text_bold(b, "Plugins", 16.0, TEXT_PRIMARY),
     ];
     if optional_cards.is_empty() {
         children.push(label_text(
@@ -1696,7 +1692,7 @@ unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
 
     // 5. Divider + Required Plugins section matching upstream.
     children.push(build_divider(b));
-    children.push(label_text(b, "Required Plugins", 16.0, TEXT_PRIMARY));
+    children.push(label_text_bold(b, "Required Plugins", 16.0, TEXT_PRIMARY));
     if required_cards.is_empty() {
         children.push(label_text(
             b,
@@ -2296,10 +2292,49 @@ unsafe fn label_text(b: &Builders, text: &'static str, size: f32, color: Hsla) -
     styled_text(b, SharedString::of(text), size, color)
 }
 
+unsafe fn label_text_bold(b: &Builders, text: &'static str, size: f32, color: Hsla) -> AnySlot {
+    styled_text_weighted(b, SharedString::of(text), size, color, Some(WEIGHT_BOLD))
+}
+
+unsafe fn label_text_semibold(b: &Builders, text: &'static str, size: f32, color: Hsla) -> AnySlot {
+    styled_text_weighted(b, SharedString::of(text), size, color, Some(WEIGHT_SEMIBOLD))
+}
+
 unsafe fn styled_text(b: &Builders, ss: SharedString, size: f32, color: Hsla) -> AnySlot {
+    styled_text_weighted(b, ss, size, color, None)
+}
+
+unsafe fn styled_text_weighted(
+    b: &Builders,
+    ss: SharedString,
+    size: f32,
+    color: Hsla,
+    weight: Option<f32>,
+) -> AnySlot {
     let txt = b.text(ss);
     let mut st = Style::default();
     st.text_size = Some(size);
     st.text_color = Some(color);
+    st.font_weight = weight;
     b.div_box(None, Some(&st), None, vec![txt])
+}
+
+fn truncate_card_desc(desc: &'static str) -> SharedString {
+    const MAX_CHARS: usize = 74;
+    if desc.chars().count() <= MAX_CHARS {
+        return SharedString::of(desc);
+    }
+    let mut end = 0;
+    let mut last_space = 0;
+    for (count, (idx, ch)) in desc.char_indices().enumerate() {
+        if count >= MAX_CHARS - 3 {
+            break;
+        }
+        if ch.is_whitespace() {
+            last_space = idx;
+        }
+        end = idx + ch.len_utf8();
+    }
+    let cut = if last_space > end / 2 { last_space } else { end };
+    SharedString::from_owned(format!("{}...", desc[..cut].trim_end()))
 }

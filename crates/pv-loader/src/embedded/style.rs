@@ -26,6 +26,7 @@ const AUTO: u32 = 0xffff_ffff;
 pub const SIZE: usize = 0x280;
 
 // Field offsets in StyleRefinement (Phoenix 2.0.101652).
+const FONT_WEIGHT: usize = 0x30;
 const FONT_SIZE: usize = 0x38;
 const STRIKE: usize = 0x40;
 const STRIKE_THICKNESS: usize = 0x54;
@@ -82,6 +83,10 @@ pub const ALIGN_CENTER: u8 = 4;
 pub const JUSTIFY_CENTER: u8 = 4;
 pub const JUSTIFY_SPACE_BETWEEN: u8 = 6;
 pub const JUSTIFY_END: u8 = 2;
+/// `FontWeight` values (`FontWeight(pub f32)` in GPUI).
+pub const WEIGHT_MEDIUM: f32 = 500.0;
+pub const WEIGHT_SEMIBOLD: f32 = 600.0;
+pub const WEIGHT_BOLD: f32 = 700.0;
 
 /// An HSLA colour, each component 0.0..=1.0.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -218,6 +223,7 @@ pub struct Style {
     pub inset: Option<[Option<f32>; 4]>,
     pub text_color: Option<Hsla>,
     pub text_size: Option<f32>,
+    pub font_weight: Option<f32>,
     pub opacity: Option<f32>,
     pub strike: bool,
     pub pointer: bool,
@@ -352,6 +358,9 @@ impl Style {
         if let Some(px) = self.text_size {
             out.push(pixels_field(FONT_SIZE, NO_ABSOLUTE, px));
         }
+        if let Some(w) = self.font_weight {
+            out.push(some_words(FONT_WEIGHT, &[w]));
+        }
         out
     }
 }
@@ -400,6 +409,7 @@ mod tests {
         let put = |b: &mut [u8; SIZE], at: usize, v: u32| {
             b[at..at + 4].copy_from_slice(&v.to_le_bytes());
         };
+        put(&mut buf, FONT_WEIGHT, NONE);
         put(&mut buf, FONT_SIZE, NO_ABSOLUTE);
         put(&mut buf, STRIKE, NO_STRIKE);
         put(&mut buf, STRIKE_THICKNESS, 0);
@@ -452,6 +462,7 @@ mod tests {
             radius: Some(8.0),
             text_color: Some(Hsla::rgb(0xdbdee1, 1.0)),
             text_size: Some(14.0),
+            font_weight: Some(WEIGHT_BOLD),
             ..Style::column()
         };
         assert!(unsafe { write(buf.as_mut_ptr(), &style) });
