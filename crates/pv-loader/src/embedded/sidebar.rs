@@ -82,7 +82,7 @@ pub fn install(base: usize) -> Result<(), String> {
 
     let client_vt = read_and_validate_row_vtable(base + prof.rva_row_vtable)
         .ok_or_else(|| "sidebar client row vtable validation failed".to_string())?;
-    for page in 0..=7u8 {
+    for page in 0..=8u8 {
         if wrapper_vtable(client_vt, page).is_none() {
             return Err(format!("failed to build wrapper vtable {page}"));
         }

@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicUsize, Ordering
 use std::sync::{Arc, Mutex};
 
 // Callback key spaces (disjoint, <= MAX_CALLBACKS = 4096 total).
-const KEY_TAB_BASE: u64 = 100; // + 1..=7
+const KEY_TAB_BASE: u64 = 100; // + 1..=8
 const KEY_QUICK_LOG: u64 = 200;
 const KEY_QUICK_WIN32_UI: u64 = 201;
 const KEY_QUICK_ANALYTICS: u64 = 202;
@@ -55,6 +55,20 @@ const KEY_BACKUP_EXPORT: u64 = 227;
 const KEY_BACKUP_IMPORT: u64 = 228;
 const KEY_PLUGIN_SEARCH_FOCUS: u64 = 229;
 const KEY_PLUGIN_SEARCH_CLEAR: u64 = 230;
+const KEY_MCP_TOGGLE_SERVER: u64 = 240;
+const KEY_MCP_MODE_UI: u64 = 241;
+const KEY_MCP_MODE_API: u64 = 242;
+const KEY_MCP_TOGGLE_READONLY: u64 = 243;
+const KEY_MCP_TOGGLE_APPROVAL: u64 = 244;
+const KEY_MCP_TOGGLE_AUDIT: u64 = 245;
+const KEY_MCP_TTL_DEC: u64 = 246;
+const KEY_MCP_TTL_INC: u64 = 247;
+const KEY_MCP_PORT_DEC: u64 = 248;
+const KEY_MCP_PORT_INC: u64 = 249;
+const KEY_MCP_TEST_QUEUED_APPROVAL: u64 = 250;
+const KEY_MCP_CLEAR_AUDIT: u64 = 251;
+const KEY_MCP_APPROVE_BASE: u64 = 700; // + idx (max 50)
+const KEY_MCP_DENY_BASE: u64 = 760; // + idx (max 50)
 const KEY_THEME_PRESET_BASE: u64 = 300; // + idx
 const KEY_THEME_FILE_BASE: u64 = 600; // + idx in list_local_themes() (disjoint from modal.rs 500..582)
 const KEY_PLUGIN_TOGGLE_BASE: u64 = 1000; // + plugin index
@@ -361,12 +375,180 @@ fn handle_click(key: u64) {
             PLUGIN_SEARCH_FOCUSED.store(true, Ordering::Release);
             notify_redraw();
         }
-        k if (KEY_TAB_BASE + 1..=KEY_TAB_BASE + 7).contains(&k) => {
+        k if (KEY_TAB_BASE + 1..=KEY_TAB_BASE + 8).contains(&k) => {
             if let Some(page) = VencordPage::of_number((k - KEY_TAB_BASE) as u8) {
                 FILTER_DROPDOWN_OPEN.store(false, Ordering::Release);
                 SELECTION.select(Some(page));
                 notify_redraw();
             }
+        }
+        KEY_MCP_TOGGLE_SERVER => {
+            if super::mcp::is_server_running() {
+                super::mcp::stop_server();
+                set_status("MCP server stopped.");
+            } else {
+                match super::mcp::start_server() {
+                    Ok(port) => set_status(format!("MCP server listening on 127.0.0.1:{port}/mcp (no HTML).")),
+                    Err(e) => {
+                        if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                            s.last_error = Some(e.clone());
+                        }
+                        set_status(format!("MCP start failed: {e}"));
+                    }
+                }
+            }
+            notify_redraw();
+        }
+        KEY_MCP_MODE_UI => {
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                s.config.mode = super::mcp::McpMode::UiInteraction;
+                s.push_audit("mode_changed", "ui_interaction");
+                let _ = super::mcp::save_mcp_config(&s.config);
+            }
+            notify_redraw();
+        }
+        KEY_MCP_MODE_API => {
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                s.config.mode = super::mcp::McpMode::ApiRequest;
+                s.push_audit("mode_changed", "api_request");
+                let _ = super::mcp::save_mcp_config(&s.config);
+            }
+            notify_redraw();
+        }
+        KEY_MCP_TOGGLE_READONLY => {
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                s.config.read_only = !s.config.read_only;
+                let ro = s.config.read_only;
+                s.push_audit("setting_changed", &format!("read_only={ro}"));
+                let _ = super::mcp::save_mcp_config(&s.config);
+            }
+            notify_redraw();
+        }
+        KEY_MCP_TOGGLE_APPROVAL => {
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                s.config.require_approval = !s.config.require_approval;
+                let ra = s.config.require_approval;
+                s.push_audit("setting_changed", &format!("require_approval={ra}"));
+                let _ = super::mcp::save_mcp_config(&s.config);
+            }
+            notify_redraw();
+        }
+        KEY_MCP_TOGGLE_AUDIT => {
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                s.config.audit_enabled = !s.config.audit_enabled;
+                let _ = super::mcp::save_mcp_config(&s.config);
+            }
+            notify_redraw();
+        }
+        KEY_MCP_TTL_DEC => {
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                let cur = s.config.clamped_ttl();
+                s.config.approval_ttl_secs = cur
+                    .saturating_sub(30)
+                    .max(super::mcp::MIN_APPROVAL_TTL_SECS);
+                let _ = super::mcp::save_mcp_config(&s.config);
+            }
+            notify_redraw();
+        }
+        KEY_MCP_TTL_INC => {
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                let cur = s.config.clamped_ttl();
+                s.config.approval_ttl_secs = cur
+                    .saturating_add(30)
+                    .min(super::mcp::MAX_APPROVAL_TTL_SECS);
+                let _ = super::mcp::save_mcp_config(&s.config);
+            }
+            notify_redraw();
+        }
+        KEY_MCP_PORT_DEC => {
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                if s.config.bind_port > 1025 {
+                    s.config.bind_port -= 1;
+                    let _ = super::mcp::save_mcp_config(&s.config);
+                }
+            }
+            notify_redraw();
+        }
+        KEY_MCP_PORT_INC => {
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                if s.config.bind_port < 65534 {
+                    s.config.bind_port += 1;
+                    let _ = super::mcp::save_mcp_config(&s.config);
+                }
+            }
+            notify_redraw();
+        }
+        KEY_MCP_TEST_QUEUED_APPROVAL => {
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                s.create_approval(
+                    "send_message",
+                    "POST",
+                    "/channels/{channel_id}/messages",
+                    super::mcp::RiskLevel::Write,
+                    "dry-run test approval".to_string(),
+                    serde_json::json!({ "content": "[test] approval gate check", "dry_run": true }),
+                    now,
+                );
+            }
+            notify_redraw();
+        }
+        KEY_MCP_CLEAR_AUDIT => {
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                s.audit.clear();
+            }
+            notify_redraw();
+        }
+        k if (KEY_MCP_APPROVE_BASE..KEY_MCP_APPROVE_BASE + 50).contains(&k) => {
+            let idx = (k - KEY_MCP_APPROVE_BASE) as usize;
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                if let Some(id) = s
+                    .approval_order
+                    .iter()
+                    .rev()
+                    .filter(|id| {
+                        s.approvals
+                            .get(*id)
+                            .is_some_and(|r| r.status == super::mcp::ApprovalStatus::Pending)
+                    })
+                    .nth(idx)
+                    .cloned()
+                {
+                    let _ = s.decide_approval(&id, true, now);
+                }
+            }
+            notify_redraw();
+        }
+        k if (KEY_MCP_DENY_BASE..KEY_MCP_DENY_BASE + 50).contains(&k) => {
+            let idx = (k - KEY_MCP_DENY_BASE) as usize;
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                if let Some(id) = s
+                    .approval_order
+                    .iter()
+                    .rev()
+                    .filter(|id| {
+                        s.approvals
+                            .get(*id)
+                            .is_some_and(|r| r.status == super::mcp::ApprovalStatus::Pending)
+                    })
+                    .nth(idx)
+                    .cloned()
+                {
+                    let _ = s.decide_approval(&id, false, now);
+                }
+            }
+            notify_redraw();
         }
         KEY_QUICK_WIN32_UI => {
             crate::ui::spawn_settings_ui_thread();
@@ -896,6 +1078,7 @@ pub unsafe fn build_page(b: &Builders, page: VencordPage) -> AnySlot {
     match page {
         VencordPage::Vencord => children.push(build_vencord_tab(b)),
         VencordPage::Plugins => children.push(build_plugins_tab(b)),
+        VencordPage::Mcp => children.push(build_mcp_tab(b)),
         VencordPage::Themes => children.push(build_themes_tab(b)),
         VencordPage::Updater => children.push(build_updater_tab(b)),
         VencordPage::Cloud => children.push(build_cloud_tab(b)),
@@ -2528,6 +2711,291 @@ unsafe fn build_backup_tab(b: &Builders) -> AnySlot {
             label_text(b, "Settings Export contains:", 13.0, TEXT_PRIMARY),
             label_text(b, list_text, 13.0, TEXT_MUTED),
             btns,
+        ],
+    )
+}
+
+unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
+    use super::mcp::{is_server_running, bound_port, mcp_state, ApprovalStatus, McpMode, API_TOOLS};
+
+    let running = is_server_running();
+    let active_port = bound_port();
+    let (cfg, pending, audit_lines, last_err) = mcp_state()
+        .lock()
+        .map(|mut s| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            s.expire_stale(now);
+            let pend: Vec<_> = s
+                .approval_order
+                .iter()
+                .rev()
+                .filter_map(|id| s.approvals.get(id).cloned())
+                .filter(|r| r.status == ApprovalStatus::Pending)
+                .take(10)
+                .collect();
+            let aud: Vec<String> = s
+                .audit
+                .iter()
+                .rev()
+                .take(10)
+                .map(|e| format!("[{}] {}: {}", e.ts, e.action, e.detail))
+                .collect();
+            (s.config.clone(), pend, aud, s.last_error.clone())
+        })
+        .unwrap_or_default();
+
+    let status_text = if running {
+        format!(
+            "Running on http://127.0.0.1:{active_port}/mcp (JSON-RPC 2.0, loopback-only, no HTML dashboard)\nMode: {} | Tools: {} | Pending Approvals: {}",
+            cfg.mode.label(),
+            API_TOOLS.len(),
+            pending.len()
+        )
+    } else {
+        format!(
+            "Stopped (will bind http://127.0.0.1:{}/mcp when started)\nMode: {} | Tools: {} | Pending Approvals: {}",
+            cfg.bind_port,
+            cfg.mode.label(),
+            API_TOOLS.len(),
+            pending.len()
+        )
+    };
+    let status_btn = build_styled_button(
+        b,
+        if running { "Stop MCP Server" } else { "Start MCP Server" },
+        KEY_MCP_TOGGLE_SERVER,
+        "pv_mcp_toggle_srv",
+        if running {
+            Hsla { h: 0.0, s: 0.72, l: 0.50, a: 1.0 }
+        } else {
+            BG_ACCENT
+        },
+    );
+    let mut header_extra = vec![status_btn];
+    if let Some(err) = last_err {
+        header_extra.push(styled_text(
+            b,
+            SharedString::from_owned(format!("Last error: {err}")),
+            12.0,
+            Hsla { h: 0.0, s: 0.85, l: 0.65, a: 1.0 },
+        ));
+    }
+    let header_card = build_card(
+        b,
+        "MCP Integration (Embedded Native UI)",
+        Some(SharedString::from_owned(status_text)),
+        header_extra,
+    );
+
+    // Method selector: 1. UI Interaction (Recommended), 2. API Requests (Risky)
+    let mut row_st = Style::row();
+    row_st.gap = Some(8.0);
+    row_st.align = Some(ALIGN_CENTER);
+    let mode_row = b.div_box(
+        Some(false),
+        Some(&row_st),
+        None,
+        vec![
+            build_styled_button(
+                b,
+                if cfg.mode == McpMode::UiInteraction {
+                    "● 1. UI Interaction (Recommended)"
+                } else {
+                    "○ 1. UI Interaction (Recommended)"
+                },
+                KEY_MCP_MODE_UI,
+                "pv_mcp_mode_ui",
+                if cfg.mode == McpMode::UiInteraction { BG_ACCENT } else { BG_CARD_ALT },
+            ),
+            build_styled_button(
+                b,
+                if cfg.mode == McpMode::ApiRequest {
+                    "● 2. API Requests (Risky)"
+                } else {
+                    "○ 2. API Requests (Risky)"
+                },
+                KEY_MCP_MODE_API,
+                "pv_mcp_mode_api",
+                if cfg.mode == McpMode::ApiRequest {
+                    Hsla { h: 0.06, s: 0.85, l: 0.45, a: 1.0 }
+                } else {
+                    BG_CARD_ALT
+                },
+            ),
+        ],
+    );
+    let mode_desc = match cfg.mode {
+        McpMode::UiInteraction => "Recommended: interacts through Discord's native GPUI interface without calling self-bot REST APIs directly. (UI automation backend queued in TODO E3.)",
+        McpMode::ApiRequest => "Risky (self-bot): based on discord-user-mcp design — loopback JSON-RPC 2.0, hard server-side approval gate, read-only switch, no HTML dashboard. Automating a user account may violate Discord ToS.",
+    };
+    let mode_card = build_card(
+        b,
+        "Interaction Method",
+        Some(SharedString::of(mode_desc)),
+        vec![mode_row],
+    );
+
+    // Safety switches & numeric knobs
+    let controls_row = b.div_box(
+        Some(false),
+        Some(&row_st),
+        None,
+        vec![
+            build_styled_button(
+                b,
+                if cfg.read_only { "Read-Only: ON" } else { "Read-Only: OFF" },
+                KEY_MCP_TOGGLE_READONLY,
+                "pv_mcp_ro",
+                if cfg.read_only { BG_ACCENT } else { BG_CARD_ALT },
+            ),
+            build_styled_button(
+                b,
+                if cfg.require_approval { "Require Approval: ON" } else { "Require Approval: OFF" },
+                KEY_MCP_TOGGLE_APPROVAL,
+                "pv_mcp_ra",
+                if cfg.require_approval { BG_ACCENT } else { BG_CARD_ALT },
+            ),
+            build_styled_button(
+                b,
+                if cfg.audit_enabled { "Audit Log: ON" } else { "Audit Log: OFF" },
+                KEY_MCP_TOGGLE_AUDIT,
+                "pv_mcp_aud",
+                if cfg.audit_enabled { BG_ACCENT } else { BG_CARD_ALT },
+            ),
+        ],
+    );
+    let knobs_row = b.div_box(
+        Some(false),
+        Some(&row_st),
+        None,
+        vec![
+            label_text(b, "Approval TTL:", 12.0, TEXT_MUTED),
+            build_styled_button(b, "-30s", KEY_MCP_TTL_DEC, "pv_mcp_ttl_dec", BG_CARD_ALT),
+            styled_text(
+                b,
+                SharedString::from_owned(format!("{}s", cfg.clamped_ttl())),
+                13.0,
+                TEXT_PRIMARY,
+            ),
+            build_styled_button(b, "+30s", KEY_MCP_TTL_INC, "pv_mcp_ttl_inc", BG_CARD_ALT),
+            label_text(b, "Port:", 12.0, TEXT_MUTED),
+            build_styled_button(b, "-", KEY_MCP_PORT_DEC, "pv_mcp_port_dec", BG_CARD_ALT),
+            styled_text(
+                b,
+                SharedString::from_owned(format!("{}", cfg.bind_port)),
+                13.0,
+                TEXT_PRIMARY,
+            ),
+            build_styled_button(b, "+", KEY_MCP_PORT_INC, "pv_mcp_port_inc", BG_CARD_ALT),
+        ],
+    );
+    let security_card = build_card(
+        b,
+        "API Safety Controls",
+        Some(SharedString::of(
+            "Settings persist in %LOCALAPPDATA%\\PhoenixVencord\\mcp-settings.json. No MCP tool can approve its own request.",
+        )),
+        vec![controls_row, knobs_row],
+    );
+
+    // Pending approval queue embedded natively (replaces HTML dashboard)
+    let mut approval_children = Vec::new();
+    if pending.is_empty() {
+        approval_children.push(styled_text(
+            b,
+            SharedString::of("No pending approval requests."),
+            12.0,
+            TEXT_MUTED,
+        ));
+    } else {
+        for (idx, req) in pending.iter().enumerate() {
+            let line = format!(
+                "{} | {} {} ({}) | target: {}",
+                req.id,
+                req.method,
+                req.tool,
+                req.risk.as_str(),
+                req.target_summary
+            );
+            let row = b.div_box(
+                Some(false),
+                Some(&row_st),
+                None,
+                vec![
+                    styled_text(b, SharedString::from_owned(line), 12.0, TEXT_PRIMARY),
+                    build_styled_button(
+                        b,
+                        "Approve",
+                        KEY_MCP_APPROVE_BASE + idx as u64,
+                        "pv_mcp_app",
+                        if req.risk.is_high_risk() {
+                            Hsla { h: 0.06, s: 0.85, l: 0.45, a: 1.0 }
+                        } else {
+                            BG_ACCENT
+                        },
+                    ),
+                    build_styled_button(
+                        b,
+                        "Deny",
+                        KEY_MCP_DENY_BASE + idx as u64,
+                        "pv_mcp_deny",
+                        Hsla { h: 0.0, s: 0.70, l: 0.48, a: 1.0 },
+                    ),
+                ],
+            );
+            approval_children.push(row);
+        }
+    }
+    approval_children.push(build_styled_button(
+        b,
+        "Queue Test Approval",
+        KEY_MCP_TEST_QUEUED_APPROVAL,
+        "pv_mcp_test_app",
+        BG_CARD_ALT,
+    ));
+    let approvals_card = build_card(
+        b,
+        "Pending Approvals (In-App Gate)",
+        Some(SharedString::of(
+            "All mutating API tool calls stop here until you click Approve or Deny.",
+        )),
+        approval_children,
+    );
+
+    // Recent redacted audit log
+    let audit_body = if audit_lines.is_empty() {
+        "No audit entries yet.".to_string()
+    } else {
+        audit_lines.join("\n")
+    };
+    let audit_card = build_card(
+        b,
+        "Audit Log (Redacted)",
+        Some(SharedString::from_owned(audit_body)),
+        vec![build_styled_button(
+            b,
+            "Clear Audit Log",
+            KEY_MCP_CLEAR_AUDIT,
+            "pv_mcp_clr_aud",
+            BG_CARD_ALT,
+        )],
+    );
+
+    let mut col_st = Style::column();
+    col_st.gap = Some(12.0);
+    b.div_box(
+        Some(true),
+        Some(&col_st),
+        None,
+        vec![
+            header_card,
+            mode_card,
+            security_card,
+            approvals_card,
+            audit_card,
         ],
     )
 }

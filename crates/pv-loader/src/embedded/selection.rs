@@ -29,12 +29,14 @@ pub enum VencordPage {
     Cloud = 5,
     Backup = 6,
     PatchHelper = 7,
+    Mcp = 8,
 }
 
 impl VencordPage {
-    pub const ALL: [VencordPage; 7] = [
+    pub const ALL: [VencordPage; 8] = [
         VencordPage::Vencord,
         VencordPage::Plugins,
+        VencordPage::Mcp,
         VencordPage::Themes,
         VencordPage::Updater,
         VencordPage::Cloud,
@@ -55,6 +57,7 @@ impl VencordPage {
             5 => Some(VencordPage::Cloud),
             6 => Some(VencordPage::Backup),
             7 => Some(VencordPage::PatchHelper),
+            8 => Some(VencordPage::Mcp),
             _ => None,
         }
     }
@@ -63,6 +66,7 @@ impl VencordPage {
         match self {
             VencordPage::Vencord => "Vencord",
             VencordPage::Plugins => "Plugins",
+            VencordPage::Mcp => "MCP",
             VencordPage::Themes => "Themes",
             VencordPage::Updater => "Updater",
             VencordPage::Cloud => "Cloud",
@@ -75,6 +79,7 @@ impl VencordPage {
         match self {
             VencordPage::Vencord => "vencord_settings",
             VencordPage::Plugins => "vencord_plugins",
+            VencordPage::Mcp => "vencord_mcp",
             VencordPage::Themes => "vencord_themes",
             VencordPage::Updater => "vencord_updater",
             VencordPage::Cloud => "vencord_cloud",
@@ -88,6 +93,7 @@ impl VencordPage {
         match self {
             VencordPage::Vencord => &[CARRIER, 16],
             VencordPage::Plugins => &[23, 21],
+            VencordPage::Mcp => &[16, CARRIER],
             VencordPage::Themes => &[11],
             VencordPage::Updater => &[1],
             VencordPage::Cloud => &[3],
@@ -159,7 +165,7 @@ pub struct RowVtable {
 
 static CLIENT_CALLS: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
 static CLIENT_VTABLE_LOCK: OnceLock<RowVtable> = OnceLock::new();
-static WRAPPER_VTABLES: [OnceLock<RowVtable>; 8] = [const { OnceLock::new() }; 8];
+static WRAPPER_VTABLES: [OnceLock<RowVtable>; 9] = [const { OnceLock::new() }; 9];
 
 /// Reads and validates the 6-qword client page-row vtable.
 pub fn read_and_validate_row_vtable(vtable_addr: usize) -> Option<RowVtable> {
@@ -254,14 +260,19 @@ fn forward_slots(page: u8) -> [usize; 3] {
             forward::<7, 1> as *const () as usize,
             forward::<7, 2> as *const () as usize,
         ],
+        8 => [
+            forward::<8, 0> as *const () as usize,
+            forward::<8, 1> as *const () as usize,
+            forward::<8, 2> as *const () as usize,
+        ],
         _ => forward_slots(0),
     }
 }
 
-/// Initializes the 8 wrapper vtables (0 = client clear, 1..=7 = Vencord pages)
+/// Initializes the 9 wrapper vtables (0 = client clear, 1..=8 = Vencord pages)
 /// from the validated client row vtable, and returns a `'static` pointer to `wrapper[page]`.
 pub fn wrapper_vtable(client_vt: RowVtable, page: u8) -> Option<&'static RowVtable> {
-    if !validate_row_vtable(&client_vt) || page > 7 {
+    if !validate_row_vtable(&client_vt) || page > 8 {
         return None;
     }
     let stored = CLIENT_VTABLE_LOCK.get_or_init(|| {
@@ -317,10 +328,12 @@ mod tests {
 
         let w0 = wrapper_vtable(valid, 0).unwrap();
         let w2 = wrapper_vtable(valid, 2).unwrap();
+        let w8 = wrapper_vtable(valid, 8).unwrap();
         assert_eq!(w0.drop, valid.drop);
         assert_eq!(w0.size, 0x60);
         assert_eq!(w0.align, 8);
         assert_ne!(w0.calls[0], w2.calls[0]);
-        assert!(wrapper_vtable(valid, 8).is_none());
+        assert_ne!(w0.calls[0], w8.calls[0]);
+        assert!(wrapper_vtable(valid, 9).is_none());
     }
 }

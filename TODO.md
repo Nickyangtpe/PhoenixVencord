@@ -225,3 +225,24 @@
 - [x] 重建 release 與 Beta 套件：`pv-launcher.exe` 1,319,936 bytes `f63d0298ab89bb9d…`、`pv-shim.exe` 326,144 bytes `8cc1e9aa6a130ccc…`；zip 2,724,923 bytes SHA-256 `e977ed81a093a4b443d5bd5a41b7b7ae95f96b2f8cb9410628972bcedf720334`。
 - [x] 測試：`cargo test --workspace --offline` = 138 passed, 0 failed, 1 ignored；release build exit 0；`local/e2e-auto-inject/run-auto-inject-e2e.ps1` exit 0。
 - [ ] 使用者關閉正式 Discord 後手動刪除 repo 根目錄遺留的鎖定 `pv_loader.dll`（代理不可終止正式行程）。
+
+## E. 嵌入式 MCP 設定類別與雙模式架構（2026-12-20，進行中）
+> 需求：在嵌入式設定側欄 `Plugins` 下方新增 `MCP` 分頁，提供兩種互動模式，且所有設定、審核佇列與稽核紀錄**直接嵌入原生 GPUI 介面（不使用 HTML dashboard）**。
+> - 參考來源：[`discord-user-mcp`](https://github.com/Nickyangtpe/discord-user-mcp)（MIT；只作架構與行為參考，依其「server-side human approval gate、read-only 開關、loopback only、redacted audit log、無 HTML」原則以 Rust 重新實作於 `pv-loader`）。
+> - 風險說明：`API 請求` 模式屬於自動化一般使用者帳號（self-bot），可能違反 Discord ToS 並有封號風險；預設維持 `透過介面互動（推薦）` 且 `read_only = true`、`require_approval = true`。
+
+### E1. 側欄與嵌入式原生 GPUI `MCP` 分頁
+- [x] 在 `selection.rs` 新增 `VencordPage::Mcp` 並排在 `Plugins` 正下方（`Vencord` → `Plugins` → `MCP` → `Themes` → `Updater` → `Cloud` → `Backup & Restore` → `Patch Helper`）；`WRAPPER_VTABLES` 與 `sidebar.rs` 擴充為 `0..=8`。
+- [x] 在 `crates/pv-loader/src/embedded/pages.rs` 新增原生 GPUI `build_mcp_tab`（不使用 HTML）：伺服器啟停、模式切換、安全開關（`Read-Only` / `Require Approval` / `Approval TTL` / `Port`）、範圍白名單顯示、待審核請求清單（含核准／拒絕按鈕與高風險標示）及最近稽核紀錄。
+
+### E2. 優先項目：API 請求模式（`crates/pv-loader/src/embedded/mcp.rs`）
+- [x] 實作 Rust 版 loopback MCP server（`127.0.0.1:<port>`，`POST /mcp` JSON-RPC 2.0：`initialize`、`tools/list`、`tools/call`，無 CORS、無 HTML dashboard）。
+- [x] 實作 server-side 人類審核閘道：`RiskLevel`（`read` / `write` / `admin` / `destructive` / `sensitive`）、單次狀態轉移（`pending -> approved | denied | cancelled`）、TTL 過期檢查、禁止 MCP 工具自行核准、範圍白名單守衛（user / channel / guild allow-list）、紅字遮罩稽核紀錄 ring buffer。
+- [x] 設定持久化：`%LOCALAPPDATA%\PhoenixVencord\mcp-settings.json`（含 `mode`、`bind_port`、`read_only`、`require_approval`、`approval_ttl_secs`、allow-list）。
+- [x] 單元測試：審核閘道狀態機（核准／拒絕／取消／過期／防重放）、read-only 鎖定、範圍守衛、JSON-RPC MCP 呼叫流程與 `127.0.0.1:0` loopback HTTP 伺服器往返測試。
+- [ ] 實接 Discord REST outbound executor（透過 `pv-loader` 或系統 WinHTTP，絕不記錄/回傳 token，並支援 429 bucket backoff 與 dry-run）。
+- [ ] 補齊完整工具集（對齊 `discord-user-mcp` 常用讀寫／搜尋／頻道／訊息管理工具與參數驗證）。
+
+### E3. 規劃項目：透過介面互動模式（推薦）
+- [ ] 設計原生 GPUI / Win32 介面互動後端（導航頻道、讀取可見訊息列表、填寫輸入框與觸發按鈕，不直接呼叫 self-bot REST API 或碰觸 token）。
+- [ ] 與審核閘道及範圍白名單整合（可限制僅允許互動指定頻道／伺服器）。
