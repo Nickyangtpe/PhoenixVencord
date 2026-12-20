@@ -608,6 +608,7 @@ fn current_dir() -> PathBuf {
 fn resolve_phoenix_for_install_in(
     explicit: Option<PathBuf>,
     discord_dir: Option<PathBuf>,
+    check_updates: bool,
     progress: &mut dyn FnMut(&str),
 ) -> Result<PathBuf, String> {
     if let Some(exe) = explicit {
@@ -624,15 +625,14 @@ fn resolve_phoenix_for_install_in(
     }
     let discord_dir = discord_dir
         .ok_or("LOCALAPPDATA is not set; cannot locate or download Discord Phoenix")?;
-    if let Some(install) = discover_phoenix_under(&discord_dir).pop() {
-        return Ok(install.exe);
-    }
-    progress("No existing Phoenix install found; downloading official Discord Phoenix...");
-    let (install, downloaded) =
-        phoenix_download::ensure_or_download_phoenix(&discord_dir, progress)?;
+    let (install, downloaded) = if check_updates {
+        phoenix_download::ensure_latest_phoenix(&discord_dir, progress)?
+    } else {
+        phoenix_download::ensure_or_download_phoenix(&discord_dir, progress)?
+    };
     if downloaded {
         progress(&format!(
-            "Downloaded official Phoenix {} to {}",
+            "Installed official Phoenix {} to {}",
             install.version,
             install.root.display()
         ));
@@ -644,7 +644,7 @@ fn resolve_phoenix_for_install(
     explicit: Option<PathBuf>,
     progress: &mut dyn FnMut(&str),
 ) -> Result<PathBuf, String> {
-    resolve_phoenix_for_install_in(explicit, default_discord_dir(), progress)
+    resolve_phoenix_for_install_in(explicit, default_discord_dir(), true, progress)
 }
 
 fn main() {
@@ -825,6 +825,55 @@ fn main() {
                 }
             }
         }
+        "update-phoenix" => {
+            let discord_dir = args
+                .get(1)
+                .map(PathBuf::from)
+                .or_else(default_discord_dir);
+            let Some(discord_dir) = discord_dir else {
+                eprintln!("no Discord directory found; pass <discord-dir>");
+                std::process::exit(1);
+            };
+            let mut progress = |msg: &str| println!("{msg}");
+            match phoenix_download::ensure_latest_phoenix(&discord_dir, &mut progress) {
+                Ok((install, updated)) => {
+                    if updated {
+                        println!(
+                            "Updated official Phoenix to {} at {}",
+                            install.version,
+                            install.root.display()
+                        );
+                        if let Some(installed_dir) = default_installed_dir() {
+                            if installed_dir.is_dir()
+                                && detect_edition(&installed_dir) == Edition::Installed
+                            {
+                                match pv_shim::install_auto_inject(&discord_dir, &installed_dir) {
+                                    Ok(outcome) => println!(
+                                        "Auto-inject updated for {}: {}",
+                                        install.version,
+                                        outcome.label()
+                                    ),
+                                    Err(e) => {
+                                        eprintln!("auto-inject update failed: {e}");
+                                        std::process::exit(1);
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        println!(
+                            "Official Phoenix is already up to date ({}) at {}",
+                            install.version,
+                            install.root.display()
+                        );
+                    }
+                }
+                Err(e) => {
+                    eprintln!("update-phoenix failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         "set-default" => {
             let discord_dir = args
                 .get(1)
@@ -885,7 +934,7 @@ fn main() {
             }
         }
         _ => {
-            eprintln!("usage: pv-launcher [gui|status|discover|check-local <exe>|install [exe]|setup [exe]|install-portable [dest] [exe]|set-default [discord-dir]|launch [discord args...]|uninstall <dest>]");
+            eprintln!("usage: pv-launcher [gui|status|discover|check-local <exe>|install [exe]|setup [exe]|install-portable [dest] [exe]|update-phoenix [discord-dir]|set-default [discord-dir]|launch [discord args...]|uninstall <dest>]");
             std::process::exit(2);
         }
     }
@@ -1202,6 +1251,7 @@ mod tests {
         let resolved = resolve_phoenix_for_install_in(
             None,
             Some(discord_dir.clone()),
+            false,
             &mut |msg| panic!("existing install must not download: {msg}"),
         )
         .unwrap();
@@ -1219,6 +1269,7 @@ mod tests {
         let resolved = resolve_phoenix_for_install_in(
             Some(explicit_exe.clone()),
             None,
+            false,
             &mut |msg| panic!("explicit path must not download: {msg}"),
         )
         .unwrap();
@@ -1227,16 +1278,18 @@ mod tests {
         assert!(resolve_phoenix_for_install_in(
             Some(explicit_fixture.join("missing.exe")),
             None,
+            false,
             &mut |_| {}
         )
         .is_err());
         assert!(resolve_phoenix_for_install_in(
             Some(PathBuf::from(r"C:\Users\Test\Downloads\Discord.exe")),
             None,
+            false,
             &mut |_| {}
         )
         .is_err());
-        assert!(resolve_phoenix_for_install_in(None, None, &mut |_| {}).is_err());
+        assert!(resolve_phoenix_for_install_in(None, None, false, &mut |_| {}).is_err());
         let _ = fs::remove_dir_all(&tmp);
     }
 

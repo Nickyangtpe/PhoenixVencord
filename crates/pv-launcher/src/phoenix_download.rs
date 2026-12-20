@@ -1377,7 +1377,83 @@ pub fn ensure_install_state_next(discord_root: &Path, version: &str) -> Result<b
 /// Returns the existing official Phoenix install under `discord_root` if one
 /// exists (never re-downloads); otherwise downloads and installs the latest
 /// official stable Phoenix package. The bool is `true` when a download was
-/// performed.
+/// Checks the official stable Phoenix manifest and installs the latest version
+/// if no install exists or if the remote version is newer than the newest local
+/// install under `discord_root`.
+///
+/// Returns `(install, true)` when a new version was downloaded and installed, or
+/// `(existing, false)` when already up to date.
+pub fn ensure_latest_phoenix(
+    discord_root: &Path,
+    progress: &mut dyn FnMut(&str),
+) -> Result<(PhoenixInstall, bool), String> {
+    let existing = discover_phoenix_under(discord_root).into_iter().rev().next();
+    progress("Checking for latest official Discord Phoenix...");
+    let manifest_bytes = match fetch_manifest_bytes() {
+        Ok(b) => b,
+        Err(e) => {
+            if let Some(inst) = existing {
+                progress(&format!(
+                    "Could not check for Phoenix updates ({e}); keeping installed {}",
+                    inst.version
+                ));
+                return Ok((inst, false));
+            }
+            return Err(e);
+        }
+    };
+    let pkg = match parse_manifest(&manifest_bytes) {
+        Ok(p) => p,
+        Err(e) => {
+            if let Some(inst) = existing {
+                progress(&format!(
+                    "Could not parse Phoenix update manifest ({e}); keeping installed {}",
+                    inst.version
+                ));
+                return Ok((inst, false));
+            }
+            return Err(e);
+        }
+    };
+    if let Some(inst) = existing {
+        if crate::compare_versions(&pkg.version, &inst.version) != std::cmp::Ordering::Greater {
+            progress(&format!(
+                "Official Phoenix is already up to date ({}).",
+                inst.version
+            ));
+            return Ok((inst, false));
+        }
+        progress(&format!(
+            "Newer official Phoenix available: {} -> {}; downloading...",
+            inst.version, pkg.version
+        ));
+    } else {
+        progress(&format!(
+            "No Phoenix install found; downloading official Phoenix {}...",
+            pkg.version
+        ));
+    }
+    let install = install_package(
+        &pkg,
+        discord_root,
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        progress,
+    )?;
+    Ok((install, true))
+}
+
+/// Checks if a remote `pkg` is newer than the newest installed Phoenix under
+/// `discord_root`.
+#[cfg(test)]
+fn is_remote_newer(discord_root: &Path, pkg: &PhoenixPackage) -> bool {
+    match discover_phoenix_under(discord_root).into_iter().rev().next() {
+        Some(inst) => crate::compare_versions(&pkg.version, &inst.version) == std::cmp::Ordering::Greater,
+        None => true,
+    }
+}
+
+/// Returns an existing Phoenix install under `discord_root` without contacting
+/// the network, or downloads the latest official stable Phoenix if none exists.
 pub fn ensure_or_download_phoenix(
     discord_root: &Path,
     progress: &mut dyn FnMut(&str),
@@ -1885,6 +1961,22 @@ mod tests {
         assert!(!downloaded);
         assert_eq!(install.version, "2.0.999995");
         assert_eq!(install.exe, existing_root.join("Discord.exe"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn is_remote_newer_compares_numeric_versions() {
+        let tmp = temp_test_dir("is_remote_newer");
+        let old = tmp.join("phoenix-2.0.101652");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("Discord.exe"), b"MZ").unwrap();
+
+        let same = test_package("2.0.101652", "https://example.invalid/s".into(), "0".repeat(64));
+        let newer = test_package("2.0.101989", "https://example.invalid/n".into(), "0".repeat(64));
+        let older = test_package("2.0.99999", "https://example.invalid/o".into(), "0".repeat(64));
+        assert!(!is_remote_newer(&tmp, &same));
+        assert!(is_remote_newer(&tmp, &newer));
+        assert!(!is_remote_newer(&tmp, &older));
         let _ = fs::remove_dir_all(&tmp);
     }
 

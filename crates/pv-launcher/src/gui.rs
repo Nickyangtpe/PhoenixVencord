@@ -337,18 +337,13 @@ fn resolve_phoenix_from_field(
         return Ok(path);
     }
     if let Some(discord_dir) = default_discord_dir() {
-        if let Some(install) = discover_phoenix_under(&discord_dir).into_iter().rev().next() {
-            return Ok(install.exe);
-        }
+        let (install, _) = crate::phoenix_download::ensure_latest_phoenix(&discord_dir, progress)?;
+        return Ok(install.exe);
     }
     if let Some(local) = find_local_phoenix() {
         return Ok(local);
     }
-    let discord_dir = default_discord_dir()
-        .ok_or("No Phoenix install found and LOCALAPPDATA is not set; select a Phoenix Discord.exe.")?;
-    progress("No Phoenix install found; downloading official Discord Phoenix...");
-    let (install, _) = crate::phoenix_download::ensure_or_download_phoenix(&discord_dir, progress)?;
-    Ok(install.exe)
+    Err("No Phoenix install found and LOCALAPPDATA is not set; select a Phoenix Discord.exe.".into())
 }
 
 unsafe fn browse_phoenix(owner: Hwnd) {
