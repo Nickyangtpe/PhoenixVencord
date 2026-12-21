@@ -116,8 +116,13 @@ Per user direction, `UiInteraction` mode is pivoting away from external `IUIAuto
   - Verified AccessKit Link nodes (`role=0x5`) carry route URLs (e.g. `"/channels/@me/<channel_id>"`) in `placeholder` even when `author_id` is empty.
   - Live `send_message` in `ui_interaction` mode returned `status: "ok"`, `method: "embedded_accesskit"`, `sent: true` after matching the Link route and dispatching to `chat-composer`.
 - **Inferences & Unknowns**:
-  - Actual server-side message submission after `SetValue` + `Click` on `chat-composer` still needs confirmation (may require an explicit `Enter` / submit button action).
-  - `nav::QuickSwitcher` did not open the modal when dispatched with `node = tree_len - 1`; the exact `DispatchNodeId` / listener table registration still needs to be located.
+  - **Live Verified Negative Result (`send_message`)**: On `2.0.101989` with the latest Release build (`3e22311`), all 20 hooks installed cleanly and `send_message` in `ui_interaction` mode returned `status: "ok", sent: true` after matching `/channels/@me/1266389313575452723` and targeting `chat-composer` (`id=0x608800f2ea3b1c33`), **but zero `POST /messages` requests were observed in `http_send` and `list_messages` did not show the marker after 3s**. `Focus` → `SetValue` → `Click` does not submit the message; actual submission requires GPUI keystroke (`Enter`) or `SendMessage` / `TextInput` action dispatch.
+  - **Verified `dispatch_action_on_node` (`0xb96a100`) & `DispatchTree::dispatch_path` (`0xcf9e590`)**:
+    - Direct callers of `0xb96a100`: `0xb8964d9`, `0xb95f446`, `0xb9690bd`.
+    - `0xcf9e590` walks `[window + 0xa80 + 0x50]` (`nodes.ptr`, stride `0x80`, length `[window + 0xa80 + 0x58]`, `+0x00 has_parent: u8`, `+0x08 parent_id: usize`) up to root.
+    - `0xb96a100` calls `action_vtable + 0x18` for `TypeId`, checks `cx + 0x3e8` (`global_action_listeners`), then invokes node listeners at `window + 0x2f20`.
+    - Two distinct vtables exist for `nav::QuickSwitcher`: `0x1720f128` (`+0x18` `0x8ac8e80` returns `TypeId`, `+0x20` `0x8b1eda0` returns name) vs `0x1724b398` (`+0x18` `0x8db5a00` returns `"nav::QuickSwitcher"`). The same split exists for `nav::JumpToGuild` (`0x1720e4e8` vs `0x1724a758`).
+    - Next step: pick a `DispatchNodeId` whose `dispatch_path` reaches Workspace/App and verify `nav::QuickSwitcher` opens the modal live.
   - `crates/pv-loader/build.rs` now generates `PV_BUILD_COUNT`, `PV_BUILD_ID`, and `PV_BUILD_LABEL` on every build and displays them on the Vencord settings tab (`crates/pv-loader/src/embedded/pages.rs`).
   - `crates/pv-loader/src/sigscan.rs` now provides `resolve_hook` (O(1) RVA check with fail-closed unique `.text` signature fallback), wired into **all 20 hooks across `pv-loader`** (all verified 20/20 unique exact matches on `Discord.exe` `2.0.101989`):
     - Core (`build.rs` / `lib.rs`): `http_send`, `http_poll`, `gateway_send_text`, `gateway_inflate`, `gateway_frame`, `mana_set_global`, `mana_theme_sync`, `overlay_render`, `rust_alloc`, `pending_delete_record`

@@ -33,6 +33,18 @@
   - `.rdata` `0x143ca181`: `rail-guild`（被 `.text` `0x26b2809` 引用）
   - `.rdata` `0x143be612`: `guild-rail`
   - `.rdata` `0x1463a037` / `0x141ba98e`: `quick-switcher`
+- **Live 驗證結果（2026-12-22，最新 `3e22311` Release DLL）**：
+  - 全部 20 個 hook（含 `sigscan::resolve_hook` 自動定位）於 `local/phoenix-iso-test/Discord.exe` `2.0.101989` **一次性全部安裝成功、零錯誤、零 crash**；MCP 自動啟動於 `127.0.0.1:38421/mcp`，Gateway `READY` 索引 **83 guilds / 5443 channels**。
+  - **關鍵驗證：`send_message`（`ui_interaction`）目前只是 `sent: true` 假陽性，尚未真正送出 `POST /messages`**：
+    - 實測對 `1266389313575452723` 送出 `pv-verify-010440`：`[ak-nav]` 成功匹配 `/channels/@me/1266389313575452723`、`[ak-cmp] sending via composer id=0x608800f2ea3b1c33`，`send_message` 回傳 `status: "ok", sent: true`。
+    - 但檢查 `http_send` 日誌 **無任何 `POST /messages`**，且 `list_messages` 等待 3 秒後仍只有舊訊息，證實 `Focus` → `SetValue` → `Click` 對 `chat-composer` **不會觸發送出**。
+    - 原因方向：`handle_accessibility_action` (`0xb963fa0`) fallback 只處理 `Click`/`Focus`/`Blur`，而 `chat-composer` 需透過真正的 GPUI `input`/`Enter` 事件或 `SendMessage` / `composer-send-fg` 對應 action 送出。
+  - **關鍵逆向發現：`dispatch_action_on_node` (`0xb96a100`) 與 `DispatchTree::dispatch_path` (`0xcf9e590`) 完整機制**：
+    - `0xb96a100`（callers: `0xb8964d9`, `0xb95f446`, `0xb9690bd`）先呼叫 `0xcf9e590` 沿 `[window + 0xa80 + 0x50]`（stride `0x80`，長度 `[window + 0xa80 + 0x58]`，offset `+0` `has_parent: u8`、`+8` `parent_id: usize`）建立從目標節點往上走到根節點的 `dispatch_path`。
+    - 接著呼叫 `action_vtable + 0x18` 取 `TypeId`，先查 `cx + 0x3e8`（`global_action_listeners` hash table），再沿 `dispatch_path` 派發至 `window + 0x2f20` 的 node listeners。
+    - 已確認 `nav::QuickSwitcher` 的正確 `dyn gpui::Action` vtable 是 **`0x1724b398`**（`+0x18` `name() = 0x8db5a00` 回傳 `"nav::QuickSwitcher"`，size=`0`, align=`1`），而 `0x1720f128` 是另一張含 `type_id` (`0x8ac8e80`) 的 metadata/helper vtable（`+0x18` = `type_id`，`+0x20` = `name`），**兩張 vtable layout 不同**，之前呼叫 `dispatch_action_on_node` 傳入 `0x1720f128` 因此無法匹配 `TypeId`！
+    - 同理 `nav::JumpToGuild` 的 `dyn Action` vtable 在 `0x1724a758`，metadata vtable 在 `0x1720e4e8`。
+  - 測完已停止 `local/phoenix-iso-test/Discord.exe` 並還原 `local/iso-bundle/mcp-settings.json` 至 `api_request` / `require_approval: true`。
 - **自動定位與 Build ID（2026-12-22）**：
   - `crates/pv-loader/build.rs`：每次建置自動遞增 `target/.pv_build_count` 並產生 FNV-1a 短雜湊，透過 `PV_BUILD_COUNT` / `PV_BUILD_ID` / `PV_BUILD_LABEL` 編譯期注入，顯示於 Vencord 分頁（`pages.rs`）。
   - `crates/pv-loader/src/sigscan.rs`：`resolve_hook(base, rva, expected_prologue, fallback_sig)`（先 O(1) 檢查 RVA，不符才掃 `.text` 唯一簽章，fail-closed）。

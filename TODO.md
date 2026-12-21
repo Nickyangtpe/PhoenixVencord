@@ -4,8 +4,8 @@
 > 主線目標：將 `UiInteraction` 模式從外部 `IUIAutomation`/`HWND`/`PostMessageW` 徹底改為行程內嵌入式 AccessKit UI 讀寫（`0xf0a01a0` / `0xf03f040` / `ActionHandler::do_action`），並完成詳細審計日誌與工具開關驗證。
 
 ## E. 嵌入式 MCP 設定類別（進行中）
-- [ ] 確認 `nav::QuickSwitcher` 真正註冊的 `DispatchNodeId` / `cx` listener table，讓 83+ 虛擬化伺服器清單可透過 Quick Switcher 直接跳轉任意 `guild_id`（目前 `ui_interaction` 僅靠 `role=0x5` link route 可直接點進已掛載頻道）。
-- [ ] 確認 `chat-composer` `SetValue` + `Click` 是否實際觸發送出（若僅填入文字未送出，補上送出按鈕或 in-process GPUI key/action 觸發）。
+- [ ] 修正 `ui_accesskit.rs` 的 `RVA_ACTION_VT_QUICK_SWITCHER` / `RVA_ACTION_VT_JUMP_TO_GUILD` vtable 對應並實測（已確認 `0x1720f128` 為 `+0x18 type_id` helper vtable，而 `0x1724b398` 為 `+0x18 name()` vtable；另需確認 `dispatch_path` 目標節點是否含 Workspace 祖先，不要只猜 `tree_len - 1`）。
+- [ ] 實作真正的 `chat-composer` 送出機制（已 live 證實 `Focus` → `SetValue` → `Click` 不會發出 `POST /messages`；需追蹤 `leyline::hosted::text_input::TextInput` 與 `chat-composer` 送出 action / keystroke 派發）。
 
 ## D. 其他長期項目
 - [ ] 驗證官方 Phoenix 安裝器是否辨識既有 `phoenix-<version>` 目錄（用隔離乾淨 `Discord.exe`）。
