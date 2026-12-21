@@ -271,6 +271,7 @@ version = "0.1.0"
 dependencies = [
  "pv-core",
  "pv-plugins",
+ "serde",
  "serde_json",
 ]
 

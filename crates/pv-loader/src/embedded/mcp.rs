@@ -14,16 +14,36 @@
 //! Safety invariants:
 //! - Loopback-only (`127.0.0.1:<port>`); no CORS headers.
 //! - No MCP tool can approve a pending request (`cancel_approval` only).
-//! - Approval transitions are single-shot (`pending -> approved | denied | cancelled`).
-//! - Expired approvals fail closed at decision time.
-//! - Tokens / `Authorization` / `Cookie` values are redacted from audit entries.
+//! - Approval transitions are single-shot
+//!   (`pending -> approved -> executing -> completed | failed`).
+//! - High-risk approvals (admin/destructive/sensitive) require the human to
+//!   type `APPROVE` in the embedded GPUI panel.
+//! - Expired approvals fail closed at decision time and at execution time.
+//! - Stored arguments are checked against their `sha256:` digest before
+//!   execution (tamper detection).
+//! - Tokens / `Authorization` / `Cookie` values are redacted from audit
+//!   entries, results and error payloads.
+
+pub mod approval;
+mod audit;
+mod catalog;
+mod exec;
+mod http;
+mod redact;
+mod sha256;
+#[cfg(test)]
+mod test_support;
+mod token;
+
+pub use http::{DEFAULT_RESPONSE_BYTES, HARD_RESPONSE_BYTES};
+pub use token::{looks_like_discord_token, remember_auth_token};
 
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -35,6 +55,8 @@ pub const DEFAULT_MCP_PORT: u16 = 38421;
 pub const DEFAULT_APPROVAL_TTL_SECS: u64 = 300;
 pub const MIN_APPROVAL_TTL_SECS: u64 = 30;
 pub const MAX_APPROVAL_TTL_SECS: u64 = 3600;
+pub const APPROVAL_PHRASE: &str = "APPROVE";
+pub const SERVER_VERSION: &str = "0.1.0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum McpMode {
@@ -98,6 +120,27 @@ impl RiskLevel {
         }
     }
 
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Read => "read-only",
+            Self::Write => "writes to Discord",
+            Self::Admin => "guild administration",
+            Self::Destructive => "destructive",
+            Self::Sensitive => "account / relationship change",
+        }
+    }
+
+    /// Unknown risk names are coerced to `sensitive` (fail closed).
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "read" => Self::Read,
+            "write" => Self::Write,
+            "admin" => Self::Admin,
+            "destructive" => Self::Destructive,
+            _ => Self::Sensitive,
+        }
+    }
+
     pub fn is_mutating(self) -> bool {
         !matches!(self, Self::Read)
     }
@@ -105,12 +148,23 @@ impl RiskLevel {
     pub fn is_high_risk(self) -> bool {
         matches!(self, Self::Admin | Self::Destructive | Self::Sensitive)
     }
+
+    pub fn requires_approval(self) -> bool {
+        self != Self::Read
+    }
+
+    pub fn requires_typed_confirmation(self) -> bool {
+        self.is_high_risk()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApprovalStatus {
     Pending,
     Approved,
+    Executing,
+    Completed,
+    Failed,
     Denied,
     Cancelled,
     Expired,
@@ -121,9 +175,25 @@ impl ApprovalStatus {
         match self {
             Self::Pending => "pending",
             Self::Approved => "approved",
+            Self::Executing => "executing",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
             Self::Denied => "denied",
             Self::Cancelled => "cancelled",
             Self::Expired => "expired",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "approved" => Self::Approved,
+            "executing" => Self::Executing,
+            "completed" => Self::Completed,
+            "failed" => Self::Failed,
+            "denied" => Self::Denied,
+            "cancelled" => Self::Cancelled,
+            "expired" => Self::Expired,
+            _ => Self::Pending,
         }
     }
 }
@@ -168,19 +238,33 @@ impl McpConfig {
             .clamp(MIN_APPROVAL_TTL_SECS, MAX_APPROVAL_TTL_SECS)
     }
 
-    pub fn scope_allows(&self, user_id: Option<&str>, channel_id: Option<&str>, guild_id: Option<&str>) -> bool {
+    pub fn scope_allows(
+        &self,
+        user_id: Option<&str>,
+        channel_id: Option<&str>,
+        guild_id: Option<&str>,
+    ) -> bool {
         if let Some(uid) = user_id {
-            if !uid.is_empty() && !self.allowed_users.is_empty() && !self.allowed_users.iter().any(|x| x == uid) {
+            if !uid.is_empty()
+                && !self.allowed_users.is_empty()
+                && !self.allowed_users.iter().any(|x| x == uid)
+            {
                 return false;
             }
         }
         if let Some(ch) = channel_id {
-            if !ch.is_empty() && !self.allowed_channels.is_empty() && !self.allowed_channels.iter().any(|x| x == ch) {
+            if !ch.is_empty()
+                && !self.allowed_channels.is_empty()
+                && !self.allowed_channels.iter().any(|x| x == ch)
+            {
                 return false;
             }
         }
         if let Some(gid) = guild_id {
-            if !gid.is_empty() && !self.allowed_guilds.is_empty() && !self.allowed_guilds.iter().any(|x| x == gid) {
+            if !gid.is_empty()
+                && !self.allowed_guilds.is_empty()
+                && !self.allowed_guilds.iter().any(|x| x == gid)
+            {
                 return false;
             }
         }
@@ -192,133 +276,124 @@ impl McpConfig {
 pub struct PendingApproval {
     pub id: String,
     pub tool: String,
+    pub endpoint: Option<String>,
     pub method: String,
     pub path: String,
     pub risk: RiskLevel,
+    pub risk_label: String,
+    pub summary: String,
+    pub target: String,
+    /// Kept for the settings page display; mirrors `target`.
     pub target_summary: String,
     pub arguments: Value,
+    pub args_hash: String,
     pub created_at: u64,
     pub expires_at: u64,
     pub status: ApprovalStatus,
+    pub requires_typed_confirmation: bool,
+    pub decided_at: Option<u64>,
+    pub decided_by: Option<String>,
+    pub decision_note: Option<String>,
+    pub executed_at: Option<u64>,
+    pub result: Option<Value>,
+    pub error: Option<Value>,
     pub result_note: Option<String>,
 }
 
+fn iso_opt(ts: Option<u64>) -> Value {
+    match ts {
+        Some(t) => Value::String(sha256::iso_utc(t)),
+        None => Value::Null,
+    }
+}
+
 impl PendingApproval {
-    pub fn to_json(&self) -> Value {
+    pub fn public_json(&self) -> Value {
+        self.public_json_at(now_secs())
+    }
+
+    pub fn public_json_at(&self, now: u64) -> Value {
+        let remaining = self.expires_at.saturating_sub(now);
         json!({
-            "id": self.id,
+            "approval_id": self.id,
             "tool": self.tool,
-            "method": self.method,
-            "path": self.path,
+            "endpoint": self.endpoint,
             "risk": self.risk.as_str(),
-            "target_summary": self.target_summary,
-            "arguments": self.arguments,
-            "created_at": self.created_at,
-            "expires_at": self.expires_at,
+            "risk_label": self.risk.label(),
+            "summary": self.summary,
+            "target": self.target,
             "status": self.status.as_str(),
-            "result_note": self.result_note,
+            "args": self.arguments,
+            "args_hash": self.args_hash,
+            "created_at": sha256::iso_utc(self.created_at),
+            "expires_at": sha256::iso_utc(self.expires_at),
+            "expires_in_seconds": remaining,
+            "requires_typed_confirmation": self.requires_typed_confirmation,
+            "approval_phrase": if self.requires_typed_confirmation {
+                Some(APPROVAL_PHRASE)
+            } else {
+                None
+            },
+            "decided_at": iso_opt(self.decided_at),
+            "decided_by": self.decided_by,
+            "decision_note": self.decision_note,
+            "executed_at": iso_opt(self.executed_at),
+            "result": self.result,
+            "error": self.error,
         })
+    }
+
+    /// Backwards-compatible alias used by the settings page.
+    pub fn to_json(&self) -> Value {
+        self.public_json()
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct AuditEntry {
-    pub ts: u64,
-    pub action: String,
-    pub detail: String,
+    /// UTC ISO-8601 timestamp (`YYYY-MM-DDTHH:MM:SS+00:00`).
+    pub ts: String,
+    pub event: String,
+    pub fields: serde_json::Map<String, Value>,
 }
 
 impl AuditEntry {
+    /// Flat `{ts, event, ...fields}` object matching the reference audit log.
     pub fn to_json(&self) -> Value {
-        json!({
-            "ts": self.ts,
-            "action": self.action,
-            "detail": self.detail,
-        })
+        let mut m = serde_json::Map::new();
+        m.insert("ts".to_string(), Value::String(self.ts.clone()));
+        m.insert("event".to_string(), Value::String(self.event.clone()));
+        for (k, v) in &self.fields {
+            m.insert(k.clone(), v.clone());
+        }
+        Value::Object(m)
+    }
+
+    /// Compact one-line rendering for the embedded GPUI audit card.
+    pub fn display_line(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        for key in ["tool", "approval_id", "risk", "actor", "mode", "setting", "value", "port", "code"] {
+            if let Some(v) = self.fields.get(key) {
+                let text = match v {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                parts.push(format!("{key}={text}"));
+            }
+        }
+        if parts.is_empty() {
+            for (k, v) in &self.fields {
+                let text = match v {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                let text: String = text.chars().take(80).collect();
+                parts.push(format!("{k}={text}"));
+            }
+        }
+        format!("[{}] {} {}", self.ts, self.event, parts.join(" "))
     }
 }
-
-#[derive(Clone, Debug)]
-pub struct McpToolSpec {
-    pub name: &'static str,
-    pub description: &'static str,
-    pub method: &'static str,
-    pub path_template: &'static str,
-    pub risk: RiskLevel,
-}
-
-pub const API_TOOLS: &[McpToolSpec] = &[
-    McpToolSpec {
-        name: "get_server_status",
-        description: "Return embedded PhoenixVencord MCP server status, mode, safety switches, and tool counts.",
-        method: "LOCAL",
-        path_template: "local://status",
-        risk: RiskLevel::Read,
-    },
-    McpToolSpec {
-        name: "list_approvals",
-        description: "List pending and recent human approval requests.",
-        method: "LOCAL",
-        path_template: "local://approvals",
-        risk: RiskLevel::Read,
-    },
-    McpToolSpec {
-        name: "check_approval",
-        description: "Check the current status of a specific approval ID.",
-        method: "LOCAL",
-        path_template: "local://approvals/{approval_id}",
-        risk: RiskLevel::Read,
-    },
-    McpToolSpec {
-        name: "cancel_approval",
-        description: "Cancel a pending approval request. Cannot approve requests.",
-        method: "LOCAL",
-        path_template: "local://approvals/{approval_id}/cancel",
-        risk: RiskLevel::Read,
-    },
-    McpToolSpec {
-        name: "get_audit_log",
-        description: "Return recent redacted MCP audit log entries.",
-        method: "LOCAL",
-        path_template: "local://audit",
-        risk: RiskLevel::Read,
-    },
-    McpToolSpec {
-        name: "get_current_user",
-        description: "Read current Discord user profile metadata (read-only).",
-        method: "GET",
-        path_template: "/users/@me",
-        risk: RiskLevel::Read,
-    },
-    McpToolSpec {
-        name: "list_channel_messages",
-        description: "Read recent messages in an allowed channel (respects channel allow-list).",
-        method: "GET",
-        path_template: "/channels/{channel_id}/messages",
-        risk: RiskLevel::Read,
-    },
-    McpToolSpec {
-        name: "send_message",
-        description: "Queue a message send for human approval in the native GPUI MCP tab.",
-        method: "POST",
-        path_template: "/channels/{channel_id}/messages",
-        risk: RiskLevel::Write,
-    },
-    McpToolSpec {
-        name: "edit_message",
-        description: "Queue a message edit for human approval in the native GPUI MCP tab.",
-        method: "PATCH",
-        path_template: "/channels/{channel_id}/messages/{message_id}",
-        risk: RiskLevel::Write,
-    },
-    McpToolSpec {
-        name: "delete_message",
-        description: "Queue a message deletion (destructive) for human approval in the native GPUI MCP tab.",
-        method: "DELETE",
-        path_template: "/channels/{channel_id}/messages/{message_id}",
-        risk: RiskLevel::Destructive,
-    },
-];
 
 pub struct McpState {
     pub config: McpConfig,
@@ -326,67 +401,158 @@ pub struct McpState {
     pub approval_order: VecDeque<String>,
     pub audit: VecDeque<AuditEntry>,
     pub last_error: Option<String>,
+    pub started_at: u64,
 }
 
 impl McpState {
     pub fn new(config: McpConfig) -> Self {
-        Self {
+        let mut state = Self {
             config,
             approvals: HashMap::new(),
             approval_order: VecDeque::new(),
             audit: VecDeque::new(),
             last_error: None,
+            started_at: now_secs(),
+        };
+        state.fail_orphaned_executions();
+        state
+    }
+
+    /// Fail-closed on restart: any approval that was approved or executing
+    /// when the process died can never be executed now.
+    pub fn fail_orphaned_executions(&mut self) {
+        let orphans: Vec<(String, String, String)> = self
+            .approvals
+            .iter()
+            .filter(|(_, r)| {
+                matches!(r.status, ApprovalStatus::Approved | ApprovalStatus::Executing)
+            })
+            .map(|(id, r)| (id.clone(), r.tool.clone(), r.risk.as_str().to_string()))
+            .collect();
+        for (id, tool, risk) in orphans {
+            if let Some(req) = self.approvals.get_mut(&id) {
+                req.status = ApprovalStatus::Failed;
+                req.error = Some(json!({
+                    "code": "server_restarted",
+                    "message": "Server restarted before execution"
+                }));
+                req.result_note = Some("Server restarted before execution.".to_string());
+            }
+            self.push_audit(
+                "execution_failed",
+                json!({
+                    "approval_id": id,
+                    "tool": tool,
+                    "risk": risk,
+                    "error": {
+                        "code": "server_restarted",
+                        "message": "Server restarted before execution"
+                    }
+                }),
+            );
         }
     }
 
-    pub fn push_audit(&mut self, action: &str, detail: &str) {
+    /// Records a redacted audit entry in memory and (when the durable log is
+    /// active) appends it to the JSONL file.
+    pub fn push_audit(&mut self, event: &str, fields: Value) {
         if !self.config.audit_enabled {
             return;
         }
-        let redacted = redact_secrets(detail);
+        let map = match redact::redact_value(&fields) {
+            Value::Object(m) => m,
+            _ => serde_json::Map::new(),
+        };
         if self.audit.len() >= MAX_AUDIT_ENTRIES {
             self.audit.pop_front();
         }
         self.audit.push_back(AuditEntry {
-            ts: now_secs(),
-            action: action.to_string(),
-            detail: redacted,
+            ts: sha256::iso_utc(now_secs()),
+            event: event.to_string(),
+            fields: map.clone(),
         });
-    }
-
-    pub fn expire_stale(&mut self, now: u64) {
-        for req in self.approvals.values_mut() {
-            if req.status == ApprovalStatus::Pending && now >= req.expires_at {
-                req.status = ApprovalStatus::Expired;
-                req.result_note = Some("Expired before human decision.".to_string());
-            }
+        if audit_file_active() {
+            audit::append(event, &map);
         }
     }
 
-    pub fn create_approval(
+    /// Up to `limit` most recent audit entries, chronological (oldest first).
+    pub fn audit_tail(&self, limit: usize) -> Vec<Value> {
+        if audit_file_active() {
+            let rows = audit::tail(limit);
+            if !rows.is_empty() {
+                return rows;
+            }
+        }
+        let limit = limit.clamp(1, 500);
+        let skip = self.audit.len().saturating_sub(limit);
+        self.audit
+            .iter()
+            .skip(skip)
+            .map(AuditEntry::to_json)
+            .collect()
+    }
+
+    pub fn expire_stale(&mut self, now: u64) {
+        let expired: Vec<(String, String)> = self
+            .approvals
+            .values()
+            .filter(|r| r.status == ApprovalStatus::Pending && now >= r.expires_at)
+            .map(|r| (r.id.clone(), r.tool.clone()))
+            .collect();
+        for (id, tool) in expired {
+            if let Some(req) = self.approvals.get_mut(&id) {
+                req.status = ApprovalStatus::Expired;
+                req.result_note = Some("Expired before human decision.".to_string());
+                req.decision_note = Some("Expired before human decision.".to_string());
+            }
+            self.push_audit(
+                "approval_expired",
+                json!({"approval_id": id, "tool": tool}),
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_approval_full(
         &mut self,
         tool: &str,
+        endpoint: Option<String>,
         method: &str,
         path: &str,
         risk: RiskLevel,
-        target_summary: String,
+        summary: String,
+        target: String,
         arguments: Value,
         now: u64,
     ) -> PendingApproval {
-        let seq = APPROVAL_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
-        let id = format!("ap_{seq:06}");
+        let id = sha256::new_approval_id();
         let ttl = self.config.clamped_ttl();
+        let args_hash = sha256::args_digest(&arguments);
+        let requires = risk.requires_typed_confirmation();
         let req = PendingApproval {
             id: id.clone(),
             tool: tool.to_string(),
+            endpoint,
             method: method.to_string(),
             path: path.to_string(),
             risk,
-            target_summary,
+            risk_label: risk.label().to_string(),
+            summary: summary.clone(),
+            target: target.clone(),
+            target_summary: target,
             arguments,
+            args_hash,
             created_at: now,
             expires_at: now.saturating_add(ttl),
             status: ApprovalStatus::Pending,
+            requires_typed_confirmation: requires,
+            decided_at: None,
+            decided_by: None,
+            decision_note: None,
+            executed_at: None,
+            result: None,
+            error: None,
             result_note: None,
         };
         if self.approval_order.len() >= MAX_PENDING_DISPLAY {
@@ -397,51 +563,155 @@ impl McpState {
         self.approval_order.push_back(id.clone());
         self.approvals.insert(id.clone(), req.clone());
         self.push_audit(
-            "approval_created",
-            &format!("{id} tool={tool} risk={} target={}", risk.as_str(), req.target_summary),
+            "approval_requested",
+            json!({
+                "approval_id": req.id,
+                "tool": req.tool,
+                "endpoint": req.endpoint,
+                "risk": req.risk.as_str(),
+                "summary": req.summary,
+                "target": req.target,
+                "args_preview": audit::preview_args(&req.arguments),
+                "args_hash": req.args_hash,
+                "expires_at": sha256::iso_utc(req.expires_at),
+            }),
         );
         req
     }
 
-    pub fn decide_approval(&mut self, id: &str, approve: bool, now: u64) -> Result<PendingApproval, String> {
+    /// Backwards-compatible helper used by the settings page test button.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_approval(
+        &mut self,
+        tool: &str,
+        method: &str,
+        path: &str,
+        risk: RiskLevel,
+        target_summary: String,
+        arguments: Value,
+        now: u64,
+    ) -> PendingApproval {
+        let summary = target_summary.clone();
+        self.create_approval_full(
+            tool,
+            None,
+            method,
+            path,
+            risk,
+            summary,
+            target_summary,
+            arguments,
+            now,
+        )
+    }
+
+    /// Compatibility wrapper without typed confirmation phrase. High-risk
+    /// approvals require `decide_approval_with_phrase(..., Some("APPROVE"))`.
+    pub fn decide_approval(
+        &mut self,
+        id: &str,
+        approve: bool,
+        now: u64,
+    ) -> Result<PendingApproval, String> {
+        self.decide_approval_with_phrase(id, approve, None, now)
+    }
+
+    pub fn decide_approval_with_phrase(
+        &mut self,
+        id: &str,
+        approve: bool,
+        phrase: Option<&str>,
+        now: u64,
+    ) -> Result<PendingApproval, String> {
         self.expire_stale(now);
-        let Some(req) = self.approvals.get_mut(id) else {
+        let Some(req) = self.approvals.get(id) else {
             return Err("approval_not_found".to_string());
         };
         if req.status != ApprovalStatus::Pending {
-            return Err(format!("approval_already_decided:{}", req.status.as_str()));
+            if approve && req.status == ApprovalStatus::Expired {
+                return Err("approval_expired".to_string());
+            }
+            return Err("approval_already_decided".to_string());
         }
+        if approve && req.requires_typed_confirmation {
+            let ok = phrase.map(|p| p.trim() == APPROVAL_PHRASE).unwrap_or(false);
+            if !ok {
+                return Err("approval_confirmation_required".to_string());
+            }
+        }
+        let actor = "embedded-gpui-console";
+        let note = if approve {
+            "Approved by operator in embedded GPUI panel."
+        } else {
+            "Denied by operator in embedded GPUI panel."
+        };
+        let cloned = {
+            let req = self.approvals.get_mut(id).unwrap();
+            req.status = if approve {
+                ApprovalStatus::Approved
+            } else {
+                ApprovalStatus::Denied
+            };
+            req.decided_at = Some(now);
+            req.decided_by = Some(actor.to_string());
+            req.decision_note = Some(note.to_string());
+            req.result_note = req.decision_note.clone();
+            req.clone()
+        };
         if approve {
-            req.status = ApprovalStatus::Approved;
-            req.result_note = Some(
-                "Approved by operator (outbound Discord HTTP executor pending live wiring)."
-                    .to_string(),
+            self.push_audit(
+                "approval_granted",
+                json!({
+                    "approval_id": cloned.id,
+                    "tool": cloned.tool,
+                    "risk": cloned.risk.as_str(),
+                    "actor": actor,
+                    "args_hash": cloned.args_hash,
+                    "note": note,
+                }),
             );
         } else {
-            req.status = ApprovalStatus::Denied;
-            req.result_note = Some("Denied by operator.".to_string());
+            self.push_audit(
+                "approval_denied",
+                json!({
+                    "approval_id": cloned.id,
+                    "tool": cloned.tool,
+                    "risk": cloned.risk.as_str(),
+                    "actor": actor,
+                    "note": note,
+                }),
+            );
         }
-        let cloned = req.clone();
-        self.push_audit(
-            if approve { "approval_approved" } else { "approval_denied" },
-            &format!("{} tool={}", cloned.id, cloned.tool),
-        );
         Ok(cloned)
     }
 
-    pub fn cancel_approval(&mut self, id: &str, now: u64) -> Result<PendingApproval, String> {
+    pub fn cancel_approval(
+        &mut self,
+        id: &str,
+        now: u64,
+        actor: &str,
+    ) -> Result<(), String> {
         self.expire_stale(now);
         let Some(req) = self.approvals.get_mut(id) else {
             return Err("approval_not_found".to_string());
         };
         if req.status != ApprovalStatus::Pending {
-            return Err(format!("approval_already_decided:{}", req.status.as_str()));
+            if req.status == ApprovalStatus::Expired {
+                return Err("approval_expired".to_string());
+            }
+            return Err("approval_already_decided".to_string());
         }
         req.status = ApprovalStatus::Cancelled;
-        req.result_note = Some("Cancelled via MCP client.".to_string());
-        let cloned = req.clone();
-        self.push_audit("approval_cancelled", &format!("{} tool={}", cloned.id, cloned.tool));
-        Ok(cloned)
+        req.decided_at = Some(now);
+        req.decided_by = Some(actor.to_string());
+        req.decision_note = Some("Cancelled by MCP client.".to_string());
+        req.result_note = req.decision_note.clone();
+        let tool = req.tool.clone();
+        self.push_audit(
+            "approval_cancelled",
+            json!({"approval_id": id, "tool": tool, "actor": actor}),
+        );
+        Ok(())
     }
 
     pub fn pending_count(&self) -> usize {
@@ -453,12 +723,20 @@ impl McpState {
 }
 
 static MCP_STATE: OnceLock<Mutex<McpState>> = OnceLock::new();
-static APPROVAL_SEQ: AtomicU64 = AtomicU64::new(0);
 static SERVER_RUNNING: AtomicBool = AtomicBool::new(false);
 static SERVER_STOP: AtomicBool = AtomicBool::new(false);
 static SERVER_BOUND_PORT: AtomicU16 = AtomicU16::new(0);
+static AUDIT_FILE_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-fn now_secs() -> u64 {
+pub fn set_audit_file_active(active: bool) {
+    AUDIT_FILE_ACTIVE.store(active, Ordering::Release);
+}
+
+fn audit_file_active() -> bool {
+    AUDIT_FILE_ACTIVE.load(Ordering::Acquire)
+}
+
+pub fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -538,7 +816,12 @@ pub fn save_mcp_config(cfg: &McpConfig) -> Result<(), String> {
 }
 
 pub fn mcp_state() -> &'static Mutex<McpState> {
-    MCP_STATE.get_or_init(|| Mutex::new(McpState::new(load_mcp_config())))
+    MCP_STATE.get_or_init(|| {
+        // Unit tests never write to the real per-user audit file unless a test
+        // explicitly enables it with a temporary directory override.
+        set_audit_file_active(!cfg!(test));
+        Mutex::new(McpState::new(load_mcp_config()))
+    })
 }
 
 pub fn is_server_running() -> bool {
@@ -549,20 +832,92 @@ pub fn bound_port() -> u16 {
     SERVER_BOUND_PORT.load(Ordering::Acquire)
 }
 
-/// Redacts common bearer/token/cookie patterns before recording audit strings.
-pub fn redact_secrets(input: &str) -> String {
-    let mut out = input.to_string();
-    for needle in ["Authorization", "authorization", "token", "TOKEN", "Cookie", "cookie"] {
-        if let Some(pos) = out.find(needle) {
-            let tail = &out[pos + needle.len()..];
-            if tail.starts_with(':') || tail.starts_with('=') {
-                out.truncate(pos + needle.len());
-                out.push_str(":<redacted>");
-                break;
-            }
+pub fn tool_count() -> usize {
+    catalog::catalog().tools.len()
+}
+
+/// Safe token summary for the embedded GPUI panel (fingerprint only, never
+/// the raw token).
+pub fn token_status() -> Value {
+    json!({
+        "configured": token::token_configured(),
+        "source": token::token_source(),
+        "fingerprint": token::token_fingerprint(),
+        "bot_tokens_supported": false,
+    })
+}
+
+/// Compact catalog statistics for the embedded GPUI panel.
+pub fn catalog_overview() -> Value {
+    let c = catalog::catalog();
+    let mut read = 0u64;
+    let mut write = 0u64;
+    let mut admin = 0u64;
+    let mut destructive = 0u64;
+    let mut sensitive = 0u64;
+    let mut local = 0u64;
+    for t in &c.tools {
+        if t.local {
+            local += 1;
+        }
+        match t.risk_enum() {
+            RiskLevel::Read => read += 1,
+            RiskLevel::Write => write += 1,
+            RiskLevel::Admin => admin += 1,
+            RiskLevel::Destructive => destructive += 1,
+            RiskLevel::Sensitive => sensitive += 1,
         }
     }
-    out
+    json!({
+        "total": c.tools.len(),
+        "local": local,
+        "rest": c.tools.len() as u64 - local,
+        "by_risk": {
+            "read": read,
+            "write": write,
+            "admin": admin,
+            "destructive": destructive,
+            "sensitive": sensitive,
+        },
+        "registry": c.registry_stats(),
+    })
+}
+
+/// Approves an approval request from the embedded GPUI panel and spawns the
+/// background execution worker. High-risk requests require `phrase == "APPROVE"`.
+pub fn ui_approve(id: &str, phrase: Option<&str>) -> Result<PendingApproval, String> {
+    exec::approve_global(id, phrase)
+}
+
+/// Denies a pending approval request from the embedded GPUI panel.
+pub fn ui_deny(id: &str) -> Result<PendingApproval, String> {
+    let mut state = mcp_state()
+        .lock()
+        .map_err(|_| "approval_state_lock".to_string())?;
+    state.decide_approval_with_phrase(id, false, None, now_secs())
+}
+
+/// Human-readable error text for an approval error code.
+pub fn approval_error_message(code: &str) -> String {
+    exec::approval_error(code).message
+}
+
+/// Clears both the in-memory audit ring and the durable JSONL file.
+pub fn clear_audit_log() {
+    if let Ok(mut state) = mcp_state().lock() {
+        state.audit.clear();
+    }
+    let _ = audit::clear();
+}
+
+/// UTC ISO-8601 timestamp (`YYYY-MM-DDTHH:MM:SS+00:00`) for GPUI display.
+pub fn iso_time(secs: u64) -> String {
+    sha256::iso_utc(secs)
+}
+
+/// Redacts common bearer/token/cookie patterns before recording audit strings.
+pub fn redact_secrets(input: &str) -> String {
+    redact::redact(input)
 }
 
 pub fn start_server() -> Result<u16, String> {
@@ -583,11 +938,15 @@ pub fn start_server() -> Result<u16, String> {
     SERVER_STOP.store(false, Ordering::Release);
     SERVER_BOUND_PORT.store(actual_port, Ordering::Release);
     SERVER_RUNNING.store(true, Ordering::Release);
+    set_audit_file_active(!cfg!(test));
 
     if let Ok(mut s) = mcp_state().lock() {
         s.config.enabled = true;
         s.last_error = None;
-        s.push_audit("server_started", &format!("listening on 127.0.0.1:{actual_port}/mcp"));
+        s.push_audit(
+            "server_started",
+            json!({"host": "127.0.0.1", "port": actual_port, "path": "/mcp"}),
+        );
         let _ = save_mcp_config(&s.config);
     }
 
@@ -608,7 +967,7 @@ pub fn stop_server() {
     SERVER_BOUND_PORT.store(0, Ordering::Release);
     if let Ok(mut s) = mcp_state().lock() {
         s.config.enabled = false;
-        s.push_audit("server_stopped", "operator stopped MCP listener");
+        s.push_audit("server_stopped", json!({"actor": "operator"}));
         let _ = save_mcp_config(&s.config);
     }
 }
@@ -692,7 +1051,11 @@ fn handle_http_conn(stream: &mut TcpStream) {
     if method == "GET" && path == "/health" {
         let running = is_server_running();
         let port = bound_port();
-        write_http_json(stream, 200, &json!({ "status": "ok", "running": running, "port": port }));
+        write_http_json(
+            stream,
+            200,
+            &json!({ "status": "ok", "running": running, "port": port }),
+        );
         return;
     }
     if method != "POST" || path != "/mcp" {
@@ -751,43 +1114,46 @@ pub fn handle_jsonrpc(state: &mut McpState, req: &Value, now: u64) -> Value {
                 "protocolVersion": "2024-11-05",
                 "serverInfo": {
                     "name": "phoenix-vencord-mcp",
-                    "version": "0.1.0"
+                    "version": SERVER_VERSION
                 },
                 "capabilities": {
                     "tools": {}
                 }
             }
         }),
+        "notifications/initialized" | "ping" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {}
+        }),
         "tools/list" => {
-            let tools: Vec<Value> = API_TOOLS
+            let cat = catalog::catalog();
+            let mut tools: Vec<&catalog::ToolDef> = cat.tools.iter().collect();
+            tools.sort_by(|a, b| a.name.cmp(&b.name));
+            let list: Vec<Value> = tools
                 .iter()
                 .map(|t| {
                     json!({
                         "name": t.name,
                         "description": t.description,
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {},
-                            "additionalProperties": true
-                        },
-                        "annotations": {
-                            "risk": t.risk.as_str(),
-                            "method": t.method,
-                            "path": t.path_template
-                        }
+                        "inputSchema": t.input_schema(),
+                        "annotations": t.annotations(),
                     })
                 })
                 .collect();
             json!({
                 "jsonrpc": "2.0",
                 "id": id,
-                "result": { "tools": tools }
+                "result": { "tools": list }
             })
         }
         "tools/call" => {
             let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            let tool_res = dispatch_tool(state, tool_name, args, now);
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let tool_res = exec::dispatch_tool(state, tool_name, args, now);
             json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -810,179 +1176,9 @@ pub fn handle_jsonrpc(state: &mut McpState, req: &Value, now: u64) -> Value {
     }
 }
 
-pub fn dispatch_tool(state: &mut McpState, name: &str, args: Value, now: u64) -> Value {
-    state.expire_stale(now);
-    let Some(spec) = API_TOOLS.iter().find(|t| t.name == name) else {
-        return json!({
-            "status": "error",
-            "tool": name,
-            "error": { "code": "validation_error", "message": "Unknown tool" }
-        });
-    };
-
-    match name {
-        "get_server_status" => {
-            return json!({
-                "status": "ok",
-                "data": {
-                    "mode": state.config.mode.as_str(),
-                    "read_only": state.config.read_only,
-                    "require_approval": state.config.require_approval,
-                    "approval_ttl_secs": state.config.clamped_ttl(),
-                    "audit_enabled": state.config.audit_enabled,
-                    "bind_port": state.config.bind_port,
-                    "running": is_server_running(),
-                    "pending_approvals": state.pending_count(),
-                    "tool_count": API_TOOLS.len(),
-                    "ui": "embedded_gpui_no_html"
-                }
-            });
-        }
-        "list_approvals" => {
-            let items: Vec<Value> = state
-                .approval_order
-                .iter()
-                .rev()
-                .filter_map(|id| state.approvals.get(id).map(PendingApproval::to_json))
-                .collect();
-            return json!({ "status": "ok", "data": items });
-        }
-        "check_approval" => {
-            let aid = args.get("approval_id").and_then(Value::as_str).unwrap_or("");
-            return match state.approvals.get(aid) {
-                Some(req) => json!({ "status": "ok", "data": req.to_json() }),
-                None => json!({
-                    "status": "error",
-                    "tool": name,
-                    "error": { "code": "approval_not_found", "message": "Approval ID not found" }
-                }),
-            };
-        }
-        "cancel_approval" => {
-            let aid = args.get("approval_id").and_then(Value::as_str).unwrap_or("");
-            return match state.cancel_approval(aid, now) {
-                Ok(req) => json!({ "status": "ok", "data": req.to_json() }),
-                Err(code) => json!({
-                    "status": "error",
-                    "tool": name,
-                    "error": { "code": code, "message": "Unable to cancel approval" }
-                }),
-            };
-        }
-        "get_audit_log" => {
-            let entries: Vec<Value> = state
-                .audit
-                .iter()
-                .rev()
-                .take(32)
-                .map(AuditEntry::to_json)
-                .collect();
-            return json!({ "status": "ok", "data": entries });
-        }
-        _ => {}
-    }
-
-    let user_id = args.get("user_id").and_then(Value::as_str);
-    let channel_id = args.get("channel_id").and_then(Value::as_str);
-    let guild_id = args.get("guild_id").and_then(Value::as_str);
-    if !state.config.scope_allows(user_id, channel_id, guild_id) {
-        state.push_audit("scope_denied", &format!("tool={name} ch={:?} g={:?}", channel_id, guild_id));
-        return json!({
-            "status": "error",
-            "tool": name,
-            "error": {
-                "code": "scope_denied",
-                "message": "Target is outside the configured MCP allow-list."
-            }
-        });
-    }
-
-    let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
-    let resolved_path = resolve_path_template(spec.path_template, &args);
-    if dry_run {
-        return json!({
-            "status": "ok",
-            "dry_run": true,
-            "request": {
-                "method": spec.method,
-                "path": resolved_path,
-                "risk": spec.risk.as_str(),
-                "mode": state.config.mode.as_str()
-            }
-        });
-    }
-
-    if spec.risk.is_mutating() {
-        if state.config.read_only {
-            state.push_audit("read_only_blocked", &format!("tool={name}"));
-            return json!({
-                "status": "error",
-                "tool": name,
-                "error": {
-                    "code": "read_only_mode",
-                    "message": "MCP read-only mode is enabled; mutating tools are blocked."
-                }
-            });
-        }
-        if state.config.require_approval {
-            let target_summary = format!(
-                "ch={} g={} u={}",
-                channel_id.unwrap_or("-"),
-                guild_id.unwrap_or("-"),
-                user_id.unwrap_or("-")
-            );
-            let req = state.create_approval(
-                name,
-                spec.method,
-                &resolved_path,
-                spec.risk,
-                target_summary,
-                args,
-                now,
-            );
-            return json!({
-                "status": "approval_required",
-                "approval_id": req.id,
-                "risk": req.risk.as_str(),
-                "expires_at": req.expires_at,
-                "ui_hint": "Open Discord Settings -> Vencord Settings -> MCP to approve or deny."
-            });
-        }
-    }
-
-    if state.config.mode == McpMode::UiInteraction {
-        return json!({
-            "status": "error",
-            "tool": name,
-            "error": {
-                "code": "ui_backend_not_implemented",
-                "message": "UI Interaction mode is planned next. Switch to API Requests mode to test the approval gate and API contract."
-            }
-        });
-    }
-
-    state.push_audit("api_read_pending_executor", &format!("tool={name} path={resolved_path}"));
-    json!({
-        "status": "error",
-        "tool": name,
-        "error": {
-            "code": "executor_not_wired",
-            "message": format!("API request {0} {resolved_path} validated, but outbound Discord HTTP executor is not yet wired.", spec.method)
-        }
-    })
-}
-
-fn resolve_path_template(template: &str, args: &Value) -> String {
-    let mut out = template.to_string();
-    for key in ["channel_id", "message_id", "guild_id", "user_id", "approval_id"] {
-        let val = args.get(key).and_then(Value::as_str).unwrap_or("unknown");
-        out = out.replace(&format!("{{{key}}}"), val);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
+    use super::exec::dispatch_tool;
     use super::*;
 
     #[test]
@@ -993,25 +1189,117 @@ mod tests {
         let mut state = McpState::new(cfg);
 
         // Read-only blocks mutations.
-        let blocked = dispatch_tool(&mut state, "send_message", json!({"channel_id": "123", "content": "hi"}), 100);
+        let blocked = dispatch_tool(
+            &mut state,
+            "send_message",
+            json!({"channel_id": "123456789012345678", "content": "hi"}),
+            100,
+        );
         assert_eq!(blocked["error"]["code"], "read_only_mode");
 
         // Disable read-only -> creates pending approval.
         state.config.read_only = false;
-        let queued = dispatch_tool(&mut state, "send_message", json!({"channel_id": "123", "content": "hi"}), 100);
+        let queued = dispatch_tool(
+            &mut state,
+            "send_message",
+            json!({"channel_id": "123456789012345678", "content": "hi"}),
+            100,
+        );
         assert_eq!(queued["status"], "approval_required");
         let aid = queued["approval_id"].as_str().unwrap().to_string();
+        assert!(aid.starts_with("ap_"));
+        assert!(queued["args_hash"].as_str().unwrap().starts_with("sha256:"));
 
         // Approve once succeeds; second decision fails.
         let ok = state.decide_approval(&aid, true, 120).unwrap();
         assert_eq!(ok.status, ApprovalStatus::Approved);
-        assert!(state.decide_approval(&aid, false, 121).is_err());
+        assert_eq!(
+            state.decide_approval(&aid, false, 121).unwrap_err(),
+            "approval_already_decided"
+        );
+
+        // High-risk approval needs the typed phrase.
+        let queued2 = dispatch_tool(
+            &mut state,
+            "delete_message",
+            json!({"channel_id": "123456789012345678", "message_id": "123456789012345679"}),
+            200,
+        );
+        let aid2 = queued2["approval_id"].as_str().unwrap().to_string();
+        assert_eq!(queued2["requires_typed_confirmation"], true);
+        assert_eq!(
+            state.decide_approval(&aid2, true, 200).unwrap_err(),
+            "approval_confirmation_required"
+        );
+        assert_eq!(
+            state
+                .decide_approval_with_phrase(&aid2, true, Some("approve"), 200)
+                .unwrap_err(),
+            "approval_confirmation_required"
+        );
+        assert_eq!(
+            state
+                .decide_approval_with_phrase(&aid2, true, Some("APPROVE"), 200)
+                .unwrap()
+                .status,
+            ApprovalStatus::Approved
+        );
 
         // Expiry check.
-        let queued2 = dispatch_tool(&mut state, "delete_message", json!({"channel_id": "123", "message_id": "456"}), 200);
-        let aid2 = queued2["approval_id"].as_str().unwrap().to_string();
-        let err = state.decide_approval(&aid2, true, 200 + DEFAULT_APPROVAL_TTL_SECS + 1).unwrap_err();
-        assert_eq!(err, "approval_already_decided:expired");
+        let queued3 = dispatch_tool(
+            &mut state,
+            "send_message",
+            json!({"channel_id": "123456789012345678", "content": "later"}),
+            300,
+        );
+        let aid3 = queued3["approval_id"].as_str().unwrap().to_string();
+        let err = state
+            .decide_approval(&aid3, true, 300 + DEFAULT_APPROVAL_TTL_SECS + 1)
+            .unwrap_err();
+        assert_eq!(err, "approval_expired");
+        assert_eq!(
+            state.approvals.get(&aid3).unwrap().status,
+            ApprovalStatus::Expired
+        );
+    }
+
+    #[test]
+    fn approval_digest_detects_tampering_and_orphans_fail_closed() {
+        let mut cfg = McpConfig::default();
+        cfg.mode = McpMode::ApiRequest;
+        cfg.read_only = false;
+        let mut state = McpState::new(cfg);
+        let req = state.create_approval_full(
+            "send_message",
+            Some("messages.create".to_string()),
+            "POST",
+            "/channels/123456789012345678/messages",
+            RiskLevel::Write,
+            "Send message".to_string(),
+            "channel_id=123456789012345678".to_string(),
+            json!({"channel_id": "123456789012345678", "content": "hello"}),
+            100,
+        );
+        let id = req.id.clone();
+        assert_eq!(
+            sha256::args_digest(&req.arguments),
+            req.args_hash
+        );
+        state
+            .decide_approval(&id, true, 101)
+            .expect("write approval does not need phrase");
+        state.approvals.get_mut(&id).unwrap().arguments["content"] = json!("tampered");
+        assert_ne!(
+            sha256::args_digest(&state.approvals[&id].arguments),
+            state.approvals[&id].args_hash
+        );
+
+        // Approved/executing orphans become failed on restart.
+        state.approvals.get_mut(&id).unwrap().status = ApprovalStatus::Executing;
+        state.fail_orphaned_executions();
+        let after = &state.approvals[&id];
+        assert_eq!(after.status, ApprovalStatus::Failed);
+        assert_eq!(after.error.as_ref().unwrap()["code"], "server_restarted");
     }
 
     #[test]
@@ -1019,29 +1307,58 @@ mod tests {
         let mut cfg = McpConfig::default();
         cfg.mode = McpMode::ApiRequest;
         cfg.read_only = false;
-        cfg.allowed_channels = vec!["1266389313575452723".to_string()];
-        cfg.allowed_guilds = vec!["1002598198377971722".to_string()];
+        cfg.allowed_channels = vec!["111111111111111111".to_string()];
+        cfg.allowed_guilds = vec!["222222222222222222".to_string()];
         let mut state = McpState::new(cfg);
 
-        let denied = dispatch_tool(&mut state, "send_message", json!({"channel_id": "999", "content": "no"}), 10);
+        let denied = dispatch_tool(
+            &mut state,
+            "send_message",
+            json!({"channel_id": "123456789012345678", "content": "no"}),
+            10,
+        );
         assert_eq!(denied["error"]["code"], "scope_denied");
 
-        let dry = dispatch_tool(&mut state, "send_message", json!({"channel_id": "1266389313575452723", "dry_run": true}), 10);
-        assert_eq!(dry["status"], "ok");
-        assert_eq!(dry["dry_run"], true);
-        assert_eq!(dry["request"]["path"], "/channels/1266389313575452723/messages");
+        let dry = dispatch_tool(
+            &mut state,
+            "send_message",
+            json!({"channel_id": "111111111111111111", "content": "hi", "dry_run": true}),
+            10,
+        );
+        assert_eq!(dry["status"], "dry_run");
+        assert_eq!(dry["request"]["path"], "/channels/111111111111111111/messages");
+        assert_eq!(dry["approval_would_be_required"], true);
         assert_eq!(state.pending_count(), 0);
     }
 
     #[test]
     fn jsonrpc_loopback_initialize_and_tools_list() {
         let mut state = McpState::new(McpConfig::default());
-        let init = handle_jsonrpc(&mut state, &json!({"jsonrpc":"2.0","id":1,"method":"initialize"}), 1);
+        let init = handle_jsonrpc(
+            &mut state,
+            &json!({"jsonrpc":"2.0","id":1,"method":"initialize"}),
+            1,
+        );
         assert_eq!(init["result"]["serverInfo"]["name"], "phoenix-vencord-mcp");
 
-        let list = handle_jsonrpc(&mut state, &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}), 1);
+        let list = handle_jsonrpc(
+            &mut state,
+            &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+            1,
+        );
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert!(tools.len() >= 10);
+        assert_eq!(tools.len(), 257);
+        // Sorted by name and carrying annotations + inputSchema.
+        let names: Vec<&str> = tools
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted);
+        let send = tools.iter().find(|t| t["name"] == "send_message").unwrap();
+        assert_eq!(send["annotations"]["readOnlyHint"], false);
+        assert_eq!(send["inputSchema"]["additionalProperties"], false);
 
         let status = handle_jsonrpc(
             &mut state,
@@ -1051,12 +1368,17 @@ mod tests {
         let text = status["result"]["content"][0]["text"].as_str().unwrap();
         let parsed: Value = serde_json::from_str(text).unwrap();
         assert_eq!(parsed["data"]["ui"], "embedded_gpui_no_html");
+        assert_eq!(parsed["data"]["tools"]["registered"], 257);
+        assert!(parsed["response"]["truncated"].is_boolean());
     }
 
     #[test]
     fn redacts_tokens_in_audit_log() {
-        assert_eq!(redact_secrets("Authorization: secret123"), "Authorization:<redacted>");
-        assert_eq!(redact_secrets("Cookie=abc"), "Cookie:<redacted>");
+        assert_eq!(
+            redact_secrets("Authorization: secret123"),
+            "Authorization=[REDACTED]"
+        );
+        assert_eq!(redact_secrets("Cookie=abc"), "Cookie=[REDACTED]");
         assert_eq!(redact_secrets("tool=send_message"), "tool=send_message");
     }
 

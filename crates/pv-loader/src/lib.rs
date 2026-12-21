@@ -157,6 +157,14 @@ extern "system" fn worker(_param: *mut c_void) -> u32 {
         }
         file = OpenOptions::new().create(true).append(true).open(&path).ok();
     }
+    if net_active_mode && crate::embedded::mcp::load_mcp_config().enabled {
+        match crate::embedded::mcp::start_server() {
+            Ok(port) => early_log(format!(
+                "MCP server auto-started on 127.0.0.1:{port}/mcp"
+            )),
+            Err(e) => early_log(format!("MCP server auto-start failed: {e}")),
+        }
+    }
     if let Some(f) = file.as_mut() {
         if let Ok(guard) = EARLY_LINES.lock() {
             let _ = writeln!(f, "pv-loader attached pid={} mode={}", std::process::id(), std::env::var("PV_MODE").unwrap_or_else(|_| "probe".into()));
@@ -841,8 +849,96 @@ unsafe fn try_rewrite_rust_string(base_ptr: usize, new_str: &str) -> bool {
     true
 }
 
+unsafe fn read_process_bytes(addr: usize, max: usize) -> Option<&'static [u8]> {
+    if addr < 0x10000 {
+        return None;
+    }
+    let mut mbi: MemoryBasicInformation = std::mem::zeroed();
+    if VirtualQuery(addr as *const c_void, &mut mbi, std::mem::size_of::<MemoryBasicInformation>()) == 0 {
+        return None;
+    }
+    if mbi.state != 0x1000 {
+        return None;
+    }
+    let prot = mbi.protect & 0xff;
+    if !matches!(prot, 0x02 | 0x04 | 0x08 | 0x20 | 0x40 | 0x80) {
+        return None;
+    }
+    let end = (mbi.base_address as usize).saturating_add(mbi.region_size);
+    let avail = end.saturating_sub(addr).min(max);
+    if avail == 0 {
+        return None;
+    }
+    Some(std::slice::from_raw_parts(addr as *const u8, avail))
+}
+
+/// Copies the in-process Discord user token from the client's request context
+/// into memory-only cache (`embedded::mcp`). Never logs, serializes, or returns
+/// the raw value outside the outbound HTTP executor.
+unsafe fn capture_auth_token_from_request(req_ptr: usize) {
+    if !looks_like_user_ptr(req_ptr) {
+        return;
+    }
+    // Observed on 2.0.101989: `req + 0x8` points at the session/auth context,
+    // and `ctx + 0x98` points directly to the raw 70-char token bytes.
+    let Some(head) = read_process_bytes(req_ptr.wrapping_add(0x8), 8) else {
+        return;
+    };
+    let ctx = u64::from_le_bytes(head[0..8].try_into().unwrap()) as usize;
+    if !looks_like_user_ptr(ctx) {
+        return;
+    }
+    for off in [0x90usize, 0x98] {
+        if read_process_bytes(ctx.wrapping_add(off), 0x18).is_some() {
+            if let Some((_, len, token)) = try_read_rust_string(ctx.wrapping_add(off)) {
+                if (40..=200).contains(&len) && crate::embedded::mcp::looks_like_discord_token(&token)
+                {
+                    crate::embedded::mcp::remember_auth_token(token);
+                    return;
+                }
+            }
+        }
+    }
+    let Some(ctx_words) = read_process_bytes(ctx.wrapping_add(0x90), 0x18) else {
+        return;
+    };
+    let w0 = u64::from_le_bytes(ctx_words[0..8].try_into().unwrap()) as usize;
+    let ptr = u64::from_le_bytes(ctx_words[8..16].try_into().unwrap()) as usize;
+    let w2 = u64::from_le_bytes(ctx_words[16..24].try_into().unwrap()) as usize;
+    if !looks_like_user_ptr(ptr) {
+        return;
+    }
+    let Some(raw) = read_process_bytes(ptr, 200) else {
+        return;
+    };
+    for len in [w2, w0] {
+        if (40..=200).contains(&len) && len <= raw.len() {
+            if let Ok(s) = std::str::from_utf8(&raw[..len]) {
+                if crate::embedded::mcp::looks_like_discord_token(s) {
+                    crate::embedded::mcp::remember_auth_token(s.to_string());
+                    return;
+                }
+            }
+        }
+    }
+    let tok_len = raw
+        .iter()
+        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        .count();
+    if (40..=200).contains(&tok_len) {
+        if let Ok(s) = std::str::from_utf8(&raw[..tok_len]) {
+            if crate::embedded::mcp::looks_like_discord_token(s) {
+                crate::embedded::mcp::remember_auth_token(s.to_string());
+            }
+        }
+    }
+}
+
 extern "C" fn observe_http_send(_self_ptr: usize, req_ptr: usize, _r8: usize, _r9: usize) {
     let n = HTTP_SEND_HITS.fetch_add(1, Ordering::Relaxed);
+    unsafe {
+        capture_auth_token_from_request(req_ptr);
+    }
     if looks_like_user_ptr(req_ptr) {
         let url_info = unsafe { try_read_rust_string(req_ptr + 0xb0) };
         if let Some((_, _, raw)) = url_info {

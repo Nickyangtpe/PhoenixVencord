@@ -51,6 +51,14 @@
   - 使用時仍**嚴格遵守上述安全規則**：IDA 僅做靜態分析；x64dbg 僅可用於 `local/` 下的隔離複本或自己建立的測試檔，絕不可 attach／debug 正式安裝或正在運行的 Discord／Phoenix，也不可記錄 token／Authorization／Cookie 等憑證。
 - **待辦清單**：工作主線與步驟記在 `TODO.md`，每完成一項就勾選並更新；新發現的工作立即加入，避免長對話後失焦。
 
+## 階段性交接與文件維護（使用者要求，2026-12-21）
+
+- **每完成一個小階段就更新 `HANDOFF.md`**（不要等到 session 結束）：在 `## 目前進行中` 寫清楚「正在做什麼、正在研究哪些檔案、目前結論、下一步」。小階段指例如：清掉探針、完成 token 快取、完成 catalog 載入、完成 approval 狀態機、完成 HTTP executor、完成 GPUI 面板、跑完測試、live 驗證。
+- **`HANDOFF.md` 只保留現況與仍需要的資源**：已完成且已被後續工作取代的長篇歷史，先複製到 `local/notes/handoff-archive-<date>.md`（`local/` 被 git 忽略），再從 `HANDOFF.md` 刪除，避免檔案膨脹到難以閱讀。
+- **`TODO.md` 只留未完成與新發現的工作**：完成的項目直接刪除（歷史在 git commit 與 `local/notes/` 歸檔），不要把整份已完成清單一直留著。
+- 每次更新 `HANDOFF.md` 時同步更新 `TODO.md` 的下一步；若事實與文件矛盾，先停止並回報，不要默默改寫歷史。
+- 文件內不寫 token、Cookie、Authorization、session 內容、帳號 ID、含使用者名稱的絕對路徑；用 `%LOCALAPPDATA%`、`%APPDATA%`、`local/...`。
+
 ## 技術與程式碼慣例
 
 - 主要語言為 Rust（本機 `rustc 1.100.0`）；若需處理 `../Vencord` 的 TypeScript 才用 pnpm，不用 npm。

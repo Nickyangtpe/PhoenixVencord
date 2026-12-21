@@ -67,6 +67,8 @@ const KEY_MCP_PORT_DEC: u64 = 248;
 const KEY_MCP_PORT_INC: u64 = 249;
 const KEY_MCP_TEST_QUEUED_APPROVAL: u64 = 250;
 const KEY_MCP_CLEAR_AUDIT: u64 = 251;
+const KEY_MCP_PHRASE_FOCUS: u64 = 252;
+const KEY_MCP_PHRASE_CLEAR: u64 = 253;
 const KEY_MCP_APPROVE_BASE: u64 = 700; // + idx (max 50)
 const KEY_MCP_DENY_BASE: u64 = 760; // + idx (max 50)
 const KEY_THEME_PRESET_BASE: u64 = 300; // + idx
@@ -109,6 +111,9 @@ static SELECTED_PLUGIN: Mutex<Option<usize>> = Mutex::new(None);
 static LAST_ACTION_STATUS: Mutex<Option<String>> = Mutex::new(None);
 static PLUGIN_SEARCH_FOCUSED: AtomicBool = AtomicBool::new(false);
 static PLUGIN_SEARCH_QUERY: Mutex<String> = Mutex::new(String::new());
+static MCP_APPROVE_PHRASE: Mutex<String> = Mutex::new(String::new());
+static MCP_PHRASE_FOCUSED: AtomicBool = AtomicBool::new(false);
+static MCP_FEEDBACK: Mutex<Option<String>> = Mutex::new(None);
 static SEARCH_SUBCLASS_HWND: AtomicUsize = AtomicUsize::new(0);
 static SEARCH_ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 static SEARCH_HIGH_SURROGATE: std::sync::atomic::AtomicU16 =
@@ -180,6 +185,48 @@ unsafe fn read_clipboard_text() -> Option<String> {
     out
 }
 
+fn append_search_char(ch: char) {
+    if let Ok(mut q) = PLUGIN_SEARCH_QUERY.lock() {
+        if q.chars().count() < 120 {
+            q.push(ch);
+        }
+    }
+}
+
+fn append_mcp_phrase_char(ch: char) {
+    if let Ok(mut q) = MCP_APPROVE_PHRASE.lock() {
+        if q.chars().count() < 16 && !ch.is_control() {
+            q.push(ch.to_ascii_uppercase());
+        }
+    }
+}
+
+fn paste_into_search(clip: &str) {
+    if let Ok(mut q) = PLUGIN_SEARCH_QUERY.lock() {
+        for ch in clip.chars() {
+            if !ch.is_control() && q.chars().count() < 120 {
+                q.push(ch);
+            }
+        }
+    }
+}
+
+fn paste_into_mcp_phrase(clip: &str) {
+    if let Ok(mut q) = MCP_APPROVE_PHRASE.lock() {
+        for ch in clip.chars() {
+            if !ch.is_control() && q.chars().count() < 16 {
+                q.push(ch.to_ascii_uppercase());
+            }
+        }
+    }
+}
+
+fn unfocus_text_inputs() {
+    PLUGIN_SEARCH_FOCUSED.store(false, Ordering::Release);
+    MCP_PHRASE_FOCUSED.store(false, Ordering::Release);
+    SEARCH_HIGH_SURROGATE.store(0, Ordering::Release);
+}
+
 unsafe extern "system" fn search_wnd_proc(
     hwnd: *mut std::ffi::c_void,
     msg: u32,
@@ -187,7 +234,9 @@ unsafe extern "system" fn search_wnd_proc(
     lparam: isize,
 ) -> isize {
     let orig = SEARCH_ORIG_WNDPROC.load(Ordering::Acquire);
-    if !PLUGIN_SEARCH_FOCUSED.load(Ordering::Acquire) {
+    let search_focused = PLUGIN_SEARCH_FOCUSED.load(Ordering::Acquire);
+    let mcp_focused = MCP_PHRASE_FOCUSED.load(Ordering::Acquire);
+    if !search_focused && !mcp_focused {
         return if orig != 0 {
             CallWindowProcW(orig, hwnd, msg, wparam, lparam)
         } else {
@@ -196,31 +245,22 @@ unsafe extern "system" fn search_wnd_proc(
     }
 
     match msg {
-        WM_KILLFOCUS => {
-            PLUGIN_SEARCH_FOCUSED.store(false, Ordering::Release);
-            SEARCH_HIGH_SURROGATE.store(0, Ordering::Release);
-            notify_redraw();
-        }
-        WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
-            PLUGIN_SEARCH_FOCUSED.store(false, Ordering::Release);
-            SEARCH_HIGH_SURROGATE.store(0, Ordering::Release);
+        WM_KILLFOCUS | WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
+            unfocus_text_inputs();
             notify_redraw();
         }
         WM_KEYDOWN => {
             if wparam == VK_ESCAPE || wparam == VK_RETURN {
-                PLUGIN_SEARCH_FOCUSED.store(false, Ordering::Release);
-                SEARCH_HIGH_SURROGATE.store(0, Ordering::Release);
+                unfocus_text_inputs();
                 notify_redraw();
                 return 0;
             }
             if wparam == VK_V && GetKeyState(VK_CONTROL) < 0 {
                 if let Some(clip) = read_clipboard_text() {
-                    if let Ok(mut q) = PLUGIN_SEARCH_QUERY.lock() {
-                        for ch in clip.chars() {
-                            if !ch.is_control() && q.chars().count() < 120 {
-                                q.push(ch);
-                            }
-                        }
+                    if search_focused {
+                        paste_into_search(&clip);
+                    } else {
+                        paste_into_mcp_phrase(&clip);
                     }
                     notify_redraw();
                 }
@@ -231,13 +271,24 @@ unsafe extern "system" fn search_wnd_proc(
             let code = wparam as u32;
             if code == 0x08 {
                 SEARCH_HIGH_SURROGATE.store(0, Ordering::Release);
-                if let Ok(mut q) = PLUGIN_SEARCH_QUERY.lock() {
+                if search_focused {
+                    if let Ok(mut q) = PLUGIN_SEARCH_QUERY.lock() {
+                        q.pop();
+                    }
+                } else if let Ok(mut q) = MCP_APPROVE_PHRASE.lock() {
                     q.pop();
                 }
                 notify_redraw();
                 return 0;
             }
             if code == 0x0D || code == 0x1B || code < 0x20 || code == 0x7F {
+                return 0;
+            }
+            if !search_focused {
+                if let Some(ch) = char::from_u32(code) {
+                    append_mcp_phrase_char(ch);
+                    notify_redraw();
+                }
                 return 0;
             }
             let unit = code as u16;
@@ -258,11 +309,7 @@ unsafe extern "system" fn search_wnd_proc(
                 char::from_u32(code)
             };
             if let Some(ch) = ch_opt {
-                if let Ok(mut q) = PLUGIN_SEARCH_QUERY.lock() {
-                    if q.chars().count() < 120 {
-                        q.push(ch);
-                    }
-                }
+                append_search_char(ch);
                 notify_redraw();
             }
             return 0;
@@ -315,6 +362,66 @@ fn current_search_query() -> String {
         .unwrap_or_default()
 }
 
+fn current_mcp_phrase() -> String {
+    MCP_APPROVE_PHRASE
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+fn set_mcp_feedback(msg: impl Into<String>) {
+    if let Ok(mut g) = MCP_FEEDBACK.lock() {
+        *g = Some(msg.into());
+    }
+}
+
+fn current_mcp_feedback() -> Option<String> {
+    MCP_FEEDBACK.lock().ok().and_then(|g| g.clone())
+}
+
+fn clip_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_string()
+    } else {
+        let mut out: String = text.chars().take(max).collect();
+        out.push_str("...");
+        out
+    }
+}
+
+fn compact_json(value: &serde_json::Value, max: usize) -> String {
+    let text = serde_json::to_string(value).unwrap_or_default();
+    clip_chars(&text, max)
+}
+
+unsafe fn build_badge(b: &Builders, text: String, bg: Hsla) -> AnySlot {
+    let mut st = Style::row();
+    st.align = Some(ALIGN_CENTER);
+    st.padding = Some([4.0, 10.0, 4.0, 10.0]);
+    st.radius = Some(10.0);
+    st.background = Some(bg);
+    let txt = styled_text(b, SharedString::from_owned(text), 12.0, TEXT_PRIMARY);
+    b.div_box(Some(false), Some(&st), None, vec![txt])
+}
+
+/// Pending approval ids newest first (capped to the 10 rows shown in the UI),
+/// used by both the GPUI builder and its click handlers so indices stay aligned.
+fn mcp_pending_ids(state: &super::mcp::McpState) -> Vec<String> {
+    state
+        .approval_order
+        .iter()
+        .rev()
+        .filter(|id| {
+            state
+                .approvals
+                .get(*id)
+                .is_some_and(|r| r.status == super::mcp::ApprovalStatus::Pending)
+        })
+        .take(10)
+        .cloned()
+        .collect()
+}
+
 pub(crate) fn plugin_matches_query(meta: &pv_core::PluginMeta, query_lower: &str) -> bool {
     if query_lower.is_empty() {
         return true;
@@ -361,6 +468,9 @@ fn handle_click(key: u64) {
     if key != KEY_PLUGIN_SEARCH_FOCUS && key != KEY_PLUGIN_SEARCH_CLEAR {
         PLUGIN_SEARCH_FOCUSED.store(false, Ordering::Release);
     }
+    if key != KEY_MCP_PHRASE_FOCUS && key != KEY_MCP_PHRASE_CLEAR {
+        MCP_PHRASE_FOCUSED.store(false, Ordering::Release);
+    }
     match key {
         KEY_PLUGIN_SEARCH_FOCUS => {
             ensure_search_wndproc_installed();
@@ -386,14 +496,23 @@ fn handle_click(key: u64) {
             if super::mcp::is_server_running() {
                 super::mcp::stop_server();
                 set_status("MCP server stopped.");
+                set_mcp_feedback("MCP server stopped.");
             } else {
                 match super::mcp::start_server() {
-                    Ok(port) => set_status(format!("MCP server listening on 127.0.0.1:{port}/mcp (no HTML).")),
+                    Ok(port) => {
+                        set_status(format!(
+                            "MCP server listening on 127.0.0.1:{port}/mcp (no HTML)."
+                        ));
+                        set_mcp_feedback(format!(
+                            "MCP server listening on http://127.0.0.1:{port}/mcp (JSON-RPC 2.0, loopback only)."
+                        ));
+                    }
                     Err(e) => {
                         if let Ok(mut s) = super::mcp::mcp_state().lock() {
                             s.last_error = Some(e.clone());
                         }
                         set_status(format!("MCP start failed: {e}"));
+                        set_mcp_feedback(format!("MCP start failed: {e}"));
                     }
                 }
             }
@@ -402,42 +521,67 @@ fn handle_click(key: u64) {
         KEY_MCP_MODE_UI => {
             if let Ok(mut s) = super::mcp::mcp_state().lock() {
                 s.config.mode = super::mcp::McpMode::UiInteraction;
-                s.push_audit("mode_changed", "ui_interaction");
+                s.push_audit("mode_changed", serde_json::json!({"mode": "ui_interaction"}));
                 let _ = super::mcp::save_mcp_config(&s.config);
             }
+            set_mcp_feedback("Interaction method: UI Interaction (Recommended). API tools are disabled until you switch back; the GUI backend is queued for TODO E3.");
             notify_redraw();
         }
         KEY_MCP_MODE_API => {
             if let Ok(mut s) = super::mcp::mcp_state().lock() {
                 s.config.mode = super::mcp::McpMode::ApiRequest;
-                s.push_audit("mode_changed", "api_request");
+                s.push_audit("mode_changed", serde_json::json!({"mode": "api_request"}));
                 let _ = super::mcp::save_mcp_config(&s.config);
             }
+            set_mcp_feedback("Interaction method: API Requests (Risky). Mutating calls still stop at the approval gate.");
             notify_redraw();
         }
         KEY_MCP_TOGGLE_READONLY => {
+            let mut ro = false;
             if let Ok(mut s) = super::mcp::mcp_state().lock() {
                 s.config.read_only = !s.config.read_only;
-                let ro = s.config.read_only;
-                s.push_audit("setting_changed", &format!("read_only={ro}"));
+                ro = s.config.read_only;
+                s.push_audit(
+                    "setting_changed",
+                    serde_json::json!({"setting": "read_only", "value": ro}),
+                );
                 let _ = super::mcp::save_mcp_config(&s.config);
             }
+            set_mcp_feedback(format!(
+                "Read-Only mode {}.",
+                if ro { "ON (mutating tools blocked)" } else { "OFF (mutating tools need approval)" }
+            ));
             notify_redraw();
         }
         KEY_MCP_TOGGLE_APPROVAL => {
+            let mut ra = false;
             if let Ok(mut s) = super::mcp::mcp_state().lock() {
                 s.config.require_approval = !s.config.require_approval;
-                let ra = s.config.require_approval;
-                s.push_audit("setting_changed", &format!("require_approval={ra}"));
+                ra = s.config.require_approval;
+                s.push_audit(
+                    "setting_changed",
+                    serde_json::json!({"setting": "require_approval", "value": ra}),
+                );
                 let _ = super::mcp::save_mcp_config(&s.config);
             }
+            set_mcp_feedback(format!(
+                "Require Approval {}.",
+                if ra { "ON (recommended)" } else { "OFF (mutating tools execute immediately)" }
+            ));
             notify_redraw();
         }
         KEY_MCP_TOGGLE_AUDIT => {
+            let mut ae = false;
             if let Ok(mut s) = super::mcp::mcp_state().lock() {
                 s.config.audit_enabled = !s.config.audit_enabled;
+                ae = s.config.audit_enabled;
+                s.push_audit(
+                    "setting_changed",
+                    serde_json::json!({"setting": "audit_enabled", "value": ae}),
+                );
                 let _ = super::mcp::save_mcp_config(&s.config);
             }
+            set_mcp_feedback(format!("Audit Log {}.", if ae { "ON" } else { "OFF" }));
             notify_redraw();
         }
         KEY_MCP_TTL_DEC => {
@@ -479,73 +623,88 @@ fn handle_click(key: u64) {
             notify_redraw();
         }
         KEY_MCP_TEST_QUEUED_APPROVAL => {
+            let mut queued_id = None;
             if let Ok(mut s) = super::mcp::mcp_state().lock() {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
-                s.create_approval(
+                let req = s.create_approval(
                     "send_message",
                     "POST",
                     "/channels/{channel_id}/messages",
                     super::mcp::RiskLevel::Write,
-                    "dry-run test approval".to_string(),
+                    "synthetic test approval (no channel_id; cannot send)".to_string(),
                     serde_json::json!({ "content": "[test] approval gate check", "dry_run": true }),
                     now,
                 );
+                queued_id = Some(req.id);
             }
+            set_mcp_feedback(match queued_id {
+                Some(id) => format!("Queued synthetic test approval {id}. Approving it only produces a validation error."),
+                None => "Unable to queue test approval (state lock unavailable).".to_string(),
+            });
             notify_redraw();
         }
         KEY_MCP_CLEAR_AUDIT => {
-            if let Ok(mut s) = super::mcp::mcp_state().lock() {
-                s.audit.clear();
+            super::mcp::clear_audit_log();
+            set_mcp_feedback("Audit log cleared.");
+            notify_redraw();
+        }
+        KEY_MCP_PHRASE_FOCUS => {
+            ensure_search_wndproc_installed();
+            PLUGIN_SEARCH_FOCUSED.store(false, Ordering::Release);
+            MCP_PHRASE_FOCUSED.store(true, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_MCP_PHRASE_CLEAR => {
+            if let Ok(mut p) = MCP_APPROVE_PHRASE.lock() {
+                p.clear();
             }
+            ensure_search_wndproc_installed();
+            PLUGIN_SEARCH_FOCUSED.store(false, Ordering::Release);
+            MCP_PHRASE_FOCUSED.store(true, Ordering::Release);
             notify_redraw();
         }
         k if (KEY_MCP_APPROVE_BASE..KEY_MCP_APPROVE_BASE + 50).contains(&k) => {
             let idx = (k - KEY_MCP_APPROVE_BASE) as usize;
-            if let Ok(mut s) = super::mcp::mcp_state().lock() {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                if let Some(id) = s
-                    .approval_order
-                    .iter()
-                    .rev()
-                    .filter(|id| {
-                        s.approvals
-                            .get(*id)
-                            .is_some_and(|r| r.status == super::mcp::ApprovalStatus::Pending)
-                    })
-                    .nth(idx)
-                    .cloned()
-                {
-                    let _ = s.decide_approval(&id, true, now);
+            let target = super::mcp::mcp_state()
+                .lock()
+                .ok()
+                .and_then(|s| mcp_pending_ids(&s).get(idx).cloned());
+            if let Some(id) = target {
+                let phrase = current_mcp_phrase();
+                match super::mcp::ui_approve(&id, Some(phrase.trim())) {
+                    Ok(req) => {
+                        if let Ok(mut p) = MCP_APPROVE_PHRASE.lock() {
+                            p.clear();
+                        }
+                        set_mcp_feedback(format!(
+                            "Approved {} ({}). Executing in the background; see history below.",
+                            req.id, req.tool
+                        ));
+                    }
+                    Err(code) => {
+                        let msg = super::mcp::approval_error_message(&code);
+                        set_mcp_feedback(format!("Cannot approve {id}: {msg}"));
+                    }
                 }
             }
             notify_redraw();
         }
         k if (KEY_MCP_DENY_BASE..KEY_MCP_DENY_BASE + 50).contains(&k) => {
             let idx = (k - KEY_MCP_DENY_BASE) as usize;
-            if let Ok(mut s) = super::mcp::mcp_state().lock() {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                if let Some(id) = s
-                    .approval_order
-                    .iter()
-                    .rev()
-                    .filter(|id| {
-                        s.approvals
-                            .get(*id)
-                            .is_some_and(|r| r.status == super::mcp::ApprovalStatus::Pending)
-                    })
-                    .nth(idx)
-                    .cloned()
-                {
-                    let _ = s.decide_approval(&id, false, now);
+            let target = super::mcp::mcp_state()
+                .lock()
+                .ok()
+                .and_then(|s| mcp_pending_ids(&s).get(idx).cloned());
+            if let Some(id) = target {
+                match super::mcp::ui_deny(&id) {
+                    Ok(req) => set_mcp_feedback(format!("Denied {} ({}).", req.id, req.tool)),
+                    Err(code) => {
+                        let msg = super::mcp::approval_error_message(&code);
+                        set_mcp_feedback(format!("Cannot deny {id}: {msg}"));
+                    }
                 }
             }
             notify_redraw();
@@ -2715,85 +2874,215 @@ unsafe fn build_backup_tab(b: &Builders) -> AnySlot {
     )
 }
 
+unsafe fn build_mcp_section(
+    b: &Builders,
+    title: &'static str,
+    body: Option<SharedString>,
+    children: Vec<AnySlot>,
+) -> AnySlot {
+    let mut all = Vec::with_capacity(children.len() + 2);
+    all.push(label_text(b, title, 15.0, TEXT_PRIMARY));
+    if let Some(ss) = body {
+        all.push(styled_text(b, ss, 13.0, TEXT_MUTED));
+    }
+    all.extend(children);
+    let mut st = Style::column();
+    st.gap = Some(8.0);
+    st.padding = Some([14.0, 14.0, 14.0, 14.0]);
+    st.radius = Some(8.0);
+    st.background = Some(BG_CARD);
+    st.border = Some((1.0, BORDER_SUBTLE));
+    b.div_box(Some(true), Some(&st), None, all)
+}
+
 unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
-    use super::mcp::{is_server_running, bound_port, mcp_state, ApprovalStatus, McpMode, API_TOOLS};
+    use super::mcp::{is_server_running, bound_port, mcp_state, ApprovalStatus, McpMode};
+    use serde_json::Value;
 
     let running = is_server_running();
     let active_port = bound_port();
-    let (cfg, pending, audit_lines, last_err) = mcp_state()
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let (cfg, pending, history, audit_rows, last_err) = mcp_state()
         .lock()
         .map(|mut s| {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
             s.expire_stale(now);
-            let pend: Vec<_> = s
+            let pending: Vec<super::mcp::PendingApproval> = mcp_pending_ids(&s)
+                .iter()
+                .filter_map(|id| s.approvals.get(id).cloned())
+                .collect();
+            let history: Vec<super::mcp::PendingApproval> = s
                 .approval_order
                 .iter()
                 .rev()
-                .filter_map(|id| s.approvals.get(id).cloned())
-                .filter(|r| r.status == ApprovalStatus::Pending)
+                .filter_map(|id| s.approvals.get(id))
+                .filter(|r| r.status != ApprovalStatus::Pending)
                 .take(10)
+                .cloned()
                 .collect();
-            let aud: Vec<String> = s
-                .audit
-                .iter()
-                .rev()
-                .take(10)
-                .map(|e| format!("[{}] {}: {}", e.ts, e.action, e.detail))
-                .collect();
-            (s.config.clone(), pend, aud, s.last_error.clone())
+            let audit_rows: Vec<Value> = s.audit_tail(12);
+            (s.config.clone(), pending, history, audit_rows, s.last_error.clone())
         })
         .unwrap_or_default();
 
-    let status_text = if running {
-        format!(
-            "Running on http://127.0.0.1:{active_port}/mcp (JSON-RPC 2.0, loopback-only, no HTML dashboard)\nMode: {} | Tools: {} | Pending Approvals: {}",
-            cfg.mode.label(),
-            API_TOOLS.len(),
-            pending.len()
-        )
+    let tok = super::mcp::token_status();
+    let token_configured = tok["configured"].as_bool().unwrap_or(false);
+    let token_fingerprint = tok["fingerprint"].as_str().unwrap_or("none");
+    let token_source = tok["source"].as_str().unwrap_or("unknown");
+
+    // --- Header: status, endpoint, badges, feedback -------------------------
+    let endpoint = if running {
+        format!("http://127.0.0.1:{active_port}/mcp")
     } else {
-        format!(
-            "Stopped (will bind http://127.0.0.1:{}/mcp when started)\nMode: {} | Tools: {} | Pending Approvals: {}",
-            cfg.bind_port,
-            cfg.mode.label(),
-            API_TOOLS.len(),
-            pending.len()
-        )
+        format!("http://127.0.0.1:{}/mcp (not listening)", cfg.bind_port)
     };
-    let status_btn = build_styled_button(
+    let header_body = format!(
+        "Loopback-only JSON-RPC 2.0 endpoint: {endpoint}  (POST /mcp, GET /health; no HTML dashboard, no CORS).\nToken: {}. Never written to disk, logs, or audit (fingerprint only).",
+        if token_configured {
+            format!("captured in memory via {token_source} (fingerprint {token_fingerprint})")
+        } else {
+            "not captured yet — make one request in the isolated client so the loader can cache it in memory".to_string()
+        }
+    );
+    let status_btn = build_owned_button(
         b,
-        if running { "Stop MCP Server" } else { "Start MCP Server" },
+        if running { "Stop MCP Server".to_string() } else { "Start MCP Server".to_string() },
         KEY_MCP_TOGGLE_SERVER,
         "pv_mcp_toggle_srv",
-        if running {
-            Hsla { h: 0.0, s: 0.72, l: 0.50, a: 1.0 }
-        } else {
-            BG_ACCENT
-        },
+        if running { BG_DANGER } else { BG_SUCCESS },
     );
-    let mut header_extra = vec![status_btn];
+    let mut badge_st = Style::row();
+    badge_st.wrap = true;
+    badge_st.gap = Some(8.0);
+    badge_st.align = Some(ALIGN_CENTER);
+    let badges = b.div_box(
+        Some(false),
+        Some(&badge_st),
+        None,
+        vec![
+            build_badge(
+                b,
+                if running { "● Running".to_string() } else { "● Stopped".to_string() },
+                if running { BG_SUCCESS } else { BG_DANGER },
+            ),
+            build_badge(b, format!("Mode: {}", cfg.mode.short_label()), BG_ACCENT),
+            build_badge(
+                b,
+                if cfg.read_only { "Read-Only: ON".to_string() } else { "Read-Only: OFF".to_string() },
+                if cfg.read_only { BG_INFO_GREEN } else { BG_WARN_BTN },
+            ),
+            build_badge(
+                b,
+                if cfg.require_approval { "Approval Gate: ON".to_string() } else { "Approval Gate: OFF".to_string() },
+                if cfg.require_approval { BG_INFO_GREEN } else { BG_WARN_BTN },
+            ),
+            build_badge(
+                b,
+                if cfg.audit_enabled { "Audit: ON".to_string() } else { "Audit: OFF".to_string() },
+                if cfg.audit_enabled { BG_PILL } else { BG_WARN_BTN },
+            ),
+            build_badge(
+                b,
+                if token_configured { format!("Token: {token_fingerprint}") } else { "Token: not captured".to_string() },
+                if token_configured { BG_PILL } else { BG_WARN_BTN },
+            ),
+            build_badge(b, format!("Tools: {}", super::mcp::tool_count()), BG_PILL),
+            build_badge(b, format!("Pending: {}", pending.len()), if pending.is_empty() { BG_PILL } else { BG_WARN_BTN }),
+        ],
+    );
+    let mut header_children = vec![badges, status_btn];
     if let Some(err) = last_err {
-        header_extra.push(styled_text(
+        header_children.push(styled_text(
             b,
             SharedString::from_owned(format!("Last error: {err}")),
             12.0,
             Hsla { h: 0.0, s: 0.85, l: 0.65, a: 1.0 },
         ));
     }
-    let header_card = build_card(
+    if let Some(fb) = current_mcp_feedback() {
+        header_children.push(styled_text(
+            b,
+            SharedString::from_owned(format!("Status: {fb}")),
+            12.0,
+            Hsla { h: 0.65, s: 0.85, l: 0.75, a: 1.0 },
+        ));
+    }
+    let header_card = build_mcp_section(
         b,
         "MCP Integration (Embedded Native UI)",
-        Some(SharedString::from_owned(status_text)),
-        header_extra,
+        Some(SharedString::from_owned(header_body)),
+        header_children,
     );
 
-    // Method selector: 1. UI Interaction (Recommended), 2. API Requests (Risky)
+    // --- Catalog & token card ----------------------------------------------
+    let cat = super::mcp::catalog_overview();
+    let by_risk = &cat["by_risk"];
+    let reg = &cat["registry"];
+    let reg_status = &reg["by_status"];
+    let categories: Vec<String> = reg["by_category"]
+        .as_object()
+        .map(|m| {
+            m.iter()
+                .take(10)
+                .map(|(k, v)| format!("{k}:{}", v.as_u64().unwrap_or(0)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let catalog_lines = vec![
+        styled_text(
+            b,
+            SharedString::from_owned(format!(
+                "Tool catalog: {} tools ({} local + {} Discord REST) — read {} | write {} | admin {} | destructive {} | sensitive {}",
+                cat["total"].as_u64().unwrap_or(0),
+                cat["local"].as_u64().unwrap_or(0),
+                cat["rest"].as_u64().unwrap_or(0),
+                by_risk["read"].as_u64().unwrap_or(0),
+                by_risk["write"].as_u64().unwrap_or(0),
+                by_risk["admin"].as_u64().unwrap_or(0),
+                by_risk["destructive"].as_u64().unwrap_or(0),
+                by_risk["sensitive"].as_u64().unwrap_or(0),
+            )),
+            12.0,
+            TEXT_PRIMARY,
+        ),
+        styled_text(
+            b,
+            SharedString::from_owned(format!(
+                "API registry: {} endpoints — implemented {} | documented {} | unsupported {}",
+                reg["total"].as_u64().unwrap_or(0),
+                reg_status["implemented"].as_u64().unwrap_or(0),
+                reg_status["documented"].as_u64().unwrap_or(0),
+                reg_status["unsupported"].as_u64().unwrap_or(0),
+            )),
+            12.0,
+            TEXT_PRIMARY,
+        ),
+        styled_text(
+            b,
+            SharedString::from_owned(format!(
+                "Categories: {}",
+                if categories.is_empty() { "none".to_string() } else { categories.join(", ") }
+            )),
+            12.0,
+            TEXT_MUTED,
+        ),
+        styled_text(
+            b,
+            SharedString::of("Bot tokens are not supported. Uploads/attachments are disabled (files never leave the machine)."),
+            12.0,
+            TEXT_MUTED,
+        ),
+    ];
+    let catalog_card = build_mcp_section(b, "Tool Catalog & API Registry", None, catalog_lines);
+
+    // --- Interaction method card -------------------------------------------
     let mut row_st = Style::row();
     row_st.gap = Some(8.0);
     row_st.align = Some(ALIGN_CENTER);
+    row_st.wrap = true;
     let mode_row = b.div_box(
         Some(false),
         Some(&row_st),
@@ -2802,9 +3091,9 @@ unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
             build_styled_button(
                 b,
                 if cfg.mode == McpMode::UiInteraction {
-                    "● 1. UI Interaction (Recommended)"
+                    "● 1. 透過介面互動（推薦）"
                 } else {
-                    "○ 1. UI Interaction (Recommended)"
+                    "○ 1. 透過介面互動（推薦）"
                 },
                 KEY_MCP_MODE_UI,
                 "pv_mcp_mode_ui",
@@ -2813,32 +3102,28 @@ unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
             build_styled_button(
                 b,
                 if cfg.mode == McpMode::ApiRequest {
-                    "● 2. API Requests (Risky)"
+                    "● 2. API 請求（風險）"
                 } else {
-                    "○ 2. API Requests (Risky)"
+                    "○ 2. API 請求（風險）"
                 },
                 KEY_MCP_MODE_API,
                 "pv_mcp_mode_api",
-                if cfg.mode == McpMode::ApiRequest {
-                    Hsla { h: 0.06, s: 0.85, l: 0.45, a: 1.0 }
-                } else {
-                    BG_CARD_ALT
-                },
+                if cfg.mode == McpMode::ApiRequest { BG_WARN_BTN } else { BG_CARD_ALT },
             ),
         ],
     );
     let mode_desc = match cfg.mode {
-        McpMode::UiInteraction => "Recommended: interacts through Discord's native GPUI interface without calling self-bot REST APIs directly. (UI automation backend queued in TODO E3.)",
-        McpMode::ApiRequest => "Risky (self-bot): based on discord-user-mcp design — loopback JSON-RPC 2.0, hard server-side approval gate, read-only switch, no HTML dashboard. Automating a user account may violate Discord ToS.",
+        McpMode::UiInteraction => "Recommended: drives Discord's native interface without calling self-bot REST APIs or using the raw token. The GUI interaction backend is queued for TODO E3; API tools return ui_backend_not_implemented for now.",
+        McpMode::ApiRequest => "Risky (self-bot): based on the discord-user-mcp design, reimplemented in Rust — loopback JSON-RPC 2.0, hard server-side approval gate, read-only switch, allow-list scope, redacted audit. Automating a user account may violate Discord ToS.",
     };
-    let mode_card = build_card(
+    let mode_card = build_mcp_section(
         b,
         "Interaction Method",
         Some(SharedString::of(mode_desc)),
         vec![mode_row],
     );
 
-    // Safety switches & numeric knobs
+    // --- Safety controls card ----------------------------------------------
     let controls_row = b.div_box(
         Some(false),
         Some(&row_st),
@@ -2892,17 +3177,38 @@ unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
             build_styled_button(b, "+", KEY_MCP_PORT_INC, "pv_mcp_port_inc", BG_CARD_ALT),
         ],
     );
-    let security_card = build_card(
-        b,
-        "API Safety Controls",
-        Some(SharedString::of(
-            "Settings persist in %LOCALAPPDATA%\\PhoenixVencord\\mcp-settings.json. No MCP tool can approve its own request.",
-        )),
-        vec![controls_row, knobs_row],
-    );
+    let fmt_scope = |list: &[String]| -> String {
+        if list.is_empty() {
+            "unrestricted".to_string()
+        } else {
+            clip_chars(&list.join(", "), 140)
+        }
+    };
+    let scope_lines = vec![
+        styled_text(
+            b,
+            SharedString::from_owned(format!(
+                "Allow-list (empty = unrestricted; enforced on every tool call):\n  Users: {}\n  Channels: {}\n  Guilds: {}",
+                fmt_scope(&cfg.allowed_users),
+                fmt_scope(&cfg.allowed_channels),
+                fmt_scope(&cfg.allowed_guilds),
+            )),
+            12.0,
+            TEXT_MUTED,
+        ),
+        styled_text(
+            b,
+            SharedString::of("Settings persist in %LOCALAPPDATA%\\PhoenixVencord\\mcp-settings.json. No MCP tool can approve its own request. Audit file rotates at 5 MiB."),
+            12.0,
+            TEXT_MUTED,
+        ),
+    ];
+    let mut security_children = vec![controls_row, knobs_row];
+    security_children.extend(scope_lines);
+    let security_card = build_mcp_section(b, "API Safety Controls", None, security_children);
 
-    // Pending approval queue embedded natively (replaces HTML dashboard)
-    let mut approval_children = Vec::new();
+    // --- Pending approvals card --------------------------------------------
+    let mut approval_children: Vec<AnySlot> = Vec::new();
     if pending.is_empty() {
         approval_children.push(styled_text(
             b,
@@ -2912,68 +3218,352 @@ unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
         ));
     } else {
         for (idx, req) in pending.iter().enumerate() {
-            let line = format!(
-                "{} | {} {} ({}) | target: {}",
-                req.id,
-                req.method,
-                req.tool,
-                req.risk.as_str(),
-                req.target_summary
-            );
-            let row = b.div_box(
+            let remaining = req.expires_at.saturating_sub(now);
+            let high = req.risk.is_high_risk();
+            let mut lines: Vec<AnySlot> = Vec::new();
+            let mut tags_st = Style::row();
+            tags_st.wrap = true;
+            tags_st.gap = Some(6.0);
+            tags_st.align = Some(ALIGN_CENTER);
+            lines.push(b.div_box(
                 Some(false),
-                Some(&row_st),
+                Some(&tags_st),
                 None,
                 vec![
-                    styled_text(b, SharedString::from_owned(line), 12.0, TEXT_PRIMARY),
-                    build_styled_button(
+                    build_badge(b, format!("{} {}", req.method, req.tool), if high { BG_DANGER } else { BG_PILL }),
+                    build_badge(
                         b,
-                        "Approve",
-                        KEY_MCP_APPROVE_BASE + idx as u64,
-                        "pv_mcp_app",
-                        if req.risk.is_high_risk() {
-                            Hsla { h: 0.06, s: 0.85, l: 0.45, a: 1.0 }
-                        } else {
-                            BG_ACCENT
-                        },
+                        format!("{} ({})", req.risk.label(), req.risk.as_str()),
+                        if high { BG_WARN_BTN } else { BG_PILL },
                     ),
-                    build_styled_button(
+                    build_badge(
                         b,
-                        "Deny",
-                        KEY_MCP_DENY_BASE + idx as u64,
-                        "pv_mcp_deny",
-                        Hsla { h: 0.0, s: 0.70, l: 0.48, a: 1.0 },
+                        format!("expires in {remaining}s"),
+                        if remaining <= 30 { BG_DANGER } else { BG_PILL },
+                    ),
+                    build_badge(
+                        b,
+                        if req.requires_typed_confirmation {
+                            "typed APPROVE required".to_string()
+                        } else {
+                            "one-click approve".to_string()
+                        },
+                        if req.requires_typed_confirmation { BG_WARN_BTN } else { BG_PILL },
                     ),
                 ],
-            );
-            approval_children.push(row);
+            ));
+            lines.push(styled_text(
+                b,
+                SharedString::from_owned(format!("ID: {}", req.id)),
+                12.0,
+                TEXT_PRIMARY,
+            ));
+            lines.push(styled_text(
+                b,
+                SharedString::from_owned(format!(
+                    "{} {}   endpoint: {}",
+                    req.method,
+                    req.path,
+                    req.endpoint.as_deref().unwrap_or("(local / synthetic)")
+                )),
+                12.0,
+                TEXT_PRIMARY,
+            ));
+            lines.push(styled_text(
+                b,
+                SharedString::from_owned(format!("Summary: {}", req.summary)),
+                12.0,
+                TEXT_PRIMARY,
+            ));
+            lines.push(styled_text(
+                b,
+                SharedString::from_owned(format!("Target: {}", req.target)),
+                12.0,
+                TEXT_MUTED,
+            ));
+            lines.push(styled_text(
+                b,
+                SharedString::from_owned(format!("Args: {}", compact_json(&req.arguments, 260))),
+                12.0,
+                TEXT_MUTED,
+            ));
+            lines.push(styled_text(
+                b,
+                SharedString::from_owned(format!(
+                    "Args hash: {}   Created: {}   Expires: {}",
+                    req.args_hash,
+                    super::mcp::iso_time(req.created_at),
+                    super::mcp::iso_time(req.expires_at)
+                )),
+                11.0,
+                TEXT_MUTED,
+            ));
+            if high {
+                lines.push(styled_text(
+                    b,
+                    SharedString::of("High-risk operation: type APPROVE in the confirmation field below before clicking Approve."),
+                    12.0,
+                    Hsla { h: 0.11, s: 0.86, l: 0.65, a: 1.0 },
+                ));
+            }
+            let mut btn_st = Style::row();
+            btn_st.gap = Some(8.0);
+            btn_st.align = Some(ALIGN_CENTER);
+            lines.push(b.div_box(
+                Some(false),
+                Some(&btn_st),
+                None,
+                vec![
+                    build_owned_button(
+                        b,
+                        if req.requires_typed_confirmation {
+                            "Approve (needs APPROVE)".to_string()
+                        } else {
+                            "Approve".to_string()
+                        },
+                        KEY_MCP_APPROVE_BASE + idx as u64,
+                        "pv_mcp_app",
+                        if high { BG_WARN_BTN } else { BG_SUCCESS },
+                    ),
+                    build_owned_button(
+                        b,
+                        "Deny".to_string(),
+                        KEY_MCP_DENY_BASE + idx as u64,
+                        "pv_mcp_deny",
+                        BG_DANGER,
+                    ),
+                ],
+            ));
+            let mut col = Style::column();
+            col.gap = Some(6.0);
+            col.padding = Some([10.0, 10.0, 10.0, 10.0]);
+            col.radius = Some(6.0);
+            col.background = Some(BG_CARD_ALT);
+            col.border = Some((1.0, if high { BORDER_WARN } else { BORDER_SUBTLE }));
+            approval_children.push(b.div_box(Some(true), Some(&col), None, lines));
         }
     }
-    approval_children.push(build_styled_button(
+
+    // Typed APPROVE confirmation input.
+    let phrase_focused = MCP_PHRASE_FOCUSED.load(Ordering::Acquire);
+    let phrase = current_mcp_phrase();
+    let mut input_st = Style::row();
+    input_st.align = Some(ALIGN_CENTER);
+    input_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+    input_st.height = Some(Length::Px(36.0));
+    input_st.padding = Some([0.0, 12.0, 0.0, 12.0]);
+    input_st.radius = Some(8.0);
+    input_st.background = Some(BG_INPUT);
+    input_st.border = Some((1.0, if phrase_focused { BG_ACCENT } else { BORDER_SUBTLE }));
+    input_st.width = Some(Length::Fraction(1.0));
+    input_st.pointer = true;
+    let phrase_text = if phrase.is_empty() {
+        if phrase_focused {
+            styled_text(b, SharedString::of("|"), 13.0, TEXT_PRIMARY)
+        } else {
+            label_text(b, "Type APPROVE here to confirm high-risk requests", 13.0, TEXT_MUTED)
+        }
+    } else {
+        let display = if phrase_focused {
+            format!("{phrase}|")
+        } else {
+            phrase.clone()
+        };
+        styled_text(b, SharedString::from_owned(display), 13.0, TEXT_PRIMARY)
+    };
+    let mut phrase_children = vec![phrase_text];
+    if !phrase.is_empty() {
+        phrase_children.push(build_styled_button(
+            b,
+            "Clear",
+            KEY_MCP_PHRASE_CLEAR,
+            "pv_mcp_phrase_clr",
+            BG_CARD_ALT,
+        ));
+    }
+    let phrase_box = b.div_box(
+        Some(false),
+        Some(&input_st),
+        Some((KEY_MCP_PHRASE_FOCUS, "pv_mcp_phrase_box")),
+        phrase_children,
+    );
+    approval_children.push(styled_text(
         b,
-        "Queue Test Approval",
-        KEY_MCP_TEST_QUEUED_APPROVAL,
-        "pv_mcp_test_app",
-        BG_CARD_ALT,
+        SharedString::of("Typed confirmation (case-insensitive, max 16 chars). Click the field, type APPROVE, then click Approve on the high-risk request."),
+        11.0,
+        TEXT_MUTED,
     ));
-    let approvals_card = build_card(
+    approval_children.push(phrase_box);
+    let mut queue_row = Style::row();
+    queue_row.gap = Some(8.0);
+    queue_row.align = Some(ALIGN_CENTER);
+    queue_row.wrap = true;
+    approval_children.push(b.div_box(
+        Some(false),
+        Some(&queue_row),
+        None,
+        vec![
+            build_styled_button(
+                b,
+                "Queue Test Approval",
+                KEY_MCP_TEST_QUEUED_APPROVAL,
+                "pv_mcp_test_app",
+                BG_CARD_ALT,
+            ),
+            styled_text(
+                b,
+                SharedString::of("Synthetic request with no channel_id: approving it only produces a validation error and never sends anything."),
+                11.0,
+                TEXT_MUTED,
+            ),
+        ],
+    ));
+    let approvals_card = build_mcp_section(
         b,
         "Pending Approvals (In-App Gate)",
         Some(SharedString::of(
-            "All mutating API tool calls stop here until you click Approve or Deny.",
+            "All mutating API tool calls stop here until you click Approve or Deny. High-risk requests require typing APPROVE first.",
         )),
         approval_children,
     );
 
-    // Recent redacted audit log
+    // --- Recent approval history / results ---------------------------------
+    let mut history_children: Vec<AnySlot> = Vec::new();
+    if history.is_empty() {
+        history_children.push(styled_text(
+            b,
+            SharedString::of("No decided approvals yet."),
+            12.0,
+            TEXT_MUTED,
+        ));
+    } else {
+        for req in &history {
+            let mut lines: Vec<AnySlot> = Vec::new();
+            let (badge_bg, status_text) = match req.status {
+                ApprovalStatus::Completed => (BG_SUCCESS, "completed"),
+                ApprovalStatus::Failed => (BG_DANGER, "failed"),
+                ApprovalStatus::Denied => (BG_DANGER, "denied"),
+                ApprovalStatus::Cancelled => (BG_PILL, "cancelled"),
+                ApprovalStatus::Expired => (BG_WARN_BTN, "expired"),
+                ApprovalStatus::Approved => (BG_ACCENT, "approved"),
+                ApprovalStatus::Executing => (BG_ACCENT, "executing"),
+                ApprovalStatus::Pending => (BG_PILL, "pending"),
+            };
+            let mut tags_st = Style::row();
+            tags_st.wrap = true;
+            tags_st.gap = Some(6.0);
+            tags_st.align = Some(ALIGN_CENTER);
+            tags_st.gap = Some(6.0);
+            lines.push(b.div_box(
+                Some(false),
+                Some(&tags_st),
+                None,
+                vec![
+                    build_badge(b, status_text.to_string(), badge_bg),
+                    build_badge(b, format!("{} {}", req.method, req.tool), BG_PILL),
+                    build_badge(b, req.risk.as_str().to_string(), BG_PILL),
+                ],
+            ));
+            lines.push(styled_text(
+                b,
+                SharedString::from_owned(format!(
+                    "{} {} — {} (target: {})",
+                    req.id,
+                    req.path,
+                    req.summary,
+                    clip_chars(&req.target, 120)
+                )),
+                12.0,
+                TEXT_PRIMARY,
+            ));
+            let decided = format!(
+                "Decided: {} by {}",
+                req.decided_at.map(super::mcp::iso_time).unwrap_or_else(|| "—".to_string()),
+                req.decided_by.as_deref().unwrap_or("—")
+            );
+            let executed = req
+                .executed_at
+                .map(super::mcp::iso_time)
+                .unwrap_or_else(|| "—".to_string());
+            lines.push(styled_text(
+                b,
+                SharedString::from_owned(format!("{decided}   Executed: {executed}")),
+                11.0,
+                TEXT_MUTED,
+            ));
+            if let Some(note) = req.decision_note.as_deref().or(req.result_note.as_deref()) {
+                lines.push(styled_text(
+                    b,
+                    SharedString::from_owned(format!("Note: {}", clip_chars(note, 180))),
+                    11.0,
+                    TEXT_MUTED,
+                ));
+            }
+            if let Some(err) = &req.error {
+                let code = err.get("code").and_then(Value::as_str).unwrap_or("");
+                let msg = err
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| compact_json(err, 200));
+                lines.push(styled_text(
+                    b,
+                    SharedString::from_owned(if code.is_empty() {
+                        format!("Error: {msg}")
+                    } else {
+                        format!("Error [{code}]: {msg}")
+                    }),
+                    12.0,
+                    Hsla { h: 0.0, s: 0.85, l: 0.65, a: 1.0 },
+                ));
+            }
+            if let Some(result) = &req.result {
+                lines.push(styled_text(
+                    b,
+                    SharedString::from_owned(format!("Result: {}", compact_json(result, 260))),
+                    12.0,
+                    TEXT_PRIMARY,
+                ));
+            }
+            let mut col = Style::column();
+            col.gap = Some(4.0);
+            col.padding = Some([8.0, 10.0, 8.0, 10.0]);
+            col.radius = Some(6.0);
+            col.background = Some(BG_CARD_ALT);
+            col.border = Some((1.0, BORDER_SUBTLE));
+            history_children.push(b.div_box(Some(true), Some(&col), None, lines));
+        }
+    }
+    let history_card = build_mcp_section(
+        b,
+        "Approval History & Results (Newest First)",
+        Some(SharedString::of("Shows the last 10 decided requests, including execution results and errors.")),
+        history_children,
+    );
+
+    // --- Audit log card -----------------------------------------------------
+    let audit_lines: Vec<String> = audit_rows
+        .iter()
+        .rev()
+        .map(|row| {
+            let ts = row.get("ts").and_then(Value::as_str).unwrap_or("");
+            let event = row.get("event").and_then(Value::as_str).unwrap_or("event");
+            let mut rest = row.clone();
+            if let Some(obj) = rest.as_object_mut() {
+                obj.remove("ts");
+                obj.remove("event");
+            }
+            format!("{}  {}  {}", ts, event, compact_json(&rest, 160))
+        })
+        .collect();
     let audit_body = if audit_lines.is_empty() {
         "No audit entries yet.".to_string()
     } else {
         audit_lines.join("\n")
     };
-    let audit_card = build_card(
+    let audit_card = build_mcp_section(
         b,
-        "Audit Log (Redacted)",
+        "Audit Log (Redacted, Newest First)",
         Some(SharedString::from_owned(audit_body)),
         vec![build_styled_button(
             b,
@@ -2992,9 +3582,11 @@ unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
         None,
         vec![
             header_card,
+            catalog_card,
             mode_card,
             security_card,
             approvals_card,
+            history_card,
             audit_card,
         ],
     )
