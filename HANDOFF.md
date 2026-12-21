@@ -46,12 +46,13 @@
     - `rail-home` / `rail-guild`：`actions = 0x3`（`Click | Focus`，**沒有** `ScrollDown`/`ScrollIntoView` bit）。
     - `user-panel-account`：`actions = 0x1b`（`Click | Focus | Collapse | Expand`）。
     - 已在 `ui_accesskit.rs` 新增 `CachedNode.actions` 與 `supports_action(ActionKind)`，並在 `ui_backend.rs` 僅對真正宣告 `ScrollDown`/`SetScrollOffset` 的節點派發捲動。
-- **方案 1 的重大突破（Discord Phoenix 內建 GPUI Action Registry）**：
-  - `nav::JumpToGuild`（`.rdata` `0x1721f996` / `0x17253f99`）：Action vtable `0x1724a758`（`name()` = `0x8da69f0`、`build` = `0x8d859c0`、`+0x10` size = `8`、`+0x18` align = `8`、`+0x20` = `0x8d85b20`）。
-  - `nav::QuickSwitcher`（`.rdata` `0x172217f8` / `0x172546cb`）：Action vtable `0x1724b398`（`name()` = `0x8db5a00`、`build` = `0x8d854c0`、`+0x10` size = `0`、`+0x18` align = `1`、`+0x20` = `0x8d85aa0`）。
-  - `nav::OpenChannelTab`（`.rdata` `0x17220b76` / `0x1507a0a0`）。
-  - `quickswitcher::OpenQuickSwitcher`（`.rdata` `0x174d7739`）。
-  - `quick_switcher::SelectNextResult` / `SelectPreviousResult` / `CloseQuickSwitcherBridgeId` / `ClearQuery`（`.rdata` `0x141bafd0..0x141bb0f0`）。
+- **方案 1 的重大突破（Discord Phoenix 內建 GPUI Action Registry 與派發入口）**：
+  - `nav::JumpToGuild`（`.rdata` `0x1721f996` / `0x17253f99`）：Action vtable `0x1724a758`（`name()` = `0x8da69f0`、`type_id` = `f4 59 1b 3f e6 31 70 7a ef 53 d3 e3 26 d2 ec 01`、size = `8`、align = `8`）。
+  - `nav::QuickSwitcher`（`.rdata` `0x172217f8` / `0x172546cb`）：Action vtable `0x1724b398`（`name()` = `0x8db5a00`、`type_id` = `20 c3 0b 90 eb dd 26 bf ee f6 5c 1b 80 42 72 0c`、size = `0`、align = `1`）。
+  - `Window::dispatch_action` 外層入口已定位：`0xb8b5fd0`（引用 `"dispatching action for window "` at `.rdata` `0x17e82d05`，closure vtable `0x17e808c0` → `0xb8b2ee0` → `0xb896340`）。
+  - AccessKit `handle_accessibility_action`：`0xb963fa0`（caller: `0xb893ba3` / `0xb897593`），`rcx = window: &mut Window`、`rdx = &ActionRequest`、`r8 = cx: &mut App`。
+  - `0xb885800` 是 `0xb81fe30`（`gpui/src\window.rs`）呼叫的 `handle_accessibility_action` 排程包裝。
+  - 其他：`nav::OpenChannelTab`、`quickswitcher::OpenQuickSwitcher`、`quick_switcher::SelectNextResult` / `ClearQuery`。
 - **已確認 `rail-guild` / 導覽相關 `.rdata` 線索**：
   - `ConjureRailFolder`、`rail-guild`（`0x143ca181`）、`rail-guild-tab-`（`0x143ca18c`）、`rail-add-menu`。
   - `guild_rail`（`0x143bea69`）、`discord-desktop-guild-rail-view/src\discodo.rs`（`0x143be612`）。
