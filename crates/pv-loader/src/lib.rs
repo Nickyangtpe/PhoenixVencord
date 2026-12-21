@@ -252,7 +252,7 @@ extern "system" fn worker(_param: *mut c_void) -> u32 {
 
 fn abi_log(msg: String) {
     if let Ok(mut guard) = ABI_LINES.try_lock() {
-        if guard.len() < 128 {
+        if guard.len() < 512 {
             guard.push(msg);
         }
     }

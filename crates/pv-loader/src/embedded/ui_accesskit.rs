@@ -774,17 +774,28 @@ unsafe extern "C" fn handle_a11y_action_detour(
         if base != 0 {
             let dispatch: DispatchGpuiActionFn =
                 std::mem::transmute(base + RVA_GPUI_DISPATCH_ACTION);
+            // Read the `DispatchTree` node count at `[window + 0xa80 + 0x58]`
+            // and pick the deepest active node (or `focus_node_id` from
+            // `window + 0xb00..0xb20`) so actions bound to Workspace / App
+            // views receive the dispatch instead of only root node 0.
+            let win_addr = window as usize;
+            let tree_len = if is_readable(win_addr + 0xad8, 8) {
+                std::ptr::read_unaligned((win_addr + 0xad8) as *const usize)
+            } else {
+                0
+            };
+            let target_node_id = if tree_len > 1 { tree_len - 1 } else { 0 };
             for act in pending {
                 let n = GPUI_DISPATCH_HITS.fetch_add(1, Ordering::Relaxed) + 1;
                 match act {
                     PendingGpuiAction::QuickSwitcher => {
                         crate::abi_log(format!(
-                            "[ak-gpui] #{n}: dispatch nav::QuickSwitcher window={window:p} cx={cx:p}"
+                            "[ak-gpui] #{n}: dispatch nav::QuickSwitcher window={window:p} cx={cx:p} tree_len={tree_len} node={target_node_id}"
                         ));
                         // ZST Box<dyn Action>: non-null aligned dummy pointer (align=1).
                         dispatch(
                             window,
-                            0,
+                            target_node_id,
                             1usize as *const c_void,
                             base + RVA_ACTION_VT_QUICK_SWITCHER,
                             cx,
@@ -792,7 +803,7 @@ unsafe extern "C" fn handle_a11y_action_detour(
                     }
                     PendingGpuiAction::JumpToGuild(gid) => {
                         crate::abi_log(format!(
-                            "[ak-gpui] #{n}: dispatch nav::JumpToGuild({gid}) window={window:p} cx={cx:p}"
+                            "[ak-gpui] #{n}: dispatch nav::JumpToGuild({gid}) window={window:p} cx={cx:p} tree_len={tree_len} node={target_node_id}"
                         ));
                         let alloc: RustAllocFn =
                             std::mem::transmute(base + build::current().rva_rust_alloc);
@@ -801,7 +812,7 @@ unsafe extern "C" fn handle_a11y_action_detour(
                             std::ptr::write(p, gid);
                             dispatch(
                                 window,
-                                0,
+                                target_node_id,
                                 p as *const c_void,
                                 base + RVA_ACTION_VT_JUMP_TO_GUILD,
                                 cx,

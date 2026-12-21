@@ -627,24 +627,55 @@ impl UiDriver for EmbeddedAccessKitDriver {
     /// Strategy 2: fall back to matching `rail-guild` by Gateway-indexed name
     /// and clicking via AccessKit (with scroll fallback only on scrollable nodes).
     fn select_guild_by_id(&self, guild_id: &str) -> Result<(), ApiError> {
-        if let Ok(gid_u64) = guild_id.parse::<u64>() {
-            let prev = self.update_count();
-            match ui_accesskit::dispatch_gpui_jump_to_guild(gid_u64) {
-                Ok(()) => {
+        let prev = self.update_count();
+        match ui_accesskit::dispatch_gpui_quick_switcher() {
+            Ok(()) => {
+                crate::abi_log(format!(
+                    "[ak-nav] Strategy 1 dispatched nav::QuickSwitcher for guild_id={guild_id}"
+                ));
+                self.wait_for_tree_change(prev, 1500);
+                // Log newly visible input / modal nodes for Quick Switcher debugging.
+                let nodes = ui_accesskit::cached_nodes();
+                let mut shown = 0;
+                crate::abi_log(format!(
+                    "[ak-qs] total_cached={} updates={prev}->{} text_inputs={}",
+                    nodes.len(),
+                    self.update_count(),
+                    nodes.iter().filter(|n| n.role == 0x24 || !n.placeholder.is_empty()).count()
+                ));
+                for n in nodes.iter().filter(|n| {
+                    n.role == 0x24 // TextInput
+                        || n.role == 0x10 // Dialog
+                        || n.role == 0x0c // ComboBox
+                        || n.role == 0x3d // SearchBox
+                        || n.author_id.contains("switcher")
+                        || n.author_id.contains("search")
+                        || n.author_id.contains("modal")
+                        || !n.placeholder.is_empty()
+                        || n.name.contains("Quick")
+                        || n.name.contains("切換")
+                }) {
                     crate::abi_log(format!(
-                        "[ak-nav] Strategy 1 dispatched nav::JumpToGuild({gid_u64})"
+                        "[ak-qs] id={:#x} role={:#x} actions={:#x} aid={:?} name={:?} ph={:?} val={:?}",
+                        n.id, n.role, n.actions, n.author_id, n.name, n.placeholder, n.value
                     ));
-                    self.wait_for_tree_change(prev, 1200);
-                    let after = self.snapshot()?;
-                    if !after.channels.is_empty() {
-                        return Ok(());
+                    shown += 1;
+                    if shown >= 20 {
+                        break;
                     }
                 }
-                Err(e) => {
+                if shown == 0 {
                     crate::abi_log(format!(
-                        "[ak-nav] Strategy 1 JumpToGuild unavailable: {e}"
+                        "[ak-qs] no matching quick-switcher nodes yet (total cached={}, updates={prev}->{})",
+                        nodes.len(),
+                        self.update_count()
                     ));
                 }
+            }
+            Err(e) => {
+                crate::abi_log(format!(
+                    "[ak-nav] Strategy 1 QuickSwitcher unavailable: {e}"
+                ));
             }
         }
         let name = ui_accesskit::lookup_guild_name(guild_id).ok_or_else(|| {
