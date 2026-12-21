@@ -57,16 +57,20 @@
   - `ConjureRailFolder`、`rail-guild`（`0x143ca181`）、`rail-guild-tab-`（`0x143ca18c`）、`rail-add-menu`。
   - `guild_rail`（`0x143bea69`）、`discord-desktop-guild-rail-view/src\discodo.rs`（`0x143be612`）。
   - `open_guild`（`0x171f761e`）、`open_channel_link_as`（`0x171f76a2`）、`select_guild_after`（`0x171f772a`）。
-- **Live 驗證狀態（2026-12-22）**：
-  - 修正 `ActionKind::ScrollDown = 0x0b` / `ScrollIntoView = 0x0f` 後重跑隔離複本：
-    - `[ak] gw READY indexed 83 guilds, 5442 channels` ✅
-    - `[ak-nav] select_guild_by_id guild_id=1002598198377971722 -> name=...` ✅
-    - `[ak-scroll]` 確實派發 `ScrollDown=0xb` + `ScrollIntoView=0xf` 給 `rail-guild` 節點且**無 crash**，但目標伺服器仍未捲進首屏（已證實 GPUI 核心 fallback 只處理 `Click`/`Focus`/`Blur`）。
-  - 已停止 `local/phoenix-iso-test/Discord.exe` 行程並還原 `local/iso-bundle/mcp-settings.json`（`mode: "api_request"`, `require_approval: true`, `disabled_tools: []`）。
-- **下一步**：
-  1. 從 `0xb963fa0` / `0xb81fe30` 取得 `gpui::Window` 實例指標，並定位 GPUI `Window::dispatch_action` 與 `Action` 型別（`nav::QuickSwitcher` / `nav::JumpToGuild` / `nav::OpenChannelTab`），實作方案 1（直接觸發行程內 GPUI action）。
-  2. 同時在 `ui_accesskit.rs` 解析 `node + 0x70`（`actions: u32` bitmask），讓方案 2（AccessKit）能自動識別真正有註冊 `ScrollDown` / `SetScrollOffset` 的捲動容器，而不是對只有 `0x03`（Click|Focus）的 `rail-guild` 按鈕送捲動。
-  3. 重跑 live 實測，把測試訊息成功送進 `1002598198377971722` / `1266389313575452723`。
+- **Live 驗證大突破（2026-12-22，`local/phoenix-iso-test/Discord.exe`）**：
+  - **三個行程內 hook 全部成功安裝並命中（ZERO crash）**：
+    - `ui_accesskit: hooked accesskit_update at RVA 0xf0a01a0`
+    - `ui_accesskit: hooked accesskit_adapter_new at RVA 0xda494c9`
+    - `ui_accesskit: hooked gpui_handle_a11y_action at RVA 0xb963fa0`
+  - **`[ak-gpui]` 成功在 GPUI UI 執行緒直接派發 `Action`！**：
+    - `[ak-gpui] #1: dispatch nav::JumpToGuild(1002598198377971722) window=0x... cx=0x...` ✅
+  - **查明 `nav::JumpToGuild` 參數語意（`.rdata` `0x1721f996` doc string）**：
+    - `` `JUMP_TO_GUILD`: Ctrl/⌘ + 1–9, the Nth rail entry: Home, then Favorites while it shows, then the servers (folders flattened). ``
+    - 它是 **rail 索引**（`1..N`），**不是** guild snowflake ID。
+  - **下一步（立刻實測 Quick Switcher + 精準導覽）**：
+    1. 改用 `nav::QuickSwitcher`（`Ctrl/Cmd+K`，ZST vtable `0x1720f128`）打開原生 Quick Switcher，看看 AccessKit 樹裡出現哪些搜尋輸入框與結果節點。
+    2. 透過 AccessKit `SetValue`（輸入目標伺服器／頻道名稱或 snowflake）+ `Click`（點選結果），**不管帳號有幾個伺服器（83 個、500 個）或 UI 怎麼改版，都能透過 UI 直接找到並送出訊息！**
+    3. 測完立刻回報並更新 `HANDOFF.md` + `git push`。
 1. **Live 實測驗證成功（2026-12-22，`local/phoenix-iso-test/Discord.exe`）**：
    - `ui_accesskit` 兩個 hook 皆成功安裝並命中（`0` 外部 `IUIAutomation` / `HWND` / `PostMessageW`）：
      - `[ak] adapter_new #1: captured ActionHandler data=... vtable=... focused=0`（成功擷取 `ActionHandler` fat pointer！）

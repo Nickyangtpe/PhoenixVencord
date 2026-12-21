@@ -621,7 +621,32 @@ impl UiDriver for EmbeddedAccessKitDriver {
 
     /// Also records `guild_id -> guild_name` matches when a `rail-guild` node is
     /// not yet inside the visible viewport of the left server rail.
+    ///
+    /// Strategy 1: try direct in-process GPUI `nav::JumpToGuild(guild_id)` via
+    /// the UI-thread `handle_accessibility_action` hook.
+    /// Strategy 2: fall back to matching `rail-guild` by Gateway-indexed name
+    /// and clicking via AccessKit (with scroll fallback only on scrollable nodes).
     fn select_guild_by_id(&self, guild_id: &str) -> Result<(), ApiError> {
+        if let Ok(gid_u64) = guild_id.parse::<u64>() {
+            let prev = self.update_count();
+            match ui_accesskit::dispatch_gpui_jump_to_guild(gid_u64) {
+                Ok(()) => {
+                    crate::abi_log(format!(
+                        "[ak-nav] Strategy 1 dispatched nav::JumpToGuild({gid_u64})"
+                    ));
+                    self.wait_for_tree_change(prev, 1200);
+                    let after = self.snapshot()?;
+                    if !after.channels.is_empty() {
+                        return Ok(());
+                    }
+                }
+                Err(e) => {
+                    crate::abi_log(format!(
+                        "[ak-nav] Strategy 1 JumpToGuild unavailable: {e}"
+                    ));
+                }
+            }
+        }
         let name = ui_accesskit::lookup_guild_name(guild_id).ok_or_else(|| {
             ApiError::new(
                 "ui_guild_not_cached",
@@ -632,7 +657,7 @@ impl UiDriver for EmbeddedAccessKitDriver {
             )
         })?;
         crate::abi_log(format!(
-            "[ak-nav] select_guild_by_id guild_id={guild_id} -> name={name:?}"
+            "[ak-nav] Strategy 2 select_guild_by_id guild_id={guild_id} -> name={name:?}"
         ));
         self.select_guild_by_name(&name)
     }

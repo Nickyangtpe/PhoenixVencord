@@ -42,6 +42,24 @@ const TREE_UPDATE_TREE_ID_OFFSET: usize = 0x50;
 /// `Option<Tree>` sentinel for `None` inside `TreeUpdate + 0x18`.
 const TREE_UPDATE_TREE_NONE: u64 = 0xffff_ffff_ffff_fffe;
 
+/// GPUI `Window::handle_accessibility_action(window, req, cx)` on `2.0.101989`.
+/// Exact 12-byte prologue (all push instructions, zero RIP-relative ops).
+pub const RVA_GPUI_HANDLE_A11Y_ACTION: usize = 0x0b96_3fa0;
+pub const PROLOGUE_GPUI_HANDLE_A11Y_ACTION: [u8; 12] = [
+    0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53,
+];
+
+/// GPUI `Window::dispatch_action_on_node(window, node_id, action_data, action_vtable, cx)`.
+pub const RVA_GPUI_DISPATCH_ACTION: usize = 0x0b96_a100;
+
+/// Verified `dyn gpui::Action` vtable RVAs on `Discord.exe` `2.0.101989`.
+pub const RVA_ACTION_VT_QUICK_SWITCHER: usize = 0x1720_f128;
+pub const RVA_ACTION_VT_JUMP_TO_GUILD: usize = 0x1720_e4e8;
+
+/// Sentinel node id used to wake `handle_accessibility_action` on the UI thread
+/// without clicking or modifying any real Discord UI element.
+const SENTINEL_WAKE_NODE_ID: u64 = 0xDEAD_BEEF_CAFE_0001;
+
 /// `Action` discriminants written to `ActionRequest + 0x40` in `accesskit_windows`.
 /// Exact `accesskit-0.25.2::Action` discriminants verified from `Discord.exe`
 /// `2.0.101989` `.rdata` (`0x17e8c34e`) written to `ActionRequest + 0x40`.
@@ -123,9 +141,18 @@ struct AccessKitState {
     guild_names: BTreeMap<String, String>,
     /// Passive `channel_id -> guild_id` map populated from the same Gateway events.
     channel_to_guild: BTreeMap<String, String>,
+    /// Queued in-process GPUI actions to run on the UI thread inside the
+    /// `handle_accessibility_action` detour (Strategy 1: direct GPUI dispatch).
+    pending_gpui_actions: Vec<PendingGpuiAction>,
     focus_node: u64,
     action_data: usize,
     action_vtable: usize,
+}
+
+#[derive(Clone, Debug)]
+enum PendingGpuiAction {
+    QuickSwitcher,
+    JumpToGuild(u64),
 }
 
 static STATE: OnceLock<RwLock<AccessKitState>> = OnceLock::new();
@@ -138,9 +165,11 @@ static INSTALLED: AtomicBool = AtomicBool::new(false);
 static BASE_ADDR: AtomicUsize = AtomicUsize::new(0);
 static UPDATE_TRAMP: AtomicU64 = AtomicU64::new(0);
 static ADAPTER_NEW_TRAMP: AtomicU64 = AtomicU64::new(0);
+static HANDLE_A11Y_TRAMP: AtomicU64 = AtomicU64::new(0);
 
 static UPDATE_HITS: AtomicU64 = AtomicU64::new(0);
 static ADAPTER_HITS: AtomicU64 = AtomicU64::new(0);
+static GPUI_DISPATCH_HITS: AtomicU64 = AtomicU64::new(0);
 static LAST_NODE_COUNT: AtomicUsize = AtomicUsize::new(0);
 static PROBE_LOGS: AtomicU64 = AtomicU64::new(0);
 
@@ -695,6 +724,105 @@ pub fn dispatch_action(
     Ok(())
 }
 
+/// Queues a GPUI action (`nav::QuickSwitcher` or `nav::JumpToGuild`) to execute
+/// on the GPUI UI thread inside `handle_accessibility_action`, then wakes the UI
+/// thread via `ActionHandler::do_action` with a sentinel `NodeId` that touches
+/// no real UI element.
+pub fn dispatch_gpui_quick_switcher() -> Result<(), String> {
+    if HANDLE_A11Y_TRAMP.load(Ordering::Acquire) == 0 {
+        return Err("handle_accessibility_action hook not installed.".to_string());
+    }
+    if let Ok(mut s) = state().write() {
+        s.pending_gpui_actions.push(PendingGpuiAction::QuickSwitcher);
+    }
+    dispatch_action(SENTINEL_WAKE_NODE_ID, ActionKind::HideTooltip, None)
+}
+
+pub fn dispatch_gpui_jump_to_guild(guild_id: u64) -> Result<(), String> {
+    if HANDLE_A11Y_TRAMP.load(Ordering::Acquire) == 0 {
+        return Err("handle_accessibility_action hook not installed.".to_string());
+    }
+    if let Ok(mut s) = state().write() {
+        s.pending_gpui_actions
+            .push(PendingGpuiAction::JumpToGuild(guild_id));
+    }
+    dispatch_action(SENTINEL_WAKE_NODE_ID, ActionKind::HideTooltip, None)
+}
+
+type HandleA11yFn = unsafe extern "C" fn(*mut c_void, *const RawActionRequest, *mut c_void);
+type DispatchGpuiActionFn =
+    unsafe extern "C" fn(*mut c_void, usize, *const c_void, usize, *mut c_void);
+
+unsafe extern "C" fn handle_a11y_action_detour(
+    window: *mut c_void,
+    req: *const RawActionRequest,
+    cx: *mut c_void,
+) {
+    let is_sentinel = if !req.is_null() && is_readable(req as usize, 0x48) {
+        std::ptr::read_unaligned((req as usize + 0x38) as *const u64) == SENTINEL_WAKE_NODE_ID
+    } else {
+        false
+    };
+
+    let pending: Vec<PendingGpuiAction> = state()
+        .write()
+        .map(|mut s| std::mem::take(&mut s.pending_gpui_actions))
+        .unwrap_or_default();
+
+    if !pending.is_empty() && !window.is_null() && !cx.is_null() {
+        let base = BASE_ADDR.load(Ordering::Acquire);
+        if base != 0 {
+            let dispatch: DispatchGpuiActionFn =
+                std::mem::transmute(base + RVA_GPUI_DISPATCH_ACTION);
+            for act in pending {
+                let n = GPUI_DISPATCH_HITS.fetch_add(1, Ordering::Relaxed) + 1;
+                match act {
+                    PendingGpuiAction::QuickSwitcher => {
+                        crate::abi_log(format!(
+                            "[ak-gpui] #{n}: dispatch nav::QuickSwitcher window={window:p} cx={cx:p}"
+                        ));
+                        // ZST Box<dyn Action>: non-null aligned dummy pointer (align=1).
+                        dispatch(
+                            window,
+                            0,
+                            1usize as *const c_void,
+                            base + RVA_ACTION_VT_QUICK_SWITCHER,
+                            cx,
+                        );
+                    }
+                    PendingGpuiAction::JumpToGuild(gid) => {
+                        crate::abi_log(format!(
+                            "[ak-gpui] #{n}: dispatch nav::JumpToGuild({gid}) window={window:p} cx={cx:p}"
+                        ));
+                        let alloc: RustAllocFn =
+                            std::mem::transmute(base + build::current().rva_rust_alloc);
+                        let p = alloc(8, 8) as *mut u64;
+                        if !p.is_null() {
+                            std::ptr::write(p, gid);
+                            dispatch(
+                                window,
+                                0,
+                                p as *const c_void,
+                                base + RVA_ACTION_VT_JUMP_TO_GUILD,
+                                cx,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if is_sentinel {
+        // Swallow the synthetic wake request so GPUI doesn't log an unhandled action.
+        return;
+    }
+
+    let tramp = HANDLE_A11Y_TRAMP.load(Ordering::Acquire);
+    let orig: HandleA11yFn = std::mem::transmute(tramp);
+    orig(window, req, cx);
+}
+
 // ---------------------------------------------------------------------------
 // Installation (fail-closed on prologue mismatch)
 // ---------------------------------------------------------------------------
@@ -773,6 +901,25 @@ pub fn install(base: usize) -> Result<(), String> {
                 crate::early_log(format!(
                     "ui_accesskit: hooked accesskit_adapter_new at RVA {:#x}",
                     prof.rva_accesskit_adapter_new
+                ));
+            }
+            Err(e) => notes.push(e),
+        }
+    }
+
+    if prof.rva_accesskit_update != 0 {
+        match install_single_detour(
+            base,
+            RVA_GPUI_HANDLE_A11Y_ACTION,
+            &PROLOGUE_GPUI_HANDLE_A11Y_ACTION,
+            handle_a11y_action_detour as *const () as usize,
+            "gpui_handle_a11y_action",
+        ) {
+            Ok(tramp) => {
+                HANDLE_A11Y_TRAMP.store(tramp, Ordering::Release);
+                installed_any = true;
+                crate::early_log(format!(
+                    "ui_accesskit: hooked gpui_handle_a11y_action at RVA {RVA_GPUI_HANDLE_A11Y_ACTION:#x}"
                 ));
             }
             Err(e) => notes.push(e),
