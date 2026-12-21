@@ -1260,6 +1260,7 @@ extern "C" fn observe_gateway_frame(_sret: usize, _state: usize, payload_ptr: us
     if op == Some(0) {
         let mut rewrite_t: Option<String> = None;
         if let (Some(ref ev_name), Some(d_val)) = (t_owned.as_deref(), v.get_mut("d")) {
+            embedded::ui_accesskit::ingest_gateway_dispatch(ev_name, d_val);
             let native_ui = embedded::message_logger_ui::is_native_ui_installed();
             let pre_ev = ev_name.to_string();
             let pre_msg_id = d_val

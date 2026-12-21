@@ -21,17 +21,18 @@
 - GPUI `MCP` 分頁介面重構（`crates/pv-loader/src/embedded/pages.rs`，含 `Tools` 31 分類可展開工具開關）已更新於工作區，依規則待使用者確認後再 commit。
 
 ### 剛完成的實測與關鍵發現（`Discord.exe` `2.0.101989`，2026-12-22）
-- **試圖透過 MCP `ui_interaction` 找伺服器 `1002598198377971722` 並送訊到頻道 `1266389313575452723` 的實測結果**：
-  - `get_current_user` / `get_basic_guild` 成功讀出使用者標籤與 `visible_guilds` 清單。
-  - **卡點（兩個具體原因）**：
-    1. **AccessKit 的 `rail-guild` 節點沒有 guild snowflake ID**：只有顯示名稱（`PropertyId 0x0f`），因此單靠 `guild_id` 無法直接對應要點擊哪個 `rail-guild` 按鈕。
-    2. **啟動預設在首頁，且未切換到該伺服器前，`AccessKit` 樹中沒有 `sidebar-channel` / `channel-actions-<id>` / `chat-messages-<id>` / `chat-composer`**：因此 `list_guild_channels` 回傳 `[]`，`list_messages` 與 `send_message` 回傳 `ui_channel_not_visible`。
-  - **另外發現的小問題**：`node + 0x7d`（`flags & 0x02`）不是單選 `selected` 狀態，而是導致全部 `visible_guilds` 都標記為 `selected: true`。
-  - **解決方向（下一步）**：
-    1. 從既有的行程內 Gateway `READY`（或 `guilds` 快取）建立 `guild_id -> guild_name` 對照表（零 REST、零 token），讓 `ui_backend` 能用 `guild_id` 精準匹配 `rail-guild` 名稱並透過 `ActionHandler::do_action(Click)` 切換過去。
-    2. 切換後等待 AccessKit `TreeUpdate` 刷新並找到目標頻道（`channel-actions-<id>` / `sidebar-channel`），點擊進入後再透過 `chat-composer` 送出訊息。
-    3. 同時修正 `ui_accesskit.rs` 的 `selected` 判斷（不再誤用 `flags & 0x02`）。
-  - 測完已停止 `local/phoenix-iso-test/Discord.exe` 複本行程並恢復 `local/iso-bundle/mcp-settings.json`（`mode: "api_request"`, `require_approval: true`, `disabled_tools: []`）。
+- **已實作行程內 Gateway `READY` / `GUILD_CREATE` / `GUILD_UPDATE` / `CHANNEL_CREATE` 被動索引（零 REST、零 token）**：
+  - `crates/pv-loader/src/lib.rs` `observe_gateway_frame` → `embedded::ui_accesskit::ingest_gateway_dispatch(ev_name, d_val)`。
+  - **Live 實測驗證成功**：`[ak] gw READY indexed 83 guilds, 5438 channels`！
+  - `ui_accesskit::lookup_guild_name("1002598198377971722")` **成功反查出伺服器名稱**（日誌 `[ak-nav] select_guild_by_id guild_id=1002598198377971722 -> name=...`）。
+  - 已修正 `ui_accesskit.rs` 不再誤用 `node + 0x7d`（`flags & 0x02`）作為單選 `selected` 旗標。
+- **真正卡點已縮小為單一問題**：
+  - 帳號共有 **83 個伺服器**，但 GPUI 的左側伺服器列（`rail-guild`）有**虛擬化捲動（virtualized list）**，首屏 AccessKit 樹只包含最上面的 **16 個 `rail-guild` 節點**。
+  - 目標伺服器 `1002598198377971722` 不在首屏的 16 個節點裡，所以 `select_guild_by_name` 找不到對應的 `rail-guild` 節點去點。
+- **下一步（最直接、不碰視窗的解法）**：
+  - 方案 A：在 `ui_backend` / `ui_accesskit` 對目標伺服器使用 `ActionKind::ScrollIntoView`（`0x0f`）或找 Discord Phoenix 行程內的 `navigate_to_channel(guild_id, channel_id)` / Quick Switcher 內部 action 直接跳轉到 `(guild_id, channel_id)`，再用 AccessKit `chat-composer` 填字送出。
+  - 方案 B：查 Discord Phoenix 行程內 `rail` 捲動容器的 AccessKit `Action`（例如 `ScrollDown`），或直接從 `.text` 找到左側點擊伺服器／切換頻道的內部函式 RVA（與 GPUI 同行程，零外部視窗操作）。
+- 測完已停止 `local/phoenix-iso-test/Discord.exe` 複本行程並恢復 `local/iso-bundle/mcp-settings.json`（`mode: "api_request"`, `require_approval: true`, `disabled_tools: []`）。
 1. **Live 實測驗證成功（2026-12-22，`local/phoenix-iso-test/Discord.exe`）**：
    - `ui_accesskit` 兩個 hook 皆成功安裝並命中（`0` 外部 `IUIAutomation` / `HWND` / `PostMessageW`）：
      - `[ak] adapter_new #1: captured ActionHandler data=... vtable=... focused=0`（成功擷取 `ActionHandler` fat pointer！）

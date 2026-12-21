@@ -57,6 +57,21 @@ pub trait UiDriver {
     fn snapshot(&self) -> Result<UiSnapshot, ApiError>;
     fn select_home(&self) -> Result<(), ApiError>;
     fn select_guild_by_name(&self, query: &str) -> Result<(), ApiError>;
+    fn select_guild_by_id(&self, guild_id: &str) -> Result<(), ApiError> {
+        let _ = guild_id;
+        Err(ApiError::new(
+            "ui_guild_lookup_unavailable",
+            "Guild ID lookup is not available on this UI driver.",
+            false,
+        ))
+    }
+    fn lookup_guild_for_channel(&self, _channel_id: &str) -> Option<String> {
+        None
+    }
+    fn wait_for_tree_change(&self, _prev_update_count: u64, _timeout_ms: u64) {}
+    fn update_count(&self) -> u64 {
+        0
+    }
     fn select_channel_by_id(&self, channel_id: &str) -> Result<(), ApiError>;
     fn send_chat_message(&self, content: &str) -> Result<(), ApiError>;
 }
@@ -117,6 +132,20 @@ pub fn execute_ui_tool_with(
             }))
         }
         "list_guild_channels" => {
+            if let Some(guild_id) = args
+                .get("guild_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let initial = driver.snapshot()?;
+                if initial.channels.is_empty() {
+                    let prev = driver.update_count();
+                    if driver.select_guild_by_id(guild_id).is_ok() {
+                        driver.wait_for_tree_change(prev, 1500);
+                    }
+                }
+            }
             let snap = driver.snapshot()?;
             let filtered: Vec<Value> = snap
                 .channels
@@ -212,7 +241,16 @@ pub fn execute_ui_tool_with(
             let mut snap = driver.snapshot()?;
             if let Some(ch_id) = req_ch {
                 if snap.active_channel_id.as_deref() != Some(ch_id) {
+                    if !snap.channels.iter().any(|c| c.id == ch_id) {
+                        if let Some(gid) = driver.lookup_guild_for_channel(ch_id) {
+                            let prev = driver.update_count();
+                            let _ = driver.select_guild_by_id(&gid);
+                            driver.wait_for_tree_change(prev, 1500);
+                        }
+                    }
+                    let prev = driver.update_count();
                     driver.select_channel_by_id(ch_id)?;
+                    driver.wait_for_tree_change(prev, 1500);
                     snap = driver.snapshot()?;
                 }
             }
@@ -262,7 +300,16 @@ pub fn execute_ui_tool_with(
             if !ch_id.is_empty() {
                 let snap = driver.snapshot()?;
                 if snap.active_channel_id.as_deref() != Some(ch_id) {
+                    if !snap.channels.iter().any(|c| c.id == ch_id) {
+                        if let Some(gid) = driver.lookup_guild_for_channel(ch_id) {
+                            let prev = driver.update_count();
+                            let _ = driver.select_guild_by_id(&gid);
+                            driver.wait_for_tree_change(prev, 1500);
+                        }
+                    }
+                    let prev = driver.update_count();
                     driver.select_channel_by_id(ch_id)?;
+                    driver.wait_for_tree_change(prev, 1500);
                     let after = driver.snapshot()?;
                     if let Some(active) = after.active_channel_id.as_deref() {
                         if active != ch_id {
@@ -502,6 +549,45 @@ impl UiDriver for EmbeddedAccessKitDriver {
             n.author_id == "rail-guild" && n.name.to_ascii_lowercase().contains(&q)
         })?;
         Self::dispatch(id, ActionKind::Click, None)
+    }
+
+    /// Also records `guild_id -> guild_name` matches when a `rail-guild` node is
+    /// not yet inside the visible viewport of the left server rail.
+    fn select_guild_by_id(&self, guild_id: &str) -> Result<(), ApiError> {
+        let name = ui_accesskit::lookup_guild_name(guild_id).ok_or_else(|| {
+            ApiError::new(
+                "ui_guild_not_cached",
+                format!(
+                    "Guild '{guild_id}' name is not yet cached from Gateway READY/GUILD_CREATE."
+                ),
+                false,
+            )
+        })?;
+        crate::abi_log(format!(
+            "[ak-nav] select_guild_by_id guild_id={guild_id} -> name={name:?}"
+        ));
+        self.select_guild_by_name(&name)
+    }
+
+    fn lookup_guild_for_channel(&self, channel_id: &str) -> Option<String> {
+        ui_accesskit::lookup_guild_for_channel(channel_id)
+    }
+
+    fn update_count(&self) -> u64 {
+        ui_accesskit::stats().0
+    }
+
+    fn wait_for_tree_change(&self, prev_update_count: u64, timeout_ms: u64) {
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+        while std::time::Instant::now() < deadline {
+            if ui_accesskit::stats().0 > prev_update_count {
+                // Allow a short settle window for GPUI to emit the full subtree.
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
     }
 
     fn select_channel_by_id(&self, channel_id: &str) -> Result<(), ApiError> {

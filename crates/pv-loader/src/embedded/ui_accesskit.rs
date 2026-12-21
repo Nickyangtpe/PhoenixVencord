@@ -87,6 +87,11 @@ pub struct CachedNode {
 #[derive(Default)]
 struct AccessKitState {
     nodes: BTreeMap<u64, CachedNode>,
+    /// Passive `guild_id -> guild_name` map populated from in-process Gateway
+    /// `READY` / `GUILD_CREATE` / `GUILD_UPDATE` events (zero REST, zero tokens).
+    guild_names: BTreeMap<String, String>,
+    /// Passive `channel_id -> guild_id` map populated from the same Gateway events.
+    channel_to_guild: BTreeMap<String, String>,
     focus_node: u64,
     action_data: usize,
     action_vtable: usize,
@@ -140,6 +145,85 @@ pub fn cached_nodes() -> Vec<CachedNode> {
 
 pub fn focus_node_id() -> u64 {
     state().read().map(|s| s.focus_node).unwrap_or(0)
+}
+
+pub fn lookup_guild_name(guild_id: &str) -> Option<String> {
+    state().read().ok()?.guild_names.get(guild_id).cloned()
+}
+
+pub fn lookup_guild_for_channel(channel_id: &str) -> Option<String> {
+    state()
+        .read()
+        .ok()?
+        .channel_to_guild
+        .get(channel_id)
+        .cloned()
+}
+
+pub fn known_guild_count() -> usize {
+    state().read().map(|s| s.guild_names.len()).unwrap_or(0)
+}
+
+/// Passively records `guild_id -> guild_name` and `channel_id -> guild_id` from
+/// in-process Gateway dispatch frames (`READY`, `GUILD_CREATE`, `GUILD_UPDATE`).
+/// Stores no tokens, cookies, or message bodies.
+pub fn ingest_gateway_dispatch(event: &str, data: &serde_json::Value) {
+    let record_guild = |s: &mut AccessKitState, g: &serde_json::Value| {
+        let Some(gid) = g.get("id").and_then(|v| v.as_str()).filter(|v| !v.is_empty()) else {
+            return;
+        };
+        if let Some(name) = g
+            .get("name")
+            .or_else(|| g.get("properties").and_then(|p| p.get("name")))
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.is_empty())
+        {
+            s.guild_names.insert(gid.to_string(), name.to_string());
+        }
+        if let Some(channels) = g.get("channels").and_then(|v| v.as_array()) {
+            for ch in channels {
+                if let Some(cid) = ch.get("id").and_then(|v| v.as_str()).filter(|v| !v.is_empty())
+                {
+                    s.channel_to_guild.insert(cid.to_string(), gid.to_string());
+                }
+            }
+        }
+    };
+
+    match event {
+        "READY" => {
+            if let Some(guilds) = data.get("guilds").and_then(|v| v.as_array()) {
+                if let Ok(mut s) = state().write() {
+                    for g in guilds {
+                        record_guild(&mut s, g);
+                    }
+                    crate::abi_log(format!(
+                        "[ak] gw READY indexed {} guilds, {} channels",
+                        s.guild_names.len(),
+                        s.channel_to_guild.len()
+                    ));
+                }
+            }
+        }
+        "GUILD_CREATE" | "GUILD_UPDATE" => {
+            if let Ok(mut s) = state().write() {
+                record_guild(&mut s, data);
+            }
+        }
+        "CHANNEL_CREATE" | "CHANNEL_UPDATE" => {
+            if let (Some(cid), Some(gid)) = (
+                data.get("id").and_then(|v| v.as_str()).filter(|v| !v.is_empty()),
+                data.get("guild_id")
+                    .and_then(|v| v.as_str())
+                    .filter(|v| !v.is_empty()),
+            ) {
+                if let Ok(mut s) = state().write() {
+                    s.channel_to_guild.insert(cid.to_string(), gid.to_string());
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -246,7 +330,10 @@ unsafe fn parse_node_direct(node_id: u64, node_ptr: usize) -> Option<CachedNode>
     let mut node = CachedNode {
         id: node_id,
         role,
-        selected: (flags & 0x02) != 0,
+        // `flags` byte at +0x7d is NOT a single-select `selected` indicator
+        // (live test showed multiple rail-guild nodes sharing 0x02). Rely only
+        // on explicit PropertyMap toggled/selected properties below.
+        selected: false,
         ..CachedNode::default()
     };
 
@@ -266,24 +353,27 @@ unsafe fn parse_node_direct(node_id: u64, node_ptr: usize) -> Option<CachedNode>
         node.value = val;
     }
 
-    // Check boolean/enum selected/toggled flags in PropertyMap as well.
+    // Note: `PROP_TOGGLED` (0x44) and `PROP_SELECTED_CANDIDATE` (0x46) returned
+    // positive for every `rail-guild` in live testing, so we leave `selected`
+    // false until the exact selected/active indicator is confirmed.
     let tog_idx = indices[PROP_TOGGLED] as usize;
-    if tog_idx != PROP_UNSET as usize && tog_idx < props_len {
+    let tog_dbg = if tog_idx != PROP_UNSET as usize && tog_idx < props_len {
         let entry = props_ptr + tog_idx * PROP_VALUE_STRIDE;
         let tag = std::ptr::read_unaligned(entry as *const u8);
-        if tag == 0x0b {
-            let v = std::ptr::read_unaligned((entry + 1) as *const u8);
-            node.selected = node.selected || v == 1;
-        }
-    }
+        let v = std::ptr::read_unaligned((entry + 1) as *const u8);
+        Some((tag, v))
+    } else {
+        None
+    };
     let sel_idx = indices[PROP_SELECTED_CANDIDATE] as usize;
-    if !node.selected && sel_idx != PROP_UNSET as usize && sel_idx < props_len {
+    let sel_dbg = if sel_idx != PROP_UNSET as usize && sel_idx < props_len {
         let entry = props_ptr + sel_idx * PROP_VALUE_STRIDE;
         let tag = std::ptr::read_unaligned(entry as *const u8);
-        if tag == 0x0c {
-            node.selected = true;
-        }
-    }
+        let v = std::ptr::read_unaligned((entry + 1) as *const u8);
+        Some((tag, v))
+    } else {
+        None
+    };
 
     // Read remaining indexed string properties (e.g. Placeholder, description).
     let mut name_prop = if node.name.is_empty() { 0xff } else { PROP_NAME };
@@ -323,8 +413,8 @@ unsafe fn parse_node_direct(node_id: u64, node_ptr: usize) -> Option<CachedNode>
         if PROBE_LOGS.fetch_add(1, Ordering::Relaxed) < 12 {
             let tail = std::slice::from_raw_parts((node_ptr + 0x70) as *const u8, 0x10);
             crate::abi_log(format!(
-                "[ak-prop] id={node_id:#x} aid={:?} name_prop={name_prop:#x} role={role:#x} flags={flags:#x} sel={} label={:?} tail={tail:02x?}",
-                node.author_id, node.selected, node.name
+                "[ak-prop] id={node_id:#x} aid={:?} name_prop={name_prop:#x} role={role:#x} flags={flags:#x} tog={tog_dbg:?} sel={sel_dbg:?} label={:?} tail={tail:02x?}",
+                node.author_id, node.name
             ));
         }
     }
@@ -645,6 +735,35 @@ mod tests {
         assert!(is_known_automation_id("chat-messages-1266389313575452723-999"));
         assert!(is_known_automation_id("message-content-999"));
         assert!(!is_known_automation_id("random-label"));
+    }
+
+    #[test]
+    fn ingests_gateway_guild_and_channel_maps() {
+        let ready = serde_json::json!({
+            "guilds": [
+                {
+                    "id": "1001",
+                    "name": "Demo Guild",
+                    "channels": [
+                        { "id": "2001", "name": "general" }
+                    ]
+                }
+            ]
+        });
+        ingest_gateway_dispatch("READY", &ready);
+        assert_eq!(lookup_guild_name("1001").as_deref(), Some("Demo Guild"));
+        assert_eq!(lookup_guild_for_channel("2001").as_deref(), Some("1001"));
+
+        let gc = serde_json::json!({
+            "id": "1002",
+            "properties": { "name": "Second Guild" },
+            "channels": [
+                { "id": "2002", "name": "random" }
+            ]
+        });
+        ingest_gateway_dispatch("GUILD_CREATE", &gc);
+        assert_eq!(lookup_guild_name("1002").as_deref(), Some("Second Guild"));
+        assert_eq!(lookup_guild_for_channel("2002").as_deref(), Some("1002"));
     }
 
     #[test]
