@@ -158,62 +158,181 @@ unsafe fn read_utf8_lossy(ptr: usize, len: usize, max_len: usize) -> Option<Stri
     std::str::from_utf8(slice).ok().map(|s| s.to_string())
 }
 
-/// Scans an `0x80`-byte `accesskit::Node` slot for ASCII/UTF-8 property hints and
-/// logs raw hex once per startup to help confirm exact field offsets on live builds.
-unsafe fn probe_raw_node(node_id: u64, node_ptr: usize, index: usize) {
-    if !is_readable(node_ptr, 0x80) {
-        return;
+/// Reads a `PropertyValue` slot at `props_ptr + slot * 0x28` for a given `PropertyId`.
+/// Verified layout from live `[ak-probe]` on `Discord.exe` `2.0.101989`:
+/// - `node + 0x00`: `cap: u64`
+/// - `node + 0x08`: `props_ptr: *const PropertyValue`
+/// - `node + 0x10`: `props_len: u64`
+/// - `node + 0x18`: `indices: [u8; 0x57]` (`0x57` sentinel = unset)
+const NODE_CAP_OFFSET: usize = 0x00;
+const NODE_PROPS_PTR_OFFSET: usize = 0x08;
+const NODE_PROPS_LEN_OFFSET: usize = 0x10;
+const NODE_INDICES_OFFSET: usize = 0x18;
+const NODE_INDICES_LEN: usize = 0x57;
+const PROP_VALUE_STRIDE: usize = 0x28;
+const PROP_UNSET: u8 = 0x57;
+
+/// Verified `PropertyId` indices in `Discord.exe` `2.0.101989` (`accesskit-0.25.2`).
+/// Confirmed live via `[ak-prop]` probe on `local/phoenix-iso-test/Discord.exe`:
+/// - `0x0f`: `Label` / accessible name on GPUI buttons (`rail-home`, `rail-guild`)
+/// - `0x11`: `Description` / secondary label (verified via `accesskit_windows` `0xda447be`)
+/// - `0x13`: `AuthorId` (`AutomationId`, e.g. `"rail-home"`, `"rail-guild"`)
+/// - `0x1c`: `Value` (verified via `accesskit_windows` `0xda45228`)
+const PROP_NAME: usize = 0x0f;
+const PROP_LABEL: usize = 0x11;
+const PROP_AUTHOR_ID: usize = 0x13;
+const PROP_VALUE: usize = 0x1c;
+const PROP_TOGGLED: usize = 0x44;
+const PROP_SELECTED_CANDIDATE: usize = 0x46;
+
+/// Offsets inside the `0x80`-byte `accesskit::Node` tail (`+0x70..+0x80`).
+/// Live `[ak-prop]` confirmed `node + 0x7c` holds `Role` (e.g. `0x09` = Button),
+/// and `node + 0x7d` holds flags (`0x01` observed on two rail guilds).
+const NODE_ROLE_OFFSET: usize = 0x7c;
+const NODE_FLAGS_OFFSET: usize = 0x7d;
+
+/// Reads a single `PropertyValue` string (`tag == 3` or `tag == 10`) by `PropertyId`.
+unsafe fn read_prop_string(
+    props_ptr: usize,
+    props_len: usize,
+    indices: &[u8; NODE_INDICES_LEN],
+    prop_id: usize,
+) -> Option<String> {
+    if prop_id >= NODE_INDICES_LEN {
+        return None;
     }
-    let raw = std::slice::from_raw_parts(node_ptr as *const u8, 0x80);
-    let mut hex_line = String::with_capacity(128);
-    for b in &raw[..0x40] {
-        use std::fmt::Write;
-        let _ = write!(&mut hex_line, "{b:02x}");
+    let idx = indices[prop_id] as usize;
+    if idx == PROP_UNSET as usize || idx >= props_len {
+        return None;
     }
-    crate::abi_log(format!(
-        "[ak-probe] idx={index} id={node_id:#x} node[0..0x40]={hex_line}"
-    ));
+    let entry = props_ptr + idx * PROP_VALUE_STRIDE;
+    if !is_readable(entry, PROP_VALUE_STRIDE) {
+        return None;
+    }
+    let tag = std::ptr::read_unaligned(entry as *const u8);
+    if tag != 3 && tag != 10 {
+        return None;
+    }
+    let sptr = std::ptr::read_unaligned((entry + 0x10) as *const u64) as usize;
+    let slen = std::ptr::read_unaligned((entry + 0x18) as *const u64) as usize;
+    read_utf8_lossy(sptr, slen, 4096)
 }
 
-/// Extracts strings and known `AutomationId` values from an `accesskit::Node`
-/// (`0x80` bytes) safely without assuming unverified property-index slots.
-unsafe fn extract_node_strings(node_ptr: usize) -> Vec<String> {
-    let mut out = Vec::new();
+/// Parses an `accesskit::Node` (`0x80` bytes) directly via its `PropertyMap`
+/// (`+0x08 props_ptr`, `+0x10 props_len`, `+0x18 indices: [u8; 0x57]`).
+unsafe fn parse_node_direct(node_id: u64, node_ptr: usize) -> Option<CachedNode> {
     if !is_readable(node_ptr, 0x80) {
-        return out;
+        return None;
     }
-    // Check aligned (ptr, len) pairs in the node header and any referenced
-    // `PropertyValue` slice (`0x28`-byte entries with tag 3 = String, tag 10 = slice).
-    let qwords = std::slice::from_raw_parts(node_ptr as *const u64, 0x80 / 8);
-    for i in 0..qwords.len().saturating_sub(1) {
-        let p = qwords[i] as usize;
-        let n = qwords[i + 1] as usize;
-        // Direct `(ptr, len)` string candidate
-        if p > 0x10000 && n > 0 && n <= 2048 {
-            if let Some(s) = read_utf8_lossy(p, n, 2048) {
-                if !s.is_empty() && s.chars().all(|c| !c.is_control() || c == '\n' || c == '\t') {
-                    out.push(s);
-                }
-            }
+    let _cap = std::ptr::read_unaligned((node_ptr + NODE_CAP_OFFSET) as *const u64);
+    let props_ptr = std::ptr::read_unaligned((node_ptr + NODE_PROPS_PTR_OFFSET) as *const u64) as usize;
+    let props_len = std::ptr::read_unaligned((node_ptr + NODE_PROPS_LEN_OFFSET) as *const u64) as usize;
+    if props_ptr == 0 || props_len == 0 || props_len > 64 {
+        return None;
+    }
+    if !is_readable(props_ptr, props_len * PROP_VALUE_STRIDE) {
+        return None;
+    }
+
+    let mut indices = [PROP_UNSET; NODE_INDICES_LEN];
+    std::ptr::copy_nonoverlapping(
+        (node_ptr + NODE_INDICES_OFFSET) as *const u8,
+        indices.as_mut_ptr(),
+        NODE_INDICES_LEN,
+    );
+
+    let role = std::ptr::read_unaligned((node_ptr + NODE_ROLE_OFFSET) as *const u8);
+    let flags = std::ptr::read_unaligned((node_ptr + NODE_FLAGS_OFFSET) as *const u8);
+    let mut node = CachedNode {
+        id: node_id,
+        role,
+        selected: (flags & 0x02) != 0,
+        ..CachedNode::default()
+    };
+
+    // Direct verified properties: Name (0x0f), Label (0x11), AuthorId (0x13), and Value (0x1c).
+    if let Some(name) = read_prop_string(props_ptr, props_len, &indices, PROP_NAME) {
+        node.name = name;
+    }
+    if node.name.is_empty() {
+        if let Some(label) = read_prop_string(props_ptr, props_len, &indices, PROP_LABEL) {
+            node.name = label;
         }
-        // `PropertyValue` slice candidate: `(values_ptr, values_len)` where each entry is 0x28 bytes
-        if p > 0x10000 && n > 0 && n <= 64 && is_readable(p, n * 0x28) {
-            for j in 0..n {
-                let entry = p + j * 0x28;
-                let tag = std::ptr::read_unaligned(entry as *const u8);
-                if tag == 3 || tag == 10 {
-                    let sptr = std::ptr::read_unaligned((entry + 0x10) as *const u64) as usize;
-                    let slen = std::ptr::read_unaligned((entry + 0x18) as *const u64) as usize;
-                    if let Some(s) = read_utf8_lossy(sptr, slen, 4096) {
-                        if !s.is_empty() {
-                            out.push(s);
-                        }
+    }
+    if let Some(aid) = read_prop_string(props_ptr, props_len, &indices, PROP_AUTHOR_ID) {
+        node.author_id = aid;
+    }
+    if let Some(val) = read_prop_string(props_ptr, props_len, &indices, PROP_VALUE) {
+        node.value = val;
+    }
+
+    // Check boolean/enum selected/toggled flags in PropertyMap as well.
+    let tog_idx = indices[PROP_TOGGLED] as usize;
+    if tog_idx != PROP_UNSET as usize && tog_idx < props_len {
+        let entry = props_ptr + tog_idx * PROP_VALUE_STRIDE;
+        let tag = std::ptr::read_unaligned(entry as *const u8);
+        if tag == 0x0b {
+            let v = std::ptr::read_unaligned((entry + 1) as *const u8);
+            node.selected = node.selected || v == 1;
+        }
+    }
+    let sel_idx = indices[PROP_SELECTED_CANDIDATE] as usize;
+    if !node.selected && sel_idx != PROP_UNSET as usize && sel_idx < props_len {
+        let entry = props_ptr + sel_idx * PROP_VALUE_STRIDE;
+        let tag = std::ptr::read_unaligned(entry as *const u8);
+        if tag == 0x0c {
+            node.selected = true;
+        }
+    }
+
+    // Read remaining indexed string properties (e.g. Placeholder, description).
+    let mut name_prop = if node.name.is_empty() { 0xff } else { PROP_NAME };
+    for (prop_id, &slot_u8) in indices.iter().enumerate() {
+        if prop_id == PROP_NAME
+            || prop_id == PROP_LABEL
+            || prop_id == PROP_AUTHOR_ID
+            || prop_id == PROP_VALUE
+        {
+            continue;
+        }
+        let slot = slot_u8 as usize;
+        if slot == PROP_UNSET as usize || slot >= props_len {
+            continue;
+        }
+        let entry = props_ptr + slot * PROP_VALUE_STRIDE;
+        let tag = std::ptr::read_unaligned(entry as *const u8);
+        if tag == 3 || tag == 10 {
+            let sptr = std::ptr::read_unaligned((entry + 0x10) as *const u64) as usize;
+            let slen = std::ptr::read_unaligned((entry + 0x18) as *const u64) as usize;
+            if let Some(s) = read_utf8_lossy(sptr, slen, 4096) {
+                if !s.is_empty() {
+                    if node.author_id.is_empty() && is_known_automation_id(&s) {
+                        node.author_id = s;
+                    } else if node.name.is_empty() {
+                        node.name = s;
+                        name_prop = prop_id;
+                    } else if node.placeholder.is_empty() {
+                        node.placeholder = s;
                     }
                 }
             }
         }
     }
-    out
+
+    if !node.author_id.is_empty() && is_known_automation_id(&node.author_id) {
+        if PROBE_LOGS.fetch_add(1, Ordering::Relaxed) < 12 {
+            let tail = std::slice::from_raw_parts((node_ptr + 0x70) as *const u8, 0x10);
+            crate::abi_log(format!(
+                "[ak-prop] id={node_id:#x} aid={:?} name_prop={name_prop:#x} role={role:#x} flags={flags:#x} sel={} label={:?} tail={tail:02x?}",
+                node.author_id, node.selected, node.name
+            ));
+        }
+    }
+
+    if node.author_id.is_empty() && node.name.is_empty() && node.value.is_empty() {
+        return None;
+    }
+    Some(node)
 }
 
 /// Checks if a string looks like one of Discord Phoenix's known AccessKit `AutomationId`s.
@@ -267,28 +386,9 @@ unsafe fn ingest_tree_update(update_ptr: usize) {
         let node_id = std::ptr::read_unaligned(entry as *const u64);
         let node_ptr = entry + 0x08;
 
-        if do_probe && i < 3 && PROBE_LOGS.fetch_add(1, Ordering::Relaxed) < 5 {
-            probe_raw_node(node_id, node_ptr, i);
+        if let Some(node) = parse_node_direct(node_id, node_ptr) {
+            parsed.push(node);
         }
-
-        let strings = extract_node_strings(node_ptr);
-        if strings.is_empty() {
-            continue;
-        }
-        let mut node = CachedNode {
-            id: node_id,
-            ..CachedNode::default()
-        };
-        for s in strings {
-            if is_known_automation_id(&s) && node.author_id.is_empty() {
-                node.author_id = s;
-            } else if node.name.is_empty() {
-                node.name = s;
-            } else if node.value.is_empty() {
-                node.value = s;
-            }
-        }
-        parsed.push(node);
     }
 
     if let Ok(mut s) = state().write() {

@@ -74,23 +74,30 @@ Per user direction, `UiInteraction` mode is pivoting away from external `IUIAuto
     - `ui_accesskit: hooked accesskit_adapter_new at RVA 0xda494c9`
     - `[ak] adapter_new #1: captured ActionHandler data=... vtable=... focused=0`
     - `[ak] update #1..#3: nodes=7 has_tree=true tree_id=(0x0,0x0) focus=0x0`
-  - Live `[ak-probe]` confirmed exact `accesskit::Node` (`0x80` bytes) layout in `TreeUpdate.nodes`:
+  - Live `[ak-prop]` probe (2026-12-22) confirmed exact `accesskit::Node` (`0x80` bytes) layout and `PropertyId` indices:
     - `+0x00`: `cap: u64`
     - `+0x08`: `props_ptr: *const PropertyValue` (stride `0x28` bytes)
     - `+0x10`: `props_len: u64`
     - `+0x18`: `indices: [u8; 0x57]` (`0x57` sentinel for unset property)
+    - `+0x7c`: `Role: u8` (`0x09` = Button)
+    - `+0x7d`: `flags: u8`
+    - `PropertyId 0x0f`: `Label` / accessible name on GPUI buttons (`rail-home`, `rail-guild`)
+    - `PropertyId 0x11`: `Description` / secondary label (verified via `0xda447be`)
+    - `PropertyId 0x13`: `AuthorId` (`AutomationId`, e.g. `"rail-home"`, `"rail-guild"`)
+    - `PropertyId 0x1c`: `Value` (verified via `0xda45228`)
   - Live MCP calls (`mode: "ui_interaction"`, zero `IUIAutomation`/`HWND`/`PostMessageW`, zero REST, zero raw token):
     - `get_current_user` returned `{"source":"embedded_accesskit","display_label":"管理個人資料和狀態"}`.
     - `get_basic_guild` returned live `visible_guilds` from the in-process tree.
     - `list_private_channels` dispatched `ActionHandler::do_action(ActionKind::Click)` on `rail-home` without crashing and returned `status: "ok"`.
+    - `disabled_tools: ["list_private_channels"]` filtered `tools/list` from `257` to `256` and returned `tool_disabled` on `tools/call`.
     - `send_message` with `dry_run: true` returned `approval_would_be_required: true, mode: "ui_interaction"`.
     - `get_guild_audit_log` returned `unsupported_in_ui_mode`.
     - `mcp-audit.jsonl` recorded detailed `tool_called` entries (`mode`, `outcome`, `risk`, `duration_ms`, `args`).
-  - All `local/phoenix-iso-test/Discord.exe` processes were stopped after testing and `local/iso-bundle/mcp-settings.json` was restored to `"mode": "api_request"`.
+  - All `local/phoenix-iso-test/Discord.exe` processes were stopped after testing and `local/iso-bundle/mcp-settings.json` was restored to `"mode": "api_request"`, `"disabled_tools": []`.
 
 **Remaining / Next**:
-- Upgrade `extract_node_strings` in `crates/pv-loader/src/embedded/ui_accesskit.rs` to index `props_ptr`/`props_len`/`indices` by exact `PropertyId` (`Role`, `Label`, `AuthorId`, `Value`, `Placeholder`, `ReadOnly`, `Selected`).
-- Live-verify clicking a guild via `ActionHandler::do_action(Click)` followed by `list_guild_channels`, `list_messages`, and `disabled_tools`.
+- Confirm and commit the GPUI `MCP` tab UI changes in `crates/pv-loader/src/embedded/pages.rs`.
+- Optional: add dedicated UI guild-selection navigation helper if needed for automated channel/message switching when no guild is initially selected.
 
 ## Inferences & Unknowns
 

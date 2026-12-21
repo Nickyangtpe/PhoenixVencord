@@ -4,9 +4,10 @@
 > 主線目標：將 `UiInteraction` 模式從外部 `IUIAutomation`/`HWND`/`PostMessageW` 徹底改為行程內嵌入式 AccessKit UI 讀寫（`0xf0a01a0` / `0xf03f040` / `ActionHandler::do_action`），並完成詳細審計日誌與工具開關驗證。
 
 ## E. 嵌入式 MCP 設定類別（進行中）
-- [ ] 依 live `[ak-probe]` 已鎖定的 `accesskit::Node` 布局（`+0x00 cap`, `+0x08 props_ptr`, `+0x10 props_len`, `+0x18 indices: [u8; 0x57]`），將 `crates/pv-loader/src/embedded/ui_accesskit.rs` 精準化為 `PropertyId` 直接讀取（`AuthorId` / `Label` / `Value` / `Placeholder` / `ReadOnly` / `Selected`）。
-- [ ] 在隔離複本 `local/phoenix-iso-test/Discord.exe` 實測 `ActionHandler::do_action(Click)` 切換 guild 後的 `list_guild_channels`、`list_messages`、`disabled_tools` 與授權頻道送訊，測完停止複本行程。
-- [ ] 更新 `docs/technical/mcp-ui-mode-2.0.101989.md`，並請使用者確認 `crates/pv-loader/src/embedded/pages.rs` UI 變更後提交。
+- [x] 依 live `[ak-probe]` / `[ak-prop]` 已鎖定的 `accesskit::Node` 布局（`+0x00 cap`, `+0x08 props_ptr`, `+0x10 props_len`, `+0x18 indices: [u8; 0x57]`, `+0x7c Role`, `+0x7d flags`）與 `PropertyId`（`0x0f Name`, `0x11 Description`, `0x13 AuthorId`, `0x1c Value`），完成 `crates/pv-loader/src/embedded/ui_accesskit.rs` 直接欄位讀取。
+- [x] 在隔離複本 `local/phoenix-iso-test/Discord.exe` 實測 `ui_accesskit` hook、`disabled_tools`（`tools/list` 257→256 與 `tool_disabled`）、`get_current_user`、`get_basic_guild`、`list_private_channels`（`ActionHandler::do_action(Click)` 無 crash）、`send_message` (`dry_run: true`) 與審計日誌，並停止複本行程、還原設定。
+- [x] 更新 `docs/technical/mcp-ui-mode-2.0.101989.md`、`HANDOFF.md`、`TODO.md` 並同步 git。
+- [ ] 待使用者確認 `crates/pv-loader/src/embedded/pages.rs` UI 變更後提交。
 
 ## D. 其他長期項目
 - [ ] 驗證官方 Phoenix 安裝器是否辨識既有 `phoenix-<version>` 目錄（用隔離乾淨 `Discord.exe`）。

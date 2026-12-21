@@ -21,24 +21,30 @@
 - GPUI `MCP` 分頁介面重構（`crates/pv-loader/src/embedded/pages.rs`，含 `Tools` 31 分類可展開工具開關）已更新於工作區，依規則待使用者確認後再 commit。
 
 ### 剛完成的實測與逆向關鍵發現（`Discord.exe` `2.0.101989`）
-1. **Live 實測驗證成功（2026-12-21，`local/phoenix-iso-test/Discord.exe`）**：
+1. **Live 實測驗證成功（2026-12-22，`local/phoenix-iso-test/Discord.exe`）**：
    - `ui_accesskit` 兩個 hook 皆成功安裝並命中（`0` 外部 `IUIAutomation` / `HWND` / `PostMessageW`）：
      - `[ak] adapter_new #1: captured ActionHandler data=... vtable=... focused=0`（成功擷取 `ActionHandler` fat pointer！）
-     - `[ak] update #1..#3: nodes=7 has_tree=true tree_id=(0x0,0x0) focus=0x0`
-   - 實測 `[ak-probe]` **直接鎖定 `accesskit::Node` (`0x80` bytes) 真實欄位布局**：
-     - `node + 0x00`: `cap: u64`（例如 `0x04`）
+     - `[ak] update #1..#39: nodes=7..437 has_tree=true tree_id=(0x0,0x0)`
+   - Live `[ak-prop]` **直接鎖定 `accesskit::Node` (`0x80` bytes) 真實欄位與 `PropertyId`**：
+     - `node + 0x00`: `cap: u64`
      - `node + 0x08`: `props_ptr: *const PropertyValue`（每個元素 `0x28` bytes）
-     - `node + 0x10`: `props_len: u64`（例如 `0x02`、`0x04`）
-     - `node + 0x18`: `indices: [u8; 0x57]`（未設定的 slot 全填 `0x57`！例如 `idx=2` 中 `indices[0x00]=0x03`, `indices[0x15]=0x01`, `indices[0x1b]=0x02`）
+     - `node + 0x10`: `props_len: u64`
+     - `node + 0x18`: `indices: [u8; 0x57]`（未設定的 slot 全填 `0x57`）
+     - `node + 0x7c`: `Role` (`u8`，例如 `0x09` = Button)
+     - `node + 0x7d`: `flags` (`u8`)
+     - `PropertyId 0x0f`: `Label` / accessible name（`rail-home`、`rail-guild` 皆位於此 slot）
+     - `PropertyId 0x11`: `Description` / secondary label（`0xda447be` 證實）
+     - `PropertyId 0x13`: `AuthorId`（`AutomationId`，例如 `"rail-home"`、`"rail-guild"`）
+     - `PropertyId 0x1c`: `Value`（`0xda45228` 證實）
    - Live MCP 工具實測結果（`mode = "ui_interaction"`，零 REST、零 token）：
-     - `get_current_user` → `{"source":"embedded_accesskit","display_label":"管理個人資料和狀態"}` ✅（直接從行程內 `TreeUpdate` 讀出！）
+     - `get_current_user` → `{"source":"embedded_accesskit","display_label":"管理個人資料和狀態"}` ✅
      - `get_basic_guild` → 成功讀出多個 `visible_guilds`（包含 `未讀訊息`、`提及` 狀態）✅
-     - `list_private_channels` → 成功透過 `ActionHandler::do_action(ActionKind::Click)` 點擊 `rail-home` 切換頁面並回傳 `ok`（**無 crash！**）✅
+     - `list_private_channels`（開啟時）→ 成功透過 `ActionHandler::do_action(ActionKind::Click)` 點擊 `rail-home` 並回傳 `ok`（**無 crash！**）✅
+     - `disabled_tools = ["list_private_channels"]` → `tools/list` 從 `257` 過濾為 `256`、`tools/call` 回傳 `tool_disabled` ✅
      - `send_message` (`dry_run: true`) → `approval_would_be_required: true, mode: "ui_interaction"` ✅
      - `get_guild_audit_log` → `unsupported_in_ui_mode` ✅
      - `mcp-audit.jsonl` 詳細審計日誌正常記錄 `tool_called`（含 `mode`、`outcome`、`risk`、`duration_ms`、`args`）✅
-   - 已知待修正細節：`extract_node_strings` 目前未區分 `PropertyId`，故尚未解析 `Role` / `selected` 狀態，且 `guild` 尚未被選取所以 `list_guild_channels` / `list_messages` 在首頁（Home）未見到頻道。下一步可直接利用已驗證的 `props_ptr`/`props_len`/`indices` 精準讀取 `PropertyId`（`Role`、`Label`、`AuthorId`、`Value`、`Placeholder`、`ReadOnly`、`Selected`）。
-   - 已停止所有 `local/phoenix-iso-test/Discord.exe` 複本行程並恢復 `local/iso-bundle/mcp-settings.json` `"mode": "api_request"`。
+   - 已停止所有 `local/phoenix-iso-test/Discord.exe` 複本行程並恢復 `local/iso-bundle/mcp-settings.json` `mode: "api_request"`, `disabled_tools: []`。
 2. **`WindowsWindow` AccessKit 欄位布局**（`0xf0a01a0` 以 `rcx = *const *mut WindowsWindowInner` 呼叫；`0xf074000` `handle_wm_getobject` 傳入 `rcx = win + 0x10`）：
    - `win + 0x1980`：`RefCell` borrow counter（`0` 未借用、`-1` 可變借用）。
    - `win + 0x1988`：`Option<accesskit_windows::Adapter>`（tag `0xff` 為 None、`0` 為 inactive、`1` 為 initial、`2` 為 active）。
@@ -85,6 +91,5 @@
 - `local/phoenix-iso-test/` + `local/iso-bundle/` + `local/tools/launch_iso.ps1`：隔離測試複本（目前無 `phoenix-iso-test` 行程運行）。
 
 ## 下一步（依序）
-1. 依 live `[ak-probe]` 已鎖定的 `accesskit::Node` 布局（`+0x00 cap`, `+0x08 props_ptr`, `+0x10 props_len`, `+0x18 indices: [u8; 0x57]`，未設定為 `0x57`），把 `crates/pv-loader/src/embedded/ui_accesskit.rs` 的 `extract_node_strings` 改為精準 `PropertyId` 讀取（`Role`、`Label`/`Name`、`AuthorId`、`Value`、`Placeholder`、`ReadOnly`、`Selected`）。
-2. 在隔離 `local/phoenix-iso-test/Discord.exe` 實測點擊特定 guild（`ActionHandler::do_action(Click)`）後再呼 `list_guild_channels`、`list_messages` 與 `disabled_tools` 過濾驗證（測完停止複本行程）。
-3. 更新 `docs/technical/mcp-ui-mode-2.0.101989.md`（寫入 live 驗證結果與 `Node` 偏移）、`HANDOFF.md`、`TODO.md`，並請使用者確認 `crates/pv-loader/src/embedded/pages.rs` UI 變更後提交。
+1. 待使用者確認 `crates/pv-loader/src/embedded/pages.rs` 的 GPUI `MCP` 分頁 UI 變更後提交並推送。
+2. 若後續需要更完整的 UI 操作能力，可在 `ui_backend.rs` 支援依 `guild_id` / 選單導覽（例如新增獨立的 `ui_select_guild` 或讀取目前開啟頻道）並在隔離複本實測。
