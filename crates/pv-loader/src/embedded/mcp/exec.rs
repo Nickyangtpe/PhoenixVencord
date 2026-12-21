@@ -1098,7 +1098,20 @@ pub fn execute_approved_tool(tool_name: &str, args: &Value) -> Result<Value, Api
             "Tool '{tool_name}' has no Discord implementation"
         )));
     }
-    execute_rest_tool(tool, args)
+    let cfg = mcp_state()
+        .lock()
+        .map(|s| s.config.clone())
+        .unwrap_or_default();
+    if cfg.mode == McpMode::UiInteraction {
+        super::ui_backend::execute_ui_tool_with(
+            &super::ui_backend::Win32UiaDriver,
+            tool_name,
+            args,
+            Some(&cfg),
+        )
+    } else {
+        execute_rest_tool(tool, args)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1515,11 +1528,12 @@ fn dispatch_inner(state: &mut McpState, tool: &ToolDef, raw_args: Value, now: u6
     let risk = tool.risk_enum();
     if risk == RiskLevel::Read {
         let result = if state.config.mode == McpMode::UiInteraction {
-            Err(ApiError::new(
-                "ui_backend_not_implemented",
-                "UI Interaction mode is planned next. Switch to API Requests mode to use the REST tools.",
-                false,
-            ))
+            super::ui_backend::execute_ui_tool_with(
+                &super::ui_backend::Win32UiaDriver,
+                name,
+                &args,
+                Some(&state.config),
+            )
         } else {
             execute_rest_tool(tool, &args)
         };
@@ -1533,6 +1547,7 @@ fn dispatch_inner(state: &mut McpState, tool: &ToolDef, raw_args: Value, now: u6
         return json!({
             "status": "dry_run",
             "tool": name,
+            "mode": state.config.mode.as_str(),
             "request": {
                 "method": tool.method,
                 "path": display_path(tool, &args),
@@ -1548,12 +1563,14 @@ fn dispatch_inner(state: &mut McpState, tool: &ToolDef, raw_args: Value, now: u6
         return error_envelope(name, &ApiError::read_only());
     }
 
-    if state.config.mode == McpMode::UiInteraction {
+    if state.config.mode == McpMode::UiInteraction && !super::ui_backend::is_supported_ui_tool(name) {
         return error_envelope(
             name,
             &ApiError::new(
-                "ui_backend_not_implemented",
-                "UI Interaction mode is planned next. Switch to API Requests mode to use the REST tools.",
+                "unsupported_in_ui_mode",
+                format!(
+                    "Tool '{name}' is not supported in UI Interaction mode. Switch to API Requests mode to use REST tools."
+                ),
                 false,
             ),
         );
@@ -1599,7 +1616,17 @@ fn dispatch_inner(state: &mut McpState, tool: &ToolDef, raw_args: Value, now: u6
     }
 
     // Approval requirement disabled by the operator: execute directly.
-    match execute_rest_tool(tool, &args) {
+    let outcome = if state.config.mode == McpMode::UiInteraction {
+        super::ui_backend::execute_ui_tool_with(
+            &super::ui_backend::Win32UiaDriver,
+            name,
+            &args,
+            Some(&state.config),
+        )
+    } else {
+        execute_rest_tool(tool, &args)
+    };
+    match outcome {
         Ok(data) => ok_envelope(tool, data),
         Err(err) => error_envelope(name, &err),
     }

@@ -6,39 +6,34 @@
 
 最後更新：2026-12-21
 
-## 目前進行中（MCP API 模式已完成並驗證 → 準備進入 TODO E3：UI Interaction 模式）
+## 目前進行中（MCP API 模式與 E3 UI Interaction 初版皆已實作並通過離線/隔離複本驗證）
 
 ### 正在做什麼
-- **MCP API 模式（`ApiRequest`）已全部完成、通過離線單元/stub 測試與隔離複本 live 驗證**，技術報告見
-  `docs/technical/mcp-api-mode-2.0.101989.md`，Release 產物已更新至 `local/PhoenixVencord-Beta/` 與
-  `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`。
-- 下一步主線：TODO E3 — 設計並實作 `1. 透過介面互動（推薦）`（`UiInteraction` 模式，透過 GPUI/Win32
-  介面互動而不直接呼叫 self-bot REST / 不使用 raw token）。
+- **MCP API 模式（`ApiRequest`）**與 **E3 `UiInteraction` 模式（Windows UI Automation / AccessKit 後端）** 皆已實作並通過離線測試與隔離複本實測；技術報告見 `docs/technical/mcp-api-mode-2.0.101989.md` 與 `docs/technical/mcp-ui-mode-2.0.101989.md`。
+- GPUI `MCP` 分頁介面重構（`crates/pv-loader/src/embedded/pages.rs`）已更新於本機與 beta zip，依規則待使用者確認後再 commit。
 
 ### 剛完成的關鍵項目
-1. `crates/pv-loader/src/lib.rs`：
-   - `PV_MODE=net-active` 初始化完成時，若 `mcp-settings.json` 的 `enabled == true` 會自動啟動 loopback MCP 伺服器。
-   - 修正 `capture_auth_token_from_request`（`ctx + 0x90` / `ctx + 0x98` 布局），在 `2.0.101989` 隔離複本登入後成功於記憶體擷取 token。
-2. 隔離複本 live 驗證（`local/phoenix-iso-test/`，日誌隔離於 `%LOCALAPPDATA%\DiscordPhoenix\`）：
-   - `GET /health` 回傳 `{"port":38421,"running":true,"status":"ok"}`。
-   - `get_server_status`：`token.configured = true`（`sha256:` 指紋）、`mode_selected = "api_request"`、`ui = "embedded_gpui_no_html"`。
-   - 受限範圍實測 `get_current_user`、`list_messages`、`get_basic_guild` 皆回傳 `ok`；allow-list 外 ID 回傳 `scope_denied`；`identity` 自動填入；`pv-loader.log` / `mcp-audit.jsonl` / `mcp-settings.json` 掃描 token regex 皆 `0` 筆命中；測試後已停止隔離複本。
-3. 完整建置與打包：
-   - `cargo test --workspace --offline` 全綠（`pv-loader` 77 passed）。
-   - `cargo build --workspace --release --offline` 成功並更新 `local/PhoenixVencord-Beta/` 與 `local/PhoenixVencord-Beta-v0.1.0-beta.2.zip`。
+1. **TODO E3：`UiInteraction` 後端（`crates/pv-loader/src/embedded/mcp/ui_backend.rs` + `exec.rs`）**：
+   - 以原生 Windows `IUIAutomation`（`uiautomationcore.dll`）與 Discord Phoenix 內建 AccessKit 節點對接（`rail-home`、`rail-guild`、`sidebar-channel`、`channel-actions-<id>`、`chat-messages-<ch>-<msg>`、`message-content-<msg>`、`chat-composer`、`user-panel-account`），零 self-bot REST、零 raw token。
+   - 沿用 `read_only`、`require_approval`、`dry_run` 與 `allowed_channels`/`allowed_guilds`/`allowed_users` 範圍檢查；不支援的 REST 工具明確回傳 `unsupported_in_ui_mode`。
+   - 隔離複本（`local/phoenix-iso-test/Discord.exe`）實測通過：`get_current_user`、`get_basic_guild`（13）、`list_guild_channels`（10）、`list_messages`、`send_message`（`dry_run` + `approval_required` + `cancel_approval`）、`unsupported_in_ui_mode`。
+2. **MCP GPUI 介面重構（`crates/pv-loader/src/embedded/pages.rs`，尚未 commit，待使用者確認）**：
+   - 統一全英文、產品語氣、4 層結構（Command Bar / 4-Tile KPI Strip / 3 Segmented Sub-Tabs / 低飽和中性標籤）。
+3. **規則更新（`AGENTS.md`）**：
+   - 明確記錄「完成階段時，若非 UI 修改或插件相關變更，可自行 `git commit` / `git push origin main`」。
 
 ### 核心檔案與資源清單
 - `crates/pv-loader/src/embedded/pages.rs`：原生 GPUI `MCP` 分頁（`build_mcp_tab`、`KEY_MCP_*` handlers、`APPROVE` 輸入框）。
-- `crates/pv-loader/src/embedded/mcp.rs` + `mcp/`：`sha256.rs`、`redact.rs`、`token.rs`、`catalog.rs`（`catalog.json` 257 tools / `registry.json` 979 endpoints）、`audit.rs`、`http.rs`、`exec.rs`（+ `exec/tests.rs`）、`approval.rs`、`test_support.rs`。
-- `docs/technical/mcp-api-mode-2.0.101989.md`：MCP API 模式技術報告（觀察/推論/未知）。
+- `crates/pv-loader/src/embedded/mcp.rs` + `mcp/`：`ui_backend.rs`、`sha256.rs`、`redact.rs`、`token.rs`、`catalog.rs`（`catalog.json` 257 tools / `registry.json` 979 endpoints）、`audit.rs`、`http.rs`、`exec.rs`（+ `exec/tests.rs`）、`approval.rs`、`test_support.rs`。
+- `docs/technical/mcp-api-mode-2.0.101989.md` 與 `docs/technical/mcp-ui-mode-2.0.101989.md`：技術報告（觀察/推論/未知）。
 - `local/phoenix-iso-test/` + `local/iso-bundle/` + `local/tools/launch_iso.ps1`：隔離測試複本與啟動腳本（使用 `%LOCALAPPDATA%\DiscordPhoenix\`）。
 - `local/ida/phoenix-2.0.101652.i64`、`%APPDATA%\Hex-Rays\IDA Pro\idat.exe`、`local/tools/`：靜態逆向工具。
-- `local/refs/discord-user-mcp/`：參考原始碼（行為契約已整理，勿重讀整份）。
 
 ### 尚未驗證 / 注意事項
-- GPUI `MCP` 分頁手動輸入 `APPROVE` 點擊核准的實機互動由單元/stub 測試與程式碼檢查覆蓋，尚未在實機 UI 上手動點擊測試（需要時可由隔離複本開啟設定測試）。
-- `TODO.md` E3（UI Interaction 模式）尚未開始。
+- `list_private_channels` 在 `rail-home` 頁面回傳 `0` 筆，推測 DM 側邊欄項目使用不同於 `channel-actions-<id>` 的 `AutomationId`。
+- `UiInteraction` 模式下人類按下 `Approve` 後實際透過 `SetValue` + `VK_RETURN` 送出訊息，尚待在授權頻道實機驗證。
+- `crates/pv-loader/src/embedded/pages.rs` 為 UI 修改，暫留工作區待使用者確認後再 commit。
 
 ## 下一步（依序）
-1. 研究 Phoenix `2.0.101989` GPUI 元件樹／文字輸入／發送訊息事件或 Win32 UI 互動機制，設計 TODO E3（`UiInteraction` 模式，不使用 raw token / self-bot REST）。
-2. 在隔離複本實作並驗證 `UiInteraction` 的安全範圍（allow-list 與審核閘門）。
+1. 探測 `rail-home`（私人訊息）側邊欄 DM 列表的 UIA `AutomationId`，補齊 `list_private_channels` 的 `UiInteraction` 實作。
+2. 等待使用者確認 `pages.rs` 的 MCP UI 重構，或接續 `TODO.md` 的 D 項長期任務。

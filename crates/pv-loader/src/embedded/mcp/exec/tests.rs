@@ -626,10 +626,28 @@ fn local_tools_and_dispatch_guards_work() {
         "response_max_bytes must be an integer between 1024 and 16777216"
     );
 
-    // UI Interaction mode defers API execution.
+    // UI Interaction mode runs supported UI tools (no window in unit tests)
+    // and rejects REST-only tools cleanly.
     state.config.mode = McpMode::UiInteraction;
     let ui = dispatch_tool(&mut state, "get_current_user", json!({}), 1_170);
-    assert_eq!(ui["error"]["code"], "ui_backend_not_implemented");
+    assert_eq!(ui["error"]["code"], "ui_window_not_found");
+    let ui_unsup = dispatch_tool(
+        &mut state,
+        "get_guild_audit_log",
+        json!({"guild_id": GUILD}),
+        1_171,
+    );
+    assert_eq!(ui_unsup["error"]["code"], "unsupported_in_ui_mode");
+
+    state.config.read_only = false;
+    state.config.require_approval = true;
+    let ui_app = dispatch_tool(
+        &mut state,
+        "send_message",
+        json!({"channel_id": CH, "content": "ui gate check"}),
+        1_172,
+    );
+    assert_eq!(ui_app["status"], "approval_required");
     test_support::restore_http_globals();
 }
 

@@ -34,6 +34,7 @@ mod sha256;
 #[cfg(test)]
 mod test_support;
 mod token;
+pub mod ui_backend;
 
 pub use http::{DEFAULT_RESPONSE_BYTES, HARD_RESPONSE_BYTES};
 pub use token::{looks_like_discord_token, remember_auth_token};
