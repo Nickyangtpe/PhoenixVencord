@@ -43,13 +43,33 @@ const TREE_UPDATE_TREE_ID_OFFSET: usize = 0x50;
 const TREE_UPDATE_TREE_NONE: u64 = 0xffff_ffff_ffff_fffe;
 
 /// `Action` discriminants written to `ActionRequest + 0x40` in `accesskit_windows`.
+/// Exact `accesskit-0.25.2::Action` discriminants verified from `Discord.exe`
+/// `2.0.101989` `.rdata` (`0x17e8c34e`) written to `ActionRequest + 0x40`.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionKind {
     Click = 0x00,
     Focus = 0x01,
+    Blur = 0x02,
+    Collapse = 0x03,
+    Expand = 0x04,
+    CustomAction = 0x05,
+    Decrement = 0x06,
+    Increment = 0x07,
+    HideTooltip = 0x08,
+    ShowTooltip = 0x09,
+    ReplaceSelectedText = 0x0a,
+    ScrollDown = 0x0b,
+    ScrollLeft = 0x0c,
+    ScrollRight = 0x0d,
+    ScrollUp = 0x0e,
     ScrollIntoView = 0x0f,
+    ScrollToPoint = 0x10,
+    SetScrollOffset = 0x11,
+    SetTextSelection = 0x12,
+    SetSequentialFocusNavigationStartingPoint = 0x13,
     SetValue = 0x14,
+    ShowContextMenu = 0x15,
 }
 
 /// `ActionRequest` (`0x48` bytes) matching `accesskit_windows` stack layout.
@@ -437,6 +457,7 @@ pub fn is_known_automation_id(s: &str) -> bool {
     ) || s.starts_with("channel-actions-")
         || s.starts_with("chat-messages-")
         || s.starts_with("message-content-")
+        || s.starts_with("guild-rail")
 }
 
 /// Ingests a live `TreeUpdate` pointer (`0x68` bytes) from `0xf0a01a0`.

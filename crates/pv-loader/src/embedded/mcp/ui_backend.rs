@@ -519,6 +519,17 @@ impl EmbeddedAccessKitDriver {
             })
     }
 
+    fn find_channel_click_node(target: &str) -> Option<u64> {
+        let nodes = ui_accesskit::cached_nodes();
+        let pos = nodes.iter().position(|n| n.author_id == target)?;
+        // Prefer the immediately preceding `sidebar-channel` node when present.
+        if pos > 0 && nodes[pos - 1].author_id == "sidebar-channel" {
+            Some(nodes[pos - 1].id)
+        } else {
+            Some(nodes[pos].id)
+        }
+    }
+
     fn dispatch(node_id: u64, action: ActionKind, value: Option<&str>) -> Result<(), ApiError> {
         ui_accesskit::dispatch_action(node_id, action, value)
             .map_err(|msg| ApiError::new("ui_action_failed", msg, false))
@@ -545,10 +556,42 @@ impl UiDriver for EmbeddedAccessKitDriver {
 
     fn select_guild_by_name(&self, query: &str) -> Result<(), ApiError> {
         let q = query.to_ascii_lowercase();
-        let id = Self::find_node(|n| {
+        if let Ok(id) = Self::find_node(|n| {
             n.author_id == "rail-guild" && n.name.to_ascii_lowercase().contains(&q)
-        })?;
-        Self::dispatch(id, ActionKind::Click, None)
+        }) {
+            return Self::dispatch(id, ActionKind::Click, None);
+        }
+
+        // Virtualized rail fallback (Strategy 2): if the target guild is not in
+        // the currently mounted viewport slice, dispatch `ScrollDown` on the
+        // guild rail container / last visible rail-guild node and wait for new
+        // AccessKit `TreeUpdate` batches before checking again.
+        let mut last_seen_count = ui_accesskit::stats().0;
+        for _step in 0..16 {
+            let nodes = ui_accesskit::cached_nodes();
+            let scroll_target = nodes
+                .iter()
+                .find(|n| n.author_id.starts_with("guild-rail"))
+                .or_else(|| nodes.iter().rev().find(|n| n.author_id == "rail-guild"))
+                .map(|n| n.id);
+            let Some(target_id) = scroll_target else {
+                break;
+            };
+            let _ = Self::dispatch(target_id, ActionKind::ScrollDown, None);
+            self.wait_for_tree_change(last_seen_count, 350);
+            last_seen_count = ui_accesskit::stats().0;
+            if let Ok(id) = Self::find_node(|n| {
+                n.author_id == "rail-guild" && n.name.to_ascii_lowercase().contains(&q)
+            }) {
+                return Self::dispatch(id, ActionKind::Click, None);
+            }
+        }
+
+        Err(ApiError::new(
+            "ui_guild_not_visible",
+            format!("Guild '{query}' was not found in the in-process AccessKit rail after scrolling."),
+            false,
+        ))
     }
 
     /// Also records `guild_id -> guild_name` matches when a `rail-guild` node is
@@ -592,24 +635,35 @@ impl UiDriver for EmbeddedAccessKitDriver {
 
     fn select_channel_by_id(&self, channel_id: &str) -> Result<(), ApiError> {
         let target = format!("channel-actions-{channel_id}");
-        let nodes = ui_accesskit::cached_nodes();
-        let pos = nodes
-            .iter()
-            .position(|n| n.author_id == target)
-            .ok_or_else(|| {
-                ApiError::new(
-                    "ui_channel_not_visible",
-                    format!("Channel '{channel_id}' is not present in the in-process AccessKit tree."),
-                    false,
-                )
-            })?;
-        // Prefer the immediately preceding `sidebar-channel` node when present.
-        let click_id = if pos > 0 && nodes[pos - 1].author_id == "sidebar-channel" {
-            nodes[pos - 1].id
-        } else {
-            nodes[pos].id
-        };
-        Self::dispatch(click_id, ActionKind::Click, None)
+        if let Some(click_id) = Self::find_channel_click_node(&target) {
+            return Self::dispatch(click_id, ActionKind::Click, None);
+        }
+
+        // Virtualized channel sidebar fallback (Strategy 2).
+        let mut last_seen_count = ui_accesskit::stats().0;
+        for _step in 0..16 {
+            let nodes = ui_accesskit::cached_nodes();
+            let scroll_target = nodes
+                .iter()
+                .rev()
+                .find(|n| n.author_id == "sidebar-channel" || n.author_id.starts_with("channel-actions-"))
+                .map(|n| n.id);
+            let Some(target_id) = scroll_target else {
+                break;
+            };
+            let _ = Self::dispatch(target_id, ActionKind::ScrollDown, None);
+            self.wait_for_tree_change(last_seen_count, 350);
+            last_seen_count = ui_accesskit::stats().0;
+            if let Some(click_id) = Self::find_channel_click_node(&target) {
+                return Self::dispatch(click_id, ActionKind::Click, None);
+            }
+        }
+
+        Err(ApiError::new(
+            "ui_channel_not_visible",
+            format!("Channel '{channel_id}' is not present in the in-process AccessKit tree."),
+            false,
+        ))
     }
 
     fn send_chat_message(&self, content: &str) -> Result<(), ApiError> {

@@ -23,16 +23,20 @@
 ### 剛完成的實測與關鍵發現（`Discord.exe` `2.0.101989`，2026-12-22）
 - **已實作行程內 Gateway `READY` / `GUILD_CREATE` / `GUILD_UPDATE` / `CHANNEL_CREATE` 被動索引（零 REST、零 token）**：
   - `crates/pv-loader/src/lib.rs` `observe_gateway_frame` → `embedded::ui_accesskit::ingest_gateway_dispatch(ev_name, d_val)`。
-  - **Live 實測驗證成功**：`[ak] gw READY indexed 83 guilds, 5438 channels`！
-  - `ui_accesskit::lookup_guild_name("1002598198377971722")` **成功反查出伺服器名稱**（日誌 `[ak-nav] select_guild_by_id guild_id=1002598198377971722 -> name=...`）。
-  - 已修正 `ui_accesskit.rs` 不再誤用 `node + 0x7d`（`flags & 0x02`）作為單選 `selected` 旗標。
-- **真正卡點已縮小為單一問題**：
-  - 帳號共有 **83 個伺服器**，但 GPUI 的左側伺服器列（`rail-guild`）有**虛擬化捲動（virtualized list）**，首屏 AccessKit 樹只包含最上面的 **16 個 `rail-guild` 節點**。
-  - 目標伺服器 `1002598198377971722` 不在首屏的 16 個節點裡，所以 `select_guild_by_name` 找不到對應的 `rail-guild` 節點去點。
-- **下一步（最直接、不碰視窗的解法）**：
-  - 方案 A：在 `ui_backend` / `ui_accesskit` 對目標伺服器使用 `ActionKind::ScrollIntoView`（`0x0f`）或找 Discord Phoenix 行程內的 `navigate_to_channel(guild_id, channel_id)` / Quick Switcher 內部 action 直接跳轉到 `(guild_id, channel_id)`，再用 AccessKit `chat-composer` 填字送出。
-  - 方案 B：查 Discord Phoenix 行程內 `rail` 捲動容器的 AccessKit `Action`（例如 `ScrollDown`），或直接從 `.text` 找到左側點擊伺服器／切換頻道的內部函式 RVA（與 GPUI 同行程，零外部視窗操作）。
-- 測完已停止 `local/phoenix-iso-test/Discord.exe` 複本行程並恢復 `local/iso-bundle/mcp-settings.json`（`mode: "api_request"`, `require_approval: true`, `disabled_tools: []`）。
+  - **Live 實測驗證成功**：`[ak] gw READY indexed 83 guilds, 5441 channels`！
+  - `ui_accesskit::lookup_guild_name("1002598198377971722")` **成功反查出伺服器名稱**。
+- **已實作方案 2（`ActionKind::ScrollDown` 虛擬化清單捲動 fallback）並修正 `accesskit-0.25.2::Action` enum**：
+  - 從 `Discord.exe` `.rdata` `0x17e8c34e` 驗證完整 `Action` discriminant 順序：`Click=0x00, Focus=0x01, Blur=0x02, Collapse=0x03, Expand=0x04, ..., ScrollDown=0x0b, ScrollLeft=0x0c, ScrollRight=0x0d, ScrollUp=0x0e, ScrollIntoView=0x0f, ScrollToPoint=0x10, SetScrollOffset=0x11, SetTextSelection=0x12, SetValue=0x14, ShowContextMenu=0x15`（原本誤將 `ScrollDown` 寫成 `0x11`）。
+  - Live 實測結果：捲動 `rail-guild` 節點 **16 次後沒有 crash**，但目標伺服器仍未出現（表示 GPUI 的 `ActionHandler::do_action` 可能把 `ScrollDown` 派發到 `rail` 捲動容器而非單一 `rail-guild` 按鈕，或未在 `rail-guild` 上處理 `ScrollDown`）。
+- **已定位方案 1（行程內導覽函式）線索**：
+  - `.rdata` `0x171f772a`: `discord_desktop_workspace::nav::workspace_new::<impl Workspace>::select_guild_after::{{closure}}`
+  - `.rdata` `0x143ca181`: `rail-guild`（被 `.text` `0x26b2809` 引用）
+  - `.rdata` `0x143be612`: `guild-rail`
+  - `.rdata` `0x1463a037` / `0x141ba98e`: `quick-switcher`
+- **下一步**：
+  1. 在 `local/phoenix-iso-test/Discord.exe` 查出 `ActionHandler::do_action`（captured vtable `0x7ff7502187d0` - base）對 `ScrollDown` / `SetScrollOffset` 的實際處理，以及 `rail` 捲動容器的 `NodeId`。
+  2. 同步查出 `select_guild_after` / `open_channel_link_as` 或 Quick Switcher 的行程內呼叫入口，讓 `ui_backend` 能同時支援方案 1（直接導覽）與方案 2（捲動 UI 容器找到節點並點擊）。
+  3. 重跑 live 實測，把測試訊息成功送進 `1002598198377971722` / `1266389313575452723`。
 1. **Live 實測驗證成功（2026-12-22，`local/phoenix-iso-test/Discord.exe`）**：
    - `ui_accesskit` 兩個 hook 皆成功安裝並命中（`0` 外部 `IUIAutomation` / `HWND` / `PostMessageW`）：
      - `[ak] adapter_new #1: captured ActionHandler data=... vtable=... focused=0`（成功擷取 `ActionHandler` fat pointer！）
