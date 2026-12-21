@@ -521,13 +521,29 @@ impl EmbeddedAccessKitDriver {
 
     fn find_channel_click_node(target: &str) -> Option<u64> {
         let nodes = ui_accesskit::cached_nodes();
-        let pos = nodes.iter().position(|n| n.author_id == target)?;
-        // Prefer the immediately preceding `sidebar-channel` node when present.
-        if pos > 0 && nodes[pos - 1].author_id == "sidebar-channel" {
-            Some(nodes[pos - 1].id)
-        } else {
-            Some(nodes[pos].id)
+        if let Some(pos) = nodes.iter().position(|n| n.author_id == target) {
+            // Prefer the immediately preceding `sidebar-channel` node when present.
+            if pos > 0 && nodes[pos - 1].author_id == "sidebar-channel" {
+                return Some(nodes[pos - 1].id);
+            } else {
+                return Some(nodes[pos].id);
+            }
         }
+        // Fallback: AccessKit Link nodes (`role=0x5`) carry their route URL in
+        // `placeholder` (e.g. `/channels/@me/<channel_id>` or `/channels/<guild>/<channel_id>`).
+        if let Some(ch_id) = target.strip_prefix("channel-actions-") {
+            let suffix = format!("/{ch_id}");
+            if let Some(n) = nodes.iter().find(|n| {
+                n.role == 0x5 && n.placeholder.ends_with(&suffix)
+            }) {
+                crate::abi_log(format!(
+                    "[ak-nav] matched channel link route id={:#x} href={:?} name={:?}",
+                    n.id, n.placeholder, n.name
+                ));
+                return Some(n.id);
+            }
+        }
+        None
     }
 
     fn dispatch(node_id: u64, action: ActionKind, value: Option<&str>) -> Result<(), ApiError> {
@@ -748,7 +764,36 @@ impl UiDriver for EmbeddedAccessKitDriver {
     }
 
     fn send_chat_message(&self, content: &str) -> Result<(), ApiError> {
-        let composer_id = Self::find_node(|n| n.author_id == "chat-composer")?;
+        let composer_id = match Self::find_node(|n| n.author_id == "chat-composer") {
+            Ok(id) => id,
+            Err(_) => {
+                // Dump candidate input nodes so we can see how the composer is exposed.
+                let nodes = ui_accesskit::cached_nodes();
+                let mut shown = 0;
+                for n in nodes.iter().filter(|n| {
+                    n.role == 0x24 // TextInput
+                        || n.role == 0x25 // MultilineTextInput
+                        || n.supports_action(ActionKind::SetValue)
+                        || n.author_id.contains("chat")
+                        || n.author_id.contains("composer")
+                }) {
+                    crate::abi_log(format!(
+                        "[ak-cmp] id={:#x} role={:#x} actions={:#x} aid={:?} name={:?} ph={:?}",
+                        n.id, n.role, n.actions, n.author_id, n.name, n.placeholder
+                    ));
+                    shown += 1;
+                    if shown >= 12 {
+                        break;
+                    }
+                }
+                return Err(ApiError::new(
+                    "ui_composer_not_found",
+                    format!("Chat composer node not found in AccessKit tree (candidates={shown})."),
+                    false,
+                ));
+            }
+        };
+        crate::abi_log(format!("[ak-cmp] sending via composer id={composer_id:#x}"));
         Self::dispatch(composer_id, ActionKind::Focus, None)?;
         Self::dispatch(composer_id, ActionKind::SetValue, Some(content))?;
         Self::dispatch(composer_id, ActionKind::Click, None)

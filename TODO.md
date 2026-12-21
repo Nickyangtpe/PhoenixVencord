@@ -4,9 +4,9 @@
 > 主線目標：將 `UiInteraction` 模式從外部 `IUIAutomation`/`HWND`/`PostMessageW` 徹底改為行程內嵌入式 AccessKit UI 讀寫（`0xf0a01a0` / `0xf03f040` / `ActionHandler::do_action`），並完成詳細審計日誌與工具開關驗證。
 
 ## E. 嵌入式 MCP 設定類別（進行中）
-- [x] 依 live `[ak-probe]` / `[ak-prop]` 已鎖定的 `accesskit::Node` 布局（`+0x00 cap`, `+0x08 props_ptr`, `+0x10 props_len`, `+0x18 indices: [u8; 0x57]`, `+0x7c Role`, `+0x7d flags`）與 `PropertyId`（`0x0f Name`, `0x11 Description`, `0x13 AuthorId`, `0x1c Value`），完成 `crates/pv-loader/src/embedded/ui_accesskit.rs` 直接欄位讀取。
-- [x] 在隔離複本 `local/phoenix-iso-test/Discord.exe` 實測 `ui_accesskit` hook、`disabled_tools`（`tools/list` 257→256 與 `tool_disabled`）、`get_current_user`、`get_basic_guild`、`list_private_channels`（`ActionHandler::do_action(Click)` 無 crash）、`send_message` (`dry_run: true`) 與審計日誌，並停止複本行程、還原設定。
-- [x] 更新 `docs/technical/mcp-ui-mode-2.0.101989.md`、`HANDOFF.md`、`TODO.md` 並同步 git。
+- [ ] 確認 `nav::QuickSwitcher` 真正註冊的 `DispatchNodeId` / `cx` listener table，讓 83+ 虛擬化伺服器清單可透過 Quick Switcher 直接跳轉任意 `guild_id`（目前 `ui_interaction` 僅靠 `role=0x5` link route 可直接點進已掛載頻道）。
+- [ ] 確認 `chat-composer` `SetValue` + `Click` 是否實際觸發送出（若僅填入文字未送出，補上送出按鈕或 in-process GPUI key/action 觸發）。
+- [ ] 將 `0xb963fa0` (`handle_accessibility_action`)、`0xb96a100` (`dispatch_action_on_node`)、`DispatchTree` (`window + 0xa80`) 與 `role=0x5` link route 實測結論補寫至 `docs/technical/mcp-ui-mode-2.0.101989.md`。
 - [ ] 待使用者確認 `crates/pv-loader/src/embedded/pages.rs` UI 變更後提交。
 
 ## D. 其他長期項目

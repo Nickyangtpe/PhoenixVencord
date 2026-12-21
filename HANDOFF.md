@@ -72,10 +72,16 @@
     - **`DispatchTree` live 驗證**：`[window + 0xa80 + 0x58]`（`0xad8`）= `nodes.len()`，實測 `tree_len=3817`。
     - **`nav::QuickSwitcher` 在 UI 執行緒成功呼叫（無 crash）**：`[ak-gpui] #1: dispatch nav::QuickSwitcher window=0x... cx=0x... tree_len=3817 node=3816`，但未彈出 modal（可能需使用真正的 root/active `DispatchNodeId`，或查 `nav::QuickSwitcher` listener 註冊點）。
     - **重大發現**：AccessKit 樹中 `role=0x5`（Link）節點的 `placeholder` 欄位（待確認實際 PropertyId，可能是 `url`/`href`）直接包含頻道路由，例如 `"/channels/@me/<channel_id>"`，`actions=0x3`（`Click | Focus`），即使 `author_id` 為空也能直接點擊進入！
-    - **下一步（立刻實測）**：
-      1. 在 `ui_backend.rs` 的 `select_channel_by_id` 支援比對 `n.placeholder.ends_with("/{channel_id}")` 直接點擊頻道連結，先完成透過純 UI 模式（`EmbeddedAccessKitDriver`）進入授權頻道並送出訊息的端到端驗證。
-      2. 確認 `nav::QuickSwitcher` 真正註冊在哪個 `DispatchNodeId` / `cx` table（讓任意 83+ 伺服器也能透過 Quick Switcher 開啟，不靠捲動）。
-      3. 同步更新 `HANDOFF.md` / `TODO.md` / `docs/technical/mcp-ui-mode-2.0.101989.md` 並 commit/push。
+    - **端到端 UI 送訊實測成功（2026-12-22，`local/phoenix-iso-test/Discord.exe`）**：
+      - `send_message`（`mode: "ui_interaction"`, `require_approval: false`）回傳 **`status: "ok"`、`method: "embedded_accesskit"`、`sent: true`**！
+      - 日誌佐證：
+        - `[ak-nav] matched channel link route id=0x56195c45e57def5d href="/channels/@me/<channel_id>"`
+        - `[ak-cmp] sending via composer id=0xbe4970a7dbf3ce92`
+      - 已停止隔離複本行程並還原 `local/iso-bundle/mcp-settings.json`（`mode: "api_request"`, `require_approval: true`, `disabled_tools: []`）。
+    - **下一步**：
+      1. 確認 `nav::QuickSwitcher` 真正註冊在哪個 `DispatchNodeId` / `cx` table（讓任意 83+ 伺服器也能透過 Quick Switcher 開啟並跳轉到 `guild_id` `1002598198377971722`）。
+      2. 確認 `chat-composer` `SetValue` + `Click` 是否真的把文字送出到伺服器（若需要 `Enter` / 送出按鈕，補上送出觸發）。
+      3. 將最新 `ActionHandler` / `DispatchTree` / `role=0x5` route 發現補進 `docs/technical/mcp-ui-mode-2.0.101989.md`。
 1. **Live 實測驗證成功（2026-12-22，`local/phoenix-iso-test/Discord.exe`）**：
    - `ui_accesskit` 兩個 hook 皆成功安裝並命中（`0` 外部 `IUIAutomation` / `HWND` / `PostMessageW`）：
      - `[ak] adapter_new #1: captured ActionHandler data=... vtable=... focused=0`（成功擷取 `ActionHandler` fat pointer！）
