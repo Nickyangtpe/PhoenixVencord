@@ -35,8 +35,15 @@
   - `.rdata` `0x1463a037` / `0x141ba98e`: `quick-switcher`
 - **自動定位與 Build ID（2026-12-22）**：
   - `crates/pv-loader/build.rs`：每次建置自動遞增 `target/.pv_build_count` 並產生 FNV-1a 短雜湊，透過 `PV_BUILD_COUNT` / `PV_BUILD_ID` / `PV_BUILD_LABEL` 編譯期注入，顯示於 Vencord 分頁（`pages.rs`）。
-  - `crates/pv-loader/src/sigscan.rs`：新增 `resolve_hook(base, rva, expected_prologue, fallback_sig)`（先 O(1) 檢查 RVA，不符才掃 `.text` 唯一簽章，fail-closed），已接上 `ui_accesskit.rs` 的三個 hook（`accesskit_update` 40B、`accesskit_adapter_new` 40B、`gpui_handle_a11y_action` 48B，均在 `2.0.101989` 驗證唯一）。
-  - `pages.rs` 已依使用者指示準備一併提交；技術文件已補寫至 `docs/technical/mcp-ui-mode-2.0.101989.md`。
+  - `crates/pv-loader/src/sigscan.rs`：`resolve_hook(base, rva, expected_prologue, fallback_sig)`（先 O(1) 檢查 RVA，不符才掃 `.text` 唯一簽章，fail-closed）。
+  - **已推廣至專案內全部 20 個 hook（`Discord.exe` `2.0.101989` 驗證 20/20 唯一精確命中）**：
+    - `lib.rs` / `build.rs` (`HookSpec`)：`http_send` (20B), `http_poll` (20B), `gateway_send_text` (28B), `gateway_inflate` (40B), `gateway_frame` (32B), `mana_set_global` (40B), `mana_theme_sync` (48B), `overlay_render` (20B), `rust_alloc` (16B), `pending_delete_record` (48B)。
+    - `embedded/message_logger_ui.rs`：`message_row_render` (16B), `body_colors_build` (72B)。
+    - `embedded/context_menu.rs`：`open_context_menu` (80B)。
+    - `embedded/section.rs`：`settings_section` (48B), `settings_title` (16B), `developer_render` (96B)。
+    - `embedded/sidebar.rs`：`list_call` (16B)（並移除未使用的 `read_bytes` import）。
+    - `embedded/ui_accesskit.rs`：`accesskit_update` (40B), `accesskit_adapter_new` (40B), `gpui_handle_a11y_action` (48B)。
+  - 技術文件已同步至 `docs/technical/mcp-ui-mode-2.0.101989.md`。
 - **已完成 `ActionHandler` vtable 與完整派發鏈（`Discord.exe` `2.0.101989`）**：
   - Captured vtable RVA：`0x18a787d0`（`+0x00` drop `0xf04d8d0`、`+0x08` size `0x18`、`+0x10` align `0x08`、`+0x18` `do_action` `0xee9c810`）。
   - Live 驗證 inner callback：`[action_data + 0x20]` vtable RVA `0x17e8a590`，`inner_fn_rva = 0xb8b0cc0`（log: `queuing accessibility action for window ...` at `.rdata` `0x17e82dec`）。

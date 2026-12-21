@@ -302,23 +302,29 @@ pub fn install(base: usize) -> Result<(), String> {
     }
 
     let prof = build::current();
-    let target = base + prof.rva_open_context_menu;
-    let grow_target = base + prof.rva_vec_menu_grow_one;
     let expected = &prof.open_context_menu_prologue;
-
-    if !is_readable(target, expected.len()) {
-        INSTALLED.store(false, Ordering::Release);
-        return Err("open_context_menu address is not readable".into());
-    }
-
-    let actual = unsafe { std::slice::from_raw_parts(target as *const u8, expected.len()) };
-    if actual != expected {
-        INSTALLED.store(false, Ordering::Release);
-        return Err(format!(
-            "open_context_menu prologue mismatch at {target:#x}: expected {:?}, found {:?}",
-            expected, actual
-        ));
-    }
+    let target = match crate::sigscan::resolve_hook(
+        base,
+        prof.rva_open_context_menu,
+        expected,
+        prof.open_context_menu_sig,
+    ) {
+        Ok(addr) => {
+            if addr != base + prof.rva_open_context_menu {
+                crate::early_log(format!(
+                    "context_menu: auto-relocated open_context_menu RVA {:#x} -> {:#x}",
+                    prof.rva_open_context_menu,
+                    addr.saturating_sub(base)
+                ));
+            }
+            addr
+        }
+        Err(e) => {
+            INSTALLED.store(false, Ordering::Release);
+            return Err(format!("open_context_menu: {e}"));
+        }
+    };
+    let grow_target = base + prof.rva_vec_menu_grow_one;
 
     // Set grow_one helper
     let grow_fn: GrowOneFn = unsafe { std::mem::transmute(grow_target) };

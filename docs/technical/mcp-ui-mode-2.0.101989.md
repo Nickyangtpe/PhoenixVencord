@@ -119,4 +119,10 @@ Per user direction, `UiInteraction` mode is pivoting away from external `IUIAuto
   - Actual server-side message submission after `SetValue` + `Click` on `chat-composer` still needs confirmation (may require an explicit `Enter` / submit button action).
   - `nav::QuickSwitcher` did not open the modal when dispatched with `node = tree_len - 1`; the exact `DispatchNodeId` / listener table registration still needs to be located.
   - `crates/pv-loader/build.rs` now generates `PV_BUILD_COUNT`, `PV_BUILD_ID`, and `PV_BUILD_LABEL` on every build and displays them on the Vencord settings tab (`crates/pv-loader/src/embedded/pages.rs`).
-  - `crates/pv-loader/src/sigscan.rs` now provides `resolve_hook` (O(1) RVA check with fail-closed unique `.text` signature fallback), wired into all three `ui_accesskit` hooks.
+  - `crates/pv-loader/src/sigscan.rs` now provides `resolve_hook` (O(1) RVA check with fail-closed unique `.text` signature fallback), wired into **all 20 hooks across `pv-loader`** (all verified 20/20 unique exact matches on `Discord.exe` `2.0.101989`):
+    - Core (`build.rs` / `lib.rs`): `http_send`, `http_poll`, `gateway_send_text`, `gateway_inflate`, `gateway_frame`, `mana_set_global`, `mana_theme_sync`, `overlay_render`, `rust_alloc`, `pending_delete_record`
+    - `embedded/message_logger_ui.rs`: `message_row_render`, `body_colors_build`
+    - `embedded/context_menu.rs`: `open_context_menu`
+    - `embedded/section.rs`: `settings_section`, `settings_title`, `developer_render`
+    - `embedded/sidebar.rs`: `list_call`
+    - `embedded/ui_accesskit.rs`: `accesskit_update`, `accesskit_adapter_new`, `gpui_handle_a11y_action`

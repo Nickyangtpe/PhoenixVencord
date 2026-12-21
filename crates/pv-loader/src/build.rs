@@ -43,6 +43,7 @@ pub struct HookSpec {
     pub name: &'static str,
     pub rva: usize,
     pub expected_prologue: &'static [u8],
+    pub fallback_sig: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -120,15 +121,18 @@ pub struct BuildProfile {
     // PendingDelete::record (`lib.rs` — keeps own deleted messages in UI for MessageLogger)
     pub rva_pending_delete_record: usize,
     pub pending_delete_prologue: &'static [u8],
+    pub pending_delete_sig: Option<&'static str>,
     pub rva_pending_delete_drop_action: usize,
 
     // Native MessageLogger row & body-color hooks (`embedded/message_logger_ui.rs`)
     pub rva_message_row_render: usize,
     pub message_row_render_prologue: &'static [u8],
+    pub message_row_render_sig: Option<&'static str>,
     pub message_row_rc_offset: usize,
     pub message_row_msg_id_offset: usize,
     pub rva_body_colors_build: usize,
     pub body_colors_build_prologue: &'static [u8],
+    pub body_colors_build_sig: Option<&'static str>,
     pub body_colors_msg_id_offset: usize,
     pub body_colors_row_colors_offset: usize,
 
@@ -137,6 +141,13 @@ pub struct BuildProfile {
     pub accesskit_update_prologue: &'static [u8],
     pub rva_accesskit_adapter_new: usize,
     pub accesskit_adapter_new_prologue: &'static [u8],
+
+    // Auto-relocation signatures for context menu & settings hooks
+    pub open_context_menu_sig: Option<&'static str>,
+    pub settings_section_sig: Option<&'static str>,
+    pub settings_title_sig: Option<&'static str>,
+    pub developer_render_sig: Option<&'static str>,
+    pub list_call_sig: Option<&'static str>,
 }
 
 const PROLOGUE_PUSH_ALL: &[u8] = &[
@@ -166,11 +177,13 @@ pub static PROFILE_101652: BuildProfile = BuildProfile {
         name: "http_send",
         rva: 0x0e98_2640,
         expected_prologue: PROLOGUE_PUSH_ALL,
+        fallback_sig: None,
     },
     http_poll: HookSpec {
         name: "http_poll",
         rva: 0x0e9a_1940,
         expected_prologue: PROLOGUE_PUSH_ALL,
+        fallback_sig: None,
     },
     gateway_send_text: HookSpec {
         name: "gateway_send_text",
@@ -178,36 +191,43 @@ pub static PROFILE_101652: BuildProfile = BuildProfile {
         expected_prologue: &[
             0x55, 0x56, 0x57, 0x48, 0x83, 0xec, 0x70, 0x48, 0x8d, 0x6c, 0x24, 0x70,
         ],
+        fallback_sig: None,
     },
     gateway_inflate: HookSpec {
         name: "gateway_inflate",
         rva: 0x0e88_81c0,
         expected_prologue: PROLOGUE_GW_INFLATE,
+        fallback_sig: None,
     },
     gateway_frame: HookSpec {
         name: "gateway_frame",
         rva: 0x0e8b_2020,
         expected_prologue: PROLOGUE_PUSH_ALL,
+        fallback_sig: None,
     },
     mana_set_global: HookSpec {
         name: "mana_set_global",
         rva: 0x0a1e_9c90,
         expected_prologue: PROLOGUE_MANA_SET_GLOBAL,
+        fallback_sig: None,
     },
     mana_theme_sync: HookSpec {
         name: "mana_theme_sync",
         rva: 0x0a12_f600,
         expected_prologue: PROLOGUE_PUSH_ALL,
+        fallback_sig: None,
     },
     overlay_render: HookSpec {
         name: "overlay_render",
         rva: 0x079a_e4c1,
         expected_prologue: PROLOGUE_OVERLAY_RENDER,
+        fallback_sig: None,
     },
     rust_alloc_hook: HookSpec {
         name: "rust_alloc",
         rva: 0x0756_53b0,
         expected_prologue: PROLOGUE_RUST_ALLOC,
+        fallback_sig: None,
     },
     rva_bytes_static_vtable: 0x181f_b770,
     rva_mana_theme_get_mut: 0x0d5c_e177,
@@ -268,14 +288,17 @@ pub static PROFILE_101652: BuildProfile = BuildProfile {
 
     rva_pending_delete_record: 0,
     pending_delete_prologue: &[],
+    pending_delete_sig: None,
     rva_pending_delete_drop_action: 0,
 
     rva_message_row_render: 0,
     message_row_render_prologue: &[],
+    message_row_render_sig: None,
     message_row_rc_offset: 0,
     message_row_msg_id_offset: 0,
     rva_body_colors_build: 0,
     body_colors_build_prologue: &[],
+    body_colors_build_sig: None,
     body_colors_msg_id_offset: 0,
     body_colors_row_colors_offset: 0,
 
@@ -283,6 +306,12 @@ pub static PROFILE_101652: BuildProfile = BuildProfile {
     accesskit_update_prologue: &[],
     rva_accesskit_adapter_new: 0,
     accesskit_adapter_new_prologue: &[],
+
+    open_context_menu_sig: None,
+    settings_section_sig: None,
+    settings_title_sig: None,
+    developer_render_sig: None,
+    list_call_sig: None,
 };
 
 pub static PROFILE_101989: BuildProfile = BuildProfile {
@@ -294,11 +323,13 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
         name: "http_send",
         rva: 0x102f_f1e0,
         expected_prologue: PROLOGUE_PUSH_ALL,
+        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 b8 e8 1e 00 00 e8 0a e2"),
     },
     http_poll: HookSpec {
         name: "http_poll",
         rva: 0x102e_a720,
         expected_prologue: PROLOGUE_PUSH_ALL,
+        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 b8 58 1f 00 00 e8 ca 2c"),
     },
     gateway_send_text: HookSpec {
         name: "gateway_send_text",
@@ -306,36 +337,43 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
         expected_prologue: &[
             0x55, 0x56, 0x57, 0x48, 0x83, 0xec, 0x60, 0x48, 0x8d, 0x6c, 0x24, 0x60,
         ],
+        fallback_sig: Some("55 56 57 48 83 ec 60 48 8d 6c 24 60 48 c7 45 f8 fe ff ff ff 48 89 d7 48 89 ce 49 8b"),
     },
     gateway_inflate: HookSpec {
         name: "gateway_inflate",
         rva: 0x0f19_9d50,
         expected_prologue: PROLOGUE_GW_INFLATE,
+        fallback_sig: Some("55 56 57 53 48 81 ec c8 00 00 00 48 8d ac 24 80 00 00 00 48 c7 45 40 fe ff ff ff 48 89 ce 0f 10 02 0f 29 45 f0 48 c7 02"),
     },
     gateway_frame: HookSpec {
         name: "gateway_frame",
         rva: 0x0f1c_2e40,
         expected_prologue: PROLOGUE_PUSH_ALL,
+        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 98 03 00 00 48 8d ac 24 80 00 00 00 66 0f 7f b5 00"),
     },
     mana_set_global: HookSpec {
         name: "mana_set_global",
         rva: 0x0b11_6fd0,
         expected_prologue: PROLOGUE_MANA_SET_GLOBAL,
+        fallback_sig: Some("55 56 57 48 81 ec a0 00 00 00 48 8d ac 24 80 00 00 00 48 c7 45 18 fe ff ff ff 48 89 55 f8 48 89 ce 0f 10 05 60 4d 47 0c"),
     },
     mana_theme_sync: HookSpec {
         name: "mana_theme_sync",
         rva: 0x0b72_d7c0,
         expected_prologue: PROLOGUE_PUSH_ALL,
+        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 68 01 00 00 48 8d ac 24 80 00 00 00 48 c7 85 e0 00 00 00 fe ff ff ff 48 89 ce e8 92 b7 fa ff 0f b6"),
     },
     overlay_render: HookSpec {
         name: "overlay_render",
         rva: 0x089e_7b76,
         expected_prologue: PROLOGUE_OVERLAY_RENDER,
+        fallback_sig: Some("56 48 83 ec 30 48 89 ce 48 8b 44 24 60 48 89 44 24 28 4c 89"),
     },
     rust_alloc_hook: HookSpec {
         name: "rust_alloc",
         rva: 0x0699_01c0,
         expected_prologue: PROLOGUE_RUST_ALLOC,
+        fallback_sig: Some("56 57 48 83 ec 28 48 89 d7 48 89 ce 48 8b 15 ed"),
     },
     rva_bytes_static_vtable: 0x19a6_8878,
     rva_mana_theme_get_mut: 0x0d3b_deff,
@@ -396,14 +434,17 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
 
     rva_pending_delete_record: 0x0c82_ff00,
     pending_delete_prologue: PROLOGUE_PUSH_ALL,
+    pending_delete_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 28 0a 00 00 48 8d ac 24 80 00 00 00 48 c7 85 a0 09 00 00 fe ff ff ff 4c 89 8d 60 09 00 00 4c 89 c7"),
     rva_pending_delete_drop_action: 0x0c2d_5670,
 
     rva_message_row_render: 0x0df3_1426,
     message_row_render_prologue: PROLOGUE_PUSH_ALL,
+    message_row_render_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 b8 a8 48 00"),
     message_row_rc_offset: 0x7e0,
     message_row_msg_id_offset: 0x1f8,
     rva_body_colors_build: 0x07f7_c7cd,
     body_colors_build_prologue: PROLOGUE_PUSH_ALL,
+    body_colors_build_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 78 0b 00 00 48 8d ac 24 80 00 00 00 44 0f 29 8d e0 0a 00 00 44 0f 29 85 d0 0a 00 00 0f 29 bd c0 0a 00 00 0f 29 b5 b0 0a 00 00 48 c7 85 a8 0a 00 00 fe ff ff ff 45 89 cc 48"),
     body_colors_msg_id_offset: 0x1f8,
     body_colors_row_colors_offset: 0x170,
 
@@ -417,6 +458,12 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
         0x55, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xa0, 0x05, 0x00, 0x00, 0x48, 0x8d,
         0xac, 0x24, 0x80, 0x00, 0x00, 0x00,
     ],
+
+    open_context_menu_sig: Some("55 56 48 83 ec 68 48 8d 6c 24 60 48 c7 45 00 fe ff ff ff 48 89 ce 48 8d 45 f0 4c 89 00 4c 89 48 08 48 8b 0a 4c 69 42 10 20 02 00 00 4c 8b 4a 08 4d 01 c8 48 8d 55 c8 4c 89 0a 4c 89 4a 08 48 89 4a 10 4c 89 42 18 48 89 42 20 48 89 f1 e8 b5 b7"),
+    settings_section_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 98 02 00 00 48 8d ac 24 80 00 00 00 48 c7 85 10 02 00 00 fe ff ff ff 4d 89 cd 4c 89 85 00 02 00 00"),
+    settings_title_sig: Some("56 48 83 ec 50 48 89 ce 0f b6 c2 48 8d 0d 44 da"),
+    developer_render_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 28 02 00 00 48 8d ac 24 80 00 00 00 66 44 0f 7f 85 90 01 00 00 66 0f 7f bd 80 01 00 00 66 0f 7f b5 70 01 00 00 48 c7 85 68 01 00 00 fe ff ff ff 4c 89 cf 4c 89 c3 49 89 d6 48 89 8d b8 00 00 00 4c 8b 25 51 ad d9 18 49 8b 04 24 48 83 f8 01 0f 87"),
+    list_call_sig: Some("e8 3e 01 0e 00 90 48 8b 85 20 1b 00 00 4c 8b bd"),
 };
 
 static ACTIVE_PROFILE: OnceLock<&'static BuildProfile> = OnceLock::new();

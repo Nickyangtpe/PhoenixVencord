@@ -6,7 +6,6 @@
 ## E. 嵌入式 MCP 設定類別（進行中）
 - [ ] 確認 `nav::QuickSwitcher` 真正註冊的 `DispatchNodeId` / `cx` listener table，讓 83+ 虛擬化伺服器清單可透過 Quick Switcher 直接跳轉任意 `guild_id`（目前 `ui_interaction` 僅靠 `role=0x5` link route 可直接點進已掛載頻道）。
 - [ ] 確認 `chat-composer` `SetValue` + `Click` 是否實際觸發送出（若僅填入文字未送出，補上送出按鈕或 in-process GPUI key/action 觸發）。
-- [ ] 將 `sigscan::resolve_hook` 唯一簽章自動定位推廣至其餘 `lib.rs` / `embedded/` hooks（目前已完成 `ui_accesskit.rs` 的三個 hook）。
 
 ## D. 其他長期項目
 - [ ] 驗證官方 Phoenix 安裝器是否辨識既有 `phoenix-<version>` 目錄（用隔離乾淨 `Discord.exe`）。

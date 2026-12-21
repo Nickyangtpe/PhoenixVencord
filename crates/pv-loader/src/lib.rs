@@ -1169,21 +1169,27 @@ fn encode_pending_delete_detour(
 }
 
 fn install_pending_delete_hook(base: usize, prof: &build::BuildProfile) -> Result<(usize, usize), String> {
-    if prof.rva_pending_delete_record == 0
+    if (prof.rva_pending_delete_record == 0 && prof.pending_delete_sig.is_none())
         || prof.pending_delete_prologue.len() < 12
         || prof.rva_pending_delete_drop_action == 0
     {
         return Err("pending_delete_record layout unavailable for this build".into());
     }
-    let target = base + prof.rva_pending_delete_record;
-    let drop_action_fn = (base + prof.rva_pending_delete_drop_action) as u64;
     let expected = prof.pending_delete_prologue;
-    let actual = unsafe { std::slice::from_raw_parts(target as *const u8, expected.len()) };
-    if actual != expected {
-        return Err(format!(
-            "pending_delete_record prologue mismatch at {target:#x}"
+    let target = crate::sigscan::resolve_hook(
+        base,
+        prof.rva_pending_delete_record,
+        expected,
+        prof.pending_delete_sig,
+    )?;
+    if target != base + prof.rva_pending_delete_record {
+        early_log(format!(
+            "auto-relocated pending_delete_record RVA {:#x} -> {:#x}",
+            prof.rva_pending_delete_record,
+            target.saturating_sub(base)
         ));
     }
+    let drop_action_fn = (base + prof.rva_pending_delete_drop_action) as u64;
     let page = unsafe {
         detour::alloc_exec_page().ok_or_else(|| "VirtualAlloc failed for pending_delete detour".to_string())?
     };
@@ -1638,7 +1644,7 @@ fn hook_target(spec: &'static build::HookSpec) -> HookTarget {
         name: spec.name,
         rva: spec.rva,
         expected_prologue: spec.expected_prologue,
-        fallback_sig: None,
+        fallback_sig: spec.fallback_sig,
     }
 }
 

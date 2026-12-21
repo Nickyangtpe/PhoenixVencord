@@ -436,19 +436,20 @@ fn install_single_detour(
     base: usize,
     rva: usize,
     expected: &[u8],
+    fallback_sig: Option<&str>,
     detour_fn: usize,
     name: &str,
-) -> Result<u64, String> {
-    if rva == 0 || expected.len() < 12 {
+) -> Result<(usize, u64), String> {
+    if expected.len() < 12 {
         return Err(format!("{name}: unavailable on this build"));
     }
-    let target = base + rva;
-    if !is_readable(target, expected.len()) {
-        return Err(format!("{name}: target {target:#x} unreadable"));
-    }
-    let actual = unsafe { std::slice::from_raw_parts(target as *const u8, expected.len()) };
-    if actual != expected {
-        return Err(format!("{name}: prologue mismatch at {target:#x}"));
+    let target = crate::sigscan::resolve_hook(base, rva, expected, fallback_sig)
+        .map_err(|e| format!("{name}: {e}"))?;
+    let resolved_rva = target.saturating_sub(base);
+    if resolved_rva != rva {
+        crate::early_log(format!(
+            "message_logger_ui: auto-relocated {name} RVA {rva:#x} -> {resolved_rva:#x}"
+        ));
     }
     let page = unsafe {
         detour::alloc_exec_page().ok_or_else(|| format!("{name}: VirtualAlloc failed"))?
@@ -459,7 +460,7 @@ fn install_single_detour(
     }
     let patch = detour::encode_abs_jmp_rax(detour_fn as u64);
     crate::apply_patch(target, &patch)?;
-    Ok(page as usize as u64)
+    Ok((resolved_rva, page as usize as u64))
 }
 
 pub fn install(base: usize) -> Result<(), String> {
@@ -473,12 +474,13 @@ pub fn install(base: usize) -> Result<(), String> {
         base,
         prof.rva_body_colors_build,
         prof.body_colors_build_prologue,
+        prof.body_colors_build_sig,
         body_colors_detour as *const () as usize,
         "body_colors_build",
     ) {
-        Ok(tramp) => {
+        Ok((resolved_rva, tramp)) => {
             BODY_COLORS_TRAMP.store(tramp, Ordering::Release);
-            installed.push(format!("body_colors_build={:#x}", prof.rva_body_colors_build));
+            installed.push(format!("body_colors_build={resolved_rva:#x}"));
         }
         Err(e) => errors.push(e),
     }
@@ -487,12 +489,13 @@ pub fn install(base: usize) -> Result<(), String> {
         base,
         prof.rva_message_row_render,
         prof.message_row_render_prologue,
+        prof.message_row_render_sig,
         message_row_render_detour as *const () as usize,
         "message_row_render",
     ) {
-        Ok(tramp) => {
+        Ok((resolved_rva, tramp)) => {
             ROW_RENDER_TRAMP.store(tramp, Ordering::Release);
-            installed.push(format!("message_row_render={:#x}", prof.rva_message_row_render));
+            installed.push(format!("message_row_render={resolved_rva:#x}"));
         }
         Err(e) => errors.push(e),
     }

@@ -8,7 +8,7 @@
 //! upstream Vencord's `aboveNitro` placement).
 
 use super::gpui::SharedString;
-use super::memory::{is_readable, read_bytes, read_u16, read_u32, read_u8, read_word};
+use super::memory::{is_readable, read_u16, read_u32, read_u8, read_word};
 use super::selection::{
     read_and_validate_row_vtable, wrapper_vtable, RowVtable, VencordPage, CAPTURES_SIZE, CARRIER,
     CLIENT_PAGES, SELECTION,
@@ -71,12 +71,18 @@ static LOGGED_ONCE: AtomicBool = AtomicBool::new(false);
 
 pub fn install(base: usize) -> Result<(), String> {
     let prof = build::current();
-    let call_va = base + prof.rva_list_call;
-    let mut orig = [0u8; 6];
-    if !read_bytes(call_va, &mut orig) || orig != prof.expected_list_call {
-        return Err(format!(
-            "sidebar list call bytes mismatch at {:#x}",
-            prof.rva_list_call
+    let call_va = crate::sigscan::resolve_hook(
+        base,
+        prof.rva_list_call,
+        &prof.expected_list_call,
+        prof.list_call_sig,
+    )
+    .map_err(|e| format!("sidebar list call: {e}"))?;
+    if call_va != base + prof.rva_list_call {
+        crate::early_log(format!(
+            "sidebar: auto-relocated list_call RVA {:#x} -> {:#x}",
+            prof.rva_list_call,
+            call_va.saturating_sub(base)
         ));
     }
 

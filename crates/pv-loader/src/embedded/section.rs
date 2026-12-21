@@ -45,12 +45,18 @@ static LOGGED_DEV_ENTER: AtomicBool = AtomicBool::new(false);
 static LOGGED_RENDER: AtomicBool = AtomicBool::new(false);
 
 fn install_developer_render(base: usize, dev_rva: usize) -> Result<(), String> {
-    let target = base + dev_rva;
-    let mut orig = [0u8; 12];
-    if !read_bytes(target, &mut orig) || orig != EXPECTED_PROLOGUE {
-        return Err(format!(
-            "developer_render prologue mismatch at {:#x}",
-            dev_rva
+    let prof = build::current();
+    let target = crate::sigscan::resolve_hook(
+        base,
+        dev_rva,
+        &EXPECTED_PROLOGUE,
+        prof.developer_render_sig,
+    )
+    .map_err(|e| format!("developer_render: {e}"))?;
+    if target != base + dev_rva {
+        crate::early_log(format!(
+            "section: auto-relocated developer_render RVA {dev_rva:#x} -> {:#x}",
+            target.saturating_sub(base)
         ));
     }
 
@@ -131,13 +137,23 @@ unsafe extern "C" fn settings_title_detour(
 
 fn install_settings_title(base: usize) -> Result<(), String> {
     let prof = build::current();
-    let target = base + prof.rva_settings_title;
-    let mut orig = [0u8; 14];
-    if !read_bytes(target, &mut orig) || orig != EXPECTED_TITLE_PROLOGUE {
-        return Err(format!(
-            "settings_title prologue mismatch at {:#x}",
-            prof.rva_settings_title
+    let target = crate::sigscan::resolve_hook(
+        base,
+        prof.rva_settings_title,
+        &EXPECTED_TITLE_PROLOGUE,
+        prof.settings_title_sig,
+    )
+    .map_err(|e| format!("settings_title: {e}"))?;
+    if target != base + prof.rva_settings_title {
+        crate::early_log(format!(
+            "section: auto-relocated settings_title RVA {:#x} -> {:#x}",
+            prof.rva_settings_title,
+            target.saturating_sub(base)
         ));
+    }
+    let mut orig = [0u8; 14];
+    if !read_bytes(target, &mut orig) {
+        return Err(format!("settings_title unreadable at {target:#x}"));
     }
 
     let page = unsafe {
@@ -230,12 +246,18 @@ unsafe extern "C" fn on_developer_post(sret: usize, _a2: usize, _window: usize, 
 
 pub fn install(base: usize) -> Result<(), String> {
     let prof = build::current();
-    let target = base + prof.rva_settings_section;
-    let mut orig = [0u8; 12];
-    if !read_bytes(target, &mut orig) || orig != EXPECTED_PROLOGUE {
-        return Err(format!(
-            "settings_section prologue mismatch at {:#x}",
-            prof.rva_settings_section
+    let target = crate::sigscan::resolve_hook(
+        base,
+        prof.rva_settings_section,
+        &EXPECTED_PROLOGUE,
+        prof.settings_section_sig,
+    )
+    .map_err(|e| format!("settings_section: {e}"))?;
+    if target != base + prof.rva_settings_section {
+        crate::early_log(format!(
+            "section: auto-relocated settings_section RVA {:#x} -> {:#x}",
+            prof.rva_settings_section,
+            target.saturating_sub(base)
         ));
     }
 
