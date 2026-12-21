@@ -98,6 +98,7 @@ pub struct RawActionRequest {
 pub struct CachedNode {
     pub id: u64,
     pub role: u8,
+    pub actions: u32,
     pub name: String,
     pub author_id: String,
     pub value: String,
@@ -105,6 +106,13 @@ pub struct CachedNode {
     pub read_only: bool,
     pub selected: bool,
     pub children: Vec<u64>,
+}
+
+impl CachedNode {
+    #[inline]
+    pub fn supports_action(&self, action: ActionKind) -> bool {
+        (self.actions & (1u32 << (action as u32))) != 0
+    }
 }
 
 #[derive(Default)]
@@ -348,11 +356,13 @@ unsafe fn parse_node_direct(node_id: u64, node_ptr: usize) -> Option<CachedNode>
         NODE_INDICES_LEN,
     );
 
+    let actions = std::ptr::read_unaligned((node_ptr + 0x70) as *const u32);
     let role = std::ptr::read_unaligned((node_ptr + NODE_ROLE_OFFSET) as *const u8);
     let flags = std::ptr::read_unaligned((node_ptr + NODE_FLAGS_OFFSET) as *const u8);
     let mut node = CachedNode {
         id: node_id,
         role,
+        actions,
         // `flags` byte at +0x7d is NOT a single-select `selected` indicator
         // (live test showed multiple rail-guild nodes sharing 0x02). Rely only
         // on explicit PropertyMap toggled/selected properties below.
@@ -432,12 +442,19 @@ unsafe fn parse_node_direct(node_id: u64, node_ptr: usize) -> Option<CachedNode>
         }
     }
 
-    if !node.author_id.is_empty() && is_known_automation_id(&node.author_id) {
-        if PROBE_LOGS.fetch_add(1, Ordering::Relaxed) < 12 {
+    // Log any node that advertises scroll-related actions (`ScrollDown=0x0b`,
+    // `ScrollUp=0x0e`, `ScrollIntoView=0x0f`, `SetScrollOffset=0x11`) so we can
+    // see which AccessKit nodes GPUI registers as scrollable containers.
+    const SCROLL_MASK: u32 =
+        (1 << 0x0b) | (1 << 0x0e) | (1 << 0x0f) | (1 << 0x11);
+    if (!node.author_id.is_empty() && is_known_automation_id(&node.author_id))
+        || (node.actions & SCROLL_MASK) != 0
+    {
+        if PROBE_LOGS.fetch_add(1, Ordering::Relaxed) < 20 {
             let tail = std::slice::from_raw_parts((node_ptr + 0x70) as *const u8, 0x10);
             crate::abi_log(format!(
-                "[ak-prop] id={node_id:#x} aid={:?} name_prop={name_prop:#x} role={role:#x} flags={flags:#x} tog={tog_dbg:?} sel={sel_dbg:?} label={:?} tail={tail:02x?}",
-                node.author_id, node.name
+                "[ak-prop] id={node_id:#x} aid={:?} name_prop={name_prop:#x} role={role:#x} actions={:#x} flags={flags:#x} tog={tog_dbg:?} sel={sel_dbg:?} label={:?} tail={tail:02x?}",
+                node.author_id, node.actions, node.name
             ));
         }
     }

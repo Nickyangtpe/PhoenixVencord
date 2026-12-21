@@ -37,8 +37,21 @@
   - Captured vtable RVA：`0x18a787d0`（`+0x00` drop `0xf04d8d0`、`+0x08` size `0x18`、`+0x10` align `0x08`、`+0x18` `do_action` `0xee9c810`）。
   - Live 驗證 inner callback：`[action_data + 0x20]` vtable RVA `0x17e8a590`，`inner_fn_rva = 0xb8b0cc0`（log: `queuing accessibility action for window ...` at `.rdata` `0x17e82dec`）。
   - `0xb8b0cc0` 呼叫 `0xcf36280` 消費 `ActionRequest`（確認 `data_tag == -1` 為 None、`data_tag == 1` 為 Value，offset `+0x00` / `+0x40` layout 與 `RawActionRequest` 一致）。
-  - 消費端 `0xcfe4d80` → `0xcfe4ed4`（log: `handling accessibility action for window ...` at `.rdata` `0x17e8294b`）→ `0xb81fe30`（`gpui/src\window.rs`）。
-  - Dequeue 函式：`0xcf369b0`。
+  - 消費端 `0xcfe4d80` → `0xcfe4ed4`（log: `handling accessibility action for window ...` at `.rdata` `0x17e8294b`）→ `0xb81fe30`（`gpui/src\window.rs`）→ `0xb885800`。
+  - **關鍵發現！GPUI 真正處理 `ActionRequest` 的函式是 `0xb963fa0`**（引用 `Unhandled a11y action: ` at `.rdata` `0x17e88ff0`）：
+    - 先在 `[window + 0x2918]` 的 hash table 查該 `NodeId` 註冊的 custom action handler；若有註冊且 `action_byte` 符合就呼叫 `[entry + 0x08]` vtable `+0x20`。
+    - 若沒有 custom handler，fallback **只處理 `0`（Click）、`1`（Focus）、`2`（Blur）**，其餘一律走 `0xb96440f` 印出 `Unhandled a11y action:` 直接忽略！
+    - **這直接解釋了為什麼對 `rail-guild` 送 `ScrollDown`（`0x0b`）與 `ScrollIntoView`（`0x0f`）沒有反應**：`rail-guild` 按鈕沒有註冊 `ScrollDown` handler，而 GPUI 核心 fallback 只處理 `Click`/`Focus`/`Blur`。
+  - **已 live 驗證 `accesskit::Node + 0x70` 為 `actions: u32` bitmask**：
+    - `rail-home` / `rail-guild`：`actions = 0x3`（`Click | Focus`，**沒有** `ScrollDown`/`ScrollIntoView` bit）。
+    - `user-panel-account`：`actions = 0x1b`（`Click | Focus | Collapse | Expand`）。
+    - 已在 `ui_accesskit.rs` 新增 `CachedNode.actions` 與 `supports_action(ActionKind)`，並在 `ui_backend.rs` 僅對真正宣告 `ScrollDown`/`SetScrollOffset` 的節點派發捲動。
+- **方案 1 的重大突破（Discord Phoenix 內建 GPUI Action Registry）**：
+  - `nav::JumpToGuild`（`.rdata` `0x1721f996` / `0x17253f99`）：Action vtable `0x1724a758`（`name()` = `0x8da69f0`、`build` = `0x8d859c0`、`+0x10` size = `8`、`+0x18` align = `8`、`+0x20` = `0x8d85b20`）。
+  - `nav::QuickSwitcher`（`.rdata` `0x172217f8` / `0x172546cb`）：Action vtable `0x1724b398`（`name()` = `0x8db5a00`、`build` = `0x8d854c0`、`+0x10` size = `0`、`+0x18` align = `1`、`+0x20` = `0x8d85aa0`）。
+  - `nav::OpenChannelTab`（`.rdata` `0x17220b76` / `0x1507a0a0`）。
+  - `quickswitcher::OpenQuickSwitcher`（`.rdata` `0x174d7739`）。
+  - `quick_switcher::SelectNextResult` / `SelectPreviousResult` / `CloseQuickSwitcherBridgeId` / `ClearQuery`（`.rdata` `0x141bafd0..0x141bb0f0`）。
 - **已確認 `rail-guild` / 導覽相關 `.rdata` 線索**：
   - `ConjureRailFolder`、`rail-guild`（`0x143ca181`）、`rail-guild-tab-`（`0x143ca18c`）、`rail-add-menu`。
   - `guild_rail`（`0x143bea69`）、`discord-desktop-guild-rail-view/src\discodo.rs`（`0x143be612`）。
@@ -47,11 +60,11 @@
   - 修正 `ActionKind::ScrollDown = 0x0b` / `ScrollIntoView = 0x0f` 後重跑隔離複本：
     - `[ak] gw READY indexed 83 guilds, 5442 channels` ✅
     - `[ak-nav] select_guild_by_id guild_id=1002598198377971722 -> name=...` ✅
-    - `[ak-scroll]` 確實派發 `ScrollDown=0xb` + `ScrollIntoView=0xf` 給 `rail-guild` 節點且**無 crash**，但目標伺服器仍未捲進首屏（推測 GPUI 的虛擬化捲動容器不接受對單一 `rail-guild` 按鈕送 `ScrollDown`）。
+    - `[ak-scroll]` 確實派發 `ScrollDown=0xb` + `ScrollIntoView=0xf` 給 `rail-guild` 節點且**無 crash**，但目標伺服器仍未捲進首屏（已證實 GPUI 核心 fallback 只處理 `Click`/`Focus`/`Blur`）。
   - 已停止 `local/phoenix-iso-test/Discord.exe` 行程並還原 `local/iso-bundle/mcp-settings.json`（`mode: "api_request"`, `require_approval: true`, `disabled_tools: []`）。
 - **下一步**：
-  1. 在 `0xb81fe30` / `gpui/src\window.rs` 確認 GPUI 接收 `ActionRequest` 後支援哪些 `ActionKind` 以及是否會對捲動容器觸發捲動（方案 2）。
-  2. 同步逆向 `open_guild` / `open_channel_link_as`（`0x171f761e` / `0x171f76a2`）或 Quick Switcher 入口（方案 1），實作行程內直接跳轉 `(guild_id, channel_id)` 並與方案 2 並存。
+  1. 從 `0xb963fa0` / `0xb81fe30` 取得 `gpui::Window` 實例指標，並定位 GPUI `Window::dispatch_action` 與 `Action` 型別（`nav::QuickSwitcher` / `nav::JumpToGuild` / `nav::OpenChannelTab`），實作方案 1（直接觸發行程內 GPUI action）。
+  2. 同時在 `ui_accesskit.rs` 解析 `node + 0x70`（`actions: u32` bitmask），讓方案 2（AccessKit）能自動識別真正有註冊 `ScrollDown` / `SetScrollOffset` 的捲動容器，而不是對只有 `0x03`（Click|Focus）的 `rail-guild` 按鈕送捲動。
   3. 重跑 live 實測，把測試訊息成功送進 `1002598198377971722` / `1266389313575452723`。
 1. **Live 實測驗證成功（2026-12-22，`local/phoenix-iso-test/Discord.exe`）**：
    - `ui_accesskit` 兩個 hook 皆成功安裝並命中（`0` 外部 `IUIAutomation` / `HWND` / `PostMessageW`）：

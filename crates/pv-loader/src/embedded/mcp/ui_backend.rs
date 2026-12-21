@@ -562,29 +562,44 @@ impl UiDriver for EmbeddedAccessKitDriver {
             return Self::dispatch(id, ActionKind::Click, None);
         }
 
-        // Virtualized rail fallback (Strategy 2): if the target guild is not in
-        // the currently mounted viewport slice, dispatch `ScrollDown` on the
-        // guild rail container / last visible rail-guild node and wait for new
-        // AccessKit `TreeUpdate` batches before checking again.
+        // Virtualized rail fallback (Strategy 2): only send ScrollDown /
+        // ScrollIntoView to nodes that actually advertise those action bits in
+        // their AccessKit `actions` bitmask (observed `rail-guild` buttons only
+        // advertise `0x3 = Click | Focus`, which GPUI silently ignores on scroll).
         let mut last_seen_count = ui_accesskit::stats().0;
         for step in 0..16 {
             let nodes = ui_accesskit::cached_nodes();
             let scroll_target = nodes
                 .iter()
-                .find(|n| n.author_id.starts_with("guild-rail"))
-                .or_else(|| nodes.iter().rev().find(|n| n.author_id == "rail-guild"))
-                .map(|n| n.id);
-            let Some(target_id) = scroll_target else {
+                .find(|n| {
+                    n.author_id.starts_with("guild-rail")
+                        && (n.supports_action(ActionKind::ScrollDown)
+                            || n.supports_action(ActionKind::ScrollIntoView))
+                })
+                .or_else(|| {
+                    nodes.iter().find(|n| {
+                        n.supports_action(ActionKind::ScrollDown)
+                            || n.supports_action(ActionKind::SetScrollOffset)
+                    })
+                })
+                .map(|n| (n.id, n.actions));
+            let Some((target_id, target_actions)) = scroll_target else {
+                crate::abi_log(format!(
+                    "[ak-scroll] guild={query:?} not in viewport and no AccessKit node advertises ScrollDown/SetScrollOffset"
+                ));
                 break;
             };
             if step == 0 {
                 crate::abi_log(format!(
-                    "[ak-scroll] guild={query:?} not in viewport; scrolling target={target_id:#x} (ActionKind::ScrollDown={:#x})",
-                    ActionKind::ScrollDown as u8
+                    "[ak-scroll] guild={query:?} not in viewport; scrolling target={target_id:#x} actions={target_actions:#x}"
                 ));
             }
-            let _ = Self::dispatch(target_id, ActionKind::ScrollDown, None);
-            let _ = Self::dispatch(target_id, ActionKind::ScrollIntoView, None);
+            if (target_actions & (1 << (ActionKind::ScrollDown as u32))) != 0 {
+                let _ = Self::dispatch(target_id, ActionKind::ScrollDown, None);
+            }
+            if (target_actions & (1 << (ActionKind::ScrollIntoView as u32))) != 0 {
+                let _ = Self::dispatch(target_id, ActionKind::ScrollIntoView, None);
+            }
             self.wait_for_tree_change(last_seen_count, 350);
             last_seen_count = ui_accesskit::stats().0;
             if let Ok(id) = Self::find_node(|n| {
@@ -599,7 +614,7 @@ impl UiDriver for EmbeddedAccessKitDriver {
 
         Err(ApiError::new(
             "ui_guild_not_visible",
-            format!("Guild '{query}' was not found in the in-process AccessKit rail after scrolling."),
+            format!("Guild '{query}' was not found in the in-process AccessKit rail."),
             false,
         ))
     }
