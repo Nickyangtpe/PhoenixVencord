@@ -33,9 +33,25 @@
   - `.rdata` `0x143ca181`: `rail-guild`（被 `.text` `0x26b2809` 引用）
   - `.rdata` `0x143be612`: `guild-rail`
   - `.rdata` `0x1463a037` / `0x141ba98e`: `quick-switcher`
+- **已確認 `ActionHandler` vtable 與完整派發鏈（`Discord.exe` `2.0.101989`）**：
+  - Captured vtable RVA：`0x18a787d0`（`+0x00` drop `0xf04d8d0`、`+0x08` size `0x18`、`+0x10` align `0x08`、`+0x18` `do_action` `0xee9c810`）。
+  - Live 驗證 inner callback：`[action_data + 0x20]` vtable RVA `0x17e8a590`，`inner_fn_rva = 0xb8b0cc0`（log: `queuing accessibility action for window ...` at `.rdata` `0x17e82dec`）。
+  - `0xb8b0cc0` 呼叫 `0xcf36280` 消費 `ActionRequest`（確認 `data_tag == -1` 為 None、`data_tag == 1` 為 Value，offset `+0x00` / `+0x40` layout 與 `RawActionRequest` 一致）。
+  - 消費端 `0xcfe4d80` → `0xcfe4ed4`（log: `handling accessibility action for window ...` at `.rdata` `0x17e8294b`）→ `0xb81fe30`（`gpui/src\window.rs`）。
+  - Dequeue 函式：`0xcf369b0`。
+- **已確認 `rail-guild` / 導覽相關 `.rdata` 線索**：
+  - `ConjureRailFolder`、`rail-guild`（`0x143ca181`）、`rail-guild-tab-`（`0x143ca18c`）、`rail-add-menu`。
+  - `guild_rail`（`0x143bea69`）、`discord-desktop-guild-rail-view/src\discodo.rs`（`0x143be612`）。
+  - `open_guild`（`0x171f761e`）、`open_channel_link_as`（`0x171f76a2`）、`select_guild_after`（`0x171f772a`）。
+- **Live 驗證狀態（2026-12-22）**：
+  - 修正 `ActionKind::ScrollDown = 0x0b` / `ScrollIntoView = 0x0f` 後重跑隔離複本：
+    - `[ak] gw READY indexed 83 guilds, 5442 channels` ✅
+    - `[ak-nav] select_guild_by_id guild_id=1002598198377971722 -> name=...` ✅
+    - `[ak-scroll]` 確實派發 `ScrollDown=0xb` + `ScrollIntoView=0xf` 給 `rail-guild` 節點且**無 crash**，但目標伺服器仍未捲進首屏（推測 GPUI 的虛擬化捲動容器不接受對單一 `rail-guild` 按鈕送 `ScrollDown`）。
+  - 已停止 `local/phoenix-iso-test/Discord.exe` 行程並還原 `local/iso-bundle/mcp-settings.json`（`mode: "api_request"`, `require_approval: true`, `disabled_tools: []`）。
 - **下一步**：
-  1. 在 `local/phoenix-iso-test/Discord.exe` 查出 `ActionHandler::do_action`（captured vtable `0x7ff7502187d0` - base）對 `ScrollDown` / `SetScrollOffset` 的實際處理，以及 `rail` 捲動容器的 `NodeId`。
-  2. 同步查出 `select_guild_after` / `open_channel_link_as` 或 Quick Switcher 的行程內呼叫入口，讓 `ui_backend` 能同時支援方案 1（直接導覽）與方案 2（捲動 UI 容器找到節點並點擊）。
+  1. 在 `0xb81fe30` / `gpui/src\window.rs` 確認 GPUI 接收 `ActionRequest` 後支援哪些 `ActionKind` 以及是否會對捲動容器觸發捲動（方案 2）。
+  2. 同步逆向 `open_guild` / `open_channel_link_as`（`0x171f761e` / `0x171f76a2`）或 Quick Switcher 入口（方案 1），實作行程內直接跳轉 `(guild_id, channel_id)` 並與方案 2 並存。
   3. 重跑 live 實測，把測試訊息成功送進 `1002598198377971722` / `1266389313575452723`。
 1. **Live 實測驗證成功（2026-12-22，`local/phoenix-iso-test/Discord.exe`）**：
    - `ui_accesskit` 兩個 hook 皆成功安裝並命中（`0` 外部 `IUIAutomation` / `HWND` / `PostMessageW`）：

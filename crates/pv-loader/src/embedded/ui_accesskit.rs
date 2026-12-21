@@ -72,6 +72,9 @@ pub enum ActionKind {
     ShowContextMenu = 0x15,
 }
 
+/// Captures the active `accesskit::ActionRequest` callback (`ActionHandler::do_action`
+/// at `vtable + 0x18`, observed RVA `0xee9c810`) and forwards actions cleanly.
+
 /// `ActionRequest` (`0x48` bytes) matching `accesskit_windows` stack layout.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -549,8 +552,38 @@ unsafe extern "C" fn adapter_new_detour(
             s.action_vtable = action_vtable;
         }
         if hit <= 5 {
+            let mut inner_info = String::new();
+            let base = crate::GetModuleHandleW(std::ptr::null()) as usize;
+            if crate::embedded::memory::is_readable(action_data, 0x28) {
+                let inner_vt_raw = std::ptr::read_unaligned((action_data + 0x10) as *const usize);
+                if crate::embedded::memory::is_readable(inner_vt_raw, 0x30) {
+                    let inner_fn =
+                        std::ptr::read_unaligned((inner_vt_raw + 0x28) as *const usize);
+                    inner_info = format!(
+                        " [0x10]vt_rva={:#x} fn_rva={:#x}",
+                        inner_vt_raw.saturating_sub(base),
+                        inner_fn.saturating_sub(base)
+                    );
+                } else {
+                    // `action_data` may be a `MutexGuard`/wrapper whose inner fat ptr is at +0x18/+0x20.
+                    let w18 = std::ptr::read_unaligned((action_data + 0x18) as *const usize);
+                    let w20 = std::ptr::read_unaligned((action_data + 0x20) as *const usize);
+                    if crate::embedded::memory::is_readable(w20, 0x30) {
+                        let inner_fn = std::ptr::read_unaligned((w20 + 0x28) as *const usize);
+                        inner_info = format!(
+                            " [0x20]vt_rva={:#x} fn_rva={:#x}",
+                            w20.saturating_sub(base),
+                            inner_fn.saturating_sub(base)
+                        );
+                    } else {
+                        inner_info = format!(
+                            " w10={inner_vt_raw:#x} w18={w18:#x} w20={w20:#x}"
+                        );
+                    }
+                }
+            }
             crate::abi_log(format!(
-                "[ak] adapter_new #{hit}: captured ActionHandler data={action_data:#x} vtable={action_vtable:#x} focused={is_focused}"
+                "[ak] adapter_new #{hit}: captured ActionHandler data={action_data:#x} vtable={action_vtable:#x} focused={is_focused}{inner_info}"
             ));
         }
     }

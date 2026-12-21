@@ -567,7 +567,7 @@ impl UiDriver for EmbeddedAccessKitDriver {
         // guild rail container / last visible rail-guild node and wait for new
         // AccessKit `TreeUpdate` batches before checking again.
         let mut last_seen_count = ui_accesskit::stats().0;
-        for _step in 0..16 {
+        for step in 0..16 {
             let nodes = ui_accesskit::cached_nodes();
             let scroll_target = nodes
                 .iter()
@@ -577,12 +577,22 @@ impl UiDriver for EmbeddedAccessKitDriver {
             let Some(target_id) = scroll_target else {
                 break;
             };
+            if step == 0 {
+                crate::abi_log(format!(
+                    "[ak-scroll] guild={query:?} not in viewport; scrolling target={target_id:#x} (ActionKind::ScrollDown={:#x})",
+                    ActionKind::ScrollDown as u8
+                ));
+            }
             let _ = Self::dispatch(target_id, ActionKind::ScrollDown, None);
+            let _ = Self::dispatch(target_id, ActionKind::ScrollIntoView, None);
             self.wait_for_tree_change(last_seen_count, 350);
             last_seen_count = ui_accesskit::stats().0;
             if let Ok(id) = Self::find_node(|n| {
                 n.author_id == "rail-guild" && n.name.to_ascii_lowercase().contains(&q)
             }) {
+                crate::abi_log(format!(
+                    "[ak-scroll] found guild={query:?} after step={step} node={id:#x}"
+                ));
                 return Self::dispatch(id, ActionKind::Click, None);
             }
         }
