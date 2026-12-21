@@ -69,8 +69,19 @@ const KEY_MCP_TEST_QUEUED_APPROVAL: u64 = 250;
 const KEY_MCP_CLEAR_AUDIT: u64 = 251;
 const KEY_MCP_PHRASE_FOCUS: u64 = 252;
 const KEY_MCP_PHRASE_CLEAR: u64 = 253;
+const KEY_MCP_SUBTAB_OVERVIEW: u64 = 254;
+const KEY_MCP_SUBTAB_APPROVALS: u64 = 255;
+const KEY_MCP_SUBTAB_AUDIT: u64 = 256;
+const KEY_MCP_SUBTAB_TOOLS: u64 = 257;
+const KEY_MCP_TOOLS_ENABLE_ALL: u64 = 258;
+const KEY_MCP_TOOLS_DISABLE_ALL: u64 = 259;
+const KEY_MCP_TOOLS_EXPAND_ALL: u64 = 260;
+const KEY_MCP_TOOLS_COLLAPSE_ALL: u64 = 261;
 const KEY_MCP_APPROVE_BASE: u64 = 700; // + idx (max 50)
 const KEY_MCP_DENY_BASE: u64 = 760; // + idx (max 50)
+const KEY_MCP_CAT_TOGGLE_BASE: u64 = 820; // + cat_idx (max 64)
+const KEY_MCP_CAT_EXPAND_BASE: u64 = 890; // + cat_idx (max 64)
+const KEY_MCP_TOOL_TOGGLE_BASE: u64 = 1500; // + tool_idx in catalog (max 400)
 const KEY_THEME_PRESET_BASE: u64 = 300; // + idx
 const KEY_THEME_FILE_BASE: u64 = 600; // + idx in list_local_themes() (disjoint from modal.rs 500..582)
 const KEY_PLUGIN_TOGGLE_BASE: u64 = 1000; // + plugin index
@@ -114,6 +125,8 @@ static PLUGIN_SEARCH_QUERY: Mutex<String> = Mutex::new(String::new());
 static MCP_APPROVE_PHRASE: Mutex<String> = Mutex::new(String::new());
 static MCP_PHRASE_FOCUSED: AtomicBool = AtomicBool::new(false);
 static MCP_FEEDBACK: Mutex<Option<String>> = Mutex::new(None);
+static MCP_SUBTAB: AtomicU8 = AtomicU8::new(0); // 0 = Overview, 1 = Approvals, 2 = Tools, 3 = Audit
+static MCP_EXPANDED_CATS: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
 static SEARCH_SUBCLASS_HWND: AtomicUsize = AtomicUsize::new(0);
 static SEARCH_ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 static SEARCH_HIGH_SURROGATE: std::sync::atomic::AtomicU16 =
@@ -501,10 +514,10 @@ fn handle_click(key: u64) {
                 match super::mcp::start_server() {
                     Ok(port) => {
                         set_status(format!(
-                            "MCP server listening on 127.0.0.1:{port}/mcp (no HTML)."
+                            "MCP server listening on 127.0.0.1:{port}/mcp."
                         ));
                         set_mcp_feedback(format!(
-                            "MCP server listening on http://127.0.0.1:{port}/mcp (JSON-RPC 2.0, loopback only)."
+                            "MCP server listening on http://127.0.0.1:{port}/mcp."
                         ));
                     }
                     Err(e) => {
@@ -524,7 +537,7 @@ fn handle_click(key: u64) {
                 s.push_audit("mode_changed", serde_json::json!({"mode": "ui_interaction"}));
                 let _ = super::mcp::save_mcp_config(&s.config);
             }
-            set_mcp_feedback("Interaction method: UI Interaction (Recommended). API tools are disabled until you switch back; the GUI backend is queued for TODO E3.");
+            set_mcp_feedback("Interaction method set to UI Interaction (Recommended).");
             notify_redraw();
         }
         KEY_MCP_MODE_API => {
@@ -533,7 +546,7 @@ fn handle_click(key: u64) {
                 s.push_audit("mode_changed", serde_json::json!({"mode": "api_request"}));
                 let _ = super::mcp::save_mcp_config(&s.config);
             }
-            set_mcp_feedback("Interaction method: API Requests (Risky). Mutating calls still stop at the approval gate.");
+            set_mcp_feedback("Interaction method set to API Requests. Mutating actions still require approval.");
             notify_redraw();
         }
         KEY_MCP_TOGGLE_READONLY => {
@@ -664,6 +677,73 @@ fn handle_click(key: u64) {
             ensure_search_wndproc_installed();
             PLUGIN_SEARCH_FOCUSED.store(false, Ordering::Release);
             MCP_PHRASE_FOCUSED.store(true, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_MCP_SUBTAB_OVERVIEW => {
+            MCP_SUBTAB.store(0, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_MCP_SUBTAB_APPROVALS => {
+            MCP_SUBTAB.store(1, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_MCP_SUBTAB_TOOLS => {
+            MCP_SUBTAB.store(2, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_MCP_SUBTAB_AUDIT => {
+            MCP_SUBTAB.store(3, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_MCP_TOOLS_ENABLE_ALL => {
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                s.config.disabled_tools.clear();
+                s.push_audit("tools_bulk_changed", serde_json::json!({"action": "enable_all"}));
+                let _ = super::mcp::save_mcp_config(&s.config);
+            }
+            set_mcp_feedback("All MCP tools enabled.");
+            notify_redraw();
+        }
+        KEY_MCP_TOOLS_DISABLE_ALL => {
+            let names: Vec<String> = super::mcp::catalog_categories()
+                .into_iter()
+                .flat_map(|(_, list)| list.into_iter().map(|t| t.name.clone()))
+                .collect();
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                s.config.disabled_tools = names.into_iter().collect();
+                s.push_audit("tools_bulk_changed", serde_json::json!({"action": "disable_all"}));
+                let _ = super::mcp::save_mcp_config(&s.config);
+            }
+            set_mcp_feedback("All MCP tools disabled.");
+            notify_redraw();
+        }
+        KEY_MCP_TOOLS_EXPAND_ALL => {
+            let cats: std::collections::HashSet<String> = super::mcp::catalog_categories()
+                .into_iter()
+                .map(|(c, _)| c)
+                .collect();
+            if let Ok(mut g) = MCP_EXPANDED_CATS.lock() {
+                *g = Some(cats);
+            }
+            notify_redraw();
+        }
+        KEY_MCP_TOOLS_COLLAPSE_ALL => {
+            if let Ok(mut g) = MCP_EXPANDED_CATS.lock() {
+                *g = Some(std::collections::HashSet::new());
+            }
+            notify_redraw();
+        }
+        k if (KEY_MCP_CAT_EXPAND_BASE..KEY_MCP_CAT_EXPAND_BASE + 64).contains(&k) => {
+            let idx = (k - KEY_MCP_CAT_EXPAND_BASE) as usize;
+            let cats = super::mcp::catalog_categories();
+            if let Some((cat_name, _)) = cats.get(idx) {
+                if let Ok(mut g) = MCP_EXPANDED_CATS.lock() {
+                    let set = g.get_or_insert_with(std::collections::HashSet::new);
+                    if !set.remove(cat_name) {
+                        set.insert(cat_name.clone());
+                    }
+                }
+            }
             notify_redraw();
         }
         k if (KEY_MCP_APPROVE_BASE..KEY_MCP_APPROVE_BASE + 50).contains(&k) => {
@@ -1151,6 +1231,107 @@ fn handle_switch(key: u64, on: bool) {
         notify_redraw();
         return;
     }
+    if key == KEY_MCP_TOGGLE_READONLY {
+        if let Ok(mut s) = super::mcp::mcp_state().lock() {
+            s.config.read_only = on;
+            s.push_audit(
+                "setting_changed",
+                serde_json::json!({"setting": "read_only", "value": on}),
+            );
+            let _ = super::mcp::save_mcp_config(&s.config);
+        }
+        set_mcp_feedback(format!(
+            "Read-Only mode {}.",
+            if on { "ON (mutating tools blocked)" } else { "OFF (mutating tools require approval)" }
+        ));
+        notify_redraw();
+        return;
+    }
+    if key == KEY_MCP_TOGGLE_APPROVAL {
+        if let Ok(mut s) = super::mcp::mcp_state().lock() {
+            s.config.require_approval = on;
+            s.push_audit(
+                "setting_changed",
+                serde_json::json!({"setting": "require_approval", "value": on}),
+            );
+            let _ = super::mcp::save_mcp_config(&s.config);
+        }
+        set_mcp_feedback(format!(
+            "Require Approval {}.",
+            if on { "ON (recommended)" } else { "OFF (mutating tools execute immediately)" }
+        ));
+        notify_redraw();
+        return;
+    }
+    if key == KEY_MCP_TOGGLE_AUDIT {
+        if let Ok(mut s) = super::mcp::mcp_state().lock() {
+            s.config.audit_enabled = on;
+            s.push_audit(
+                "setting_changed",
+                serde_json::json!({"setting": "audit_enabled", "value": on}),
+            );
+            let _ = super::mcp::save_mcp_config(&s.config);
+        }
+        set_mcp_feedback(format!("Audit Log {}.", if on { "ON" } else { "OFF" }));
+        notify_redraw();
+        return;
+    }
+    if (KEY_MCP_CAT_TOGGLE_BASE..KEY_MCP_CAT_TOGGLE_BASE + 64).contains(&key) {
+        let idx = (key - KEY_MCP_CAT_TOGGLE_BASE) as usize;
+        let cats = super::mcp::catalog_categories();
+        if let Some((cat_name, tools)) = cats.get(idx) {
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                for t in tools {
+                    if on {
+                        s.config.disabled_tools.remove(&t.name);
+                    } else {
+                        s.config.disabled_tools.insert(t.name.clone());
+                    }
+                }
+                s.push_audit(
+                    "category_toggled",
+                    serde_json::json!({"category": cat_name, "enabled": on, "count": tools.len()}),
+                );
+                let _ = super::mcp::save_mcp_config(&s.config);
+            }
+            set_mcp_feedback(format!(
+                "Category '{cat_name}' {} ({} tools).",
+                if on { "enabled" } else { "disabled" },
+                tools.len()
+            ));
+        }
+        notify_redraw();
+        return;
+    }
+    if (KEY_MCP_TOOL_TOGGLE_BASE..KEY_MCP_TOOL_TOGGLE_BASE + 400).contains(&key) {
+        let idx = (key - KEY_MCP_TOOL_TOGGLE_BASE) as usize;
+        let tools_by_cat = super::mcp::catalog_categories();
+        let flat_name: Option<String> = tools_by_cat
+            .into_iter()
+            .flat_map(|(_, list)| list.into_iter())
+            .nth(idx)
+            .map(|t| t.name.clone());
+        if let Some(name) = flat_name {
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                if on {
+                    s.config.disabled_tools.remove(&name);
+                } else {
+                    s.config.disabled_tools.insert(name.clone());
+                }
+                s.push_audit(
+                    "tool_toggled",
+                    serde_json::json!({"tool": name, "enabled": on}),
+                );
+                let _ = super::mcp::save_mcp_config(&s.config);
+            }
+            set_mcp_feedback(format!(
+                "Tool '{name}' {}.",
+                if on { "enabled" } else { "disabled" }
+            ));
+        }
+        notify_redraw();
+        return;
+    }
     if (KEY_PLUGIN_TOGGLE_BASE..KEY_PLUGIN_TOGGLE_BASE + 512).contains(&key) {
         let idx = (key - KEY_PLUGIN_TOGGLE_BASE) as usize;
         let plugins = plugin_chain().plugins();
@@ -1422,6 +1603,13 @@ unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
         )
     };
 
+    let sig_banner = label_text(
+        b,
+        concat!("PhoenixVencord · ", env!("PV_BUILD_LABEL")),
+        12.0,
+        TEXT_MUTED,
+    );
+
     // Settings switches section (flat directly on surface, matching upstream Vencord).
     let settings_section = {
         let sw_css = b.switch_row(
@@ -1462,6 +1650,7 @@ unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
                     12.0,
                     TEXT_MUTED,
                 ),
+                sig_banner,
                 sw_css,
                 sw_analytics,
                 sw_badge,
@@ -2881,22 +3070,129 @@ unsafe fn build_mcp_section(
     children: Vec<AnySlot>,
 ) -> AnySlot {
     let mut all = Vec::with_capacity(children.len() + 2);
-    all.push(label_text(b, title, 15.0, TEXT_PRIMARY));
+    all.push(label_text_semibold(b, title, 14.0, TEXT_PRIMARY));
     if let Some(ss) = body {
-        all.push(styled_text(b, ss, 13.0, TEXT_MUTED));
+        all.push(styled_text(b, ss, 12.0, TEXT_MUTED));
     }
     all.extend(children);
     let mut st = Style::column();
-    st.gap = Some(8.0);
+    st.gap = Some(10.0);
     st.padding = Some([14.0, 14.0, 14.0, 14.0]);
-    st.radius = Some(8.0);
+    st.radius = Some(10.0);
     st.background = Some(BG_CARD);
     st.border = Some((1.0, BORDER_SUBTLE));
     b.div_box(Some(true), Some(&st), None, all)
 }
 
+unsafe fn build_mcp_metric_tile(
+    b: &Builders,
+    label: &'static str,
+    value: String,
+    sub: String,
+    accent: Hsla,
+) -> AnySlot {
+    let mut bar_st = Style::default();
+    bar_st.width = Some(Length::Fraction(1.0));
+    bar_st.height = Some(Length::Px(3.0));
+    bar_st.radius = Some(2.0);
+    bar_st.background = Some(accent);
+    let bar = b.div_box(Some(false), Some(&bar_st), None, Vec::new());
+
+    let mut tile_st = Style::column();
+    tile_st.grow = Some(1.0);
+    tile_st.width = Some(Length::Fraction(0.25));
+    tile_st.gap = Some(4.0);
+    tile_st.padding = Some([10.0, 12.0, 10.0, 12.0]);
+    tile_st.radius = Some(8.0);
+    tile_st.background = Some(BG_CARD_ALT);
+    tile_st.border = Some((1.0, BORDER_SUBTLE));
+
+    b.div_box(
+        Some(true),
+        Some(&tile_st),
+        None,
+        vec![
+            bar,
+            label_text_semibold(b, label, 11.0, TEXT_MUTED),
+            styled_text_weighted(
+                b,
+                SharedString::from_owned(value),
+                17.0,
+                TEXT_PRIMARY,
+                Some(WEIGHT_BOLD),
+            ),
+            styled_text(b, SharedString::from_owned(sub), 11.0, TEXT_MUTED),
+        ],
+    )
+}
+
+unsafe fn build_mcp_notice_banner(
+    b: &Builders,
+    text: String,
+    accent: Hsla,
+    bg: Hsla,
+) -> AnySlot {
+    let mut st = Style::row();
+    st.align = Some(ALIGN_CENTER);
+    st.padding = Some([8.0, 12.0, 8.0, 12.0]);
+    st.radius = Some(6.0);
+    st.background = Some(bg);
+    st.border = Some((1.0, accent));
+    b.div_box(
+        Some(false),
+        Some(&st),
+        None,
+        vec![styled_text(b, SharedString::from_owned(text), 12.0, TEXT_PRIMARY)],
+    )
+}
+
+unsafe fn build_mcp_mode_card(
+    b: &Builders,
+    title: &'static str,
+    tag: &'static str,
+    desc: &'static str,
+    active: bool,
+    accent: Hsla,
+    key: u64,
+    elem_id: &'static str,
+) -> AnySlot {
+    let mut hdr = Style::row();
+    hdr.justify = Some(JUSTIFY_SPACE_BETWEEN);
+    hdr.align = Some(ALIGN_CENTER);
+    hdr.width = Some(Length::Fraction(1.0));
+    let header_row = b.div_box(
+        Some(false),
+        Some(&hdr),
+        None,
+        vec![
+            label_text_semibold(b, title, 13.0, TEXT_PRIMARY),
+            build_badge(
+                b,
+                if active { format!("● {tag}") } else { "Select".to_string() },
+                if active { accent } else { BG_PILL },
+            ),
+        ],
+    );
+
+    let mut card_st = Style::column();
+    card_st.grow = Some(1.0);
+    card_st.width = Some(Length::Fraction(0.5));
+    card_st.gap = Some(6.0);
+    card_st.padding = Some([12.0, 12.0, 12.0, 12.0]);
+    card_st.radius = Some(8.0);
+    card_st.background = Some(if active { BG_CARD_ALT } else { BG_INPUT });
+    card_st.border = Some((if active { 2.0 } else { 1.0 }, if active { accent } else { BORDER_SUBTLE }));
+    card_st.pointer = true;
+    b.div_box(
+        Some(true),
+        Some(&card_st),
+        Some((key, elem_id)),
+        vec![header_row, label_text(b, desc, 12.0, TEXT_MUTED)],
+    )
+}
+
 unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
-    use super::mcp::{is_server_running, bound_port, mcp_state, ApprovalStatus, McpMode};
+    use super::mcp::{bound_port, is_server_running, mcp_state, ApprovalStatus, McpMode};
     use serde_json::Value;
 
     let running = is_server_running();
@@ -2920,10 +3216,10 @@ unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
                 .rev()
                 .filter_map(|id| s.approvals.get(id))
                 .filter(|r| r.status != ApprovalStatus::Pending)
-                .take(10)
+                .take(6)
                 .cloned()
                 .collect();
-            let audit_rows: Vec<Value> = s.audit_tail(12);
+            let audit_rows: Vec<Value> = s.audit_tail(24);
             (s.config.clone(), pending, history, audit_rows, s.last_error.clone())
         })
         .unwrap_or_default();
@@ -2931,667 +3227,951 @@ unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
     let tok = super::mcp::token_status();
     let token_configured = tok["configured"].as_bool().unwrap_or(false);
     let token_fingerprint = tok["fingerprint"].as_str().unwrap_or("none");
-    let token_source = tok["source"].as_str().unwrap_or("unknown");
-
-    // --- Header: status, endpoint, badges, feedback -------------------------
-    let endpoint = if running {
-        format!("http://127.0.0.1:{active_port}/mcp")
-    } else {
-        format!("http://127.0.0.1:{}/mcp (not listening)", cfg.bind_port)
-    };
-    let header_body = format!(
-        "Loopback-only JSON-RPC 2.0 endpoint: {endpoint}  (POST /mcp, GET /health; no HTML dashboard, no CORS).\nToken: {}. Never written to disk, logs, or audit (fingerprint only).",
-        if token_configured {
-            format!("captured in memory via {token_source} (fingerprint {token_fingerprint})")
-        } else {
-            "not captured yet — make one request in the isolated client so the loader can cache it in memory".to_string()
-        }
-    );
-    let status_btn = build_owned_button(
-        b,
-        if running { "Stop MCP Server".to_string() } else { "Start MCP Server".to_string() },
-        KEY_MCP_TOGGLE_SERVER,
-        "pv_mcp_toggle_srv",
-        if running { BG_DANGER } else { BG_SUCCESS },
-    );
-    let mut badge_st = Style::row();
-    badge_st.wrap = true;
-    badge_st.gap = Some(8.0);
-    badge_st.align = Some(ALIGN_CENTER);
-    let badges = b.div_box(
-        Some(false),
-        Some(&badge_st),
-        None,
-        vec![
-            build_badge(
-                b,
-                if running { "● Running".to_string() } else { "● Stopped".to_string() },
-                if running { BG_SUCCESS } else { BG_DANGER },
-            ),
-            build_badge(b, format!("Mode: {}", cfg.mode.short_label()), BG_ACCENT),
-            build_badge(
-                b,
-                if cfg.read_only { "Read-Only: ON".to_string() } else { "Read-Only: OFF".to_string() },
-                if cfg.read_only { BG_INFO_GREEN } else { BG_WARN_BTN },
-            ),
-            build_badge(
-                b,
-                if cfg.require_approval { "Approval Gate: ON".to_string() } else { "Approval Gate: OFF".to_string() },
-                if cfg.require_approval { BG_INFO_GREEN } else { BG_WARN_BTN },
-            ),
-            build_badge(
-                b,
-                if cfg.audit_enabled { "Audit: ON".to_string() } else { "Audit: OFF".to_string() },
-                if cfg.audit_enabled { BG_PILL } else { BG_WARN_BTN },
-            ),
-            build_badge(
-                b,
-                if token_configured { format!("Token: {token_fingerprint}") } else { "Token: not captured".to_string() },
-                if token_configured { BG_PILL } else { BG_WARN_BTN },
-            ),
-            build_badge(b, format!("Tools: {}", super::mcp::tool_count()), BG_PILL),
-            build_badge(b, format!("Pending: {}", pending.len()), if pending.is_empty() { BG_PILL } else { BG_WARN_BTN }),
-        ],
-    );
-    let mut header_children = vec![badges, status_btn];
-    if let Some(err) = last_err {
-        header_children.push(styled_text(
-            b,
-            SharedString::from_owned(format!("Last error: {err}")),
-            12.0,
-            Hsla { h: 0.0, s: 0.85, l: 0.65, a: 1.0 },
-        ));
-    }
-    if let Some(fb) = current_mcp_feedback() {
-        header_children.push(styled_text(
-            b,
-            SharedString::from_owned(format!("Status: {fb}")),
-            12.0,
-            Hsla { h: 0.65, s: 0.85, l: 0.75, a: 1.0 },
-        ));
-    }
-    let header_card = build_mcp_section(
-        b,
-        "MCP Integration (Embedded Native UI)",
-        Some(SharedString::from_owned(header_body)),
-        header_children,
-    );
-
-    // --- Catalog & token card ----------------------------------------------
     let cat = super::mcp::catalog_overview();
     let by_risk = &cat["by_risk"];
     let reg = &cat["registry"];
     let reg_status = &reg["by_status"];
-    let categories: Vec<String> = reg["by_category"]
-        .as_object()
-        .map(|m| {
-            m.iter()
-                .take(10)
-                .map(|(k, v)| format!("{k}:{}", v.as_u64().unwrap_or(0)))
-                .collect()
-        })
-        .unwrap_or_default();
-    let catalog_lines = vec![
-        styled_text(
-            b,
-            SharedString::from_owned(format!(
-                "Tool catalog: {} tools ({} local + {} Discord REST) — read {} | write {} | admin {} | destructive {} | sensitive {}",
-                cat["total"].as_u64().unwrap_or(0),
-                cat["local"].as_u64().unwrap_or(0),
-                cat["rest"].as_u64().unwrap_or(0),
-                by_risk["read"].as_u64().unwrap_or(0),
-                by_risk["write"].as_u64().unwrap_or(0),
-                by_risk["admin"].as_u64().unwrap_or(0),
-                by_risk["destructive"].as_u64().unwrap_or(0),
-                by_risk["sensitive"].as_u64().unwrap_or(0),
-            )),
-            12.0,
-            TEXT_PRIMARY,
-        ),
-        styled_text(
-            b,
-            SharedString::from_owned(format!(
-                "API registry: {} endpoints — implemented {} | documented {} | unsupported {}",
-                reg["total"].as_u64().unwrap_or(0),
-                reg_status["implemented"].as_u64().unwrap_or(0),
-                reg_status["documented"].as_u64().unwrap_or(0),
-                reg_status["unsupported"].as_u64().unwrap_or(0),
-            )),
-            12.0,
-            TEXT_PRIMARY,
-        ),
-        styled_text(
-            b,
-            SharedString::from_owned(format!(
-                "Categories: {}",
-                if categories.is_empty() { "none".to_string() } else { categories.join(", ") }
-            )),
-            12.0,
-            TEXT_MUTED,
-        ),
-        styled_text(
-            b,
-            SharedString::of("Bot tokens are not supported. Uploads/attachments are disabled (files never leave the machine)."),
-            12.0,
-            TEXT_MUTED,
-        ),
-    ];
-    let catalog_card = build_mcp_section(b, "Tool Catalog & API Registry", None, catalog_lines);
 
-    // --- Interaction method card -------------------------------------------
-    let mut row_st = Style::row();
-    row_st.gap = Some(8.0);
-    row_st.align = Some(ALIGN_CENTER);
-    row_st.wrap = true;
-    let mode_row = b.div_box(
+    // --- 1. Top Command Bar -------------------------------------------------
+    let mut left_hdr = Style::row();
+    left_hdr.gap = Some(8.0);
+    left_hdr.align = Some(ALIGN_CENTER);
+    left_hdr.wrap = true;
+    let hdr_left = b.div_box(
         Some(false),
-        Some(&row_st),
+        Some(&left_hdr),
         None,
         vec![
-            build_styled_button(
+            label_text_bold(b, "MCP Server", 16.0, TEXT_PRIMARY),
+            build_badge(
                 b,
-                if cfg.mode == McpMode::UiInteraction {
-                    "● 1. 透過介面互動（推薦）"
+                if running {
+                    format!("● ONLINE :{active_port}")
                 } else {
-                    "○ 1. 透過介面互動（推薦）"
+                    "○ OFFLINE".to_string()
                 },
-                KEY_MCP_MODE_UI,
-                "pv_mcp_mode_ui",
-                if cfg.mode == McpMode::UiInteraction { BG_ACCENT } else { BG_CARD_ALT },
+                if running { BG_SUCCESS } else { BG_DANGER },
             ),
-            build_styled_button(
+            build_badge(
                 b,
-                if cfg.mode == McpMode::ApiRequest {
-                    "● 2. API 請求（風險）"
-                } else {
-                    "○ 2. API 請求（風險）"
-                },
-                KEY_MCP_MODE_API,
-                "pv_mcp_mode_api",
-                if cfg.mode == McpMode::ApiRequest { BG_WARN_BTN } else { BG_CARD_ALT },
+                cfg.mode.short_label().to_string(),
+                if cfg.mode == McpMode::UiInteraction { BG_ACCENT } else { BG_WARN_BTN },
             ),
         ],
     );
-    let mode_desc = match cfg.mode {
-        McpMode::UiInteraction => "Recommended: drives Discord's native interface without calling self-bot REST APIs or using the raw token. The GUI interaction backend is queued for TODO E3; API tools return ui_backend_not_implemented for now.",
-        McpMode::ApiRequest => "Risky (self-bot): based on the discord-user-mcp design, reimplemented in Rust — loopback JSON-RPC 2.0, hard server-side approval gate, read-only switch, allow-list scope, redacted audit. Automating a user account may violate Discord ToS.",
-    };
-    let mode_card = build_mcp_section(
+    let status_btn = build_owned_button(
         b,
-        "Interaction Method",
-        Some(SharedString::of(mode_desc)),
-        vec![mode_row],
+        if running { "Stop Server".to_string() } else { "Start Server".to_string() },
+        KEY_MCP_TOGGLE_SERVER,
+        "pv_mcp_toggle_srv",
+        if running { BG_DANGER } else { BG_SUCCESS },
     );
+    let mut top_row = Style::row();
+    top_row.width = Some(Length::Fraction(1.0));
+    top_row.justify = Some(JUSTIFY_SPACE_BETWEEN);
+    top_row.align = Some(ALIGN_CENTER);
+    let cmd_row = b.div_box(Some(false), Some(&top_row), None, vec![hdr_left, status_btn]);
 
-    // --- Safety controls card ----------------------------------------------
-    let controls_row = b.div_box(
-        Some(false),
-        Some(&row_st),
-        None,
-        vec![
-            build_styled_button(
-                b,
-                if cfg.read_only { "Read-Only: ON" } else { "Read-Only: OFF" },
-                KEY_MCP_TOGGLE_READONLY,
-                "pv_mcp_ro",
-                if cfg.read_only { BG_ACCENT } else { BG_CARD_ALT },
-            ),
-            build_styled_button(
-                b,
-                if cfg.require_approval { "Require Approval: ON" } else { "Require Approval: OFF" },
-                KEY_MCP_TOGGLE_APPROVAL,
-                "pv_mcp_ra",
-                if cfg.require_approval { BG_ACCENT } else { BG_CARD_ALT },
-            ),
-            build_styled_button(
-                b,
-                if cfg.audit_enabled { "Audit Log: ON" } else { "Audit Log: OFF" },
-                KEY_MCP_TOGGLE_AUDIT,
-                "pv_mcp_aud",
-                if cfg.audit_enabled { BG_ACCENT } else { BG_CARD_ALT },
-            ),
-        ],
-    );
-    let knobs_row = b.div_box(
-        Some(false),
-        Some(&row_st),
-        None,
-        vec![
-            label_text(b, "Approval TTL:", 12.0, TEXT_MUTED),
-            build_styled_button(b, "-30s", KEY_MCP_TTL_DEC, "pv_mcp_ttl_dec", BG_CARD_ALT),
-            styled_text(
-                b,
-                SharedString::from_owned(format!("{}s", cfg.clamped_ttl())),
-                13.0,
-                TEXT_PRIMARY,
-            ),
-            build_styled_button(b, "+30s", KEY_MCP_TTL_INC, "pv_mcp_ttl_inc", BG_CARD_ALT),
-            label_text(b, "Port:", 12.0, TEXT_MUTED),
-            build_styled_button(b, "-", KEY_MCP_PORT_DEC, "pv_mcp_port_dec", BG_CARD_ALT),
-            styled_text(
-                b,
-                SharedString::from_owned(format!("{}", cfg.bind_port)),
-                13.0,
-                TEXT_PRIMARY,
-            ),
-            build_styled_button(b, "+", KEY_MCP_PORT_INC, "pv_mcp_port_inc", BG_CARD_ALT),
-        ],
-    );
-    let fmt_scope = |list: &[String]| -> String {
-        if list.is_empty() {
-            "unrestricted".to_string()
-        } else {
-            clip_chars(&list.join(", "), 140)
-        }
+    let endpoint = if running {
+        format!("http://127.0.0.1:{active_port}/mcp")
+    } else {
+        format!("http://127.0.0.1:{}/mcp (idle)", cfg.bind_port)
     };
-    let scope_lines = vec![
+    let mut hdr_children = vec![
+        cmd_row,
         styled_text(
             b,
-            SharedString::from_owned(format!(
-                "Allow-list (empty = unrestricted; enforced on every tool call):\n  Users: {}\n  Channels: {}\n  Guilds: {}",
-                fmt_scope(&cfg.allowed_users),
-                fmt_scope(&cfg.allowed_channels),
-                fmt_scope(&cfg.allowed_guilds),
-            )),
-            12.0,
-            TEXT_MUTED,
-        ),
-        styled_text(
-            b,
-            SharedString::of("Settings persist in %LOCALAPPDATA%\\PhoenixVencord\\mcp-settings.json. No MCP tool can approve its own request. Audit file rotates at 5 MiB."),
+            SharedString::from_owned(format!("Endpoint: {endpoint} · Local JSON-RPC 2.0")),
             12.0,
             TEXT_MUTED,
         ),
     ];
-    let mut security_children = vec![controls_row, knobs_row];
-    security_children.extend(scope_lines);
-    let security_card = build_mcp_section(b, "API Safety Controls", None, security_children);
-
-    // --- Pending approvals card --------------------------------------------
-    let mut approval_children: Vec<AnySlot> = Vec::new();
-    if pending.is_empty() {
-        approval_children.push(styled_text(
+    if let Some(err) = last_err {
+        hdr_children.push(build_mcp_notice_banner(
             b,
-            SharedString::of("No pending approval requests."),
-            12.0,
-            TEXT_MUTED,
+            format!("Error: {err}"),
+            BG_DANGER,
+            BG_CARD_ALT,
         ));
+    }
+    if let Some(fb) = current_mcp_feedback() {
+        hdr_children.push(build_mcp_notice_banner(b, fb, BG_ACCENT, BG_CARD_ALT));
+    }
+    let mut hdr_box = Style::column();
+    hdr_box.gap = Some(8.0);
+    hdr_box.padding = Some([14.0, 14.0, 14.0, 14.0]);
+    hdr_box.radius = Some(10.0);
+    hdr_box.background = Some(BG_CARD);
+    hdr_box.border = Some((1.0, BORDER_SUBTLE));
+    let header_card = b.div_box(Some(true), Some(&hdr_box), None, hdr_children);
+
+    // --- 2. 4-Tile KPI Strip ------------------------------------------------
+    let mut kpi_st = Style::row();
+    kpi_st.width = Some(Length::Fraction(1.0));
+    kpi_st.gap = Some(8.0);
+    let kpi_strip = b.div_box(
+        Some(false),
+        Some(&kpi_st),
+        None,
+        vec![
+            build_mcp_metric_tile(
+                b,
+                "TOKEN",
+                if token_configured { "Captured".to_string() } else { "Waiting".to_string() },
+                if token_configured {
+                    clip_chars(token_fingerprint, 18)
+                } else {
+                    "Memory-only cache".to_string()
+                },
+                if token_configured { BG_SUCCESS } else { BG_WARN_BTN },
+            ),
+            build_mcp_metric_tile(
+                b,
+                "PENDING",
+                format!("{}", pending.len()),
+                if pending.is_empty() {
+                    "Queue clear".to_string()
+                } else {
+                    "Awaiting review".to_string()
+                },
+                if pending.is_empty() { BG_PILL } else { BG_WARN_BTN },
+            ),
+            build_mcp_metric_tile(
+                b,
+                "TOOLS",
+                format!("{}", cat["total"].as_u64().unwrap_or(0)),
+                format!(
+                    "{} local · {} REST",
+                    cat["local"].as_u64().unwrap_or(0),
+                    cat["rest"].as_u64().unwrap_or(0)
+                ),
+                BG_ACCENT,
+            ),
+            build_mcp_metric_tile(
+                b,
+                "REGISTRY",
+                format!("{}", reg["total"].as_u64().unwrap_or(0)),
+                format!(
+                    "{} active · {} doc",
+                    reg_status["implemented"].as_u64().unwrap_or(0),
+                    reg_status["documented"].as_u64().unwrap_or(0)
+                ),
+                BG_PILL,
+            ),
+        ],
+    );
+
+    // --- 3. Segmented Sub-Tab Bar -------------------------------------------
+    let subtab = MCP_SUBTAB.load(Ordering::Acquire).min(3);
+    let seg_btn = |label: String, idx: u8, key: u64, eid: &'static str| -> AnySlot {
+        let active = subtab == idx;
+        let mut st = Style::row();
+        st.grow = Some(1.0);
+        st.width = Some(Length::Fraction(0.25));
+        st.justify = Some(JUSTIFY_CENTER);
+        st.align = Some(ALIGN_CENTER);
+        st.padding = Some([7.0, 8.0, 7.0, 8.0]);
+        st.radius = Some(6.0);
+        st.background = Some(if active { BG_ACCENT } else { BG_INPUT });
+        st.pointer = true;
+        b.div_box(
+            Some(false),
+            Some(&st),
+            Some((key, eid)),
+            vec![styled_text_weighted(
+                b,
+                SharedString::from_owned(label),
+                12.0,
+                if active { TEXT_PRIMARY } else { TEXT_MUTED },
+                Some(if active { WEIGHT_SEMIBOLD } else { 500.0 }),
+            )],
+        )
+    };
+    let total_tools = cat["total"].as_u64().unwrap_or(0) as usize;
+    let enabled_tools = total_tools.saturating_sub(cfg.disabled_tools.len());
+    let tools_tab_label = format!("Tools ({enabled_tools}/{total_tools})");
+    let approvals_tab_label = if pending.is_empty() {
+        "Approvals".to_string()
     } else {
-        for (idx, req) in pending.iter().enumerate() {
-            let remaining = req.expires_at.saturating_sub(now);
-            let high = req.risk.is_high_risk();
-            let mut lines: Vec<AnySlot> = Vec::new();
-            let mut tags_st = Style::row();
-            tags_st.wrap = true;
-            tags_st.gap = Some(6.0);
-            tags_st.align = Some(ALIGN_CENTER);
-            lines.push(b.div_box(
+        format!("Approvals ({})", pending.len())
+    };
+    let mut seg_st = Style::row();
+    seg_st.width = Some(Length::Fraction(1.0));
+    seg_st.gap = Some(4.0);
+    seg_st.padding = Some([4.0, 4.0, 4.0, 4.0]);
+    seg_st.radius = Some(8.0);
+    seg_st.background = Some(BG_INPUT);
+    seg_st.border = Some((1.0, BORDER_SUBTLE));
+    let subtab_bar = b.div_box(
+        Some(false),
+        Some(&seg_st),
+        None,
+        vec![
+            seg_btn("Overview & Safety".to_string(), 0, KEY_MCP_SUBTAB_OVERVIEW, "pv_mcp_tab_ov"),
+            seg_btn(approvals_tab_label, 1, KEY_MCP_SUBTAB_APPROVALS, "pv_mcp_tab_ap"),
+            seg_btn(tools_tab_label, 2, KEY_MCP_SUBTAB_TOOLS, "pv_mcp_tab_tl"),
+            seg_btn("Audit & Catalog".to_string(), 3, KEY_MCP_SUBTAB_AUDIT, "pv_mcp_tab_au"),
+        ],
+    );
+
+    // --- 4. Sub-Tab Content -------------------------------------------------
+    let body_slot = match subtab {
+        0 => {
+            let mut mode_row_st = Style::row();
+            mode_row_st.width = Some(Length::Fraction(1.0));
+            mode_row_st.gap = Some(10.0);
+            let mode_cards = b.div_box(
                 Some(false),
-                Some(&tags_st),
+                Some(&mode_row_st),
                 None,
                 vec![
-                    build_badge(b, format!("{} {}", req.method, req.tool), if high { BG_DANGER } else { BG_PILL }),
-                    build_badge(
+                    build_mcp_mode_card(
                         b,
-                        format!("{} ({})", req.risk.label(), req.risk.as_str()),
-                        if high { BG_WARN_BTN } else { BG_PILL },
+                        "1. UI Interaction (Recommended)",
+                        "Active",
+                        "Automates native Discord UI elements directly without REST API calls.",
+                        cfg.mode == McpMode::UiInteraction,
+                        BG_ACCENT,
+                        KEY_MCP_MODE_UI,
+                        "pv_mcp_mode_ui",
                     ),
-                    build_badge(
+                    build_mcp_mode_card(
                         b,
-                        format!("expires in {remaining}s"),
-                        if remaining <= 30 { BG_DANGER } else { BG_PILL },
-                    ),
-                    build_badge(
-                        b,
-                        if req.requires_typed_confirmation {
-                            "typed APPROVE required".to_string()
-                        } else {
-                            "one-click approve".to_string()
-                        },
-                        if req.requires_typed_confirmation { BG_WARN_BTN } else { BG_PILL },
+                        "2. API Requests (Risky)",
+                        "Active",
+                        "Executes REST requests with approval gate, scope limits, and audit log.",
+                        cfg.mode == McpMode::ApiRequest,
+                        BG_WARN_BTN,
+                        KEY_MCP_MODE_API,
+                        "pv_mcp_mode_api",
                     ),
                 ],
-            ));
-            lines.push(styled_text(
-                b,
-                SharedString::from_owned(format!("ID: {}", req.id)),
-                12.0,
-                TEXT_PRIMARY,
-            ));
-            lines.push(styled_text(
-                b,
-                SharedString::from_owned(format!(
-                    "{} {}   endpoint: {}",
-                    req.method,
-                    req.path,
-                    req.endpoint.as_deref().unwrap_or("(local / synthetic)")
-                )),
-                12.0,
-                TEXT_PRIMARY,
-            ));
-            lines.push(styled_text(
-                b,
-                SharedString::from_owned(format!("Summary: {}", req.summary)),
-                12.0,
-                TEXT_PRIMARY,
-            ));
-            lines.push(styled_text(
-                b,
-                SharedString::from_owned(format!("Target: {}", req.target)),
-                12.0,
-                TEXT_MUTED,
-            ));
-            lines.push(styled_text(
-                b,
-                SharedString::from_owned(format!("Args: {}", compact_json(&req.arguments, 260))),
-                12.0,
-                TEXT_MUTED,
-            ));
-            lines.push(styled_text(
-                b,
-                SharedString::from_owned(format!(
-                    "Args hash: {}   Created: {}   Expires: {}",
-                    req.args_hash,
-                    super::mcp::iso_time(req.created_at),
-                    super::mcp::iso_time(req.expires_at)
-                )),
-                11.0,
-                TEXT_MUTED,
-            ));
-            if high {
-                lines.push(styled_text(
-                    b,
-                    SharedString::of("High-risk operation: type APPROVE in the confirmation field below before clicking Approve."),
-                    12.0,
-                    Hsla { h: 0.11, s: 0.86, l: 0.65, a: 1.0 },
-                ));
-            }
-            let mut btn_st = Style::row();
-            btn_st.gap = Some(8.0);
-            btn_st.align = Some(ALIGN_CENTER);
-            lines.push(b.div_box(
+            );
+            let mode_card = build_mcp_section(b, "Interaction Method", None, vec![mode_cards]);
+
+            let sw_ro = b.switch_row(
+                "pv_mcp_ro_sw",
+                "Read-Only Mode",
+                Some("Block all mutating tools (POST/PUT/PATCH/DELETE) at the gate."),
+                cfg.read_only,
+                KEY_MCP_TOGGLE_READONLY,
+            );
+            let sw_ra = b.switch_row(
+                "pv_mcp_ra_sw",
+                "Require Approval Gate",
+                Some("Hold mutating calls until approved here. High-risk actions require typing APPROVE."),
+                cfg.require_approval,
+                KEY_MCP_TOGGLE_APPROVAL,
+            );
+            let sw_au = b.switch_row(
+                "pv_mcp_au_sw",
+                "Audit Logging",
+                Some("Write redacted JSONL audit events (5 MiB auto-rotation)."),
+                cfg.audit_enabled,
+                KEY_MCP_TOGGLE_AUDIT,
+            );
+
+            let mut knob_st = Style::row();
+            knob_st.gap = Some(8.0);
+            knob_st.align = Some(ALIGN_CENTER);
+            knob_st.wrap = true;
+            knob_st.padding = Some([8.0, 10.0, 8.0, 10.0]);
+            knob_st.radius = Some(6.0);
+            knob_st.background = Some(BG_CARD_ALT);
+            let knobs_row = b.div_box(
                 Some(false),
-                Some(&btn_st),
+                Some(&knob_st),
                 None,
                 vec![
-                    build_owned_button(
+                    label_text(b, "Approval TTL:", 12.0, TEXT_MUTED),
+                    build_styled_button(b, "-30s", KEY_MCP_TTL_DEC, "pv_mcp_ttl_dec", BG_PILL),
+                    styled_text_weighted(
                         b,
-                        if req.requires_typed_confirmation {
-                            "Approve (needs APPROVE)".to_string()
-                        } else {
-                            "Approve".to_string()
-                        },
-                        KEY_MCP_APPROVE_BASE + idx as u64,
-                        "pv_mcp_app",
-                        if high { BG_WARN_BTN } else { BG_SUCCESS },
+                        SharedString::from_owned(format!("{}s", cfg.clamped_ttl())),
+                        13.0,
+                        TEXT_PRIMARY,
+                        Some(WEIGHT_SEMIBOLD),
                     ),
-                    build_owned_button(
+                    build_styled_button(b, "+30s", KEY_MCP_TTL_INC, "pv_mcp_ttl_inc", BG_PILL),
+                    label_text(b, "   Loopback Port:", 12.0, TEXT_MUTED),
+                    build_styled_button(b, "-", KEY_MCP_PORT_DEC, "pv_mcp_port_dec", BG_PILL),
+                    styled_text_weighted(
                         b,
-                        "Deny".to_string(),
-                        KEY_MCP_DENY_BASE + idx as u64,
-                        "pv_mcp_deny",
+                        SharedString::from_owned(format!("{}", cfg.bind_port)),
+                        13.0,
+                        TEXT_PRIMARY,
+                        Some(WEIGHT_SEMIBOLD),
+                    ),
+                    build_styled_button(b, "+", KEY_MCP_PORT_INC, "pv_mcp_port_inc", BG_PILL),
+                ],
+            );
+            let safety_card = build_mcp_section(
+                b,
+                "Safety & Runtime Controls",
+                None,
+                vec![sw_ro, sw_ra, sw_au, knobs_row],
+            );
+
+            let fmt_scope = |list: &[String]| -> String {
+                if list.is_empty() {
+                    "Unrestricted".to_string()
+                } else {
+                    clip_chars(&list.join(", "), 100)
+                }
+            };
+            let scope_card = build_mcp_section(
+                b,
+                "Scope Allow-List",
+                Some(SharedString::of(
+                    "Empty list allows all targets. Settings persist in %LOCALAPPDATA%\\PhoenixVencord\\mcp-settings.json.",
+                )),
+                vec![
+                    styled_text(
+                        b,
+                        SharedString::from_owned(format!(
+                            "Users: {}   ·   Channels: {}   ·   Guilds: {}",
+                            fmt_scope(&cfg.allowed_users),
+                            fmt_scope(&cfg.allowed_channels),
+                            fmt_scope(&cfg.allowed_guilds),
+                        )),
+                        12.0,
+                        TEXT_PRIMARY,
+                    ),
+                ],
+            );
+
+            let mut col_st = Style::column();
+            col_st.gap = Some(10.0);
+            b.div_box(Some(true), Some(&col_st), None, vec![mode_card, safety_card, scope_card])
+        }
+        1 => {
+            let phrase_focused = MCP_PHRASE_FOCUSED.load(Ordering::Acquire);
+            let phrase = current_mcp_phrase();
+            let mut input_st = Style::row();
+            input_st.align = Some(ALIGN_CENTER);
+            input_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+            input_st.height = Some(Length::Px(34.0));
+            input_st.padding = Some([0.0, 12.0, 0.0, 12.0]);
+            input_st.radius = Some(8.0);
+            input_st.background = Some(BG_INPUT);
+            input_st.border = Some((1.0, if phrase_focused { BG_ACCENT } else { BORDER_SUBTLE }));
+            input_st.width = Some(Length::Fraction(1.0));
+            input_st.pointer = true;
+            let phrase_text = if phrase.is_empty() {
+                if phrase_focused {
+                    styled_text(b, SharedString::of("|"), 13.0, TEXT_PRIMARY)
+                } else {
+                    label_text(b, "Click and type APPROVE for high-risk actions", 12.0, TEXT_MUTED)
+                }
+            } else {
+                let display = if phrase_focused { format!("{phrase}|") } else { phrase.clone() };
+                styled_text(b, SharedString::from_owned(display), 13.0, TEXT_PRIMARY)
+            };
+            let mut phrase_children = vec![phrase_text];
+            if !phrase.is_empty() {
+                phrase_children.push(build_styled_button(
+                    b,
+                    "Clear",
+                    KEY_MCP_PHRASE_CLEAR,
+                    "pv_mcp_phrase_clr",
+                    BG_CARD_ALT,
+                ));
+            }
+            let phrase_box = b.div_box(
+                Some(false),
+                Some(&input_st),
+                Some((KEY_MCP_PHRASE_FOCUS, "pv_mcp_phrase_box")),
+                phrase_children,
+            );
+
+            let mut pending_items: Vec<AnySlot> = vec![phrase_box];
+            if pending.is_empty() {
+                let mut empty_row = Style::row();
+                empty_row.width = Some(Length::Fraction(1.0));
+                empty_row.justify = Some(JUSTIFY_SPACE_BETWEEN);
+                empty_row.align = Some(ALIGN_CENTER);
+                empty_row.wrap = true;
+                empty_row.gap = Some(8.0);
+                pending_items.push(b.div_box(
+                    Some(false),
+                    Some(&empty_row),
+                    None,
+                    vec![
+                        label_text(
+                            b,
+                            "No pending requests. Mutating tool calls pause here until reviewed.",
+                            12.0,
+                            TEXT_MUTED,
+                        ),
+                        build_styled_button(
+                            b,
+                            "Queue Synthetic Test",
+                            KEY_MCP_TEST_QUEUED_APPROVAL,
+                            "pv_mcp_test_app",
+                            BG_PILL,
+                        ),
+                    ],
+                ));
+            } else {
+                for (idx, req) in pending.iter().enumerate() {
+                    let remaining = req.expires_at.saturating_sub(now);
+                    let high = req.risk.is_high_risk();
+
+                    let mut tags_st = Style::row();
+                    tags_st.wrap = true;
+                    tags_st.gap = Some(6.0);
+                    tags_st.align = Some(ALIGN_CENTER);
+                    let tags = b.div_box(
+                        Some(false),
+                        Some(&tags_st),
+                        None,
+                        vec![
+                            build_badge(
+                                b,
+                                req.risk.label().to_string(),
+                                if high { BG_WARN_BTN } else { BG_ACCENT },
+                            ),
+                            build_badge(b, format!("{} {}", req.method, req.tool), BG_PILL),
+                            build_badge(
+                                b,
+                                format!("{remaining}s left"),
+                                if remaining <= 30 { BG_DANGER } else { BG_PILL },
+                            ),
+                            if req.requires_typed_confirmation {
+                                build_badge(b, "Needs APPROVE".to_string(), BG_DANGER)
+                            } else {
+                                build_badge(b, "1-Click".to_string(), BG_PILL)
+                            },
+                        ],
+                    );
+
+                    let mut act_st = Style::row();
+                    act_st.width = Some(Length::Fraction(1.0));
+                    act_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+                    act_st.align = Some(ALIGN_CENTER);
+                    let mut btns_st = Style::row();
+                    btns_st.gap = Some(8.0);
+                    let btns = b.div_box(
+                        Some(false),
+                        Some(&btns_st),
+                        None,
+                        vec![
+                            build_owned_button(
+                                b,
+                                "Approve".to_string(),
+                                KEY_MCP_APPROVE_BASE + idx as u64,
+                                "pv_mcp_app",
+                                if high { BG_WARN_BTN } else { BG_SUCCESS },
+                            ),
+                            build_owned_button(
+                                b,
+                                "Deny".to_string(),
+                                KEY_MCP_DENY_BASE + idx as u64,
+                                "pv_mcp_deny",
+                                BG_DANGER,
+                            ),
+                        ],
+                    );
+                    let footer = b.div_box(
+                        Some(false),
+                        Some(&act_st),
+                        None,
+                        vec![
+                            btns,
+                            styled_text(b, SharedString::from_owned(req.id.clone()), 11.0, TEXT_MUTED),
+                        ],
+                    );
+
+                    let mut card_st = Style::column();
+                    card_st.gap = Some(6.0);
+                    card_st.padding = Some([10.0, 12.0, 10.0, 12.0]);
+                    card_st.radius = Some(8.0);
+                    card_st.background = Some(BG_CARD_ALT);
+                    card_st.border = Some((1.0, if high { BORDER_WARN } else { BORDER_SUBTLE }));
+                    pending_items.push(b.div_box(
+                        Some(true),
+                        Some(&card_st),
+                        None,
+                        vec![
+                            tags,
+                            styled_text(
+                                b,
+                                SharedString::from_owned(format!("{} — {}", req.path, req.summary)),
+                                12.0,
+                                TEXT_PRIMARY,
+                            ),
+                            styled_text(
+                                b,
+                                SharedString::from_owned(format!(
+                                    "Target: {} · Args: {}",
+                                    clip_chars(&req.target, 70),
+                                    compact_json(&req.arguments, 120)
+                                )),
+                                11.0,
+                                TEXT_MUTED,
+                            ),
+                            footer,
+                        ],
+                    ));
+                }
+            }
+            let pending_card = build_mcp_section(
+                b,
+                "Pending Queue",
+                Some(SharedString::of(
+                    "No MCP tool can approve its own request. High-risk requests require typing APPROVE.",
+                )),
+                pending_items,
+            );
+
+            let mut hist_items: Vec<AnySlot> = Vec::new();
+            if history.is_empty() {
+                hist_items.push(label_text(b, "No decided approvals yet.", 12.0, TEXT_MUTED));
+            } else {
+                for req in &history {
+                    let (badge_bg, status_text) = match req.status {
+                        ApprovalStatus::Completed => (BG_SUCCESS, "completed"),
+                        ApprovalStatus::Failed => (BG_DANGER, "failed"),
+                        ApprovalStatus::Denied => (BG_DANGER, "denied"),
+                        ApprovalStatus::Cancelled => (BG_PILL, "cancelled"),
+                        ApprovalStatus::Expired => (BG_WARN_BTN, "expired"),
+                        ApprovalStatus::Approved => (BG_ACCENT, "approved"),
+                        ApprovalStatus::Executing => (BG_ACCENT, "executing"),
+                        ApprovalStatus::Pending => (BG_PILL, "pending"),
+                    };
+                    let mut top = Style::row();
+                    top.gap = Some(6.0);
+                    top.align = Some(ALIGN_CENTER);
+                    top.wrap = true;
+                    let header = b.div_box(
+                        Some(false),
+                        Some(&top),
+                        None,
+                        vec![
+                            build_badge(b, status_text.to_string(), badge_bg),
+                            styled_text_weighted(
+                                b,
+                                SharedString::from_owned(format!("{} {}", req.method, req.tool)),
+                                12.0,
+                                TEXT_PRIMARY,
+                                Some(WEIGHT_SEMIBOLD),
+                            ),
+                            styled_text(
+                                b,
+                                SharedString::from_owned(clip_chars(&req.summary, 80)),
+                                12.0,
+                                TEXT_MUTED,
+                            ),
+                        ],
+                    );
+                    let detail = if let Some(err) = &req.error {
+                        let code = err.get("code").and_then(Value::as_str).unwrap_or("error");
+                        let msg = err
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| compact_json(err, 140));
+                        styled_text(
+                            b,
+                            SharedString::from_owned(format!("[{code}] {msg}")),
+                            11.0,
+                            Hsla { h: 0.0, s: 0.85, l: 0.68, a: 1.0 },
+                        )
+                    } else if let Some(res) = &req.result {
+                        styled_text(
+                            b,
+                            SharedString::from_owned(format!("Result: {}", compact_json(res, 160))),
+                            11.0,
+                            TEXT_MUTED,
+                        )
+                    } else {
+                        styled_text(
+                            b,
+                            SharedString::from_owned(format!(
+                                "Decided by {}",
+                                req.decided_by.as_deref().unwrap_or("unknown")
+                            )),
+                            11.0,
+                            TEXT_MUTED,
+                        )
+                    };
+                    let mut item_st = Style::column();
+                    item_st.gap = Some(4.0);
+                    item_st.padding = Some([8.0, 10.0, 8.0, 10.0]);
+                    item_st.radius = Some(6.0);
+                    item_st.background = Some(BG_CARD_ALT);
+                    item_st.border = Some((1.0, BORDER_SUBTLE));
+                    hist_items.push(b.div_box(Some(true), Some(&item_st), None, vec![header, detail]));
+                }
+            }
+            let history_card = build_mcp_section(
+                b,
+                "Recent Decisions",
+                Some(SharedString::of("Last 6 decided requests (newest first).")),
+                hist_items,
+            );
+
+            let mut col_st = Style::column();
+            col_st.gap = Some(10.0);
+            b.div_box(Some(true), Some(&col_st), None, vec![pending_card, history_card])
+        }
+        2 => {
+            let cats = super::mcp::catalog_categories();
+            let expanded_set = MCP_EXPANDED_CATS
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .unwrap_or_default();
+
+            let mut toolbar_btns = Style::row();
+            toolbar_btns.wrap = true;
+            toolbar_btns.gap = Some(6.0);
+            toolbar_btns.align = Some(ALIGN_CENTER);
+            let toolbar_row = b.div_box(
+                Some(false),
+                Some(&toolbar_btns),
+                None,
+                vec![
+                    build_styled_button(
+                        b,
+                        "Enable All",
+                        KEY_MCP_TOOLS_ENABLE_ALL,
+                        "pv_mcp_tl_en_all",
+                        BG_SUCCESS,
+                    ),
+                    build_styled_button(
+                        b,
+                        "Disable All",
+                        KEY_MCP_TOOLS_DISABLE_ALL,
+                        "pv_mcp_tl_dis_all",
                         BG_DANGER,
                     ),
+                    build_styled_button(
+                        b,
+                        "Expand All",
+                        KEY_MCP_TOOLS_EXPAND_ALL,
+                        "pv_mcp_tl_exp_all",
+                        BG_CARD_ALT,
+                    ),
+                    build_styled_button(
+                        b,
+                        "Collapse All",
+                        KEY_MCP_TOOLS_COLLAPSE_ALL,
+                        "pv_mcp_tl_col_all",
+                        BG_CARD_ALT,
+                    ),
                 ],
-            ));
-            let mut col = Style::column();
-            col.gap = Some(6.0);
-            col.padding = Some([10.0, 10.0, 10.0, 10.0]);
-            col.radius = Some(6.0);
-            col.background = Some(BG_CARD_ALT);
-            col.border = Some((1.0, if high { BORDER_WARN } else { BORDER_SUBTLE }));
-            approval_children.push(b.div_box(Some(true), Some(&col), None, lines));
-        }
-    }
+            );
 
-    // Typed APPROVE confirmation input.
-    let phrase_focused = MCP_PHRASE_FOCUSED.load(Ordering::Acquire);
-    let phrase = current_mcp_phrase();
-    let mut input_st = Style::row();
-    input_st.align = Some(ALIGN_CENTER);
-    input_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
-    input_st.height = Some(Length::Px(36.0));
-    input_st.padding = Some([0.0, 12.0, 0.0, 12.0]);
-    input_st.radius = Some(8.0);
-    input_st.background = Some(BG_INPUT);
-    input_st.border = Some((1.0, if phrase_focused { BG_ACCENT } else { BORDER_SUBTLE }));
-    input_st.width = Some(Length::Fraction(1.0));
-    input_st.pointer = true;
-    let phrase_text = if phrase.is_empty() {
-        if phrase_focused {
-            styled_text(b, SharedString::of("|"), 13.0, TEXT_PRIMARY)
-        } else {
-            label_text(b, "Type APPROVE here to confirm high-risk requests", 13.0, TEXT_MUTED)
-        }
-    } else {
-        let display = if phrase_focused {
-            format!("{phrase}|")
-        } else {
-            phrase.clone()
-        };
-        styled_text(b, SharedString::from_owned(display), 13.0, TEXT_PRIMARY)
-    };
-    let mut phrase_children = vec![phrase_text];
-    if !phrase.is_empty() {
-        phrase_children.push(build_styled_button(
-            b,
-            "Clear",
-            KEY_MCP_PHRASE_CLEAR,
-            "pv_mcp_phrase_clr",
-            BG_CARD_ALT,
-        ));
-    }
-    let phrase_box = b.div_box(
-        Some(false),
-        Some(&input_st),
-        Some((KEY_MCP_PHRASE_FOCUS, "pv_mcp_phrase_box")),
-        phrase_children,
-    );
-    approval_children.push(styled_text(
-        b,
-        SharedString::of("Typed confirmation (case-insensitive, max 16 chars). Click the field, type APPROVE, then click Approve on the high-risk request."),
-        11.0,
-        TEXT_MUTED,
-    ));
-    approval_children.push(phrase_box);
-    let mut queue_row = Style::row();
-    queue_row.gap = Some(8.0);
-    queue_row.align = Some(ALIGN_CENTER);
-    queue_row.wrap = true;
-    approval_children.push(b.div_box(
-        Some(false),
-        Some(&queue_row),
-        None,
-        vec![
-            build_styled_button(
-                b,
-                "Queue Test Approval",
-                KEY_MCP_TEST_QUEUED_APPROVAL,
-                "pv_mcp_test_app",
-                BG_CARD_ALT,
-            ),
-            styled_text(
-                b,
-                SharedString::of("Synthetic request with no channel_id: approving it only produces a validation error and never sends anything."),
-                11.0,
-                TEXT_MUTED,
-            ),
-        ],
-    ));
-    let approvals_card = build_mcp_section(
-        b,
-        "Pending Approvals (In-App Gate)",
-        Some(SharedString::of(
-            "All mutating API tool calls stop here until you click Approve or Deny. High-risk requests require typing APPROVE first.",
-        )),
-        approval_children,
-    );
+            let mut cat_cards: Vec<AnySlot> = Vec::new();
+            let mut flat_tool_idx: usize = 0;
 
-    // --- Recent approval history / results ---------------------------------
-    let mut history_children: Vec<AnySlot> = Vec::new();
-    if history.is_empty() {
-        history_children.push(styled_text(
-            b,
-            SharedString::of("No decided approvals yet."),
-            12.0,
-            TEXT_MUTED,
-        ));
-    } else {
-        for req in &history {
-            let mut lines: Vec<AnySlot> = Vec::new();
-            let (badge_bg, status_text) = match req.status {
-                ApprovalStatus::Completed => (BG_SUCCESS, "completed"),
-                ApprovalStatus::Failed => (BG_DANGER, "failed"),
-                ApprovalStatus::Denied => (BG_DANGER, "denied"),
-                ApprovalStatus::Cancelled => (BG_PILL, "cancelled"),
-                ApprovalStatus::Expired => (BG_WARN_BTN, "expired"),
-                ApprovalStatus::Approved => (BG_ACCENT, "approved"),
-                ApprovalStatus::Executing => (BG_ACCENT, "executing"),
-                ApprovalStatus::Pending => (BG_PILL, "pending"),
-            };
-            let mut tags_st = Style::row();
-            tags_st.wrap = true;
-            tags_st.gap = Some(6.0);
-            tags_st.align = Some(ALIGN_CENTER);
-            tags_st.gap = Some(6.0);
-            lines.push(b.div_box(
-                Some(false),
-                Some(&tags_st),
+            for (cat_idx, (cat_name, tools)) in cats.iter().enumerate() {
+                let cat_total = tools.len();
+                let cat_enabled = tools
+                    .iter()
+                    .filter(|t| cfg.is_tool_enabled(&t.name))
+                    .count();
+                let all_on = cat_enabled == cat_total;
+                let expanded = expanded_set.contains(cat_name);
+                let cat_label = format!(
+                    "{} {}",
+                    if expanded { "▾" } else { "▸" },
+                    cat_name
+                        .split(['_', '-'])
+                        .filter(|w| !w.is_empty())
+                        .map(|w| {
+                            let mut ch = w.chars();
+                            match ch.next() {
+                                Some(first) => format!("{}{}", first.to_uppercase(), ch.as_str()),
+                                None => String::new(),
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+
+                let mut left_st = Style::row();
+                left_st.grow = Some(1.0);
+                left_st.gap = Some(8.0);
+                left_st.align = Some(ALIGN_CENTER);
+                left_st.pointer = true;
+                let cat_left = b.div_box(
+                    Some(false),
+                    Some(&left_st),
+                    Some((KEY_MCP_CAT_EXPAND_BASE + cat_idx as u64, "pv_mcp_cat_exp")),
+                    vec![
+                        styled_text_weighted(
+                            b,
+                            SharedString::from_owned(cat_label),
+                            13.0,
+                            TEXT_PRIMARY,
+                            Some(WEIGHT_SEMIBOLD),
+                        ),
+                        build_badge(
+                            b,
+                            format!("{cat_enabled}/{cat_total}"),
+                            if cat_enabled == 0 {
+                                BG_PILL
+                            } else if all_on {
+                                BG_ACCENT
+                            } else {
+                                BG_WARN_BTN
+                            },
+                        ),
+                    ],
+                );
+
+                let cat_switch = b.switch_only(
+                    "pv_mcp_cat_sw",
+                    all_on,
+                    KEY_MCP_CAT_TOGGLE_BASE + cat_idx as u64,
+                );
+
+                let mut hdr_row_st = Style::row();
+                hdr_row_st.width = Some(Length::Fraction(1.0));
+                hdr_row_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+                hdr_row_st.align = Some(ALIGN_CENTER);
+                hdr_row_st.padding = Some([8.0, 10.0, 8.0, 10.0]);
+                let cat_hdr = b.div_box(
+                    Some(false),
+                    Some(&hdr_row_st),
+                    None,
+                    vec![cat_left, cat_switch],
+                );
+
+                let mut card_children: Vec<AnySlot> = vec![cat_hdr];
+
+                if expanded {
+                    let mut list_st = Style::column();
+                    list_st.gap = Some(4.0);
+                    list_st.padding = Some([4.0, 10.0, 10.0, 22.0]);
+                    let mut tool_rows: Vec<AnySlot> = Vec::with_capacity(tools.len());
+                    for (local_i, tool) in tools.iter().enumerate() {
+                        let global_idx = flat_tool_idx + local_i;
+                        let is_on = cfg.is_tool_enabled(&tool.name);
+                        let title_text = tool.display_title();
+                        let id_text = tool.name.clone();
+
+                        let mut label_group_st = Style::row();
+                        label_group_st.grow = Some(1.0);
+                        label_group_st.wrap = true;
+                        label_group_st.gap = Some(6.0);
+                        label_group_st.align = Some(ALIGN_CENTER);
+
+                        let mut label_children = vec![
+                            styled_text_weighted(
+                                b,
+                                SharedString::from_owned(title_text),
+                                12.5,
+                                if is_on { TEXT_PRIMARY } else { TEXT_MUTED },
+                                Some(500.0),
+                            ),
+                            styled_text(
+                                b,
+                                SharedString::from_owned(id_text),
+                                11.0,
+                                TEXT_MUTED,
+                            ),
+                        ];
+                        if super::mcp::ui_backend::is_supported_ui_tool(&tool.name) || tool.local {
+                            label_children.push(build_badge(b, "UI".to_string(), BG_ACCENT));
+                        }
+                        if tool.risk != "read" {
+                            label_children.push(build_badge(
+                                b,
+                                tool.risk.clone(),
+                                BG_PILL,
+                            ));
+                        }
+
+                        let label_group = b.div_box(
+                            Some(false),
+                            Some(&label_group_st),
+                            None,
+                            label_children,
+                        );
+
+                        let tool_sw = b.switch_only(
+                            "pv_mcp_tl_sw",
+                            is_on,
+                            KEY_MCP_TOOL_TOGGLE_BASE + global_idx as u64,
+                        );
+
+                        let mut row_st = Style::row();
+                        row_st.width = Some(Length::Fraction(1.0));
+                        row_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+                        row_st.align = Some(ALIGN_CENTER);
+                        row_st.gap = Some(8.0);
+                        row_st.padding = Some([6.0, 10.0, 6.0, 10.0]);
+                        row_st.radius = Some(6.0);
+                        row_st.background = Some(BG_INPUT);
+                        row_st.border = Some((1.0, BORDER_SUBTLE));
+                        tool_rows.push(b.div_box(
+                            Some(false),
+                            Some(&row_st),
+                            None,
+                            vec![label_group, tool_sw],
+                        ));
+                    }
+                    card_children.push(b.div_box(Some(true), Some(&list_st), None, tool_rows));
+                }
+
+                flat_tool_idx += tools.len();
+
+                let mut cat_card_st = Style::column();
+                cat_card_st.radius = Some(8.0);
+                cat_card_st.background = Some(BG_CARD_ALT);
+                cat_card_st.border = Some((1.0, BORDER_SUBTLE));
+                cat_cards.push(b.div_box(Some(true), Some(&cat_card_st), None, card_children));
+            }
+
+            let mut tools_body = vec![toolbar_row];
+            tools_body.extend(cat_cards);
+
+            build_mcp_section(
+                b,
+                "Tool Catalog & Per-Tool Controls",
+                Some(SharedString::from_owned(format!(
+                    "{enabled_tools} of {total_tools} tools enabled across {} categories. Disabled tools are hidden from tools/list and blocked at runtime.",
+                    cats.len()
+                ))),
+                tools_body,
+            )
+        }
+        _ => {
+            let mut log_rows: Vec<AnySlot> = Vec::new();
+            if audit_rows.is_empty() {
+                log_rows.push(label_text(b, "No audit entries recorded yet.", 12.0, TEXT_MUTED));
+            } else {
+                for row in audit_rows.iter().rev() {
+                    let ts = row.get("ts").and_then(Value::as_str).unwrap_or("");
+                    let short_ts = ts.get(11..19).unwrap_or(ts);
+                    let event = row.get("event").and_then(Value::as_str).unwrap_or("event");
+                    let mut rest = row.clone();
+                    if let Some(obj) = rest.as_object_mut() {
+                        obj.remove("ts");
+                        obj.remove("event");
+                    }
+                    log_rows.push(styled_text(
+                        b,
+                        SharedString::from_owned(format!(
+                            "{short_ts}  {event}  {}",
+                            compact_json(&rest, 110)
+                        )),
+                        11.0,
+                        TEXT_PRIMARY,
+                    ));
+                }
+            }
+            let mut log_box_st = Style::column();
+            log_box_st.gap = Some(4.0);
+            log_box_st.padding = Some([10.0, 12.0, 10.0, 12.0]);
+            log_box_st.radius = Some(6.0);
+            log_box_st.background = Some(BG_INPUT);
+            log_box_st.border = Some((1.0, BORDER_SUBTLE));
+            let log_box = b.div_box(Some(true), Some(&log_box_st), None, log_rows);
+            let audit_card = build_mcp_section(
+                b,
+                "Audit Log (Redacted, Newest First)",
                 None,
                 vec![
-                    build_badge(b, status_text.to_string(), badge_bg),
-                    build_badge(b, format!("{} {}", req.method, req.tool), BG_PILL),
-                    build_badge(b, req.risk.as_str().to_string(), BG_PILL),
+                    log_box,
+                    build_styled_button(
+                        b,
+                        "Clear Audit Log",
+                        KEY_MCP_CLEAR_AUDIT,
+                        "pv_mcp_clr_aud",
+                        BG_CARD_ALT,
+                    ),
                 ],
-            ));
-            lines.push(styled_text(
-                b,
-                SharedString::from_owned(format!(
-                    "{} {} — {} (target: {})",
-                    req.id,
-                    req.path,
-                    req.summary,
-                    clip_chars(&req.target, 120)
-                )),
-                12.0,
-                TEXT_PRIMARY,
-            ));
-            let decided = format!(
-                "Decided: {} by {}",
-                req.decided_at.map(super::mcp::iso_time).unwrap_or_else(|| "—".to_string()),
-                req.decided_by.as_deref().unwrap_or("—")
             );
-            let executed = req
-                .executed_at
-                .map(super::mcp::iso_time)
-                .unwrap_or_else(|| "—".to_string());
-            lines.push(styled_text(
-                b,
-                SharedString::from_owned(format!("{decided}   Executed: {executed}")),
-                11.0,
-                TEXT_MUTED,
-            ));
-            if let Some(note) = req.decision_note.as_deref().or(req.result_note.as_deref()) {
-                lines.push(styled_text(
-                    b,
-                    SharedString::from_owned(format!("Note: {}", clip_chars(note, 180))),
-                    11.0,
-                    TEXT_MUTED,
-                ));
-            }
-            if let Some(err) = &req.error {
-                let code = err.get("code").and_then(Value::as_str).unwrap_or("");
-                let msg = err
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .unwrap_or_else(|| compact_json(err, 200));
-                lines.push(styled_text(
-                    b,
-                    SharedString::from_owned(if code.is_empty() {
-                        format!("Error: {msg}")
-                    } else {
-                        format!("Error [{code}]: {msg}")
-                    }),
-                    12.0,
-                    Hsla { h: 0.0, s: 0.85, l: 0.65, a: 1.0 },
-                ));
-            }
-            if let Some(result) = &req.result {
-                lines.push(styled_text(
-                    b,
-                    SharedString::from_owned(format!("Result: {}", compact_json(result, 260))),
-                    12.0,
-                    TEXT_PRIMARY,
-                ));
-            }
-            let mut col = Style::column();
-            col.gap = Some(4.0);
-            col.padding = Some([8.0, 10.0, 8.0, 10.0]);
-            col.radius = Some(6.0);
-            col.background = Some(BG_CARD_ALT);
-            col.border = Some((1.0, BORDER_SUBTLE));
-            history_children.push(b.div_box(Some(true), Some(&col), None, lines));
-        }
-    }
-    let history_card = build_mcp_section(
-        b,
-        "Approval History & Results (Newest First)",
-        Some(SharedString::of("Shows the last 10 decided requests, including execution results and errors.")),
-        history_children,
-    );
 
-    // --- Audit log card -----------------------------------------------------
-    let audit_lines: Vec<String> = audit_rows
-        .iter()
-        .rev()
-        .map(|row| {
-            let ts = row.get("ts").and_then(Value::as_str).unwrap_or("");
-            let event = row.get("event").and_then(Value::as_str).unwrap_or("event");
-            let mut rest = row.clone();
-            if let Some(obj) = rest.as_object_mut() {
-                obj.remove("ts");
-                obj.remove("event");
-            }
-            format!("{}  {}  {}", ts, event, compact_json(&rest, 160))
-        })
-        .collect();
-    let audit_body = if audit_lines.is_empty() {
-        "No audit entries yet.".to_string()
-    } else {
-        audit_lines.join("\n")
+            let mut risk_row_st = Style::row();
+            risk_row_st.wrap = true;
+            risk_row_st.gap = Some(6.0);
+            let muted_pill = |label: String| -> AnySlot {
+                let mut st = Style::row();
+                st.align = Some(ALIGN_CENTER);
+                st.padding = Some([4.0, 10.0, 4.0, 10.0]);
+                st.radius = Some(6.0);
+                st.background = Some(BG_INPUT);
+                st.border = Some((1.0, BORDER_SUBTLE));
+                let txt = styled_text(b, SharedString::from_owned(label), 12.0, TEXT_PRIMARY);
+                b.div_box(Some(false), Some(&st), None, vec![txt])
+            };
+            let risk_pills = b.div_box(
+                Some(false),
+                Some(&risk_row_st),
+                None,
+                vec![
+                    muted_pill(format!("Read {}", by_risk["read"].as_u64().unwrap_or(0))),
+                    muted_pill(format!("Write {}", by_risk["write"].as_u64().unwrap_or(0))),
+                    muted_pill(format!("Admin {}", by_risk["admin"].as_u64().unwrap_or(0))),
+                    muted_pill(format!(
+                        "Destructive {}",
+                        by_risk["destructive"].as_u64().unwrap_or(0)
+                    )),
+                    muted_pill(format!(
+                        "Sensitive {}",
+                        by_risk["sensitive"].as_u64().unwrap_or(0)
+                    )),
+                ],
+            );
+            let categories: Vec<String> = reg["by_category"]
+                .as_object()
+                .map(|m| {
+                    m.iter()
+                        .take(10)
+                        .map(|(k, v)| format!("{k}: {}", v.as_u64().unwrap_or(0)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let catalog_card = build_mcp_section(
+                b,
+                "Catalog & Registry Breakdown",
+                None,
+                vec![
+                    risk_pills,
+                    styled_text(
+                        b,
+                        SharedString::from_owned(format!(
+                            "Registry ({} total): {} implemented · {} documented · {} unsupported",
+                            reg["total"].as_u64().unwrap_or(0),
+                            reg_status["implemented"].as_u64().unwrap_or(0),
+                            reg_status["documented"].as_u64().unwrap_or(0),
+                            reg_status["unsupported"].as_u64().unwrap_or(0),
+                        )),
+                        12.0,
+                        TEXT_PRIMARY,
+                    ),
+                    styled_text(
+                        b,
+                        SharedString::from_owned(format!(
+                            "Top categories: {}",
+                            if categories.is_empty() { "none".to_string() } else { categories.join(" · ") }
+                        )),
+                        11.0,
+                        TEXT_MUTED,
+                    ),
+                ],
+            );
+
+            let mut col_st = Style::column();
+            col_st.gap = Some(10.0);
+            b.div_box(Some(true), Some(&col_st), None, vec![audit_card, catalog_card])
+        }
     };
-    let audit_card = build_mcp_section(
-        b,
-        "Audit Log (Redacted, Newest First)",
-        Some(SharedString::from_owned(audit_body)),
-        vec![build_styled_button(
-            b,
-            "Clear Audit Log",
-            KEY_MCP_CLEAR_AUDIT,
-            "pv_mcp_clr_aud",
-            BG_CARD_ALT,
-        )],
-    );
 
     let mut col_st = Style::column();
-    col_st.gap = Some(12.0);
+    col_st.gap = Some(10.0);
     b.div_box(
         Some(true),
         Some(&col_st),
         None,
-        vec![
-            header_card,
-            catalog_card,
-            mode_card,
-            security_card,
-            approvals_card,
-            history_card,
-            audit_card,
-        ],
+        vec![header_card, kpi_strip, subtab_bar, body_slot],
     )
 }
-
 unsafe fn build_card(
     b: &Builders,
     title: &'static str,

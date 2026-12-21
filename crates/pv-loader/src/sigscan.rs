@@ -100,6 +100,33 @@ pub fn find_text_section(base: usize) -> Option<(usize, usize)> {
     None
 }
 
+/// Resolves a hook target by checking `base + rva` against `expected_prologue`
+/// first (O(1)). If that fails (e.g. after a minor Discord Phoenix update shifts
+/// RVAs) and `fallback_sig` is provided, scans `.text` for a single unique match.
+pub fn resolve_hook(
+    base: usize,
+    rva: usize,
+    expected_prologue: &[u8],
+    fallback_sig: Option<&str>,
+) -> Result<usize, String> {
+    if rva != 0 {
+        let target = base + rva;
+        if is_readable(target, expected_prologue.len()) {
+            let actual =
+                unsafe { std::slice::from_raw_parts(target as *const u8, expected_prologue.len()) };
+            if actual == expected_prologue {
+                return Ok(target);
+            }
+        }
+    }
+    match fallback_sig {
+        Some(sig) if !sig.is_empty() => scan_text_unique(base, sig, expected_prologue),
+        _ => Err(format!(
+            "prologue mismatch at RVA {rva:#x} and no fallback signature configured"
+        )),
+    }
+}
+
 /// Scans the `.text` section of `base` for a unique match of `sig` whose leading
 /// bytes also match `expected_prologue`.
 pub fn scan_text_unique(

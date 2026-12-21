@@ -33,7 +33,11 @@
   - `.rdata` `0x143ca181`: `rail-guild`（被 `.text` `0x26b2809` 引用）
   - `.rdata` `0x143be612`: `guild-rail`
   - `.rdata` `0x1463a037` / `0x141ba98e`: `quick-switcher`
-- **已確認 `ActionHandler` vtable 與完整派發鏈（`Discord.exe` `2.0.101989`）**：
+- **自動定位與 Build ID（2026-12-22）**：
+  - `crates/pv-loader/build.rs`：每次建置自動遞增 `target/.pv_build_count` 並產生 FNV-1a 短雜湊，透過 `PV_BUILD_COUNT` / `PV_BUILD_ID` / `PV_BUILD_LABEL` 編譯期注入，顯示於 Vencord 分頁（`pages.rs`）。
+  - `crates/pv-loader/src/sigscan.rs`：新增 `resolve_hook(base, rva, expected_prologue, fallback_sig)`（先 O(1) 檢查 RVA，不符才掃 `.text` 唯一簽章，fail-closed），已接上 `ui_accesskit.rs` 的三個 hook（`accesskit_update` 40B、`accesskit_adapter_new` 40B、`gpui_handle_a11y_action` 48B，均在 `2.0.101989` 驗證唯一）。
+  - `pages.rs` 已依使用者指示準備一併提交；技術文件已補寫至 `docs/technical/mcp-ui-mode-2.0.101989.md`。
+- **已完成 `ActionHandler` vtable 與完整派發鏈（`Discord.exe` `2.0.101989`）**：
   - Captured vtable RVA：`0x18a787d0`（`+0x00` drop `0xf04d8d0`、`+0x08` size `0x18`、`+0x10` align `0x08`、`+0x18` `do_action` `0xee9c810`）。
   - Live 驗證 inner callback：`[action_data + 0x20]` vtable RVA `0x17e8a590`，`inner_fn_rva = 0xb8b0cc0`（log: `queuing accessibility action for window ...` at `.rdata` `0x17e82dec`）。
   - `0xb8b0cc0` 呼叫 `0xcf36280` 消費 `ActionRequest`（確認 `data_tag == -1` 為 None、`data_tag == 1` 為 Value，offset `+0x00` / `+0x40` layout 與 `RawActionRequest` 一致）。

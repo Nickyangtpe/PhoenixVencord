@@ -48,6 +48,18 @@ pub const RVA_GPUI_HANDLE_A11Y_ACTION: usize = 0x0b96_3fa0;
 pub const PROLOGUE_GPUI_HANDLE_A11Y_ACTION: [u8; 12] = [
     0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53,
 ];
+/// Unique 48-byte `.text` signature for `Window::handle_accessibility_action`
+/// (verified unique on `Discord.exe` `2.0.101989`) so minor updates can
+/// auto-relocate when the hardcoded RVA shifts.
+pub const SIG_GPUI_HANDLE_A11Y_ACTION: &str =
+    "55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 18 01 00 00 48 8d ac 24 80 00 00 00 48 c7 85 90 00 00 00 fe ff ff ff 4c 89 c3 48 89 95 80 00 00 00";
+
+/// Unique 40-byte `.text` signatures for auto-relocating `accesskit_update`
+/// and `accesskit_adapter_new` (verified unique on `Discord.exe` `2.0.101989`).
+pub const SIG_ACCESSKIT_UPDATE: &str =
+    "55 56 57 53 48 81 ec 28 01 00 00 48 8d ac 24 80 00 00 00 48 c7 85 a0 00 00 00 fe ff ff ff 48 8b 09 48 8b 81 80 19 00 00";
+pub const SIG_ACCESSKIT_ADAPTER_NEW: &str =
+    "55 41 56 56 57 53 48 81 ec a0 05 00 00 48 8d ac 24 80 00 00 00 48 c7 85 18 05 00 00 fe ff ff ff 4c 89 cf 4c 89 c3 48 89";
 
 /// GPUI `Window::dispatch_action_on_node(window, node_id, action_data, action_vtable, cx)`.
 pub const RVA_GPUI_DISPATCH_ACTION: usize = 0x0b96_a100;
@@ -842,19 +854,22 @@ fn install_single_detour(
     base: usize,
     rva: usize,
     expected: &[u8],
+    fallback_sig: Option<&str>,
     detour_fn: usize,
     name: &str,
-) -> Result<u64, String> {
-    if rva == 0 || expected.len() < 12 {
-        return Err(format!("{name}: unavailable on this build"));
+) -> Result<(usize, u64), String> {
+    if expected.len() < 12 {
+        return Err(format!("{name}: invalid prologue spec"));
     }
-    let target = base + rva;
-    if !is_readable(target, expected.len()) {
-        return Err(format!("{name}: target {target:#x} unreadable"));
-    }
-    let actual = unsafe { std::slice::from_raw_parts(target as *const u8, expected.len()) };
-    if actual != expected {
-        return Err(format!("{name}: prologue mismatch at {target:#x}"));
+    let target = match crate::sigscan::resolve_hook(base, rva, expected, fallback_sig) {
+        Ok(addr) => addr,
+        Err(e) => return Err(format!("{name}: {e}")),
+    };
+    let resolved_rva = target.saturating_sub(base);
+    if resolved_rva != rva {
+        crate::early_log(format!(
+            "ui_accesskit: auto-relocated {name} from RVA {rva:#x} -> {resolved_rva:#x}"
+        ));
     }
     let page = unsafe {
         detour::alloc_exec_page().ok_or_else(|| format!("{name}: VirtualAlloc failed"))?
@@ -865,7 +880,7 @@ fn install_single_detour(
     }
     let patch = detour::encode_abs_jmp_rax(detour_fn as u64);
     crate::apply_patch(target, &patch)?;
-    Ok(page as usize as u64)
+    Ok((resolved_rva, page as usize as u64))
 }
 
 pub fn install(base: usize) -> Result<(), String> {
@@ -883,15 +898,15 @@ pub fn install(base: usize) -> Result<(), String> {
             base,
             prof.rva_accesskit_update,
             prof.accesskit_update_prologue,
+            Some(SIG_ACCESSKIT_UPDATE),
             accesskit_update_detour as *const () as usize,
             "accesskit_update",
         ) {
-            Ok(tramp) => {
+            Ok((resolved_rva, tramp)) => {
                 UPDATE_TRAMP.store(tramp, Ordering::Release);
                 installed_any = true;
                 crate::early_log(format!(
-                    "ui_accesskit: hooked accesskit_update at RVA {:#x}",
-                    prof.rva_accesskit_update
+                    "ui_accesskit: hooked accesskit_update at RVA {resolved_rva:#x}"
                 ));
             }
             Err(e) => notes.push(e),
@@ -903,15 +918,15 @@ pub fn install(base: usize) -> Result<(), String> {
             base,
             prof.rva_accesskit_adapter_new,
             prof.accesskit_adapter_new_prologue,
+            Some(SIG_ACCESSKIT_ADAPTER_NEW),
             adapter_new_detour as *const () as usize,
             "accesskit_adapter_new",
         ) {
-            Ok(tramp) => {
+            Ok((resolved_rva, tramp)) => {
                 ADAPTER_NEW_TRAMP.store(tramp, Ordering::Release);
                 installed_any = true;
                 crate::early_log(format!(
-                    "ui_accesskit: hooked accesskit_adapter_new at RVA {:#x}",
-                    prof.rva_accesskit_adapter_new
+                    "ui_accesskit: hooked accesskit_adapter_new at RVA {resolved_rva:#x}"
                 ));
             }
             Err(e) => notes.push(e),
@@ -923,14 +938,15 @@ pub fn install(base: usize) -> Result<(), String> {
             base,
             RVA_GPUI_HANDLE_A11Y_ACTION,
             &PROLOGUE_GPUI_HANDLE_A11Y_ACTION,
+            Some(SIG_GPUI_HANDLE_A11Y_ACTION),
             handle_a11y_action_detour as *const () as usize,
             "gpui_handle_a11y_action",
         ) {
-            Ok(tramp) => {
+            Ok((resolved_rva, tramp)) => {
                 HANDLE_A11Y_TRAMP.store(tramp, Ordering::Release);
                 installed_any = true;
                 crate::early_log(format!(
-                    "ui_accesskit: hooked gpui_handle_a11y_action at RVA {RVA_GPUI_HANDLE_A11Y_ACTION:#x}"
+                    "ui_accesskit: hooked gpui_handle_a11y_action at RVA {resolved_rva:#x}"
                 ));
             }
             Err(e) => notes.push(e),

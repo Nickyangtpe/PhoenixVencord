@@ -99,9 +99,24 @@ Per user direction, `UiInteraction` mode is pivoting away from external `IUIAuto
 - Confirm and commit the GPUI `MCP` tab UI changes in `crates/pv-loader/src/embedded/pages.rs`.
 - Optional: add dedicated UI guild-selection navigation helper if needed for automated channel/message switching when no guild is initially selected.
 
-## Inferences & Unknowns
+## Live Verification Update (Embedded AccessKit, `2.0.101989`)
 
-- **Observed & Verified**: `get_current_user`, `get_basic_guild`, `list_guild_channels` (10 channels), `list_messages` (with message IDs and content), `send_message` (`dry_run` + `approval_required` + `cancel_approval`), and `unsupported_in_ui_mode` rejection on `local/phoenix-iso-test/Discord.exe`.
-- **Unverified Live**:
-  - `list_private_channels` returned `0` items when `rail-home` was selected on the Friends tab because DM entries in the sidebar may use a different `AutomationId` than `channel-actions-<id>` (needs a targeted UIA dump on the `rail-home` DM list).
-  - Live `send_message` after human `Approve` (typing into `Edit#chat-composer` + `VK_RETURN`) was verified by unit tests (`FakeUiDriver`) and COM `SetValue` inspection, not yet by sending a real message on a live channel.
+- **Observed & Verified**:
+  - Replaced external `IUIAutomation` / `HWND` / `PostMessageW` with in-process `EmbeddedAccessKitDriver` (`crates/pv-loader/src/embedded/ui_accesskit.rs`).
+  - Verified live hooks on `local/phoenix-iso-test/Discord.exe` with zero crashes:
+    - `accesskit_update` (`RVA 0x0f0a_01a0`, unique 40-byte auto-relocation signature)
+    - `accesskit_adapter_new` (`RVA 0x0da4_94c9`, unique 40-byte auto-relocation signature)
+    - `gpui_handle_a11y_action` (`RVA 0x0b96_3fa0`, unique 48-byte auto-relocation signature)
+  - Verified `accesskit::Node` (`0x80` bytes) layout: `+0x70 actions: u32` bitmask (`rail-home`/`rail-guild` = `0x3` Click|Focus; `user-panel-account` = `0x1b` Click|Focus|Collapse|Expand).
+  - Verified `ActionHandler::do_action` (`vtable 0x18a7_87d0`, `+0x18` `0xee9c810`) -> inner callback `0xb8b0cc0` -> `0xcf36280` -> `0xcf369b0` -> `0xcfe4d80` -> `0xb81fe30` -> `0xb885800` -> `0xb963fa0` (`handle_accessibility_action`).
+  - Verified `handle_accessibility_action` (`0xb963fa0`) checks custom handlers at `[window + 0x2918]` and falls back only to `Click` (`0`), `Focus` (`1`), and `Blur` (`2`); unhandled actions log `"Unhandled a11y action: "` (`.rdata` `0x17e88ff0`).
+  - Verified `DispatchTree.nodes.len()` at `[window + 0xa80 + 0x58]` (`0xad8`, observed `3817`).
+  - Verified `nav::JumpToGuild` (`vtable 0x1720_e4e8`) expects a rail index (`Ctrl/Cmd + 1–9`), not a guild snowflake ID.
+  - Verified `nav::QuickSwitcher` (`vtable 0x1720_f128`, ZST) executes cleanly on the UI thread via `dispatch_action_on_node` (`0xb96a100`).
+  - Verified AccessKit Link nodes (`role=0x5`) carry route URLs (e.g. `"/channels/@me/<channel_id>"`) in `placeholder` even when `author_id` is empty.
+  - Live `send_message` in `ui_interaction` mode returned `status: "ok"`, `method: "embedded_accesskit"`, `sent: true` after matching the Link route and dispatching to `chat-composer`.
+- **Inferences & Unknowns**:
+  - Actual server-side message submission after `SetValue` + `Click` on `chat-composer` still needs confirmation (may require an explicit `Enter` / submit button action).
+  - `nav::QuickSwitcher` did not open the modal when dispatched with `node = tree_len - 1`; the exact `DispatchNodeId` / listener table registration still needs to be located.
+  - `crates/pv-loader/build.rs` now generates `PV_BUILD_COUNT`, `PV_BUILD_ID`, and `PV_BUILD_LABEL` on every build and displays them on the Vencord settings tab (`crates/pv-loader/src/embedded/pages.rs`).
+  - `crates/pv-loader/src/sigscan.rs` now provides `resolve_hook` (O(1) RVA check with fail-closed unique `.text` signature fallback), wired into all three `ui_accesskit` hooks.
