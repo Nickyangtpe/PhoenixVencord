@@ -24,6 +24,7 @@ pub mod sidebar;
 pub mod stub;
 pub mod style;
 pub mod context_menu;
+pub mod ui_accesskit;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -48,6 +49,9 @@ pub fn install(base: usize) -> Result<(), String> {
     }
     if let Err(e) = message_logger_ui::install(base) {
         crate::early_log(format!("message_logger_ui hook install note: {e}"));
+    }
+    if let Err(e) = ui_accesskit::install(base) {
+        crate::early_log(format!("ui_accesskit hook install note: {e}"));
     }
     Ok(())
 }

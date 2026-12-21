@@ -1102,9 +1102,16 @@ pub fn execute_approved_tool(tool_name: &str, args: &Value) -> Result<Value, Api
         .lock()
         .map(|s| s.config.clone())
         .unwrap_or_default();
+    if !cfg.is_tool_enabled(tool_name) {
+        return Err(ApiError::new(
+            "tool_disabled",
+            format!("Tool '{tool_name}' is disabled in MCP settings."),
+            false,
+        ));
+    }
     if cfg.mode == McpMode::UiInteraction {
         super::ui_backend::execute_ui_tool_with(
-            &super::ui_backend::Win32UiaDriver,
+            &super::ui_backend::EmbeddedAccessKitDriver,
             tool_name,
             args,
             Some(&cfg),
@@ -1488,12 +1495,64 @@ pub fn dispatch_tool(state: &mut McpState, name: &str, raw_args: Value, now: u64
     };
     let requested_echo = requested_budget.as_ref();
 
-    let result = dispatch_inner(state, tool, Value::Object(obj), now);
+    let started = std::time::Instant::now();
+    let result = dispatch_inner(state, tool, Value::Object(obj.clone()), now);
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let outcome = if result.get("error").is_some() {
+        "error"
+    } else if let Some(st) = result.get("status").and_then(Value::as_str) {
+        st
+    } else {
+        "ok"
+    };
+    let error_code = result
+        .get("error")
+        .and_then(|e| e.get("code"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let args_preview = super::audit::preview_args(&Value::Object(obj));
+    if name != "get_audit_log" {
+        let mut fields = json!({
+            "tool": name,
+            "mode": state.config.mode.as_str(),
+            "risk": tool.risk,
+            "outcome": outcome,
+            "duration_ms": duration_ms,
+            "args": args_preview,
+        });
+        if let Some(code) = &error_code {
+            if let Some(m) = fields.as_object_mut() {
+                m.insert("code".to_string(), json!(code));
+            }
+        }
+        state.push_audit("tool_called", fields);
+    }
+    if !cfg!(test) {
+        let code_part = error_code
+            .as_deref()
+            .map(|c| format!(" code={c}"))
+            .unwrap_or_default();
+        crate::early_log(format!(
+            "[mcp] tool={name} mode={} outcome={outcome}{code_part} duration_ms={duration_ms}",
+            state.config.mode.as_str()
+        ));
+    }
     limit_response(result, maximum, requested_echo, HARD_RESPONSE_BYTES)
 }
 
 fn dispatch_inner(state: &mut McpState, tool: &ToolDef, raw_args: Value, now: u64) -> Value {
     let name = tool.name.as_str();
+    if !state.config.is_tool_enabled(name) {
+        state.push_audit("tool_disabled_blocked", json!({"tool": name}));
+        return error_envelope(
+            name,
+            &ApiError::new(
+                "tool_disabled",
+                format!("Tool '{name}' is disabled in MCP settings."),
+                false,
+            ),
+        );
+    }
     let (args, dry_run) = match validate_and_prepare(tool, &raw_args) {
         Ok(v) => v,
         Err(err) => return error_envelope(name, &err),
@@ -1529,7 +1588,7 @@ fn dispatch_inner(state: &mut McpState, tool: &ToolDef, raw_args: Value, now: u6
     if risk == RiskLevel::Read {
         let result = if state.config.mode == McpMode::UiInteraction {
             super::ui_backend::execute_ui_tool_with(
-                &super::ui_backend::Win32UiaDriver,
+                &super::ui_backend::EmbeddedAccessKitDriver,
                 name,
                 &args,
                 Some(&state.config),
@@ -1618,7 +1677,7 @@ fn dispatch_inner(state: &mut McpState, tool: &ToolDef, raw_args: Value, now: u6
     // Approval requirement disabled by the operator: execute directly.
     let outcome = if state.config.mode == McpMode::UiInteraction {
         super::ui_backend::execute_ui_tool_with(
-            &super::ui_backend::Win32UiaDriver,
+            &super::ui_backend::EmbeddedAccessKitDriver,
             name,
             &args,
             Some(&state.config),

@@ -40,7 +40,7 @@ pub use http::{DEFAULT_RESPONSE_BYTES, HARD_RESPONSE_BYTES};
 pub use token::{looks_like_discord_token, remember_auth_token};
 
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -214,6 +214,8 @@ pub struct McpConfig {
     pub allowed_channels: Vec<String>,
     /// Optional allow-list for guild IDs (empty = unrestricted).
     pub allowed_guilds: Vec<String>,
+    /// Tools explicitly disabled by the user in the GPUI Tool Catalog.
+    pub disabled_tools: HashSet<String>,
 }
 
 impl Default for McpConfig {
@@ -229,6 +231,7 @@ impl Default for McpConfig {
             allowed_users: Vec::new(),
             allowed_channels: Vec::new(),
             allowed_guilds: Vec::new(),
+            disabled_tools: HashSet::new(),
         }
     }
 }
@@ -237,6 +240,10 @@ impl McpConfig {
     pub fn clamped_ttl(&self) -> u64 {
         self.approval_ttl_secs
             .clamp(MIN_APPROVAL_TTL_SECS, MAX_APPROVAL_TTL_SECS)
+    }
+
+    pub fn is_tool_enabled(&self, name: &str) -> bool {
+        !self.disabled_tools.contains(name)
     }
 
     pub fn scope_allows(
@@ -373,12 +380,28 @@ impl AuditEntry {
     /// Compact one-line rendering for the embedded GPUI audit card.
     pub fn display_line(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
-        for key in ["tool", "approval_id", "risk", "actor", "mode", "setting", "value", "port", "code"] {
+        for key in [
+            "tool",
+            "outcome",
+            "duration_ms",
+            "approval_id",
+            "risk",
+            "actor",
+            "mode",
+            "setting",
+            "value",
+            "port",
+            "code",
+            "target",
+            "args",
+            "error",
+        ] {
             if let Some(v) = self.fields.get(key) {
                 let text = match v {
                     Value::String(s) => s.clone(),
                     other => other.to_string(),
                 };
+                let text: String = text.chars().take(72).collect();
                 parts.push(format!("{key}={text}"));
             }
         }
@@ -388,7 +411,7 @@ impl AuditEntry {
                     Value::String(s) => s.clone(),
                     other => other.to_string(),
                 };
-                let text: String = text.chars().take(80).collect();
+                let text: String = text.chars().take(72).collect();
                 parts.push(format!("{k}={text}"));
             }
         }
@@ -753,7 +776,7 @@ pub fn load_mcp_config() -> McpConfig {
     let Ok(raw) = std::fs::read_to_string(&path) else {
         return McpConfig::default();
     };
-    let Ok(v) = serde_json::from_str::<Value>(&raw) else {
+    let Ok(v) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) else {
         return McpConfig::default();
     };
     let mut cfg = McpConfig::default();
@@ -792,6 +815,7 @@ pub fn load_mcp_config() -> McpConfig {
     cfg.allowed_users = read_str_list("allowed_users");
     cfg.allowed_channels = read_str_list("allowed_channels");
     cfg.allowed_guilds = read_str_list("allowed_guilds");
+    cfg.disabled_tools = read_str_list("disabled_tools").into_iter().collect();
     cfg
 }
 
@@ -800,6 +824,8 @@ pub fn save_mcp_config(cfg: &McpConfig) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
+    let mut disabled_sorted: Vec<&String> = cfg.disabled_tools.iter().collect();
+    disabled_sorted.sort();
     let v = json!({
         "enabled": cfg.enabled,
         "mode": cfg.mode.as_str(),
@@ -811,6 +837,7 @@ pub fn save_mcp_config(cfg: &McpConfig) -> Result<(), String> {
         "allowed_users": cfg.allowed_users,
         "allowed_channels": cfg.allowed_channels,
         "allowed_guilds": cfg.allowed_guilds,
+        "disabled_tools": disabled_sorted,
     });
     let json = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
     std::fs::write(&path, json).map_err(|e| e.to_string())
@@ -835,6 +862,17 @@ pub fn bound_port() -> u16 {
 
 pub fn tool_count() -> usize {
     catalog::catalog().tools.len()
+}
+
+pub fn catalog_categories() -> Vec<(String, Vec<&'static catalog::ToolDef>)> {
+    let cat = catalog::catalog();
+    cat.categories_with_tool_indices()
+        .into_iter()
+        .map(|(category, indices)| {
+            let defs = indices.into_iter().map(|i| &cat.tools[i]).collect();
+            (category, defs)
+        })
+        .collect()
 }
 
 /// Safe token summary for the embedded GPUI panel (fingerprint only, never
@@ -1129,7 +1167,11 @@ pub fn handle_jsonrpc(state: &mut McpState, req: &Value, now: u64) -> Value {
         }),
         "tools/list" => {
             let cat = catalog::catalog();
-            let mut tools: Vec<&catalog::ToolDef> = cat.tools.iter().collect();
+            let mut tools: Vec<&catalog::ToolDef> = cat
+                .tools
+                .iter()
+                .filter(|t| state.config.is_tool_enabled(&t.name))
+                .collect();
             tools.sort_by(|a, b| a.name.cmp(&b.name));
             let list: Vec<Value> = tools
                 .iter()
@@ -1142,6 +1184,14 @@ pub fn handle_jsonrpc(state: &mut McpState, req: &Value, now: u64) -> Value {
                     })
                 })
                 .collect();
+            state.push_audit(
+                "tools_listed",
+                json!({
+                    "count": list.len(),
+                    "total": cat.tools.len(),
+                    "mode": state.config.mode.as_str(),
+                }),
+            );
             json!({
                 "jsonrpc": "2.0",
                 "id": id,

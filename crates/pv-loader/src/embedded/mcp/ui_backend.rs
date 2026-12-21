@@ -1,13 +1,15 @@
-//! Windows UI Automation (`IUIAutomation` / AccessKit) backend for MCP
-//! `UiInteraction` mode.
+//! In-process embedded AccessKit UI backend for MCP `UiInteraction` mode.
 //!
-//! Operates strictly on the current process's own Discord Phoenix `Zed::Window`
-//! (`GetCurrentProcessId()`) via `uiautomationcore.dll` COM interfaces:
+//! Replaces the old external `IUIAutomation` COM / `HWND` / `PostMessageW`
+//! window-manipulation driver with direct in-process reading and action
+//! dispatch via `crate::embedded::ui_accesskit`:
+//! - Zero `IUIAutomation` / COM / `HWND` / `PostMessageW`
 //! - Zero self-bot REST calls
 //! - Zero raw token reads
 //! - Respects `read_only`, `require_approval`, and `allowed_*` scope limits
 
 use super::http::ApiError;
+use crate::embedded::ui_accesskit::{self, ActionKind, CachedNode};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -76,7 +78,7 @@ pub fn is_supported_ui_tool(name: &str) -> bool {
 }
 
 pub fn execute_ui_tool(tool_name: &str, args: &Value) -> Result<Value, ApiError> {
-    let driver = Win32UiaDriver;
+    let driver = EmbeddedAccessKitDriver;
     execute_ui_tool_with(&driver, tool_name, args, None)
 }
 
@@ -90,7 +92,7 @@ pub fn execute_ui_tool_with(
         "get_current_user" => {
             let snap = driver.snapshot()?;
             let mut out = json!({
-                "source": "ui_automation",
+                "source": "embedded_accesskit",
                 "window_title": snap.window_title,
                 "display_label": snap.current_user_label,
             });
@@ -105,7 +107,7 @@ pub fn execute_ui_tool_with(
             let snap = driver.snapshot()?;
             let active = snap.guilds.iter().find(|g| g.selected).cloned();
             Ok(json!({
-                "source": "ui_automation",
+                "source": "embedded_accesskit",
                 "window_title": snap.window_title,
                 "active_guild": active.map(|g| json!({"name": g.name, "selected": g.selected})),
                 "visible_guilds": snap.guilds.iter().map(|g| json!({
@@ -163,7 +165,7 @@ pub fn execute_ui_tool_with(
             let found = snap.channels.iter().find(|c| c.id == ch_id);
             if let Some(ch) = found {
                 Ok(json!({
-                    "source": "ui_automation",
+                    "source": "embedded_accesskit",
                     "id": ch.id,
                     "name": ch.name,
                     "type": ch.kind,
@@ -177,7 +179,7 @@ pub fn execute_ui_tool_with(
                 }))
             } else if snap.active_channel_id.as_deref() == Some(ch_id) {
                 Ok(json!({
-                    "source": "ui_automation",
+                    "source": "embedded_accesskit",
                     "id": ch_id,
                     "window_title": snap.window_title,
                     "active": true,
@@ -190,7 +192,7 @@ pub fn execute_ui_tool_with(
             } else {
                 Err(ApiError::new(
                     "ui_channel_not_visible",
-                    format!("Channel '{ch_id}' is not visible in the current UI sidebar."),
+                    format!("Channel '{ch_id}' is not visible in the embedded UI tree."),
                     false,
                 ))
             }
@@ -301,7 +303,7 @@ pub fn execute_ui_tool_with(
             driver.send_chat_message(content)?;
             Ok(json!({
                 "sent": true,
-                "method": "ui_automation",
+                "method": "embedded_accesskit",
                 "channel_id": if ch_id.is_empty() {
                     snap.active_channel_id.unwrap_or_default()
                 } else {
@@ -314,7 +316,7 @@ pub fn execute_ui_tool_with(
             driver.select_home()?;
             let snap = driver.snapshot()?;
             Ok(json!({
-                "source": "ui_automation",
+                "source": "embedded_accesskit",
                 "navigated": "home",
                 "window_title": snap.window_title,
                 "visible_channels": snap.channels.len(),
@@ -373,796 +375,162 @@ fn infer_channel_kind(name: &str) -> &'static str {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Real Windows UI Automation (`IUIAutomation`) Driver
-// ---------------------------------------------------------------------------
+/// Converts a slice of in-process cached AccessKit nodes into a `UiSnapshot`.
+pub fn snapshot_from_nodes(nodes: &[CachedNode]) -> UiSnapshot {
+    let mut snap = UiSnapshot::default();
+    let mut content_by_msg = std::collections::HashMap::<String, String>::new();
+    let mut seen_channels = HashSet::<String>::new();
+    let mut last_sidebar_label: Option<String> = None;
 
-pub struct Win32UiaDriver;
-
-#[cfg(target_os = "windows")]
-mod win32_uia {
-    use super::*;
-    use std::ffi::c_void;
-    use std::ptr::{null, null_mut};
-
-    type Hwnd = *mut c_void;
-    type Hresult = i32;
-    type Bstr = *mut u16;
-    type Bool = i32;
-
-    const COINIT_APARTMENTTHREADED: u32 = 0x2;
-    const CLSCTX_INPROC_SERVER: u32 = 0x1;
-    const RPC_E_CHANGED_MODE: Hresult = -2147417850; // 0x80010106
-
-    const TREE_SCOPE_DESCENDANTS: i32 = 0x4;
-    const UIA_CONTROL_TYPE_PROPERTY_ID: i32 = 30003;
-    const UIA_AUTOMATION_ID_PROPERTY_ID: i32 = 30011;
-
-    const UIA_EDIT_CONTROL_TYPE_ID: i32 = 50004;
-
-    const UIA_INVOKE_PATTERN_ID: i32 = 10000;
-    const UIA_VALUE_PATTERN_ID: i32 = 10002;
-    const UIA_SELECTION_ITEM_PATTERN_ID: i32 = 10010;
-
-    const WM_KEYDOWN: u32 = 0x0100;
-    const WM_KEYUP: u32 = 0x0101;
-    const VK_RETURN: usize = 0x0D;
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Guid {
-        data1: u32,
-        data2: u16,
-        data3: u16,
-        data4: [u8; 8],
-    }
-
-    const CLSID_CUI_AUTOMATION: Guid = Guid {
-        data1: 0xff48dba4,
-        data2: 0x60ef,
-        data3: 0x4201,
-        data4: [0xaa, 0x87, 0x54, 0x10, 0x3e, 0xef, 0x59, 0x4e],
-    };
-
-    const IID_IUI_AUTOMATION: Guid = Guid {
-        data1: 0x30cbe57d,
-        data2: 0xd9d0,
-        data3: 0x452a,
-        data4: [0xab, 0x13, 0x7a, 0xc5, 0xac, 0x48, 0x25, 0xee],
-    };
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Rect {
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
-    }
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Variant {
-        vt: u16,
-        r1: u16,
-        r2: u16,
-        r3: u16,
-        val1: usize,
-        val2: usize,
-    }
-
-    impl Variant {
-        fn empty() -> Self {
-            Self {
-                vt: 0,
-                r1: 0,
-                r2: 0,
-                r3: 0,
-                val1: 0,
-                val2: 0,
-            }
-        }
-        fn from_i32(v: i32) -> Self {
-            Self {
-                vt: 3, // VT_I4
-                r1: 0,
-                r2: 0,
-                r3: 0,
-                val1: v as u32 as usize,
-                val2: 0,
-            }
-        }
-        fn from_bstr(bstr: Bstr) -> Self {
-            Self {
-                vt: 8, // VT_BSTR
-                r1: 0,
-                r2: 0,
-                r3: 0,
-                val1: bstr as usize,
-                val2: 0,
+    for n in nodes {
+        let aid = n.author_id.as_str();
+        if let Some(msg_id) = parse_message_content_auto_id(aid) {
+            if !n.name.is_empty() {
+                content_by_msg.insert(msg_id.to_string(), n.name.clone());
+            } else if !n.value.is_empty() {
+                content_by_msg.insert(msg_id.to_string(), n.value.clone());
             }
         }
     }
 
-    #[link(name = "ole32")]
-    extern "system" {
-        fn CoInitializeEx(pv_reserved: *mut c_void, dw_co_init: u32) -> Hresult;
-        fn CoUninitialize();
-        fn CoCreateInstance(
-            rclsid: *const Guid,
-            p_unk_outer: *mut c_void,
-            dw_cls_context: u32,
-            riid: *const Guid,
-            ppv: *mut *mut c_void,
-        ) -> Hresult;
-    }
-
-    #[link(name = "oleaut32")]
-    extern "system" {
-        fn SysAllocString(psz: *const u16) -> Bstr;
-        fn SysFreeString(bstr: Bstr);
-        fn SysStringLen(bstr: Bstr) -> u32;
-    }
-
-    #[link(name = "user32")]
-    extern "system" {
-        fn EnumWindows(
-            lp_enum_func: unsafe extern "system" fn(Hwnd, isize) -> Bool,
-            l_param: isize,
-        ) -> Bool;
-        fn GetWindowThreadProcessId(hwnd: Hwnd, lpdw_process_id: *mut u32) -> u32;
-        fn IsWindowVisible(hwnd: Hwnd) -> Bool;
-        fn GetWindowRect(hwnd: Hwnd, lp_rect: *mut Rect) -> Bool;
-        fn GetWindowTextW(hwnd: Hwnd, lp_string: *mut u16, n_max_count: i32) -> i32;
-        fn PostMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> Bool;
-    }
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetCurrentProcessId() -> u32;
-    }
-
-    struct ComGuard {
-        should_uninit: bool,
-    }
-
-    impl ComGuard {
-        fn init() -> Result<Self, ApiError> {
-            let hr = unsafe { CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED) };
-            if hr >= 0 {
-                Ok(Self { should_uninit: true })
-            } else if hr == RPC_E_CHANGED_MODE {
-                Ok(Self {
-                    should_uninit: false,
-                })
-            } else {
-                Err(ApiError::new(
-                    "ui_com_init_failed",
-                    format!("CoInitializeEx failed: 0x{hr:08x}"),
-                    false,
-                ))
-            }
-        }
-    }
-
-    impl Drop for ComGuard {
-        fn drop(&mut self) {
-            if self.should_uninit {
-                unsafe { CoUninitialize() };
-            }
-        }
-    }
-
-    struct ComPtr(*mut c_void);
-
-    impl ComPtr {
-        fn raw(&self) -> *mut c_void {
-            self.0
-        }
-
-        unsafe fn vtbl(&self) -> *const *const c_void {
-            *(self.0 as *const *const *const c_void)
-        }
-    }
-
-    impl Drop for ComPtr {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                unsafe {
-                    let release: unsafe extern "system" fn(*mut c_void) -> u32 =
-                        std::mem::transmute(*self.vtbl().add(2));
-                    release(self.0);
-                }
-                self.0 = null_mut();
-            }
-        }
-    }
-
-    fn to_wide_z(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
-    unsafe fn bstr_to_string(bstr: Bstr) -> String {
-        if bstr.is_null() {
-            return String::new();
-        }
-        let len = SysStringLen(bstr) as usize;
-        let slice = std::slice::from_raw_parts(bstr, len);
-        let s = String::from_utf16_lossy(slice);
-        SysFreeString(bstr);
-        s
-    }
-
-    unsafe extern "system" fn enum_win_cb(hwnd: Hwnd, lparam: isize) -> Bool {
-        if IsWindowVisible(hwnd) == 0 {
-            return 1;
-        }
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd, &mut pid);
-        let state = &mut *(lparam as *mut (u32, Hwnd, i32));
-        if pid != state.0 {
-            return 1;
-        }
-        let mut rc = Rect {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        };
-        if GetWindowRect(hwnd, &mut rc) != 0 {
-            let w = rc.right - rc.left;
-            let h = rc.bottom - rc.top;
-            let area = w.saturating_mul(h);
-            if w > 200 && h > 200 && area > state.2 {
-                state.1 = hwnd;
-                state.2 = area;
-            }
-        }
-        1
-    }
-
-    fn find_own_main_hwnd() -> Result<(Hwnd, String), ApiError> {
-        unsafe {
-            let pid = GetCurrentProcessId();
-            let mut ctx: (u32, Hwnd, i32) = (pid, null_mut(), 0i32);
-            EnumWindows(enum_win_cb, &mut ctx as *mut _ as isize);
-            if ctx.1.is_null() {
-                return Err(ApiError::new(
-                    "ui_window_not_found",
-                    "Discord Phoenix main window is not visible.",
-                    false,
-                ));
-            }
-            let mut buf = vec![0u16; 512];
-            let n = GetWindowTextW(ctx.1, buf.as_mut_ptr(), buf.len() as i32);
-            let title = if n > 0 {
-                String::from_utf16_lossy(&buf[..n as usize])
-            } else {
-                String::new()
-            };
-            Ok((ctx.1, title))
-        }
-    }
-
-    struct UiaSession {
-        _com: ComGuard,
-        uia: ComPtr,
-        root: ComPtr,
-        hwnd: Hwnd,
-        window_title: String,
-    }
-
-    impl UiaSession {
-        fn open() -> Result<Self, ApiError> {
-            let com = ComGuard::init()?;
-            let (hwnd, window_title) = find_own_main_hwnd()?;
-            unsafe {
-                let mut p_uia: *mut c_void = null_mut();
-                let hr = CoCreateInstance(
-                    &CLSID_CUI_AUTOMATION,
-                    null_mut(),
-                    CLSCTX_INPROC_SERVER,
-                    &IID_IUI_AUTOMATION,
-                    &mut p_uia,
-                );
-                if hr < 0 || p_uia.is_null() {
-                    return Err(ApiError::new(
-                        "ui_automation_init_failed",
-                        format!("CoCreateInstance(CUIAutomation) failed: 0x{hr:08x}"),
-                        false,
-                    ));
-                }
-                let uia = ComPtr(p_uia);
-
-                // IUIAutomation::ElementFromHandle [6]
-                let elem_from_hwnd: unsafe extern "system" fn(
-                    *mut c_void,
-                    Hwnd,
-                    *mut *mut c_void,
-                ) -> Hresult = std::mem::transmute(*uia.vtbl().add(6));
-                let mut p_root: *mut c_void = null_mut();
-                let hr2 = elem_from_hwnd(uia.raw(), hwnd, &mut p_root);
-                if hr2 < 0 || p_root.is_null() {
-                    return Err(ApiError::new(
-                        "ui_element_from_handle_failed",
-                        format!("ElementFromHandle failed: 0x{hr2:08x}"),
-                        false,
-                    ));
-                }
-                Ok(Self {
-                    _com: com,
-                    uia,
-                    root: ComPtr(p_root),
-                    hwnd,
-                    window_title,
-                })
-            }
-        }
-
-        unsafe fn true_condition(&self) -> Result<ComPtr, ApiError> {
-            // IUIAutomation::CreateTrueCondition [21]
-            let f: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> Hresult =
-                std::mem::transmute(*self.uia.vtbl().add(21));
-            let mut p: *mut c_void = null_mut();
-            let hr = f(self.uia.raw(), &mut p);
-            if hr < 0 || p.is_null() {
-                return Err(ApiError::new(
-                    "ui_condition_failed",
-                    format!("CreateTrueCondition failed: 0x{hr:08x}"),
-                    false,
-                ));
-            }
-            Ok(ComPtr(p))
-        }
-
-        unsafe fn prop_condition_str(&self, prop_id: i32, val: &str) -> Result<ComPtr, ApiError> {
-            let wide = to_wide_z(val);
-            let bstr = SysAllocString(wide.as_ptr());
-            let var = Variant::from_bstr(bstr);
-            // IUIAutomation::CreatePropertyCondition [23]
-            let f: unsafe extern "system" fn(
-                *mut c_void,
-                i32,
-                *const Variant,
-                *mut *mut c_void,
-            ) -> Hresult = std::mem::transmute(*self.uia.vtbl().add(23));
-            let mut p: *mut c_void = null_mut();
-            let hr = f(self.uia.raw(), prop_id, &var, &mut p);
-            SysFreeString(bstr);
-            if hr < 0 || p.is_null() {
-                return Err(ApiError::new(
-                    "ui_condition_failed",
-                    format!("CreatePropertyCondition(str) failed: 0x{hr:08x}"),
-                    false,
-                ));
-            }
-            Ok(ComPtr(p))
-        }
-
-        unsafe fn prop_condition_i32(&self, prop_id: i32, val: i32) -> Result<ComPtr, ApiError> {
-            let var = Variant::from_i32(val);
-            let f: unsafe extern "system" fn(
-                *mut c_void,
-                i32,
-                *const Variant,
-                *mut *mut c_void,
-            ) -> Hresult = std::mem::transmute(*self.uia.vtbl().add(23));
-            let mut p: *mut c_void = null_mut();
-            let hr = f(self.uia.raw(), prop_id, &var, &mut p);
-            if hr < 0 || p.is_null() {
-                return Err(ApiError::new(
-                    "ui_condition_failed",
-                    format!("CreatePropertyCondition(i32) failed: 0x{hr:08x}"),
-                    false,
-                ));
-            }
-            Ok(ComPtr(p))
-        }
-
-        unsafe fn find_all(&self, cond: &ComPtr) -> Result<Vec<ComPtr>, ApiError> {
-            // IUIAutomationElement::FindAll [6]
-            let f: unsafe extern "system" fn(
-                *mut c_void,
-                i32,
-                *mut c_void,
-                *mut *mut c_void,
-            ) -> Hresult = std::mem::transmute(*self.root.vtbl().add(6));
-            let mut p_arr: *mut c_void = null_mut();
-            let hr = f(self.root.raw(), TREE_SCOPE_DESCENDANTS, cond.raw(), &mut p_arr);
-            if hr < 0 || p_arr.is_null() {
-                return Err(ApiError::new(
-                    "ui_find_all_failed",
-                    format!("FindAll failed: 0x{hr:08x}"),
-                    false,
-                ));
-            }
-            let arr = ComPtr(p_arr);
-            // IUIAutomationElementArray::get_Length [3], GetElement [4]
-            let get_len: unsafe extern "system" fn(*mut c_void, *mut i32) -> Hresult =
-                std::mem::transmute(*arr.vtbl().add(3));
-            let get_elem: unsafe extern "system" fn(*mut c_void, i32, *mut *mut c_void) -> Hresult =
-                std::mem::transmute(*arr.vtbl().add(4));
-            let mut len = 0i32;
-            let _ = get_len(arr.raw(), &mut len);
-            let mut out = Vec::with_capacity(len.max(0) as usize);
-            for i in 0..len {
-                let mut p_el: *mut c_void = null_mut();
-                if get_elem(arr.raw(), i, &mut p_el) >= 0 && !p_el.is_null() {
-                    out.push(ComPtr(p_el));
-                }
-            }
-            Ok(out)
-        }
-
-        unsafe fn elem_auto_id(el: &ComPtr) -> String {
-            // IUIAutomationElement::get_CurrentAutomationId [29]
-            let f: unsafe extern "system" fn(*mut c_void, *mut Bstr) -> Hresult =
-                std::mem::transmute(*el.vtbl().add(29));
-            let mut b: Bstr = null_mut();
-            if f(el.raw(), &mut b) >= 0 {
-                bstr_to_string(b)
-            } else {
-                String::new()
-            }
-        }
-
-        unsafe fn elem_name(el: &ComPtr) -> String {
-            // IUIAutomationElement::get_CurrentName [23]
-            let f: unsafe extern "system" fn(*mut c_void, *mut Bstr) -> Hresult =
-                std::mem::transmute(*el.vtbl().add(23));
-            let mut b: Bstr = null_mut();
-            if f(el.raw(), &mut b) >= 0 {
-                bstr_to_string(b)
-            } else {
-                String::new()
-            }
-        }
-
-        unsafe fn elem_pattern(el: &ComPtr, pat_id: i32) -> Option<ComPtr> {
-            // IUIAutomationElement::GetCurrentPattern [16]
-            let f: unsafe extern "system" fn(*mut c_void, i32, *mut *mut c_void) -> Hresult =
-                std::mem::transmute(*el.vtbl().add(16));
-            let mut p: *mut c_void = null_mut();
-            if f(el.raw(), pat_id, &mut p) >= 0 && !p.is_null() {
-                Some(ComPtr(p))
-            } else {
-                None
-            }
-        }
-
-        unsafe fn invoke(el: &ComPtr) -> Result<(), ApiError> {
-            let pat = Self::elem_pattern(el, UIA_INVOKE_PATTERN_ID).ok_or_else(|| {
-                ApiError::new("ui_pattern_missing", "Element does not support InvokePattern.", false)
-            })?;
-            let f: unsafe extern "system" fn(*mut c_void) -> Hresult =
-                std::mem::transmute(*pat.vtbl().add(3));
-            let hr = f(pat.raw());
-            if hr < 0 {
-                Err(ApiError::new(
-                    "ui_invoke_failed",
-                    format!("Invoke failed: 0x{hr:08x}"),
-                    false,
-                ))
-            } else {
-                Ok(())
-            }
-        }
-
-        unsafe fn select_item(el: &ComPtr) -> Result<(), ApiError> {
-            let pat = Self::elem_pattern(el, UIA_SELECTION_ITEM_PATTERN_ID).ok_or_else(|| {
-                ApiError::new(
-                    "ui_pattern_missing",
-                    "Element does not support SelectionItemPattern.",
-                    false,
-                )
-            })?;
-            let f: unsafe extern "system" fn(*mut c_void) -> Hresult =
-                std::mem::transmute(*pat.vtbl().add(3));
-            let hr = f(pat.raw());
-            if hr < 0 {
-                Err(ApiError::new(
-                    "ui_select_failed",
-                    format!("Select failed: 0x{hr:08x}"),
-                    false,
-                ))
-            } else {
-                Ok(())
-            }
-        }
-
-        unsafe fn is_selected(el: &ComPtr) -> bool {
-            let Some(pat) = Self::elem_pattern(el, UIA_SELECTION_ITEM_PATTERN_ID) else {
-                return false;
-            };
-            let f: unsafe extern "system" fn(*mut c_void, *mut Bool) -> Hresult =
-                std::mem::transmute(*pat.vtbl().add(6));
-            let mut sel: Bool = 0;
-            if f(pat.raw(), &mut sel) >= 0 {
-                sel != 0
-            } else {
-                false
-            }
-        }
-
-        unsafe fn value_is_read_only(el: &ComPtr) -> bool {
-            let Some(pat) = Self::elem_pattern(el, UIA_VALUE_PATTERN_ID) else {
-                return false;
-            };
-            let f: unsafe extern "system" fn(*mut c_void, *mut Bool) -> Hresult =
-                std::mem::transmute(*pat.vtbl().add(5));
-            let mut ro: Bool = 0;
-            if f(pat.raw(), &mut ro) >= 0 {
-                ro != 0
-            } else {
-                false
-            }
-        }
-
-        unsafe fn set_value(el: &ComPtr, text: &str) -> Result<(), ApiError> {
-            let pat = Self::elem_pattern(el, UIA_VALUE_PATTERN_ID).ok_or_else(|| {
-                ApiError::new("ui_pattern_missing", "Element does not support ValuePattern.", false)
-            })?;
-            let wide = to_wide_z(text);
-            let bstr = SysAllocString(wide.as_ptr());
-            let f: unsafe extern "system" fn(*mut c_void, Bstr) -> Hresult =
-                std::mem::transmute(*pat.vtbl().add(3));
-            let hr = f(pat.raw(), bstr);
-            SysFreeString(bstr);
-            if hr < 0 {
-                Err(ApiError::new(
-                    "ui_set_value_failed",
-                    format!("SetValue failed: 0x{hr:08x}"),
-                    false,
-                ))
-            } else {
-                Ok(())
-            }
-        }
-
-        unsafe fn set_focus(el: &ComPtr) {
-            let f: unsafe extern "system" fn(*mut c_void) -> Hresult =
-                std::mem::transmute(*el.vtbl().add(3));
-            let _ = f(el.raw());
-        }
-    }
-
-    pub fn snapshot_impl() -> Result<UiSnapshot, ApiError> {
-        let sess = UiaSession::open()?;
-        unsafe {
-            let cond = sess.true_condition()?;
-            let elems = sess.find_all(&cond)?;
-            let mut snap = UiSnapshot {
-                window_title: sess.window_title.clone(),
-                ..Default::default()
-            };
-
-            let mut pending_channel_name: Option<(String, bool)> = None;
-            let mut seen_channels = HashSet::new();
-            let mut msg_contents: std::collections::HashMap<String, String> =
-                std::collections::HashMap::new();
-            let mut msg_order: Vec<(String, String, String)> = Vec::new();
-
-            for el in &elems {
-                let auto_id = UiaSession::elem_auto_id(el);
-                if auto_id.is_empty() {
-                    continue;
-                }
-                let name = UiaSession::elem_name(el);
-
-                if auto_id == "rail-guild" {
-                    snap.guilds.push(UiGuildInfo {
-                        name,
-                        selected: UiaSession::is_selected(el),
-                    });
-                } else if auto_id == "user-panel-account" && !name.is_empty() {
-                    snap.current_user_label = Some(name);
-                } else if auto_id == "sidebar-channel" {
-                    let unread = name.contains("未讀") || name.to_ascii_lowercase().contains("unread");
-                    pending_channel_name = Some((name, unread));
-                } else if let Some(ch_id) = parse_channel_actions_auto_id(&auto_id) {
-                    if seen_channels.insert(ch_id.to_string()) {
-                        let (ch_name, unread) = pending_channel_name
-                            .take()
-                            .unwrap_or_else(|| (format!("channel-{ch_id}"), false));
-                        let kind = infer_channel_kind(&ch_name).to_string();
-                        snap.channels.push(UiChannelInfo {
-                            id: ch_id.to_string(),
-                            name: ch_name,
-                            kind,
-                            unread,
-                        });
-                    }
-                } else if let Some((ch_id, msg_id)) = parse_chat_message_auto_id(&auto_id) {
-                    snap.active_channel_id = Some(ch_id.to_string());
-                    msg_order.push((msg_id.to_string(), ch_id.to_string(), name));
-                } else if let Some(msg_id) = parse_message_content_auto_id(&auto_id) {
-                    msg_contents.insert(msg_id.to_string(), name);
-                } else if auto_id == "chat-composer" {
-                    let ro = UiaSession::value_is_read_only(el)
-                        || name.contains("沒有權限")
-                        || name.to_ascii_lowercase().contains("do not have permission");
-                    snap.composer = Some(UiComposerInfo {
-                        present: true,
-                        read_only: ro,
-                        placeholder: name,
-                    });
-                }
-            }
-
-            for (msg_id, ch_id, summary) in msg_order {
-                let content = msg_contents.remove(&msg_id).unwrap_or_default();
-                snap.messages.push(UiMessageInfo {
-                    id: msg_id,
-                    channel_id: ch_id,
-                    summary,
-                    content,
+    for n in nodes {
+        let aid = n.author_id.as_str();
+        if aid == "user-panel-account" && !n.name.is_empty() {
+            snap.current_user_label = Some(n.name.clone());
+        } else if aid == "rail-guild" && !n.name.is_empty() {
+            snap.guilds.push(UiGuildInfo {
+                name: n.name.clone(),
+                selected: n.selected,
+            });
+        } else if aid == "sidebar-channel" && !n.name.is_empty() {
+            last_sidebar_label = Some(n.name.clone());
+        } else if let Some(ch_id) = parse_channel_actions_auto_id(aid) {
+            if seen_channels.insert(ch_id.to_string()) {
+                let raw_name = last_sidebar_label.take().unwrap_or_else(|| n.name.clone());
+                let unread = raw_name.contains("未讀") || raw_name.to_ascii_lowercase().contains("unread");
+                snap.channels.push(UiChannelInfo {
+                    id: ch_id.to_string(),
+                    kind: infer_channel_kind(&raw_name).to_string(),
+                    name: raw_name,
+                    unread,
                 });
             }
-            Ok(snap)
+        } else if let Some((ch_id, msg_id)) = parse_chat_message_auto_id(aid) {
+            snap.active_channel_id = Some(ch_id.to_string());
+            let content = content_by_msg.get(msg_id).cloned().unwrap_or_default();
+            snap.messages.push(UiMessageInfo {
+                id: msg_id.to_string(),
+                channel_id: ch_id.to_string(),
+                summary: n.name.clone(),
+                content,
+            });
+        } else if aid == "chat-composer" {
+            let placeholder = if !n.placeholder.is_empty() {
+                n.placeholder.clone()
+            } else {
+                n.name.clone()
+            };
+            snap.composer = Some(UiComposerInfo {
+                present: true,
+                read_only: n.read_only,
+                placeholder,
+            });
         }
     }
 
-    pub fn select_home_impl() -> Result<(), ApiError> {
-        let sess = UiaSession::open()?;
-        unsafe {
-            let cond = sess.prop_condition_str(UIA_AUTOMATION_ID_PROPERTY_ID, "rail-home")?;
-            let elems = sess.find_all(&cond)?;
-            let home = elems.into_iter().next().ok_or_else(|| {
-                ApiError::new("ui_home_not_found", "Home button (rail-home) not found.", false)
-            })?;
-            UiaSession::select_item(&home)?;
-            std::thread::sleep(std::time::Duration::from_millis(350));
-            Ok(())
-        }
+    if snap.window_title.is_empty() {
+        snap.window_title = snap
+            .guilds
+            .iter()
+            .find(|g| g.selected)
+            .map(|g| g.name.clone())
+            .unwrap_or_default();
     }
 
-    pub fn select_guild_impl(query: &str) -> Result<(), ApiError> {
-        let sess = UiaSession::open()?;
-        let needle = query.to_ascii_lowercase();
-        unsafe {
-            let cond = sess.prop_condition_str(UIA_AUTOMATION_ID_PROPERTY_ID, "rail-guild")?;
-            let elems = sess.find_all(&cond)?;
-            for el in elems {
-                let name = UiaSession::elem_name(&el);
-                if name.to_ascii_lowercase().contains(&needle) {
-                    UiaSession::select_item(&el)?;
-                    std::thread::sleep(std::time::Duration::from_millis(450));
-                    return Ok(());
-                }
-            }
-        }
-        Err(ApiError::new(
-            "ui_guild_not_found",
-            format!("No visible guild matches '{query}'."),
-            false,
-        ))
-    }
+    snap
+}
 
-    pub fn select_channel_by_id_impl(channel_id: &str) -> Result<(), ApiError> {
-        let sess = UiaSession::open()?;
-        let target_action_id = format!("channel-actions-{channel_id}");
-        unsafe {
-            let cond = sess.true_condition()?;
-            let elems = sess.find_all(&cond)?;
-            let mut last_sidebar_channel: Option<ComPtr> = None;
-            for el in elems {
-                let auto_id = UiaSession::elem_auto_id(&el);
-                if auto_id == "sidebar-channel" {
-                    last_sidebar_channel = Some(el);
-                } else if auto_id == target_action_id {
-                    let ch_el = last_sidebar_channel.ok_or_else(|| {
-                        ApiError::new(
-                            "ui_channel_not_clickable",
-                            format!("Found actions for '{channel_id}' but no preceding sidebar-channel."),
-                            false,
-                        )
-                    })?;
-                    if UiaSession::invoke(&ch_el).is_err() {
-                        UiaSession::select_item(&ch_el)?;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(450));
-                    return Ok(());
-                }
-            }
-        }
-        Err(ApiError::new(
-            "ui_channel_not_visible",
-            format!("Channel '{channel_id}' is not visible in the current sidebar."),
-            false,
-        ))
-    }
+// ---------------------------------------------------------------------------
+// Real in-process embedded AccessKit driver
+// ---------------------------------------------------------------------------
 
-    pub fn send_chat_message_impl(content: &str) -> Result<(), ApiError> {
-        let sess = UiaSession::open()?;
-        unsafe {
-            let cond = sess.prop_condition_i32(UIA_CONTROL_TYPE_PROPERTY_ID, UIA_EDIT_CONTROL_TYPE_ID)?;
-            let elems = sess.find_all(&cond)?;
-            let composer = elems
-                .into_iter()
-                .find(|el| UiaSession::elem_auto_id(el) == "chat-composer")
-                .ok_or_else(|| {
-                    ApiError::new(
-                        "ui_composer_not_found",
-                        "Chat composer (chat-composer) is not visible in the current view.",
-                        false,
-                    )
-                })?;
+pub struct EmbeddedAccessKitDriver;
 
-            if UiaSession::value_is_read_only(&composer) {
-                return Err(ApiError::new(
-                    "ui_composer_read_only",
-                    "Chat composer is read-only.",
+impl EmbeddedAccessKitDriver {
+    fn find_node(predicate: impl Fn(&CachedNode) -> bool) -> Result<u64, ApiError> {
+        let nodes = ui_accesskit::cached_nodes();
+        nodes
+            .into_iter()
+            .find(predicate)
+            .map(|n| n.id)
+            .ok_or_else(|| {
+                ApiError::new(
+                    "ui_node_not_found",
+                    "Requested node was not found in the in-process AccessKit tree.",
                     false,
-                ));
-            }
-            UiaSession::set_focus(&composer);
-            UiaSession::set_value(&composer, content)?;
-            std::thread::sleep(std::time::Duration::from_millis(80));
-            PostMessageW(sess.hwnd, WM_KEYDOWN, VK_RETURN, 0);
-            PostMessageW(sess.hwnd, WM_KEYUP, VK_RETURN, 0);
-            std::thread::sleep(std::time::Duration::from_millis(120));
-            Ok(())
-        }
+                )
+            })
+    }
+
+    fn dispatch(node_id: u64, action: ActionKind, value: Option<&str>) -> Result<(), ApiError> {
+        ui_accesskit::dispatch_action(node_id, action, value)
+            .map_err(|msg| ApiError::new("ui_action_failed", msg, false))
     }
 }
 
-impl UiDriver for Win32UiaDriver {
+impl UiDriver for EmbeddedAccessKitDriver {
     fn snapshot(&self) -> Result<UiSnapshot, ApiError> {
-        #[cfg(target_os = "windows")]
-        {
-            win32_uia::snapshot_impl()
+        if !ui_accesskit::is_installed() {
+            return Err(ApiError::new(
+                "ui_hook_unavailable",
+                "In-process AccessKit hook is not installed on this Discord Phoenix build.",
+                false,
+            ));
         }
-        #[cfg(not(target_os = "windows"))]
-        {
-            Err(ApiError::new("unsupported_os", "Windows only", false))
-        }
+        let nodes = ui_accesskit::cached_nodes();
+        Ok(snapshot_from_nodes(&nodes))
     }
 
     fn select_home(&self) -> Result<(), ApiError> {
-        #[cfg(target_os = "windows")]
-        {
-            win32_uia::select_home_impl()
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            Err(ApiError::new("unsupported_os", "Windows only", false))
-        }
+        let id = Self::find_node(|n| n.author_id == "rail-home")?;
+        Self::dispatch(id, ActionKind::Click, None)
     }
 
     fn select_guild_by_name(&self, query: &str) -> Result<(), ApiError> {
-        #[cfg(target_os = "windows")]
-        {
-            win32_uia::select_guild_impl(query)
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = query;
-            Err(ApiError::new("unsupported_os", "Windows only", false))
-        }
+        let q = query.to_ascii_lowercase();
+        let id = Self::find_node(|n| {
+            n.author_id == "rail-guild" && n.name.to_ascii_lowercase().contains(&q)
+        })?;
+        Self::dispatch(id, ActionKind::Click, None)
     }
 
     fn select_channel_by_id(&self, channel_id: &str) -> Result<(), ApiError> {
-        #[cfg(target_os = "windows")]
-        {
-            win32_uia::select_channel_by_id_impl(channel_id)
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = channel_id;
-            Err(ApiError::new("unsupported_os", "Windows only", false))
-        }
+        let target = format!("channel-actions-{channel_id}");
+        let nodes = ui_accesskit::cached_nodes();
+        let pos = nodes
+            .iter()
+            .position(|n| n.author_id == target)
+            .ok_or_else(|| {
+                ApiError::new(
+                    "ui_channel_not_visible",
+                    format!("Channel '{channel_id}' is not present in the in-process AccessKit tree."),
+                    false,
+                )
+            })?;
+        // Prefer the immediately preceding `sidebar-channel` node when present.
+        let click_id = if pos > 0 && nodes[pos - 1].author_id == "sidebar-channel" {
+            nodes[pos - 1].id
+        } else {
+            nodes[pos].id
+        };
+        Self::dispatch(click_id, ActionKind::Click, None)
     }
 
     fn send_chat_message(&self, content: &str) -> Result<(), ApiError> {
-        #[cfg(target_os = "windows")]
-        {
-            win32_uia::send_chat_message_impl(content)
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = content;
-            Err(ApiError::new("unsupported_os", "Windows only", false))
-        }
+        let composer_id = Self::find_node(|n| n.author_id == "chat-composer")?;
+        Self::dispatch(composer_id, ActionKind::Focus, None)?;
+        Self::dispatch(composer_id, ActionKind::SetValue, Some(content))?;
+        Self::dispatch(composer_id, ActionKind::Click, None)
     }
 }
 
@@ -1173,49 +541,14 @@ mod tests {
 
     struct FakeUiDriver {
         snap: RefCell<UiSnapshot>,
-        sent: RefCell<Vec<String>>,
-        selected_channel: RefCell<Option<String>>,
+        actions: RefCell<Vec<String>>,
     }
 
     impl FakeUiDriver {
-        fn sample() -> Self {
+        fn new(snap: UiSnapshot) -> Self {
             Self {
-                snap: RefCell::new(UiSnapshot {
-                    window_title: "#general | TestGuild - Discord".to_string(),
-                    active_channel_id: Some("111".to_string()),
-                    current_user_label: Some("Tester".to_string()),
-                    guilds: vec![UiGuildInfo {
-                        name: "TestGuild".to_string(),
-                        selected: true,
-                    }],
-                    channels: vec![
-                        UiChannelInfo {
-                            id: "111".to_string(),
-                            name: "general".to_string(),
-                            kind: "text".to_string(),
-                            unread: false,
-                        },
-                        UiChannelInfo {
-                            id: "222".to_string(),
-                            name: "bot-spam".to_string(),
-                            kind: "text".to_string(),
-                            unread: true,
-                        },
-                    ],
-                    messages: vec![UiMessageInfo {
-                        id: "9001".to_string(),
-                        channel_id: "111".to_string(),
-                        summary: "Alice: hello".to_string(),
-                        content: "hello".to_string(),
-                    }],
-                    composer: Some(UiComposerInfo {
-                        present: true,
-                        read_only: false,
-                        placeholder: "Message #general".to_string(),
-                    }),
-                }),
-                sent: RefCell::new(Vec::new()),
-                selected_channel: RefCell::new(None),
+                snap: RefCell::new(snap),
+                actions: RefCell::new(Vec::new()),
             }
         }
     }
@@ -1225,99 +558,199 @@ mod tests {
             Ok(self.snap.borrow().clone())
         }
         fn select_home(&self) -> Result<(), ApiError> {
+            self.actions.borrow_mut().push("home".to_string());
             Ok(())
         }
-        fn select_guild_by_name(&self, _query: &str) -> Result<(), ApiError> {
+        fn select_guild_by_name(&self, query: &str) -> Result<(), ApiError> {
+            self.actions.borrow_mut().push(format!("guild:{query}"));
             Ok(())
         }
         fn select_channel_by_id(&self, channel_id: &str) -> Result<(), ApiError> {
-            *self.selected_channel.borrow_mut() = Some(channel_id.to_string());
+            self.actions.borrow_mut().push(format!("channel:{channel_id}"));
             self.snap.borrow_mut().active_channel_id = Some(channel_id.to_string());
             Ok(())
         }
         fn send_chat_message(&self, content: &str) -> Result<(), ApiError> {
-            self.sent.borrow_mut().push(content.to_string());
+            self.actions.borrow_mut().push(format!("send:{content}"));
             Ok(())
         }
     }
 
+    fn sample_snapshot() -> UiSnapshot {
+        UiSnapshot {
+            window_title: "#general | Test".to_string(),
+            active_channel_id: Some("111".to_string()),
+            current_user_label: Some("Alice".to_string()),
+            guilds: vec![UiGuildInfo {
+                name: "Test".to_string(),
+                selected: true,
+            }],
+            channels: vec![
+                UiChannelInfo {
+                    id: "111".to_string(),
+                    name: "general".to_string(),
+                    kind: "text".to_string(),
+                    unread: false,
+                },
+                UiChannelInfo {
+                    id: "222".to_string(),
+                    name: "private".to_string(),
+                    kind: "text".to_string(),
+                    unread: true,
+                },
+            ],
+            messages: vec![UiMessageInfo {
+                id: "9001".to_string(),
+                channel_id: "111".to_string(),
+                summary: "Alice: hi".to_string(),
+                content: "hi".to_string(),
+            }],
+            composer: Some(UiComposerInfo {
+                present: true,
+                read_only: false,
+                placeholder: "Message #general".to_string(),
+            }),
+        }
+    }
+
     #[test]
-    fn parses_uia_snowflake_ids() {
+    fn parses_automation_ids() {
         assert_eq!(
-            parse_chat_message_auto_id("chat-messages-1565655994464215163-1571415014424715305"),
-            Some(("1565655994464215163", "1571415014424715305"))
+            parse_chat_message_auto_id("chat-messages-123-456"),
+            Some(("123", "456"))
         );
-        assert_eq!(parse_chat_message_auto_id("chat-messages-abc-123"), None);
-        assert_eq!(
-            parse_channel_actions_auto_id("channel-actions-1565655994464215163"),
-            Some("1565655994464215163")
-        );
-        assert_eq!(
-            parse_message_content_auto_id("message-content-1571415014424715305"),
-            Some("1571415014424715305")
-        );
+        assert_eq!(parse_chat_message_auto_id("chat-messages-abc-456"), None);
+        assert_eq!(parse_channel_actions_auto_id("channel-actions-987"), Some("987"));
+        assert_eq!(parse_message_content_auto_id("message-content-654"), Some("654"));
+    }
+
+    #[test]
+    fn snapshot_from_cached_nodes_extracts_discord_entities() {
+        let nodes = vec![
+            CachedNode {
+                id: 1,
+                author_id: "user-panel-account".to_string(),
+                name: "Alice".to_string(),
+                ..Default::default()
+            },
+            CachedNode {
+                id: 2,
+                author_id: "rail-guild".to_string(),
+                name: "Test Guild".to_string(),
+                selected: true,
+                ..Default::default()
+            },
+            CachedNode {
+                id: 3,
+                author_id: "sidebar-channel".to_string(),
+                name: "general".to_string(),
+                ..Default::default()
+            },
+            CachedNode {
+                id: 4,
+                author_id: "channel-actions-111".to_string(),
+                ..Default::default()
+            },
+            CachedNode {
+                id: 5,
+                author_id: "message-content-9001".to_string(),
+                name: "hello embedded".to_string(),
+                ..Default::default()
+            },
+            CachedNode {
+                id: 6,
+                author_id: "chat-messages-111-9001".to_string(),
+                name: "Alice: hello embedded".to_string(),
+                ..Default::default()
+            },
+            CachedNode {
+                id: 7,
+                author_id: "chat-composer".to_string(),
+                name: "Message #general".to_string(),
+                ..Default::default()
+            },
+        ];
+
+        let snap = snapshot_from_nodes(&nodes);
+        assert_eq!(snap.current_user_label.as_deref(), Some("Alice"));
+        assert_eq!(snap.guilds.len(), 1);
+        assert_eq!(snap.channels.len(), 1);
+        assert_eq!(snap.channels[0].id, "111");
+        assert_eq!(snap.active_channel_id.as_deref(), Some("111"));
+        assert_eq!(snap.messages.len(), 1);
+        assert_eq!(snap.messages[0].content, "hello embedded");
+        assert!(snap.composer.as_ref().is_some_and(|c| c.present));
     }
 
     #[test]
     fn ui_backend_reads_channels_messages_and_enforces_scope() {
-        let drv = FakeUiDriver::sample();
+        let driver = FakeUiDriver::new(sample_snapshot());
         let mut cfg = super::super::McpConfig::default();
-        cfg.allowed_channels = vec!["111".to_string()];
+        cfg.allowed_channels.push("111".to_string());
 
-        let chans = execute_ui_tool_with(&drv, "list_guild_channels", &json!({}), Some(&cfg))
-            .expect("channels");
+        let chans = execute_ui_tool_with(&driver, "list_guild_channels", &json!({}), Some(&cfg))
+            .unwrap();
         assert_eq!(chans.as_array().unwrap().len(), 1);
         assert_eq!(chans[0]["id"], "111");
 
         let msgs = execute_ui_tool_with(
-            &drv,
+            &driver,
             "list_messages",
-            &json!({"channel_id": "111", "limit": 5}),
+            &json!({"channel_id": "111", "limit": 10}),
             Some(&cfg),
         )
-        .expect("messages");
-        assert_eq!(msgs[0]["content"], "hello");
+        .unwrap();
+        assert_eq!(msgs.as_array().unwrap().len(), 1);
+        assert_eq!(msgs[0]["content"], "hi");
 
-        let sent = execute_ui_tool_with(
-            &drv,
-            "send_message",
-            &json!({"channel_id": "222", "content": "hi"}),
+        let denied = execute_ui_tool_with(
+            &driver,
+            "list_messages",
+            &json!({"channel_id": "222"}),
             Some(&cfg),
-        );
-        assert_eq!(sent.unwrap_err().code, "scope_denied");
-        assert!(drv.sent.borrow().is_empty());
+        )
+        .unwrap_err();
+        assert_eq!(denied.code, "scope_denied");
     }
 
     #[test]
     fn ui_backend_navigates_and_sends_when_allowed() {
-        let drv = FakeUiDriver::sample();
+        let driver = FakeUiDriver::new(sample_snapshot());
         let res = execute_ui_tool_with(
-            &drv,
+            &driver,
             "send_message",
-            &json!({"channel_id": "222", "content": "hello from ui"}),
+            &json!({"channel_id": "222", "content": "hello"}),
             None,
         )
-        .expect("send");
+        .unwrap();
         assert_eq!(res["sent"], true);
-        assert_eq!(res["method"], "ui_automation");
-        assert_eq!(drv.selected_channel.borrow().as_deref(), Some("222"));
-        assert_eq!(drv.sent.borrow().as_slice(), &["hello from ui"]);
+        assert_eq!(res["method"], "embedded_accesskit");
+        assert_eq!(
+            *driver.actions.borrow(),
+            vec!["channel:222".to_string(), "send:hello".to_string()]
+        );
     }
 
     #[test]
     fn ui_backend_rejects_unsupported_and_readonly_composer() {
-        let drv = FakeUiDriver::sample();
-        drv.snap.borrow_mut().composer.as_mut().unwrap().read_only = true;
+        let mut snap = sample_snapshot();
+        snap.composer = Some(UiComposerInfo {
+            present: true,
+            read_only: true,
+            placeholder: "No permission".to_string(),
+        });
+        let driver = FakeUiDriver::new(snap);
+
+        let err = execute_ui_tool_with(&driver, "delete_guild", &json!({}), None).unwrap_err();
+        assert_eq!(err.code, "unsupported_in_ui_mode");
+
         let err = execute_ui_tool_with(
-            &drv,
+            &driver,
             "send_message",
-            &json!({"channel_id": "111", "content": "blocked"}),
+            &json!({"channel_id": "111", "content": "hi"}),
             None,
         )
         .unwrap_err();
         assert_eq!(err.code, "ui_composer_read_only");
-
-        let unsup = execute_ui_tool_with(&drv, "ban_guild_member", &json!({}), None).unwrap_err();
-        assert_eq!(unsup.code, "unsupported_in_ui_mode");
     }
 }

@@ -6,34 +6,85 @@
 
 最後更新：2026-12-21
 
-## 目前進行中（MCP API 模式與 E3 UI Interaction 初版皆已實作並通過離線/隔離複本驗證）
+## 目前進行中（重構 `UiInteraction` 為純行程內嵌入式 AccessKit UI 讀寫）
 
 ### 正在做什麼
-- **MCP API 模式（`ApiRequest`）**與 **E3 `UiInteraction` 模式（Windows UI Automation / AccessKit 後端）** 皆已實作並通過離線測試與隔離複本實測；技術報告見 `docs/technical/mcp-api-mode-2.0.101989.md` 與 `docs/technical/mcp-ui-mode-2.0.101989.md`。
-- GPUI `MCP` 分頁介面重構（`crates/pv-loader/src/embedded/pages.rs`）已更新於本機與 beta zip，依規則待使用者確認後再 commit。
+- 依使用者明確指示，已將 `UiInteraction` mode 從外部 `IUIAutomation` COM / `HWND` / `PostMessageW` **全面重構為純行程內嵌入式 AccessKit UI 讀寫**：
+  - `crates/pv-loader/src/embedded/ui_accesskit.rs`：hook `0xf0a01a0`（`accesskit_update`，即使 `win+0x1988 == 0xff` 仍會收到 live `TreeUpdate`）與 `0xda494c9`（`AdapterInner::new`，擷取 `ActionHandler` fat pointer 供 `vtable+0x18` `do_action` 分派）。
+  - `crates/pv-loader/src/embedded/mcp/ui_backend.rs`：移除所有 `IUIAutomation` / `HWND` / `PostMessageW` 程式碼，改由 `EmbeddedAccessKitDriver` 讀取行程內節點快取並分派 `ActionKind`（`Click`/`Focus`/`ScrollIntoView`/`SetValue`）。
+  - `crates/pv-loader/src/embedded.rs` 已註冊 `ui_accesskit::install(base)`；`crates/pv-loader/src/embedded/mcp/exec.rs` 已改用 `EmbeddedAccessKitDriver`。
+- **最新檢查結果**：`cargo test --workspace --offline` 全綠（`pv-core` 9、`pv-inject` 2、`pv-launcher` 22、`pv-loader` 84、`pv-plugins` 66、`pv-proxy` 4、`pv-shim` 20），`cargo build --release -p pv-loader --offline` 成功（僅既有 `switch_row_len` dead_code warning）。
+- **接下來**：部署 `target\release\pv_loader.dll` 到 `local/iso-bundle/`，在隔離複本 `local/phoenix-iso-test/Discord.exe` 實測：
+  1. 確認 `ui_accesskit` hook 命中並檢視 `[ak]` / `[ak-probe]` 日誌以鎖定 `accesskit::Node` (`0x80` bytes) 的確切欄位偏移與 `PropertyId`。
+  2. 確認 `UiInteraction` 模式下的工具回傳、`disabled_tools` 過濾與詳細審計日誌。
+  3. 測完立即停止複本行程並把實測結果寫回 `docs/technical/mcp-ui-mode-2.0.101989.md` 與 `HANDOFF.md`。
+- GPUI `MCP` 分頁介面重構（`crates/pv-loader/src/embedded/pages.rs`，含 `Tools` 31 分類可展開工具開關）已更新於工作區，依規則待使用者確認後再 commit。
 
-### 剛完成的關鍵項目
-1. **TODO E3：`UiInteraction` 後端（`crates/pv-loader/src/embedded/mcp/ui_backend.rs` + `exec.rs`）**：
-   - 以原生 Windows `IUIAutomation`（`uiautomationcore.dll`）與 Discord Phoenix 內建 AccessKit 節點對接（`rail-home`、`rail-guild`、`sidebar-channel`、`channel-actions-<id>`、`chat-messages-<ch>-<msg>`、`message-content-<msg>`、`chat-composer`、`user-panel-account`），零 self-bot REST、零 raw token。
-   - 沿用 `read_only`、`require_approval`、`dry_run` 與 `allowed_channels`/`allowed_guilds`/`allowed_users` 範圍檢查；不支援的 REST 工具明確回傳 `unsupported_in_ui_mode`。
-   - 隔離複本（`local/phoenix-iso-test/Discord.exe`）實測通過：`get_current_user`、`get_basic_guild`（13）、`list_guild_channels`（10）、`list_messages`、`send_message`（`dry_run` + `approval_required` + `cancel_approval`）、`unsupported_in_ui_mode`。
-2. **MCP GPUI 介面重構（`crates/pv-loader/src/embedded/pages.rs`，尚未 commit，待使用者確認）**：
-   - 統一全英文、產品語氣、4 層結構（Command Bar / 4-Tile KPI Strip / 3 Segmented Sub-Tabs / 低飽和中性標籤）。
-3. **規則更新（`AGENTS.md`）**：
-   - 明確記錄「完成階段時，若非 UI 修改或插件相關變更，可自行 `git commit` / `git push origin main`」。
+### 剛完成的實測與逆向關鍵發現（`Discord.exe` `2.0.101989`）
+1. **Live 實測驗證成功（2026-12-21，`local/phoenix-iso-test/Discord.exe`）**：
+   - `ui_accesskit` 兩個 hook 皆成功安裝並命中（`0` 外部 `IUIAutomation` / `HWND` / `PostMessageW`）：
+     - `[ak] adapter_new #1: captured ActionHandler data=... vtable=... focused=0`（成功擷取 `ActionHandler` fat pointer！）
+     - `[ak] update #1..#3: nodes=7 has_tree=true tree_id=(0x0,0x0) focus=0x0`
+   - 實測 `[ak-probe]` **直接鎖定 `accesskit::Node` (`0x80` bytes) 真實欄位布局**：
+     - `node + 0x00`: `cap: u64`（例如 `0x04`）
+     - `node + 0x08`: `props_ptr: *const PropertyValue`（每個元素 `0x28` bytes）
+     - `node + 0x10`: `props_len: u64`（例如 `0x02`、`0x04`）
+     - `node + 0x18`: `indices: [u8; 0x57]`（未設定的 slot 全填 `0x57`！例如 `idx=2` 中 `indices[0x00]=0x03`, `indices[0x15]=0x01`, `indices[0x1b]=0x02`）
+   - Live MCP 工具實測結果（`mode = "ui_interaction"`，零 REST、零 token）：
+     - `get_current_user` → `{"source":"embedded_accesskit","display_label":"管理個人資料和狀態"}` ✅（直接從行程內 `TreeUpdate` 讀出！）
+     - `get_basic_guild` → 成功讀出多個 `visible_guilds`（包含 `未讀訊息`、`提及` 狀態）✅
+     - `list_private_channels` → 成功透過 `ActionHandler::do_action(ActionKind::Click)` 點擊 `rail-home` 切換頁面並回傳 `ok`（**無 crash！**）✅
+     - `send_message` (`dry_run: true`) → `approval_would_be_required: true, mode: "ui_interaction"` ✅
+     - `get_guild_audit_log` → `unsupported_in_ui_mode` ✅
+     - `mcp-audit.jsonl` 詳細審計日誌正常記錄 `tool_called`（含 `mode`、`outcome`、`risk`、`duration_ms`、`args`）✅
+   - 已知待修正細節：`extract_node_strings` 目前未區分 `PropertyId`，故尚未解析 `Role` / `selected` 狀態，且 `guild` 尚未被選取所以 `list_guild_channels` / `list_messages` 在首頁（Home）未見到頻道。下一步可直接利用已驗證的 `props_ptr`/`props_len`/`indices` 精準讀取 `PropertyId`（`Role`、`Label`、`AuthorId`、`Value`、`Placeholder`、`ReadOnly`、`Selected`）。
+   - 已停止所有 `local/phoenix-iso-test/Discord.exe` 複本行程並恢復 `local/iso-bundle/mcp-settings.json` `"mode": "api_request"`。
+2. **`WindowsWindow` AccessKit 欄位布局**（`0xf0a01a0` 以 `rcx = *const *mut WindowsWindowInner` 呼叫；`0xf074000` `handle_wm_getobject` 傳入 `rcx = win + 0x10`）：
+   - `win + 0x1980`：`RefCell` borrow counter（`0` 未借用、`-1` 可變借用）。
+   - `win + 0x1988`：`Option<accesskit_windows::Adapter>`（tag `0xff` 為 None、`0` 為 inactive、`1` 為 initial、`2` 為 active）。
+   - `win + 0x19a8`（`r15 + 0x1998`）：`ActivationHandler` fat pointer `(data, vtable)`，`0xf03fa9e` 呼叫 `vtable[5]` (`+0x28`) `request_initial_tree`。
+   - `0xf0a01a0` vtable slot 位於 `.rdata` `0x18a4e1e8`，prologue：`55 56 57 53 48 81 ec 28 01 00 00 48 8d ac 24 80 00 00 00 48 c7 85 a0 00`（已加入 `build.rs` `PROFILE_101989.rva_accesskit_update`）。
+   - `0xf03f040`（`Adapter::update_if_active`）prologue：`55 41 57 41 56 56 57 53 48 81 ec 58 05 00 00 48 8d ac 24 80 00 00 00 48`。
+   - `0xda494c9`（`AdapterInner::new`）只有兩個呼叫點（`0xf03fb61`、`0xf03fd4c`），prologue：`55 41 56 56 57 53 48 81 ec a0 05 00 00 48 8d ac 24 80 00 00 00 48 c7 85`（已加入 `build.rs` `PROFILE_101989.rva_accesskit_adapter_new`）。
+2. **`TreeUpdate`（`0x68` bytes，位於 `0xf0a01a0` 的 `rdx`）**：
+   - `+0x00`：`Vec<(NodeId, Node)>`（24 bytes：`cap`, `ptr`, `len`；每個元素 stride `0x88` bytes，`0x12130eda` 證實）。
+   - `+0x18`：`Option<Tree>`（56 bytes，`0xfffffffffffffffe` 為 `None`）。
+   - `+0x50`：`TreeId`（16 bytes，`0` = `TreeId::ROOT`）。
+   - `+0x60`：`focus: NodeId`（8 bytes）。
+   - 注意：即使 `win + 0x1988 == 0xff`（`Adapter` 尚未啟用），`0xf0a01a0` 仍會收到 live `TreeUpdate`（之後跳到 `0xf0a02c2` drop），所以 hook 在呼叫 original **之前**即可擷取完整更新！
+3. **`ActionHandler::do_action` 分派（`AdapterInner`，`0xda494c9` 配置 `0x2d0` bytes）**：
+   - `AdapterInner::new(rcx=hwnd, rdx=*mut Tree, r8=action_handler.data, r9=action_handler.vtable, stack+0x20=is_focused: u8) -> *mut AdapterInner`。
+   - `AdapterInner + 0x10`：`action_handler.data`（`Arc` 指標，drop 時 `lock dec`）；`+ 0x18`：`action_handler.vtable`。
+   - `vtable + 0x10` 為 alignment，`vtable + 0x18` 為 `fn do_action(&mut self, request: ActionRequest)`（經 CFG `0x1aec11a0` 呼叫）。
+   - `ActionRequest`（`0x48` bytes，棧上建構）：`+0x00` `ActionData` discriminant（`0xffffffff` None、`1` Value(`String`: `+0x08` ptr, `+0x10` len?)、`2` NumericValue(`f64`)）、`+0x18..+0x38` target tree/node、`+0x38` extra、`+0x40` `u8` `Action` discriminant（`0x00`=`Click`、`0x01`=`Focus`、`0x0f`=`ScrollIntoView`、`0x12`=`ShowContextMenu`?、`0x14`=`SetValue`）。
+4. **`accesskit::Node` 與 `PropertyValue` 布局（`0x1212af0b` / `0x11325851` / `0x11d76cbd`）**：
+   - `0x12130eda` 證實 `(NodeId, Node)` stride `0x88`：`+0x00` `NodeId` (`u64`)，`+0x08` `Node` (`0x80` bytes)。
+   - `0x1212af0b` / `0x61d2220` / `0x113258d9` 證實 `PropertyMap` values 每個元素 stride `0x28` (40) bytes，`PropertyValue` tag 在 `+0x00`：
+     - Tag `3`：`String`（`+0x10` ptr, `+0x18` len，`0x11d76984`）
+     - Tag `4`：`f64`（`+0x08`，`0x11d76a1f`）
+     - Tag `5`：`f32`（`+0x04`，`0x11d76a02`）
+     - Tag `6`：`usize`（`+0x08`，`0x11d76acc`）
+     - Tag `10` (`0x0a`)：`Box<str>`/string slice variant（`+0x10` ptr, `+0x18` len，`0x11d769a3`）
+     - Tag `11` (`0x0b`)：`u8` enum（`+0x01`，`0x11d76a3d`）
+   - `0x1212c100`..`0x1212c950` 證實 `PropertyId` 部分值（`0x1c`/`0x20`=`rowindextext`/`0x21`=`colindextext`/`0x22`=`braillelabel`/`0x23`=`brailleroledescription`/`0x53`=...）。
+   - `accesskit_windows` `NodeState` 欄位：`+0x28` props ptr、`+0x30` props len、`+0x38` indices (`[u8; 0x57]`)、`+0x98`/`+0x99` flags、`+0x9c` `Role`。
+   - `.rdata` 中已知 `AutomationId` 字串存在：`rail-home` (`0x143c9732`), `rail-guild` (`0x143ca181`), `sidebar-channel` (`0x1462527c`), `channel-actions-` (`0x1702d8dd`), `chat-messages-` (`0x14952780`), `message-content-` (`0x1495f3ae`), `chat-composer` (`0x148f7f42`), `user-panel-account` (`0x1a605905`)。
+
+### 已確認的工作區狀態
+- `crates/pv-loader/src/build.rs` 已新增 `rva_accesskit_update` (`0x0f0a_01a0`) 與 `rva_accesskit_adapter_new` (`0x0da4_94c9`) 及其 prologue。
+- `crates/pv-loader/src/embedded/pages.rs` 為 UI 修改，暫留工作區待使用者確認後再 commit。
+- 工作區另有未提交的 `mcp.rs`、`catalog.rs`、`exec.rs`、`exec/tests.rs`（`disabled_tools` 與詳細審計日誌）與 `ui_backend.rs`。
 
 ### 核心檔案與資源清單
-- `crates/pv-loader/src/embedded/pages.rs`：原生 GPUI `MCP` 分頁（`build_mcp_tab`、`KEY_MCP_*` handlers、`APPROVE` 輸入框）。
-- `crates/pv-loader/src/embedded/mcp.rs` + `mcp/`：`ui_backend.rs`、`sha256.rs`、`redact.rs`、`token.rs`、`catalog.rs`（`catalog.json` 257 tools / `registry.json` 979 endpoints）、`audit.rs`、`http.rs`、`exec.rs`（+ `exec/tests.rs`）、`approval.rs`、`test_support.rs`。
-- `docs/technical/mcp-api-mode-2.0.101989.md` 與 `docs/technical/mcp-ui-mode-2.0.101989.md`：技術報告（觀察/推論/未知）。
-- `local/phoenix-iso-test/` + `local/iso-bundle/` + `local/tools/launch_iso.ps1`：隔離測試複本與啟動腳本（使用 `%LOCALAPPDATA%\DiscordPhoenix\`）。
-- `local/ida/phoenix-2.0.101652.i64`、`%APPDATA%\Hex-Rays\IDA Pro\idat.exe`、`local/tools/`：靜態逆向工具。
-
-### 尚未驗證 / 注意事項
-- `list_private_channels` 在 `rail-home` 頁面回傳 `0` 筆，推測 DM 側邊欄項目使用不同於 `channel-actions-<id>` 的 `AutomationId`。
-- `UiInteraction` 模式下人類按下 `Approve` 後實際透過 `SetValue` + `VK_RETURN` 送出訊息，尚待在授權頻道實機驗證。
-- `crates/pv-loader/src/embedded/pages.rs` 為 UI 修改，暫留工作區待使用者確認後再 commit。
+- `crates/pv-loader/src/embedded/mcp/ui_backend.rs`：待重寫為純行程內嵌入式 UI backend。
+- `crates/pv-loader/src/build.rs`：`BuildProfile` RVAs 與 prologue 驗證（`PROFILE_101989`）。
+- `crates/pv-loader/src/embedded.rs` + `embedded/gpui.rs`：嵌入式 hook 入口與 GPUI helper。
+- `crates/pv-loader/src/embedded/pages.rs`：原生 GPUI `MCP` 分頁（待確認 commit）。
+- `crates/pv-loader/src/embedded/mcp.rs` + `mcp/`：`catalog.rs`、`exec.rs`、`exec/tests.rs`。
+- `docs/technical/mcp-ui-mode-2.0.101989.md`：技術報告（待補上行程內 AccessKit ABI 逆向結果）。
+- `local/phoenix-iso-test/` + `local/iso-bundle/` + `local/tools/launch_iso.ps1`：隔離測試複本（目前無 `phoenix-iso-test` 行程運行）。
 
 ## 下一步（依序）
-1. 探測 `rail-home`（私人訊息）側邊欄 DM 列表的 UIA `AutomationId`，補齊 `list_private_channels` 的 `UiInteraction` 實作。
-2. 等待使用者確認 `pages.rs` 的 MCP UI 重構，或接續 `TODO.md` 的 D 項長期任務。
+1. 依 live `[ak-probe]` 已鎖定的 `accesskit::Node` 布局（`+0x00 cap`, `+0x08 props_ptr`, `+0x10 props_len`, `+0x18 indices: [u8; 0x57]`，未設定為 `0x57`），把 `crates/pv-loader/src/embedded/ui_accesskit.rs` 的 `extract_node_strings` 改為精準 `PropertyId` 讀取（`Role`、`Label`/`Name`、`AuthorId`、`Value`、`Placeholder`、`ReadOnly`、`Selected`）。
+2. 在隔離 `local/phoenix-iso-test/Discord.exe` 實測點擊特定 guild（`ActionHandler::do_action(Click)`）後再呼 `list_guild_channels`、`list_messages` 與 `disabled_tools` 過濾驗證（測完停止複本行程）。
+3. 更新 `docs/technical/mcp-ui-mode-2.0.101989.md`（寫入 live 驗證結果與 `Node` 偏移）、`HANDOFF.md`、`TODO.md`，並請使用者確認 `crates/pv-loader/src/embedded/pages.rs` UI 變更後提交。

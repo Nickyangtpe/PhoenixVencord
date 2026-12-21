@@ -36,6 +36,62 @@ Implement TODO E3 (`1. UI Interaction (Recommended)` / `McpMode::UiInteraction`)
    - `read_only`, `require_approval`, `dry_run`, and `allowed_channels` / `allowed_guilds` / `allowed_users` apply identically to UI operations, including a runtime check against the active UI `channel_id` before typing/sending.
    - Tools without a native UI counterpart fail closed with `unsupported_in_ui_mode`.
 
+### 4. In-Process Embedded AccessKit ABI (`Discord.exe` `2.0.101989`, 2026-12-21)
+
+Per user direction, `UiInteraction` mode is pivoting away from external `IUIAutomation` COM / `HWND` / `PostMessageW` window manipulation to **direct in-process embedded AccessKit hooks** inside `Discord.exe`.
+
+**Observed static facts (bounded disassembly via `local/tools/disasm_rva.py`)**:
+- **`WindowsWindow` AccessKit fields**:
+  - `0x0f0a_01a0` (`update_if_active`, vtable slot `.rdata` `0x18a4e1e8`): prologue `55 56 57 53 48 81 ec 28 01 00 00 48 8d ac 24 80 00 00 00 48 c7 85 a0 00`. Called with `rcx = *const *mut WindowsWindowInner`, `rdx = *mut TreeUpdate`.
+  - `win + 0x1980`: `RefCell` borrow counter (`0` unborrowed, `-1` mutably borrowed).
+  - `win + 0x1988`: `Option<accesskit_windows::Adapter>` (tag `0xff` = `None`, `0` = inactive, `1` = initial, `2` = active).
+  - `win + 0x19a8` (`r15 + 0x1998` inside `0xf074000` `handle_wm_getobject`): `ActivationHandler` fat pointer `(data, vtable)`; `0xf03fa9e` calls `vtable + 0x28` (`request_initial_tree`).
+  - Even when `win + 0x1988 == 0xff`, `0xf0a01a0` receives the live `TreeUpdate` before dropping it at `0xf0a02c2`.
+- **`TreeUpdate` (`0x68` bytes at `rdx` of `0xf0a01a0`)**:
+  - `+0x00`: `Vec<(NodeId, Node)>` (`cap`, `ptr`, `len`), element stride `0x88` bytes (`0x12130eda`: `NodeId` `u64` at `+0x00`, `Node` `0x80` bytes at `+0x08`).
+  - `+0x18`: `Option<Tree>` (56 bytes, `0xfffffffffffffffe` = `None`).
+  - `+0x50`: `TreeId` (16 bytes, `0` = `TreeId::ROOT`).
+  - `+0x60`: `focus: NodeId` (`u64`).
+- **`AdapterInner` & `ActionHandler::do_action` (`0xda494c9`, `0x2d0` bytes)**:
+  - Only two callers in `.text`: `0xf03fb61` and `0xf03fd4c`.
+  - Signature: `(rcx=hwnd, rdx=*mut Tree, r8=action_handler.data, r9=action_handler.vtable, stack+0x20=is_focused: u8) -> *mut AdapterInner`.
+  - Prologue: `55 41 56 56 57 53 48 81 ec a0 05 00 00 48 8d ac 24 80 00 00 00 48 c7 85`.
+  - `AdapterInner + 0x10` = `action_handler.data` (`Arc`), `+ 0x18` = `action_handler.vtable`.
+  - `vtable + 0x18` = `fn do_action(&mut self, request: ActionRequest)` (dispatched via CFG thunk `0x1aec11a0`).
+- **`ActionRequest` (`0x48` bytes, stack-constructed in `accesskit_windows`)**:
+  - `+0x00`: `ActionData` discriminant (`0xffffffff` = `None`, `1` = `Value(String)` with ptr at `+0x08` and len at `+0x10`, `2` = `NumericValue(f64)`).
+  - `+0x18..+0x38`: target tree/node (`TreeId` + `NodeId`).
+  - `+0x38`: extra.
+  - `+0x40`: `u8` `Action` discriminant (`0x00`=`Click`, `0x01`=`Focus`, `0x0f`=`ScrollIntoView`, `0x12`=`ShowContextMenu`?, `0x14`=`SetValue`).
+- **`PropertyValue` (`0x28` bytes, `0x113258d9` / `0x11d76984`..`0x11d76acc`)**:
+  - Tag `3` = `String` (`+0x10` ptr, `+0x18` len); tag `4` = `f64` (`+0x08`); tag `5` = `f32` (`+0x04`); tag `6` = `usize` (`+0x08`); tag `10` = string slice (`+0x10` ptr, `+0x18` len); tag `11` = `u8` enum (`+0x01`).
+- **Known `AutomationId` literals in `.rdata`**:
+  - `rail-home` (`0x143c9732`), `rail-guild` (`0x143ca181`), `sidebar-channel` (`0x1462527c`), `channel-actions-` (`0x1702d8dd`), `chat-messages-` (`0x14952780`), `message-content-` (`0x1495f3ae`), `chat-composer` (`0x148f7f42`), `user-panel-account` (`0x1a605905`).
+
+- **Observed live on `local/phoenix-iso-test/Discord.exe` (`2.0.101989`, 2026-12-21)**:
+  - Both in-process hooks installed cleanly and fired:
+    - `ui_accesskit: hooked accesskit_update at RVA 0xf0a01a0`
+    - `ui_accesskit: hooked accesskit_adapter_new at RVA 0xda494c9`
+    - `[ak] adapter_new #1: captured ActionHandler data=... vtable=... focused=0`
+    - `[ak] update #1..#3: nodes=7 has_tree=true tree_id=(0x0,0x0) focus=0x0`
+  - Live `[ak-probe]` confirmed exact `accesskit::Node` (`0x80` bytes) layout in `TreeUpdate.nodes`:
+    - `+0x00`: `cap: u64`
+    - `+0x08`: `props_ptr: *const PropertyValue` (stride `0x28` bytes)
+    - `+0x10`: `props_len: u64`
+    - `+0x18`: `indices: [u8; 0x57]` (`0x57` sentinel for unset property)
+  - Live MCP calls (`mode: "ui_interaction"`, zero `IUIAutomation`/`HWND`/`PostMessageW`, zero REST, zero raw token):
+    - `get_current_user` returned `{"source":"embedded_accesskit","display_label":"管理個人資料和狀態"}`.
+    - `get_basic_guild` returned live `visible_guilds` from the in-process tree.
+    - `list_private_channels` dispatched `ActionHandler::do_action(ActionKind::Click)` on `rail-home` without crashing and returned `status: "ok"`.
+    - `send_message` with `dry_run: true` returned `approval_would_be_required: true, mode: "ui_interaction"`.
+    - `get_guild_audit_log` returned `unsupported_in_ui_mode`.
+    - `mcp-audit.jsonl` recorded detailed `tool_called` entries (`mode`, `outcome`, `risk`, `duration_ms`, `args`).
+  - All `local/phoenix-iso-test/Discord.exe` processes were stopped after testing and `local/iso-bundle/mcp-settings.json` was restored to `"mode": "api_request"`.
+
+**Remaining / Next**:
+- Upgrade `extract_node_strings` in `crates/pv-loader/src/embedded/ui_accesskit.rs` to index `props_ptr`/`props_len`/`indices` by exact `PropertyId` (`Role`, `Label`, `AuthorId`, `Value`, `Placeholder`, `ReadOnly`, `Selected`).
+- Live-verify clicking a guild via `ActionHandler::do_action(Click)` followed by `list_guild_channels`, `list_messages`, and `disabled_tools`.
+
 ## Inferences & Unknowns
 
 - **Observed & Verified**: `get_current_user`, `get_basic_guild`, `list_guild_channels` (10 channels), `list_messages` (with message IDs and content), `send_message` (`dry_run` + `approval_required` + `cancel_approval`), and `unsupported_in_ui_mode` rejection on `local/phoenix-iso-test/Discord.exe`.

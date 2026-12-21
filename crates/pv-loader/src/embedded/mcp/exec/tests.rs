@@ -626,11 +626,11 @@ fn local_tools_and_dispatch_guards_work() {
         "response_max_bytes must be an integer between 1024 and 16777216"
     );
 
-    // UI Interaction mode runs supported UI tools (no window in unit tests)
+    // UI Interaction mode runs supported UI tools (no in-process hook in unit tests)
     // and rejects REST-only tools cleanly.
     state.config.mode = McpMode::UiInteraction;
     let ui = dispatch_tool(&mut state, "get_current_user", json!({}), 1_170);
-    assert_eq!(ui["error"]["code"], "ui_window_not_found");
+    assert_eq!(ui["error"]["code"], "ui_hook_unavailable");
     let ui_unsup = dispatch_tool(
         &mut state,
         "get_guild_audit_log",
@@ -827,6 +827,7 @@ fn reset_global_state() {
         allowed_users: vec![],
         allowed_channels: vec![],
         allowed_guilds: vec![],
+        disabled_tools: std::collections::HashSet::new(),
     };
     s.approvals.clear();
     s.approval_order.clear();
@@ -1129,9 +1130,8 @@ fn durable_audit_integration_writes_and_clears() {
     );
     let aid = q["approval_id"].as_str().unwrap().to_string();
     let rows = state.audit_tail(10);
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["event"], "approval_requested");
-    assert_eq!(rows[0]["approval_id"], aid.as_str());
+    assert!(rows.iter().any(|r| r["event"] == "approval_requested" && r["approval_id"] == aid.as_str()));
+    assert!(rows.iter().any(|r| r["event"] == "tool_called" && r["tool"] == "send_message"));
     let path = crate::embedded::mcp::audit::audit_path();
     let raw = std::fs::read_to_string(&path).unwrap();
     assert!(raw.contains("approval_requested"));

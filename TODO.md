@@ -1,11 +1,12 @@
 # TODO.md — PhoenixVencord 待辦清單
 
 > 只保留**未完成**與新發現的工作；完成項目直接刪除（歷史在 git 與 `local/notes/` 歸檔）。
-> 主線目標：MCP API 模式與 E3（UI Interaction 模式初版）已完成驗證，待使用者確認 MCP UI 修改後可接續實機送訊與 DM 清單補齊或 D 項長期任務。
+> 主線目標：將 `UiInteraction` 模式從外部 `IUIAutomation`/`HWND`/`PostMessageW` 徹底改為行程內嵌入式 AccessKit UI 讀寫（`0xf0a01a0` / `0xf03f040` / `ActionHandler::do_action`），並完成詳細審計日誌與工具開關驗證。
 
-## E. 嵌入式 MCP 設定類別（收尾）
-- [ ] 補齊 `UiInteraction` 模式在 `rail-home`（私人訊息）側邊欄的 `AutomationId` 探測，讓 `list_private_channels` 能列出 DM 項目。
-- [ ] （可選）在授權測試頻道實測 `UiInteraction` 模式下核准後實際送出一則訊息（`SetValue` + `VK_RETURN`）。
+## E. 嵌入式 MCP 設定類別（進行中）
+- [ ] 依 live `[ak-probe]` 已鎖定的 `accesskit::Node` 布局（`+0x00 cap`, `+0x08 props_ptr`, `+0x10 props_len`, `+0x18 indices: [u8; 0x57]`），將 `crates/pv-loader/src/embedded/ui_accesskit.rs` 精準化為 `PropertyId` 直接讀取（`AuthorId` / `Label` / `Value` / `Placeholder` / `ReadOnly` / `Selected`）。
+- [ ] 在隔離複本 `local/phoenix-iso-test/Discord.exe` 實測 `ActionHandler::do_action(Click)` 切換 guild 後的 `list_guild_channels`、`list_messages`、`disabled_tools` 與授權頻道送訊，測完停止複本行程。
+- [ ] 更新 `docs/technical/mcp-ui-mode-2.0.101989.md`，並請使用者確認 `crates/pv-loader/src/embedded/pages.rs` UI 變更後提交。
 
 ## D. 其他長期項目
 - [ ] 驗證官方 Phoenix 安裝器是否辨識既有 `phoenix-<version>` 目錄（用隔離乾淨 `Discord.exe`）。

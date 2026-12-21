@@ -102,9 +102,31 @@ pub struct ToolDef {
     pub op: OpDef,
     pub local: bool,
     pub title: String,
+    pub category: String,
 }
 
 impl ToolDef {
+    pub fn display_title(&self) -> String {
+        let src = if self.title.trim().is_empty() {
+            self.name.replace('_', " ")
+        } else {
+            self.title.clone()
+        };
+        src.split_whitespace()
+            .map(|w| {
+                let mut ch = w.chars();
+                match ch.next() {
+                    Some(first) => {
+                        let mut s = first.to_uppercase().collect::<String>();
+                        s.push_str(ch.as_str());
+                        s
+                    }
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
     pub fn arg(&self, name: &str) -> Option<&ArgDef> {
         self.args.iter().find(|a| a.name == name)
     }
@@ -308,6 +330,18 @@ pub struct Catalog {
 impl Catalog {
     pub fn tool(&self, name: &str) -> Option<&ToolDef> {
         self.by_name.get(name).map(|i| &self.tools[*i])
+    }
+
+    /// Returns `(category, tool_indices)` sorted by category name and tool name.
+    pub fn categories_with_tool_indices(&self) -> Vec<(String, Vec<usize>)> {
+        let mut grouped: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (idx, t) in self.tools.iter().enumerate() {
+            grouped.entry(t.category.clone()).or_default().push(idx);
+        }
+        for list in grouped.values_mut() {
+            list.sort_by(|&a, &b| self.tools[a].name.cmp(&self.tools[b].name));
+        }
+        grouped.into_iter().collect()
     }
 
     pub fn registry_get(&self, id: &str) -> Option<&RegistryEntry> {
@@ -622,6 +656,7 @@ fn parse_tool(v: &Value) -> ToolDef {
         op,
         local: v.get("local").and_then(Value::as_bool).unwrap_or(false),
         title: v.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
+        category: String::new(),
     }
 }
 
@@ -655,7 +690,7 @@ fn parse_registry(v: &Value) -> RegistryEntry {
 
 fn load() -> Catalog {
     let catalog_value: Value = serde_json::from_str(CATALOG_JSON).expect("embedded MCP catalog JSON");
-    let tools: Vec<ToolDef> = catalog_value
+    let mut tools: Vec<ToolDef> = catalog_value
         .get("tools")
         .and_then(Value::as_array)
         .map(|list| list.iter().map(parse_tool).collect())
@@ -673,6 +708,21 @@ fn load() -> Catalog {
     let mut registry_by_id = HashMap::new();
     for (i, e) in registry.iter().enumerate() {
         registry_by_id.insert(e.id.clone(), i);
+    }
+    for t in &mut tools {
+        t.category = if t.local {
+            "local".to_string()
+        } else if let Some(ep) = &t.endpoint_id {
+            registry_by_id
+                .get(ep)
+                .and_then(|&idx| {
+                    let c = registry[idx].category.trim();
+                    if c.is_empty() { None } else { Some(c.to_string()) }
+                })
+                .unwrap_or_else(|| ep.split('.').next().unwrap_or("other").to_string())
+        } else {
+            "other".to_string()
+        };
     }
     Catalog {
         tools,

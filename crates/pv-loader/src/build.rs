@@ -131,6 +131,12 @@ pub struct BuildProfile {
     pub body_colors_build_prologue: &'static [u8],
     pub body_colors_msg_id_offset: usize,
     pub body_colors_row_colors_offset: usize,
+
+    // Embedded in-process AccessKit UI hooks (`embedded/ui_accesskit.rs`)
+    pub rva_accesskit_update: usize,
+    pub accesskit_update_prologue: &'static [u8],
+    pub rva_accesskit_adapter_new: usize,
+    pub accesskit_adapter_new_prologue: &'static [u8],
 }
 
 const PROLOGUE_PUSH_ALL: &[u8] = &[
@@ -272,6 +278,11 @@ pub static PROFILE_101652: BuildProfile = BuildProfile {
     body_colors_build_prologue: &[],
     body_colors_msg_id_offset: 0,
     body_colors_row_colors_offset: 0,
+
+    rva_accesskit_update: 0,
+    accesskit_update_prologue: &[],
+    rva_accesskit_adapter_new: 0,
+    accesskit_adapter_new_prologue: &[],
 };
 
 pub static PROFILE_101989: BuildProfile = BuildProfile {
@@ -395,6 +406,17 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
     body_colors_build_prologue: PROLOGUE_PUSH_ALL,
     body_colors_msg_id_offset: 0x1f8,
     body_colors_row_colors_offset: 0x170,
+
+    rva_accesskit_update: 0x0f0a_01a0,
+    accesskit_update_prologue: &[
+        0x55, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x28, 0x01, 0x00, 0x00, 0x48, 0x8d, 0xac, 0x24,
+        0x80, 0x00, 0x00, 0x00,
+    ],
+    rva_accesskit_adapter_new: 0x0da4_94c9,
+    accesskit_adapter_new_prologue: &[
+        0x55, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xa0, 0x05, 0x00, 0x00, 0x48, 0x8d,
+        0xac, 0x24, 0x80, 0x00, 0x00, 0x00,
+    ],
 };
 
 static ACTIVE_PROFILE: OnceLock<&'static BuildProfile> = OnceLock::new();
