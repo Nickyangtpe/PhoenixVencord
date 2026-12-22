@@ -8,6 +8,14 @@
 
 ## 目前進行中（MCP UI / 設定整合與嵌入式 AccessKit Beta）
 
+- **Phase 2 — 隔離複本 Live 驗證通過（2026-12-22，Build #63）**：
+  - 在隔離複本 `local/phoenix-iso-test/Discord.exe`（`PV_MODE=net-active`，`2.0.101989`）實測：
+    1. `GET /health` → `{"port":38421,"running":true,"status":"ok"}`。
+    2. `POST /mcp` 無 token → **`HTTP 401 Unauthorized`**（loopback 驗證生效）。
+    3. `pv_debug_status`（帶 `<settings_dir>/mcp-auth-token`）→ **`build_profile="2.0.101989"`，`hooks: total=11, ok=11, relocated=0, failed=0`**（`pending_delete_record`、`sidebar_list_call`、`settings_section`、`developer_render`、`settings_title`、`open_context_menu`、`body_colors_build`、`message_row_render`、`accesskit_update`、`accesskit_adapter_new`、`gpui_handle_a11y_action` 全數 `ok`）。
+    4. `pv_debug_logs` → `memory_count=5, file_tail_count=5`。
+    5. `pv_debug_ui_tree` → `hook_installed=True, total_cached_nodes=779`。
+  - 測試後已關閉隔離複本行程並刪除 `local/iso-bundle/mcp-auth-token`（未影響正式 Discord）。
 - **Phase 2 — MCP auth token 落檔供本機 client 讀取（2026-12-22，Build #63）**：
   - `crates/pv-loader/src/embedded/mcp.rs`：`start_server()` 在產生 per-run token 後同步寫入 `<settings_dir>/mcp-auth-token`（`#[cfg(not(test))]`，絕不寫入 log / audit）；`stop_server()` 自動移除該檔。
   - 已驗證：`cargo test -p pv-loader --offline -- --test-threads=1`（**90 passed, 0 failed**）、`cargo build --release -p pv-loader --offline`（Build #63），已同步覆蓋至 `local/PhoenixVencord-Beta/pv_loader.dll` 與 `local/iso-bundle/pv_loader.dll`（4,238,336 bytes）。
