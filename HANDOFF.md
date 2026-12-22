@@ -8,6 +8,18 @@
 
 ## 目前進行中（MCP UI / 設定整合與嵌入式 AccessKit Beta）
 
+- **Phase 2 — 隔離複本 Live 驗證（`nav::QuickSwitcher` / `list_messages` 路徑，2026-12-22，Build #67）**：
+  - 使用 Build #67 `pv_loader.dll` 在隔離複本 `local/phoenix-iso-test/Discord.exe`（`PV_MODE=net-active`，`2.0.101989`）實測：
+    - `auth_token_file_exists=True`，所有 11 個 hooks 安裝成功。
+    - 呼叫 `get_guild` 成功回傳可見伺服器清單（`embedded_accesskit`）。
+    - 呼叫 `list_messages(channel_id="1266389313575452723")` 成功觸發：
+      `[ak-nav] matched channel link route id=0xa78ae6b6a3d6d9d2 href="/channels/@me/1266389313575452723" name="Chatgpt (私人訊息)..."`
+      `[ak-req] action=0x0 node=0xa78ae6b6a3d6d9d2 data_tag=0xffffffff`
+    - **關鍵觀察（新發現）**：
+      1. `READY` frame 內 guild 陣列未含名稱/頻道（`[ak] gw READY indexed 0 guilds, 0 channels`），導致 `lookup_guild_name` 為空；需確認 `READY` 實際欄位結構或改由 `READY_SUPPLEMENTAL` / `GUILD_CREATE` 索引。
+      2. 雖然 `[ak-req]` 已送出 click 切換到 DM，但之後 `pv_debug_ui_tree` 仍維持 344 個節點（未出現 `chat-composer`），表示該 `action=0x0` 點擊沒有讓無焦點/背景視窗更新出聊天室 DOM，或需進一步透過 `nav::QuickSwitcher` / `nav::JumpToGuild` 驗證切換。
+      3. `pv-loader.log` 中 `mcp-settings.json` 與 `server` 偶發 `WinError 10053/10054` 連線重置（單執行緒 `serve_loop` 在 client 未設 `Connection: close` 或連續請求時可留意）。
+  - 測試後已關閉隔離複本行程並移除 `local/iso-bundle/mcp-auth-token`（未影響正式 Discord）。
 - **Phase 1 — 完整拆分 `embedded/pages/` 子模組（2026-12-22，Build #67）**：
   - 將 `pages/mod.rs`（原 ~5,250 行）完整拆分為：`vencord.rs`、`plugins.rs`、`mcp.rs`、`themes.rs`、`misc.rs`，`mod.rs` 僅保留路由、事件分發與共用色票/helper（降至 2,191 行）。
   - 已驗證：`cargo test -p pv-loader --offline -- --test-threads=1`（**90 passed, 0 failed**）、`cargo build --release -p pv-loader --offline`（Build #67），已同步覆蓋至 `local/PhoenixVencord-Beta/pv_loader.dll` 與 `local/iso-bundle/pv_loader.dll`（4,221,952 bytes）。

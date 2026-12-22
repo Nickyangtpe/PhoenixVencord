@@ -12,12 +12,12 @@
   - `embedded/widgets.rs`、`hook_registry.rs`（已接入全部 8 處 `sigscan::resolve_hook`）、`embedded/keys.rs`（含不重疊單元測試）、`embedded/pages/` 完整拆分（`mod.rs` / `vencord.rs` / `plugins.rs` / `mcp.rs` / `themes.rs` / `misc.rs`）。
 - [~] **Phase 2 — 核心功能與除錯閉環**：
   - [x] 新增 `embedded/mcp/debug_tools.rs`（`pv_debug_status`、`pv_debug_logs`、`pv_debug_ui_tree`）並接入 `tools/list` 與 `tools/call`。
-  - [x] 隔離複本 Live 驗證：loopback 401/200 auth、`pv_debug_status`（11/11 hooks `ok`）、`pv_debug_logs`、`pv_debug_ui_tree`（779 節點）。
-  - [ ] 隔離複本 Live 驗證（互動類）：進入頻道後驗證 `nav::QuickSwitcher`、`dispatch_gpui_composer_send_text`（`POST /messages`），以及實機確認 QuickCSS 開啟不凍結、開機自啟、頁尾 Build 小字、警告視窗不殘留、2 欄對齊。
-- [ ] 使用者以新版 `local/PhoenixVencord-Beta/` 部署新版 `pv-shim.exe` / `pv_loader.dll`（Build #43），實機驗證：
-  1. 開機自啟（`Update.exe`）直接開啟注入後的 Phoenix 且不再要求重新登入。
-  2. Vencord 主頁無 `Hint: ...` 文字，最底部顯示 `PhoenixVencord · Build #43 (...)` 灰色小字；切換設定分頁時側欄 Vencord 圖示不閃跳。
-  3. 關閉再重開設定時，MCP 警告視窗（Self-Bot & Ban Risk + AI 讀取風險）不會殘留重複跳出；MCP 主畫面精簡、`Tools` 2 欄卡片等寬等高對齊、勾選框不跳動、`Scope Allow-List` 全介面增刪正常。
+  - [x] 隔離複本 Live 驗證：loopback 401/200 auth、`pv_debug_status`（11/11 hooks `ok`）、`pv_debug_logs`、`pv_debug_ui_tree`（779 / 344 節點）、`get_guild`、`list_messages` route match（`[ak-nav]` + `[ak-req]`）。
+  - [x] 使用者已實機驗證 Build #67（QuickCSS 不凍結、開機自啟、頁尾 Build 小字、警告視窗不殘留、2 欄對齊）。
+  - [ ] 修復 Phase 2 Live 驗證新發現：
+    1. 查明 `[ak] gw READY indexed 0 guilds, 0 channels`（檢查 `READY` / `READY_SUPPLEMENTAL` JSON 結構）。
+    2. 排查點擊 DM 連結（`[ak-req] action=0x0`）後 AccessKit 樹未出現 `chat-composer` 的原因，並完成 `nav::QuickSwitcher` 與 `dispatch_gpui_composer_send_text`（`POST /messages`）真實送訊驗證。
+    3. 留意 `mcp.rs` loopback HTTP 單執行緒偶發 `WinError 10053/10054` 連線重置。
 
 ## D. 其他長期項目
 - [ ] 驗證官方 Phoenix 安裝器是否辨識既有 `phoenix-<version>` 目錄（用隔離乾淨 `Discord.exe`）。
