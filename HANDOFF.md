@@ -8,6 +8,9 @@
 
 ## 目前進行中（MCP UI / 設定整合與嵌入式 AccessKit Beta）
 
+- **已同步 Git (`2cf0eb4`) 並完成整體架構規劃文件（2026-12-22）**：
+  - `git push origin main` 已完成（`db9f1b3..2cf0eb4`，14 檔，`+2279/-350`）。
+  - 新增 `docs/technical/architecture-plan.md`，定義 4 層目標架構（啟動注入 / `pv-core` 狀態 / 嵌入式 GPUI `widgets` + `pages/` 拆分 / 行程內觀測與 debug MCP），並排定 Phase 1（`widgets.rs`、`hook_registry.rs`、`pages/` 拆分）→ Phase 2（`pv_debug_*` + `QuickSwitcher`/`ComposerSendText` live 驗證）→ Phase 3（插件擴充）。
 - **修復警告視窗殘留、側欄圖示閃跳、移除冗長 Hint（2026-12-22，Build #43）**：
   - `crates/pv-loader/src/embedded/selection.rs`、`crates/pv-loader/src/embedded/sidebar.rs`、`crates/pv-loader/src/embedded/modal.rs`：
     - 切換離開 MCP 分頁、或關閉再重開 Discord Settings 落在非 carrier 分頁時，立即關閉暫態 `mcp_enable_risk_warning` modal 並呼叫 `modal::reset_checkbox_state()`；`open_mcp_risk_warning_modal()` 開啟前亦重置 checkbox 狀態，避免警告視窗跨開啟設定殘留重複出現。
