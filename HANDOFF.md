@@ -8,6 +8,13 @@
 
 ## 目前進行中（MCP UI / 設定整合與嵌入式 AccessKit Beta）
 
+- **完成外部 AI 評估的 3 項安全／正確性修復（2026-12-22，Build #48）**：
+  1. **`dispatch_gpui_composer_send_text` 不再吞錯**：`crates/pv-loader/src/embedded/mcp/ui_backend.rs` 改為檢查 `Result`，失敗時回傳 `ui_composer_dispatch_failed` 而非假裝 `Ok(())`。
+  2. **`Scope Allow-List` 改為 fail-closed**：
+     - `crates/pv-loader/src/embedded/mcp.rs`（`McpConfig::scope_allows`）：當任一 allow-list 非空時，對應 ID 缺失、空字串或不在清單內一律回傳 `false`。
+     - `crates/pv-loader/src/embedded/mcp/exec.rs`（`scope_allows_args`）：依 `tool.target_fields` / `tool.args` 與實際參數判定，該工具宣告或傳入的目標維度皆採 fail-closed 檢查（且 `user_ids` 逐元素驗證，空陣列拒收），同時不誤擋無關維度（如 `get_current_user`）。
+  3. **Loopback MCP 加入客戶端身份驗證**：`crates/pv-loader/src/embedded/mcp.rs` 在 `start_server()` 以 `sha256::random_fill`（Windows `BCryptGenRandom`）產生每輪記憶體內 auth token 並註冊到 `redact::register_secret`；`POST /mcp` 以常數時間比對強制驗證 `Authorization: Bearer <token>` 或 `X-PV-MCP-Token`，缺漏或錯誤回傳 `401 Unauthorized`（`GET /health` 維持唯讀無敏感資訊）。
+  - 已驗證：`cargo test -p pv-loader --offline -- --test-threads=1`（**87 passed, 0 failed**，含新增 `scope_allows_is_fail_closed_when_allowlist_set` 與 `tcp_loopback_mcp_endpoint_responds` 401/200 驗證）、`cargo build --release -p pv-loader --offline`（Build #48），並已同步覆蓋至 `local/PhoenixVencord-Beta/pv_loader.dll`（4,180,992 bytes / `2026/12/22 19:12:49`）。
 - **已同步 Git (`2cf0eb4`) 並完成整體架構規劃文件（2026-12-22）**：
   - `git push origin main` 已完成（`db9f1b3..2cf0eb4`，14 檔，`+2279/-350`）。
   - 新增 `docs/technical/architecture-plan.md`，定義 4 層目標架構（啟動注入 / `pv-core` 狀態 / 嵌入式 GPUI `widgets` + `pages/` 拆分 / 行程內觀測與 debug MCP），並排定 Phase 1（`widgets.rs`、`hook_registry.rs`、`pages/` 拆分）→ Phase 2（`pv_debug_*` + `QuickSwitcher`/`ComposerSendText` live 驗證）→ Phase 3（插件擴充）。

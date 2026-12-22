@@ -639,7 +639,23 @@ fn local_tools_and_dispatch_guards_work() {
         json!({"guild_id": GUILD}),
         1_171,
     );
-    assert_eq!(ui_unsup["error"]["code"], "unsupported_in_ui_mode");
+    let saved_users = state.config.allowed_users.clone();
+    let saved_guilds = state.config.allowed_guilds.clone();
+    let saved_channels = state.config.allowed_channels.clone();
+    state.config.allowed_users.clear();
+    state.config.allowed_guilds.clear();
+    state.config.allowed_channels.clear();
+    let ui_unsup_no_scope = dispatch_tool(
+        &mut state,
+        "get_guild_audit_log",
+        json!({"guild_id": GUILD}),
+        1_171,
+    );
+    state.config.allowed_users = saved_users;
+    state.config.allowed_guilds = saved_guilds;
+    state.config.allowed_channels = saved_channels;
+    assert_eq!(ui_unsup["error"]["code"], "scope_denied");
+    assert_eq!(ui_unsup_no_scope["error"]["code"], "unsupported_in_ui_mode");
 
     state.config.read_only = false;
     state.config.require_approval = true;

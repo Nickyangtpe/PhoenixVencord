@@ -164,7 +164,7 @@ pub fn execute_ui_tool_with(
                 .into_iter()
                 .filter(|ch| {
                     scope_cfg
-                        .map(|cfg| cfg.scope_allows(None, Some(&ch.id), None))
+                        .map(|cfg| cfg.allowed_channels.is_empty() || cfg.allowed_channels.iter().any(|x| x == &ch.id))
                         .unwrap_or(true)
                 })
                 .map(|ch| {
@@ -186,7 +186,7 @@ pub fn execute_ui_tool_with(
                 .into_iter()
                 .filter(|ch| {
                     scope_cfg
-                        .map(|cfg| cfg.scope_allows(None, Some(&ch.id), None))
+                        .map(|cfg| cfg.allowed_channels.is_empty() || cfg.allowed_channels.iter().any(|x| x == &ch.id))
                         .unwrap_or(true)
                 })
                 .map(|ch| {
@@ -269,7 +269,7 @@ pub fn execute_ui_tool_with(
 
             if let Some(active_ch) = snap.active_channel_id.as_deref() {
                 if let Some(cfg) = scope_cfg {
-                    if !cfg.scope_allows(None, Some(active_ch), None) {
+                    if !cfg.allowed_channels.is_empty() && !cfg.allowed_channels.iter().any(|x| x == active_ch) {
                         return Err(ApiError::new(
                             "scope_denied",
                             "Active UI channel is outside the configured MCP allow-list.",
@@ -340,7 +340,7 @@ pub fn execute_ui_tool_with(
             let snap = driver.snapshot()?;
             if let Some(active_ch) = snap.active_channel_id.as_deref() {
                 if let Some(cfg) = scope_cfg {
-                    if !cfg.scope_allows(None, Some(active_ch), None) {
+                    if !cfg.allowed_channels.is_empty() && !cfg.allowed_channels.iter().any(|x| x == active_ch) {
                         return Err(ApiError::new(
                             "scope_denied",
                             "Active UI channel is outside the configured MCP allow-list.",
@@ -817,7 +817,13 @@ impl UiDriver for EmbeddedAccessKitDriver {
         };
         crate::abi_log(format!("[ak-cmp] sending via composer id={composer_id:#x}"));
         Self::dispatch(composer_id, ActionKind::Focus, None)?;
-        let _ = ui_accesskit::dispatch_gpui_composer_send_text(content);
+        ui_accesskit::dispatch_gpui_composer_send_text(content).map_err(|e| {
+            ApiError::new(
+                "ui_composer_dispatch_failed",
+                format!("Failed to dispatch composer send text: {e}"),
+                false,
+            )
+        })?;
         Ok(())
     }
 }

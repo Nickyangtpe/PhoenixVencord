@@ -4,6 +4,10 @@
 > 主線目標：將 `UiInteraction` 模式從外部 `IUIAutomation`/`HWND`/`PostMessageW` 徹底改為行程內嵌入式 AccessKit UI 讀寫（`0xf0a01a0` / `0xf03f040` / `ActionHandler::do_action`），並完成詳細審計日誌與工具開關驗證。
 
 ## E. 整體架構與基礎功能（目前主線，見 `docs/technical/architecture-plan.md`）
+- [x] **外部 AI 評估修復（Build #48，已通過單元測試）**：
+  - `send_chat_message` 正確傳遞 `dispatch_gpui_composer_send_text` 錯誤。
+  - `scope_allows` 與 `scope_allows_args` 改為 fail-closed。
+  - Loopback `POST /mcp` 加入 per-run Bearer token / `X-PV-MCP-Token` 驗證（401/200）。
 - [ ] **Phase 1 — 基礎設施收斂**：
   1. 新增 `crates/pv-loader/src/embedded/widgets.rs`（抽出共用 `checkbox`、`badge`、`button`、`divider`、`equal_grid_2col` 供 `modal.rs` 與 `pages.rs` 共用）。
   2. 新增 `crates/pv-loader/src/hook_registry.rs` 集中記錄 20 個 hook 安裝/重定位結果。

@@ -1426,21 +1426,47 @@ pub fn approval_error(code: &str) -> ApiError {
 }
 
 /// Checks every user/channel/guild target in the arguments against the
-/// configured allow-lists (empty list = unrestricted). `user_ids` arrays are
-/// checked element by element.
-fn scope_allows_args(cfg: &super::McpConfig, args: &Value) -> bool {
+/// configured allow-lists (empty list = unrestricted; non-empty list = fail-closed
+/// whenever the tool declares that target dimension and the ID is missing or not
+/// allow-listed). `user_ids` arrays are checked element by element.
+fn scope_allows_args(cfg: &super::McpConfig, tool: &catalog::ToolDef, args: &Value) -> bool {
+    let declares = |field: &str| {
+        tool.target_fields.iter().any(|f| f == field)
+            || tool.args.iter().any(|a| a.name == field)
+    };
     let channel_id = arg_str(args, "channel_id");
     let guild_id = arg_str(args, "guild_id");
     let user_id = arg_str(args, "user_id");
-    if !cfg.scope_allows(user_id, channel_id, guild_id) {
-        return false;
+
+    // Only enforce a dimension if the tool accepts/targets it OR the caller supplied it.
+    if (!cfg.allowed_channels.is_empty()) && (declares("channel_id") || channel_id.is_some()) {
+        match channel_id {
+            Some(ch) if !ch.is_empty() && cfg.allowed_channels.iter().any(|x| x == ch) => {}
+            _ => return false,
+        }
     }
-    if let Some(items) = args.get("user_ids").and_then(Value::as_array) {
-        for item in items {
-            if let Some(uid) = item.as_str() {
-                if !cfg.scope_allows(Some(uid), None, None) {
-                    return false;
+    if (!cfg.allowed_guilds.is_empty()) && (declares("guild_id") || guild_id.is_some()) {
+        match guild_id {
+            Some(gid) if !gid.is_empty() && cfg.allowed_guilds.iter().any(|x| x == gid) => {}
+            _ => return false,
+        }
+    }
+    if !cfg.allowed_users.is_empty() {
+        if let Some(items) = args.get("user_ids").and_then(Value::as_array) {
+            if items.is_empty() {
+                return false;
+            }
+            for item in items {
+                match item.as_str() {
+                    Some(uid)
+                        if !uid.is_empty() && cfg.allowed_users.iter().any(|x| x == uid) => {}
+                    _ => return false,
                 }
+            }
+        } else if declares("user_id") || declares("user_ids") || user_id.is_some() {
+            match user_id {
+                Some(uid) if !uid.is_empty() && cfg.allowed_users.iter().any(|x| x == uid) => {}
+                _ => return false,
             }
         }
     }
@@ -1566,7 +1592,7 @@ fn dispatch_inner(state: &mut McpState, tool: &ToolDef, raw_args: Value, now: u6
     }
 
     // Allow-list guard (channel/guild/user ids present in arguments).
-    if !scope_allows_args(&state.config, &args) {
+    if !scope_allows_args(&state.config, tool, &args) {
         let channel_id = arg_str(&args, "channel_id");
         let guild_id = arg_str(&args, "guild_id");
         let user_id = arg_str(&args, "user_id");

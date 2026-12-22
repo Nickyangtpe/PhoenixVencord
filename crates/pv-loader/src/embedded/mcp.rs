@@ -260,34 +260,35 @@ impl McpConfig {
         !self.disabled_tools.contains(name)
     }
 
+    /// Checks whether a target `(user_id, channel_id, guild_id)` is allowed by
+    /// the configured allow-lists.
+    ///
+    /// Fail-closed semantics:
+    /// - If an allow-list is **empty**, that dimension is unrestricted.
+    /// - If an allow-list is **non-empty**, the corresponding ID **must be
+    ///   present, non-empty, and match an entry** in the allow-list.
     pub fn scope_allows(
         &self,
         user_id: Option<&str>,
         channel_id: Option<&str>,
         guild_id: Option<&str>,
     ) -> bool {
-        if let Some(uid) = user_id {
-            if !uid.is_empty()
-                && !self.allowed_users.is_empty()
-                && !self.allowed_users.iter().any(|x| x == uid)
-            {
-                return false;
+        if !self.allowed_users.is_empty() {
+            match user_id {
+                Some(uid) if !uid.is_empty() && self.allowed_users.iter().any(|x| x == uid) => {}
+                _ => return false,
             }
         }
-        if let Some(ch) = channel_id {
-            if !ch.is_empty()
-                && !self.allowed_channels.is_empty()
-                && !self.allowed_channels.iter().any(|x| x == ch)
-            {
-                return false;
+        if !self.allowed_channels.is_empty() {
+            match channel_id {
+                Some(ch) if !ch.is_empty() && self.allowed_channels.iter().any(|x| x == ch) => {}
+                _ => return false,
             }
         }
-        if let Some(gid) = guild_id {
-            if !gid.is_empty()
-                && !self.allowed_guilds.is_empty()
-                && !self.allowed_guilds.iter().any(|x| x == gid)
-            {
-                return false;
+        if !self.allowed_guilds.is_empty() {
+            match guild_id {
+                Some(gid) if !gid.is_empty() && self.allowed_guilds.iter().any(|x| x == gid) => {}
+                _ => return false,
             }
         }
         true
@@ -764,6 +765,65 @@ static MCP_STATE: OnceLock<Mutex<McpState>> = OnceLock::new();
 static SERVER_RUNNING: AtomicBool = AtomicBool::new(false);
 static SERVER_STOP: AtomicBool = AtomicBool::new(false);
 static SERVER_BOUND_PORT: AtomicU16 = AtomicU16::new(0);
+static LOCAL_AUTH_TOKEN: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+
+fn auth_token_slot() -> &'static Mutex<Option<String>> {
+    LOCAL_AUTH_TOKEN.get_or_init(|| Mutex::new(None))
+}
+
+/// Returns the active loopback Bearer token required for `POST /mcp`
+/// (generated in memory on `start_server()`). Never written to logs.
+pub fn active_auth_token() -> Option<String> {
+    auth_token_slot().lock().ok().and_then(|g| g.clone())
+}
+
+/// Sets or clears the loopback auth token (primarily for tests).
+pub fn set_auth_token_for_test(token: Option<String>) {
+    if let Ok(mut g) = auth_token_slot().lock() {
+        *g = token;
+    }
+}
+
+fn generate_local_auth_token() -> String {
+    let mut raw = [0u8; 32];
+    sha256::random_fill(&mut raw);
+    sha256::base64url(&raw)
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn is_request_authorized(headers_text: &str) -> bool {
+    let Some(expected) = active_auth_token() else {
+        // Fail closed: require an active local auth token for POST /mcp.
+        return false;
+    };
+    if expected.is_empty() {
+        return false;
+    }
+    for line in headers_text.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim();
+            let val = v.trim();
+            if key.eq_ignore_ascii_case("authorization") {
+                if let Some(tok) = val.strip_prefix("Bearer ").or_else(|| val.strip_prefix("bearer ")) {
+                    return constant_time_eq(tok.trim().as_bytes(), expected.as_bytes());
+                }
+            } else if key.eq_ignore_ascii_case("x-pv-mcp-token") {
+                return constant_time_eq(val.as_bytes(), expected.as_bytes());
+            }
+        }
+    }
+    false
+}
 static AUDIT_FILE_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub fn set_audit_file_active(active: bool) {
@@ -994,6 +1054,13 @@ pub fn start_server() -> Result<u16, String> {
         .map_err(|e| format!("set_nonblocking: {e}"))?;
     let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
 
+    // Generate a fresh per-run loopback auth token in memory.
+    let auth_tok = generate_local_auth_token();
+    redact::register_secret(&auth_tok);
+    if let Ok(mut g) = auth_token_slot().lock() {
+        *g = Some(auth_tok);
+    }
+
     SERVER_STOP.store(false, Ordering::Release);
     SERVER_BOUND_PORT.store(actual_port, Ordering::Release);
     SERVER_RUNNING.store(true, Ordering::Release);
@@ -1024,6 +1091,9 @@ pub fn stop_server() {
     SERVER_STOP.store(true, Ordering::Release);
     SERVER_RUNNING.store(false, Ordering::Release);
     SERVER_BOUND_PORT.store(0, Ordering::Release);
+    if let Ok(mut g) = auth_token_slot().lock() {
+        *g = None;
+    }
     if let Ok(mut s) = mcp_state().lock() {
         s.config.enabled = false;
         s.push_audit("server_stopped", json!({"actor": "operator"}));
@@ -1125,6 +1195,14 @@ fn handle_http_conn(stream: &mut TcpStream) {
         );
         return;
     }
+    if !is_request_authorized(&header_text) {
+        write_http_json(
+            stream,
+            401,
+            &json!({ "error": "unauthorized", "message": "Missing or invalid loopback MCP auth token (Authorization: Bearer <token> or X-PV-MCP-Token)." }),
+        );
+        return;
+    }
     let Ok(req) = serde_json::from_slice::<Value>(body) else {
         write_http_json(
             stream,
@@ -1145,6 +1223,7 @@ fn write_http_json(stream: &mut TcpStream, status: u16, payload: &Value) {
     let reason = match status {
         200 => "OK",
         400 => "Bad Request",
+        401 => "Unauthorized",
         404 => "Not Found",
         413 => "Payload Too Large",
         _ => "Error",
@@ -1461,6 +1540,10 @@ mod tests {
 
     #[test]
     fn tcp_loopback_mcp_endpoint_responds() {
+        let test_tok = "unit-test-loopback-token-0123456789";
+        set_auth_token_for_test(Some(test_tok.to_string()));
+
+        // 1. Missing token -> 401 Unauthorized
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let handle = thread::spawn(move || {
@@ -1468,7 +1551,6 @@ mod tests {
                 handle_http_conn(&mut stream);
             }
         });
-
         let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
         let body = r#"{"jsonrpc":"2.0","id":9,"method":"initialize"}"#;
         let req = format!(
@@ -1479,10 +1561,53 @@ mod tests {
         let mut resp = String::new();
         client.read_to_string(&mut resp).unwrap();
         handle.join().unwrap();
+        assert!(resp.starts_with("HTTP/1.1 401 Unauthorized"));
+
+        // 2. Valid Bearer token -> 200 OK
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                handle_http_conn(&mut stream);
+            }
+        });
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {test_tok}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        client.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        client.read_to_string(&mut resp).unwrap();
+        handle.join().unwrap();
+
+        set_auth_token_for_test(None);
 
         assert!(resp.starts_with("HTTP/1.1 200 OK"));
         assert!(resp.contains("phoenix-vencord-mcp"));
         assert!(!resp.contains("Access-Control-Allow-Origin"));
+    }
+
+    #[test]
+    fn scope_allows_is_fail_closed_when_allowlist_set() {
+        let mut cfg = McpConfig::default();
+        cfg.allowed_channels = vec!["111111111111111111".to_string()];
+        assert!(cfg.scope_allows(None, Some("111111111111111111"), None));
+        assert!(!cfg.scope_allows(None, Some("222222222222222222"), None));
+        assert!(!cfg.scope_allows(None, None, None));
+        assert!(!cfg.scope_allows(None, Some(""), None));
+
+        cfg.allowed_guilds = vec!["999999999999999999".to_string()];
+        assert!(cfg.scope_allows(None, Some("111111111111111111"), Some("999999999999999999")));
+        assert!(!cfg.scope_allows(None, Some("111111111111111111"), None));
+
+        cfg.allowed_users = vec!["333333333333333333".to_string()];
+        assert!(cfg.scope_allows(
+            Some("333333333333333333"),
+            Some("111111111111111111"),
+            Some("999999999999999999")
+        ));
+        assert!(!cfg.scope_allows(None, Some("111111111111111111"), Some("999999999999999999")));
     }
 
     #[test]
