@@ -3,8 +3,7 @@
 > 只保留**未完成**與新發現的工作；完成項目直接刪除（歷史在 git commit 與 `local/notes/handoff-archive-2026-12-23.md`）。
 
 ## Phase 3 — 穩定化與 `MessageLogger` 還原
-- [ ] **對齊原版 Vencord 右鍵項目圖示與功能實測（Build #87 後續）**：
-  - [ ] 找出並填入原生左側 `Icon` 索引（`item + 0x1f8`）：`Toggle Deleted Highlight`（eye/hide）、`Clear Message History`（history arrow）。
+- [ ] **對齊原版 Vencord 右鍵項目點擊功能實測（Build #88 圖示已實機驗證通過）**：
   - [ ] 實測點擊 `Toggle Deleted Highlight`、`View Edit History`、`Clear Message History` 三個項目的功能觸發與狀態更新。
 - [ ] **實機互動與視覺確認**：於真實頻道/DM 驗證刪除染色、編輯歷史、`row_colors`（embed / link / compact）與點擊 `(已編輯)` 開啟 `HistoryModal`。
 - [ ] **ABI 安全收尾**：

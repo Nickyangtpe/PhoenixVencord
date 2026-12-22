@@ -264,6 +264,19 @@ All other bytes are zero-initialized via `std::ptr::write_bytes(dest, 0, item_si
 - **Fix (Build #87)**: Set `*(dest.add(0x1f8) as *mut u64) = u64::MAX;` (`0xFFFF` for all icon slots in `+0x1f8..+0x200`) and asserted it in `synthesized_menu_action_item_layout_valid`.
 - **Verified**: `cargo test -p pv-loader --offline -- --test-threads=1` (**93 passed, 0 failed**), `cargo build --release -p pv-loader --offline` (`4,279,808` bytes), synced to `local/PhoenixVencord-Beta/pv_loader.dll` and `local/iso-bundle/pv_loader.dll`, and confirmed in the isolated client screenshot that both `'A'` glyphs are gone with 0 `[crash-veh]` entries.
 
+### Build #88 native left-side `Icon` mapping (`off_160565890`, 713-entry table)
+- Extracted the 713-entry Discord Phoenix `2.0.101989` icon table from `off_160565890` (`RVA 0x20565890` -> `0x1803ddb0`, slice `0x15802fee0`, stride 80 bytes): index `0` is `'A'` (confirming why zeroing `item + 0x1f8` rendered `'A'`).
+- Added `icon_index_for_menu_item(&str) -> u16` in `crates/pv-loader/src/embedded/context_menu.rs`:
+  - `"ml-toggle-style"` -> `287` (`Eye`)
+  - `"ml-view-history"` -> `449` (`PaperClock`)
+  - `"ml-remove-history"` -> `138` (`ClockX`)
+  - `"vc-ml-clear-channel"` -> `648` (`Trash`)
+  - default `_` -> `0xFFFF` (`None`)
+- `item + 0x1fa` (`u32`) and `item + 0x1fe` (`u16` right icon) remain `0xFFFF_FFFF` / `0xFFFF` (`None`).
+- Verified `cargo test -p pv-loader --offline -- --test-threads=1` (**93 passed, 0 failed**) and `cargo build --release -p pv-loader --offline` (`4,280,320` bytes), synced to `local/PhoenixVencord-Beta/pv_loader.dll` and `local/iso-bundle/pv_loader.dll`.
+- Live isolated verification (`local/iso-bundle/pv-loader.log` + user screenshot confirmation): `[ctx] menu labels=12 kind=Message injected=3`, **0 `[crash-veh]`** entries. All three items render native left-side icons (`Eye`, `PaperClock`, red danger `ClockX`) aligned with native Discord menu items (`複製訊息 ID`), with zero right-side placeholders.
+- Remaining: verify clicking each of the 3 items triggers the expected action & `HistoryModal`.
+
 ### Resolution Plan (Completed — Builds #84–#87)
 1. [x] Configure `.cargo/config.toml` to enforce `-C control-flow-guard=y` on Windows targets (`DllCharacteristics = 0x4160`, `GuardCFFunctionCount = 923`).
 2. [x] In `crates/pv-loader/src/embedded/context_menu.rs`:

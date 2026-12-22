@@ -2,17 +2,22 @@
 
 > 本檔只保留**目前狀態、仍需要的資源、已排除方向與下一步**。歷史紀錄已歸檔至 `local/notes/handoff-archive-2026-12-23.md`（更早紀錄在 `local/notes/handoff-archive-2026-12-21.md`，皆由 git 忽略）。
 
-最後更新：2026-12-23（Build #87，commit `08a5110`）
+最後更新：2026-12-23（Build #88，前次已提交 commit `6e251ac`）
 
 ## 目前進行中
 
 ### Phase 3 — `MessageLogger` 原生右鍵選單修復與原版對齊
 
-- **目前狀態**：**Build #87 已實機驗證通過**（commit `08a5110`，`origin/main` 已同步）。
-  - 隔離複本 `local/phoenix-iso-test/Discord.exe`（`2.0.101989`）右鍵訊息穩定顯示 `Toggle Deleted Highlight`、`View Edit History`、`Clear Message History`，左右 `'A'` 佔位字形已全部消除。
-  - `local/iso-bundle/pv-loader.log` 連續記錄 `[ctx] menu labels=12 kind=Message injected=3`，**0 筆 `[crash-veh]` / `[crash-panic]`**。
+- **目前狀態**：**Build #88 已實機截圖驗證通過**（使用者確認視覺效果：「非常好」）。
+  - 隔離複本 `local/phoenix-iso-test/Discord.exe`（`2.0.101989`）右鍵訊息穩定顯示與原生 `複製訊息 ID` 對齊的三個項目（左側原生圖示、右側無佔位符號、無崩潰）：
+    - `ml-toggle-style` -> `287`（`Eye`）
+    - `ml-view-history` -> `449`（`PaperClock`）
+    - `ml-remove-history` -> `138`（`ClockX`，紅色 danger 樣式）
+    - `vc-ml-clear-channel` -> `648`（`Trash`）
+    - 其他 -> `0xFFFF`（`None`）；右側圖示 `item + 0x1fe` 維持 `0xFFFF`。
+  - `local/iso-bundle/pv-loader.log` 連續記錄 `[ctx] menu labels=12 kind=Message injected=3`，**0 筆 `[crash-veh]`**。
   - 離線測試：`cargo test -p pv-loader --offline -- --test-threads=1`（**93 passed, 0 failed**）。
-  - Release 建置：`target/release/pv_loader.dll`（`4,279,808` bytes，`DllCharacteristics = 0x4160`，`GuardCFFunctionCount = 923`），已同步 `local/PhoenixVencord-Beta/pv_loader.dll` 與 `local/iso-bundle/pv_loader.dll`。
+  - Release 建置：`target/release/pv_loader.dll`（`4,280,320` bytes，`DllCharacteristics = 0x4160`，`GuardCFFunctionCount = 923`），已同步 `local/PhoenixVencord-Beta/pv_loader.dll` 與 `local/iso-bundle/pv_loader.dll`。
 - **已驗證的關鍵技術結論**（詳見 `docs/technical/message-logger-native-ui-2.0.101989.md`）：
   - **目標身分**：`..\IDA\Discord-original.exe` 與 `local/phoenix-iso-test/Discord.exe` 為同一檔案（`569,340,856` bytes，SHA-256 `12419bc30b7ed74ed5d02dbbf6da0a9ae6df7266c8d2153a9c93f461b2737085`）。
   - **Windows CFG**：`.cargo/config.toml` 已啟用 `-C control-flow-guard=y`，使 `pv_loader.dll` 的 `on_menu_item_click` / `no_op_drop` 通過 `Discord.exe` 的 `__guard_dispatch_icall_fptr` 檢查。

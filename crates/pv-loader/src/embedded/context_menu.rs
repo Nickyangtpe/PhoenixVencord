@@ -286,6 +286,19 @@ unsafe fn remove_deleted_message_buttons(vec: &mut MenuVec, item_size: usize) {
 const NATIVE_CONTEXT_MENU_INJECTION_ENABLED: bool = true;
 
 /// Injects custom items into `vec` by synthesizing verified `MenuItem::Action` records.
+/// Maps known injected menu item IDs to Discord Phoenix 2.0.101989 native `Icon` enum
+/// indices (verified from `off_160565890` 713-entry table in `Discord-original.exe`).
+/// Returns `0xFFFF` (`None`) for items without a mapped native icon.
+fn icon_index_for_menu_item(id: &str) -> u16 {
+    match id {
+        "ml-toggle-style" => 287,    // Eye
+        "ml-view-history" => 449,    // PaperClock
+        "ml-remove-history" => 138,  // ClockX
+        "vc-ml-clear-channel" => 648, // Trash
+        _ => 0xFFFF,                 // None
+    }
+}
+
 pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
     let prof = build::current();
     let item_size = prof.menu_item_size;
@@ -442,6 +455,7 @@ pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
         }
         if 0x1f8 + 8 <= item_size {
             *(dest.add(0x1f8) as *mut u64) = u64::MAX;
+            *(dest.add(0x1f8) as *mut u16) = icon_index_for_menu_item(&item.id);
         }
 
         // 6. Set label SharedString at +0xb0 (static form: tag 0x18, ptr, len)
@@ -738,7 +752,13 @@ mod tests {
                     assert_eq!(*(item.add(0x1f0) as *const u64), 0, "item+0x1f0 must be 0");
                 }
                 if 0x1f8 + 8 <= item_size {
-                    assert_eq!(*(item.add(0x1f8) as *const u64), u64::MAX, "item+0x1f8..0x200 must be 0xffff (None icons)");
+                    let left_icon = *(item.add(0x1f8) as *const u16);
+                    let right_icon = *(item.add(0x1fe) as *const u16);
+                    assert!(
+                        left_icon == 0xFFFF || left_icon < 713,
+                        "item+0x1f8 left icon index must be None (0xFFFF) or < 713, got {left_icon}"
+                    );
+                    assert_eq!(right_icon, 0xFFFF, "item+0x1fe right icon must be 0xFFFF (None)");
                 }
             }
         }
