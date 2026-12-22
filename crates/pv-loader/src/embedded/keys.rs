@@ -101,6 +101,8 @@ pub const KEY_MCP_SCOPE_REM_CHAN_BASE: u64 = 5670; // + idx (max 64)
 pub const KEY_MCP_SCOPE_REM_GUILD_BASE: u64 = 5740; // + idx (max 64)
 pub const KEY_MCP_UI_SUBCAT_EXPAND_BASE: u64 = 5820; // + idx (max 16)
 pub const KEY_MCP_UI_SUBCAT_TOGGLE_BASE: u64 = 5840; // + idx (max 16)
+pub const KEY_ML_EDIT_HISTORY_BASE: u64 = 5900; // + slot (max 64)
+pub const KEY_ML_HOVER_CLEAR_BASE: u64 = 5964; // + slot (max 36)
 
 #[cfg(test)]
 mod tests {
@@ -133,6 +135,8 @@ mod tests {
             ("mcp_scope_rem_guild", KEY_MCP_SCOPE_REM_GUILD_BASE, 5803),
             ("mcp_ui_subcat_expand", KEY_MCP_UI_SUBCAT_EXPAND_BASE, 5835),
             ("mcp_ui_subcat_toggle", KEY_MCP_UI_SUBCAT_TOGGLE_BASE, 5855),
+            ("ml_edit_history", KEY_ML_EDIT_HISTORY_BASE, 5963),
+            ("ml_hover_clear", KEY_ML_HOVER_CLEAR_BASE, 5999),
         ];
         for i in 0..ranges.len() {
             for j in (i + 1)..ranges.len() {

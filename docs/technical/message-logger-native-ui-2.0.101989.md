@@ -22,11 +22,17 @@ with native GPUI rendering hooks matching upstream Vencord (`../Vencord/src/plug
 
 ## Observations (Verified on `Discord-original.exe`)
 
-| Hook / Symbol | RVA | `.pdata` Bounds | Entry Prologue (12 bytes) |
+| Hook / Symbol | RVA | `.pdata` Bounds | Entry Prologue (12+ bytes) |
 | --- | --- | --- | --- |
 | `pending_delete_record` | `0x0c82_ff00` | `0x0c82_ff00..0x0c83_08e6` (`0x9e6`) | `55 41 57 41 56 41 55 41 54 56 57 53` |
 | `body_colors_build` | `0x07f7_c7cd` | `0x07f7_c7cd..0x07f8_0921` (`0x4154`) | `55 41 57 41 56 41 55 41 54 56 57 53` |
 | `message_row_render` | `0x0df3_1426` | `0x0df3_1426..0x0df4_01bf` (`0xed99`) | `55 41 57 41 56 41 55 41 54 56 57 53` |
+| `message_content` | `0x07dc_e4ed` | `0x07dc_e4ed..0x07dd_0fb8` (`0x2acb`) | `55 41 57 41 56 41 55 41 54 56 57 53` |
+| `message_header` | `0x07dd_4ebe` | `0x07dd_4ebe..0x07dd_5955` (`0xa97`) | — |
+| `message_inner_layout` | `0x07e6_2255` | `0x07e6_2255..` | `55 41 56 56 57 53 48 81 ec 90 00 00 00` |
+| `hover_bar_2` | `0x07e6_51b1` | `0x07e6_51b1..0x07e6_547e` (`0x2cd`) | `55 41 57 41 56 41 55 41 54 56 57 53` |
+| `Div::mut` (`div_mut`) | `0x0b01_ece0` | thunk `e9 4b bd f9 ff` -> `0x0afb_aa30` | — |
+| `Vec<AnyElement>::push` | `0x0ae2_e1a0` | `0x0ae2_e1a0..` | `55 56 57 53 48 83 ec 58` |
 
 ### `body_colors.build` (`0x147f7c7cd`)
 - `rcx` = message pointer; `message_id` at `[rcx + 0x1f8]` (`u64`).
@@ -44,11 +50,33 @@ with native GPUI rendering hooks matching upstream Vencord (`../Vencord/src/plug
 ### `message_row.render` (`0x14df31426`)
 - `rcx` = `sret` (`AnyElement`, 32 bytes; copied via `[rbp + 0x4310]` at `0x14df3f488`).
 - `rdx` = row pointer saved to `[rbp + 0x4750]`.
+- `a6` = `f32` (`movss dword ptr [rsp + 0x28], xmm1` observed at caller `0x14df14926`); detour signature must declare `a6: f32`.
 - `rc_ptr = [row_ptr + 0x7e0]`, `message_id = [rc_ptr + 0x1f8]` (`0x14df31701`, `0x14df31a84`).
 - Stack arguments referenced: `[rbp + 0x4890..0x48c0]` (arg5..arg11).
 - Detour calls the original function, checks `holds_element(sret)`, and wraps the returned
-  `AnyElement` only when `overlay`, `collapseDeleted`, or `inlineEdits` with non-empty history
-  applies.
+  `AnyElement` only when `overlay` or `collapseDeleted` applies (or `inlineEdits` fallback when `rva_message_inner_layout == 0`).
+
+### `message_content` (`0x147dce4ed..0x147dd0fb8`) & `message_header` (`0x147dd4ebe..0x147dd5955`)
+- `body_colors_build` only renders local sub-elements such as `"message-edited-"`; it does **not** render the main message body or timestamp.
+- `message_content` (sole caller `msg_body_wrapper` `0x148038b1b`) takes `rcx = msg_data` (`msg_id` at `[rcx + 0x568]`, observed at `0x147dce557`), `rdx = ctx_ptr`, `xmm2 = f32`, `r9d = 0`, and 10 stack args (`[rsp + 0x20]..[rsp + 0x68]`).
+- `message_content` reads theme palette `u32` (`0xRRGGBBAA`, verified via `bswap edx` at `0x14cfcd060`) at `[ctx_ptr + 0xd1c]` and `[ctx_ptr + 0xd54]`.
+- `message_header` (callers `0x147dd0f50`, `0x147f9eb8c`) reads `msg_id` at `[rcx + 0x568]` and timestamp `"message-time-"` color at `[ctx_ptr + 0xd38]`.
+- Detour `message_content_detour` temporarily tints `[ctx_ptr + 0xd1c]`, `[ctx_ptr + 0xd38]`, and `[ctx_ptr + 0xd54]` before calling `orig`, then restores the saved `u32` values immediately after return.
+
+### `message_inner_layout` (`0x147e62255`) & `DivInner` Child Insertion
+- Called from `message_content` at `0x147dd0af2` (sole caller, 0 stack args): `rcx = sret_div`, `rdx = args_ptr`.
+- `args_ptr` layout (observed at `0x147dd0a8b..0x147dd0ac9`):
+  - `+0x00`: `&sret_div`
+  - `+0x08`: `msg_data` (`[msg_data + 0x568]` = `msg_id`)
+  - `+0x28`: `content` (`*mut Div`)
+  - `+0x38`: `header` (`*mut Div` or `0`)
+- `Div::child` (`0x14a0055ad`) calls `div_mut` (`0x14b01ece0` -> `0x14afbaa30`) to obtain `DivInner*`, then calls `vec_push_any` (`0x14ae2e1a0(div_inner + 0xb0, slot_ptr)`) to push a 32-byte `AnySlot` into `DivInner + 0xb0` (`ptr=+0xb0`, `len=+0xb8`, `cap=+0xd0`).
+- `message_inner_layout_detour` pushes the clickable inline-edit `Div` (using `(已編輯)` label and `KEY_ML_EDIT_HISTORY_BASE` -> `build_history_modal()`) into `DivInner + 0xb0`, then swaps it to `orig_len - 1` so it renders **below `header` (username/avatar) and above `content`**.
+
+### `hover-bar_2` (`0x147e651b1..0x147e6547e`) & Context Menu Target
+- Called from `message_content` at `0x147dd0a16` (sole caller): `rcx = sret_div`, `rdx = args_ptr` (`[args_ptr + 0x00]` = hover flag `u8*`, `[args_ptr + 0x28]` = `msg_data` with `msg_id` at `+0x568`).
+- `hover_bar_detour` records `LAST_HOVERED_MSG_ID` when hovered (`*flag_ptr == 1`), and for deleted messages clears `DivInner + 0xb8` (`len = 0`) and pushes a single `"Clear history"` button (`KEY_ML_HOVER_CLEAR_BASE` -> `ml-remove-history`).
+- `context_menu.rs` uses `last_hovered_message_id()` to populate `ContextMenuTarget.id`, strips upstream `buttonsToRemove` (Reply/Forward/Edit/Pin/Reaction/Thread/Mark Unread in EN & zh-TW) on deleted messages, and filters `ml-toggle-style` / `ml-view-history` / `ml-remove-history` by `is_deleted` / `has_edits` / `has_history`.
 
 ## Implementation Files
 

@@ -28,6 +28,8 @@ const SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "deleteStyle",
         description: "The style of deleted messages",
+        // `SettingValue::String` cannot allocate in `const`; empty falls back to
+        // `setting_choices("deleteStyle")[0]` ("text") in both UI and plugin logic.
         default: SettingValue::String(String::new()),
     },
     SettingDef {
@@ -686,9 +688,10 @@ impl Plugin for MessageLogger {
             }
             "clear_all" => {
                 let cleared = clear_all_logs(host);
-                show_message_box(
-                    "MessageLogger",
-                    &format!("Cleared {cleared} cached message(s) from the session log."),
+                host.kv_set("_pv_ml_clear_all".to_string(), Value::Bool(true));
+                host.log(
+                    "info",
+                    &format!("messageLogger: cleared {cleared} cached message(s)"),
                 );
             }
             _ => {}
@@ -1197,59 +1200,74 @@ impl Plugin for MessageLogger {
                     if !ch.is_empty() && !mid.is_empty() {
                         let key = cache_key(ch, mid);
                         if let Some(mut entry) = host.kv_get(&key).cloned() {
+                            let was_deleted = entry
+                                .get("deleted")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
                             if let Some(obj) = entry.as_object_mut() {
                                 obj.insert("editHistory".to_string(), Value::Array(Vec::new()));
                                 obj.insert("deleted".to_string(), Value::Bool(false));
+                                if let Some(atts) =
+                                    obj.get_mut("attachments").and_then(Value::as_array_mut)
+                                {
+                                    atts.retain(|a| {
+                                        !a.get("deleted").and_then(Value::as_bool).unwrap_or(false)
+                                    });
+                                }
                             }
-                            host.kv_set(key, entry);
+                            if was_deleted {
+                                host.kv_remove(&key);
+                            } else {
+                                host.kv_set(key, entry);
+                            }
+                            if let Ok(parsed_id) = mid.parse::<u64>() {
+                                host.kv_set(
+                                    "_pv_ml_clear_ids".to_string(),
+                                    json!([parsed_id]),
+                                );
+                            }
                         }
-                        show_message_box(
-                            "MessageLogger",
-                            &format!("Cleared logged history for message {mid}."),
-                        );
                         return true;
                     }
                 }
-                show_message_box("MessageLogger", "No message history found to clear.");
                 true
             }
             "vc-ml-clear-channel" => {
-                let mut cleared = 0usize;
+                let mut cleared_ids = Vec::new();
                 let ch_filter = msg_id_str.as_deref();
-                let keys: Vec<String> = logged
+                let keys: Vec<(String, Option<u64>)> = logged
                     .iter()
                     .filter_map(|m| {
                         let ch = m.get("channel_id").and_then(Value::as_str)?;
                         let mid = m.get("id").and_then(Value::as_str)?;
                         if ch_filter.is_none_or(|f| f == "0" || f == ch) {
-                            Some(cache_key(ch, mid))
+                            Some((cache_key(ch, mid), mid.parse::<u64>().ok()))
                         } else {
                             None
                         }
                     })
                     .collect();
-                for k in keys {
+                for (k, maybe_id) in keys {
                     if host.kv_remove(&k).is_some() {
-                        cleared += 1;
+                        if let Some(id) = maybe_id {
+                            cleared_ids.push(id);
+                        }
                     }
                 }
-                show_message_box(
-                    "MessageLogger",
-                    &format!("Cleared {cleared} logged message(s)."),
-                );
+                if !cleared_ids.is_empty() {
+                    host.kv_set("_pv_ml_clear_ids".to_string(), json!(cleared_ids));
+                }
                 true
             }
             "ml-toggle-style" => {
                 if let Some(msg) = find_target_msg() {
-                    let ch = msg.get("channel_id").and_then(Value::as_str).unwrap_or("");
-                    let mid = msg.get("id").and_then(Value::as_str).unwrap_or("");
-                    let content = msg.get("content").and_then(Value::as_str).unwrap_or("");
-                    show_message_box(
-                        "MessageLogger",
-                        &format!("Message {mid} in #{ch}:\n{content}"),
-                    );
-                } else {
-                    show_message_box("MessageLogger", "No logged messages in this session yet.");
+                    if let Some(mid) = msg
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .and_then(|s| s.parse::<u64>().ok())
+                    {
+                        host.kv_set("_pv_ml_toggle_id".to_string(), json!(mid));
+                    }
                 }
                 true
             }
@@ -1271,6 +1289,7 @@ mod tests {
             plugin.setting_choice_labels("deleteStyle"),
             &["Red text", "Red overlay"]
         );
+        assert_eq!(plugin.setting_choices("deleteStyle").first(), Some(&"text"));
         assert!(plugin.setting_restart_needed("collapseDeleted"));
         assert!(plugin.setting_restart_needed("logDeletedAttachments"));
         assert!(!plugin.setting_restart_needed("logDeletes"));

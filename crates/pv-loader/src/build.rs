@@ -124,7 +124,7 @@ pub struct BuildProfile {
     pub pending_delete_sig: Option<&'static str>,
     pub rva_pending_delete_drop_action: usize,
 
-    // Native MessageLogger row & body-color hooks (`embedded/message_logger_ui.rs`)
+    // Native MessageLogger row, body-color, content, inline-edit & hover-bar hooks (`embedded/message_logger_ui.rs`)
     pub rva_message_row_render: usize,
     pub message_row_render_prologue: &'static [u8],
     pub message_row_render_sig: Option<&'static str>,
@@ -135,6 +135,16 @@ pub struct BuildProfile {
     pub body_colors_build_sig: Option<&'static str>,
     pub body_colors_msg_id_offset: usize,
     pub body_colors_row_colors_offset: usize,
+    pub rva_message_content: usize,
+    pub message_content_prologue: &'static [u8],
+    pub message_content_msg_id_offset: usize,
+    pub ctx_text_color_offsets: &'static [usize],
+    pub rva_message_inner_layout: usize,
+    pub message_inner_layout_prologue: &'static [u8],
+    pub rva_hover_bar_2: usize,
+    pub hover_bar_2_prologue: &'static [u8],
+    pub rva_div_mut: usize,
+    pub rva_vec_push_any: usize,
 
     // Embedded in-process AccessKit UI hooks (`embedded/ui_accesskit.rs`)
     pub rva_accesskit_update: usize,
@@ -301,6 +311,16 @@ pub static PROFILE_101652: BuildProfile = BuildProfile {
     body_colors_build_sig: None,
     body_colors_msg_id_offset: 0,
     body_colors_row_colors_offset: 0,
+    rva_message_content: 0,
+    message_content_prologue: &[],
+    message_content_msg_id_offset: 0,
+    ctx_text_color_offsets: &[],
+    rva_message_inner_layout: 0,
+    message_inner_layout_prologue: &[],
+    rva_hover_bar_2: 0,
+    hover_bar_2_prologue: &[],
+    rva_div_mut: 0,
+    rva_vec_push_any: 0,
 
     rva_accesskit_update: 0,
     accesskit_update_prologue: &[],
@@ -447,6 +467,18 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
     body_colors_build_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 78 0b 00 00 48 8d ac 24 80 00 00 00 44 0f 29 8d e0 0a 00 00 44 0f 29 85 d0 0a 00 00 0f 29 bd c0 0a 00 00 0f 29 b5 b0 0a 00 00 48 c7 85 a8 0a 00 00 fe ff ff ff 45 89 cc 48"),
     body_colors_msg_id_offset: 0x1f8,
     body_colors_row_colors_offset: 0x170,
+    rva_message_content: 0x07dc_e4ed,
+    message_content_prologue: PROLOGUE_PUSH_ALL,
+    message_content_msg_id_offset: 0x568,
+    ctx_text_color_offsets: &[0xd1c, 0xd38, 0xd54],
+    rva_message_inner_layout: 0x07e6_2255,
+    message_inner_layout_prologue: &[
+        0x55, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x90, 0x00, 0x00, 0x00,
+    ],
+    rva_hover_bar_2: 0x07e6_51b1,
+    hover_bar_2_prologue: PROLOGUE_PUSH_ALL,
+    rva_div_mut: 0x0b01_ece0,
+    rva_vec_push_any: 0x0ae2_e1a0,
 
     rva_accesskit_update: 0x0f0a_01a0,
     accesskit_update_prologue: &[

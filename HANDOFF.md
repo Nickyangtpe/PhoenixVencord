@@ -8,6 +8,90 @@
 
 ## 目前進行中（MCP UI / 設定整合與嵌入式 AccessKit Beta）
 
+- **Phase 3 — 本機安裝版閃退日誌分析與修復（2026-12-22，Build #80 產物 `4,278,784` bytes）**：
+  - **已檢查本機安裝版日誌（唯讀）**：`%LOCALAPPDATA%\PhoenixVencord\pv-loader.log`（原 `Build #79`）共記錄 **5 次 `[crash-veh]`**：
+    1. **兩次於 `pv_loader.dll` RVA `0x230a9f`**（`pid=3236`、`pid=11260`，`0xc0000005 op=0 target=0x20000000002`）：
+       - **觀察（根因已確認）**：反組譯 `pv_loader.dll` 確認 `0x230a40..0x230c49` 為 `std::str::from_utf8`（`0x230a9f: movzx ebx, byte ptr [rdx + rcx]`）。`crates/pv-loader/src/lib.rs` 中 `try_read_rust_string()`、`try_read_bytes_slice()` 僅檢查 `looks_like_user_ptr(ptr)`（`0x10000..=0x7FFF_FFFF_FFFF`），**未先呼叫 `memory_range_accessible(ptr, len, false)`**，導致非指標數值 `0x20000000002` 通過檢查後在 `from_utf8` 崩潰。
+       - **已修復（Build #80）**：`try_read_rust_string()`、`try_read_bytes_slice()`、`observe_http_send()`（`req_ptr + 0x78` / `0xf8`）與 `observe_gateway_inflate()` 已補齊 `memory_range_accessible(..., false)` 檢查。
+    2. **三次於 `mod=unknown addr=0x7ffb0f27c051`**（`pid=4624`、`pid=22040`、`pid=12448`，`0xc0000005`）：
+       - **已強化診斷（Build #80）**：`veh_crash_logger()`（`crates/pv-loader/src/lib.rs`）已新增 `tid`、`VirtualQuery` 記憶體區域資訊（`mem=[base=... alloc=... size=... state=... prot=... type=...]`）與 12 層 `RtlCaptureStackBackTrace` 呼叫堆疊（`bt=[mod+rva <- ...]`），若本機再次觸發即可直接定位所屬模組與呼叫鏈。
+  - **已驗證（Build #80）**：
+    - `cargo test -p pv-loader --offline -- --test-threads=1`：**92 passed, 0 failed**。
+    - `cargo build --release -p pv-loader --offline`：**成功**，已同步覆蓋 `local/PhoenixVencord-Beta/pv_loader.dll` 與 `local/iso-bundle/pv_loader.dll`（`4,278,784` bytes）。
+    - **隔離複本啟動驗證**（`local/phoenix-iso-test/Discord.exe`，`2.0.101989`）：`pv-inject.exe` 注入 `pid=23520` 成功，14/14 hooks 與 5 個 `message_logger_ui` hooks 安裝成功、0 筆 `[crash-veh]`/`[crash-panic]`，測試後已關閉隔離複本（`iso_remaining=0`）。
+  - **下一步**：請使用者更新／重開本機安裝版測試是否仍有閃退；若仍有 `0x7ffb0f27c051`，直接查看 `%LOCALAPPDATA%\PhoenixVencord\pv-loader.log` 新紀錄的 `mem=[...]` 與 `bt=[...]` 即可立即定位。
+
+- **Phase 3 — `MessageLogger` 1:1 原版還原實作與建置（2026-12-22，Build #79 產物 `4,273,664` bytes）**：
+  - **已實作 4 項截圖差異修復**：
+    1. **右鍵選單目標與過濾 (`crates/pv-loader/src/embedded/context_menu.rs`)**：透過 `last_hovered_message_id()` 填入 `ContextMenuTarget.id`；在已刪除訊息移除 `buttonsToRemove`（EN + 繁體中文：回覆/轉寄/編輯/釘選/表情符號/討論串/標示為未讀）；依 `is_deleted`/`has_edits`/`has_history` 過濾 `ml-toggle-style`/`ml-view-history`/`ml-remove-history`。
+    2. **刪除訊息正文與時間戳變紅 (`crates/pv-loader/src/embedded/message_logger_ui.rs`)**：新增 `message_content_detour`（`0x07dc_e4ed`，`[rcx+0x568]` 讀 `msg_id`），在呼叫原函式前暫時染紅 `[ctx+0xd1c]`、`[ctx+0xd38]`（時間戳）、`[ctx+0xd54]` 並於返回後還原。
+    3. **行內編輯位置與點擊 `HistoryModal`**：新增 `message_inner_layout_detour`（`0x07e6_2255`），透過 `div_mut` (`0x0b01_ece0`) 與 `vec_push_any` (`0x0ae2_e1a0`) 將可點擊行內編輯列插入 `DivInner + 0xb0` 的 `content` 之前（即使用者名稱/頭像下方、目前內容上方），改用原生樣式 `(已編輯)` 標籤（移除自寫 `(edited HH:MM)`），點擊透過 `KEY_ML_EDIT_HISTORY_BASE` (`5900..5963`) 開啟 `build_history_modal()`。
+    4. **已刪除訊息 hover 互動列**：新增 `hover_bar_detour`（`0x07e6_51b1`），在已刪除訊息上清空原有 `DivInner + 0xb8` 按鈕並只保留可點擊的 `Clear history` 按鈕（`KEY_ML_HOVER_CLEAR_BASE` `5964..5999` → `ml-remove-history`）。
+  - **技術文件已更新**：`docs/technical/message-logger-native-ui-2.0.101989.md` 已補齊 `message_content`、`message_header`、`message_inner_layout`、`hover_bar_2`、`div_mut`、`vec_push_any` 逆向與實作細節。
+    - **已驗證**：
+    - `cargo test -p pv-plugins --offline -- message_logger`：**8 passed, 0 failed**。
+    - `cargo test -p pv-loader --offline -- --test-threads=1`：**92 passed, 0 failed**。
+    - `cargo build --release -p pv-loader --offline`：**成功**，已同步覆蓋 `local/PhoenixVencord-Beta/pv_loader.dll` 與 `local/iso-bundle/pv_loader.dll`（`4,273,664` bytes）。
+    - **隔離複本 MCP Live 驗證**（`local/phoenix-iso-test/Discord.exe`，`2.0.101989`）：`pv_debug_status` **14/14 hooks `ok`**（含 `message_content=0x7dce4ed`, `message_inner_layout=0x7e62255`, `hover_bar_2=0x7e651b1`）、`failed=0`、0 筆 `[crash-veh]`/`[crash-panic]`；測試後已關閉隔離複本（`iso_remaining=0`）並移除 `local/iso-bundle/mcp-auth-token`。
+  - **下一步**：請使用者於本機實機觸發訊息刪除／編輯／右鍵選單／點擊 `(已編輯)` 確認 4 項 UI 視覺與互動表現，確認無誤後再依規則提交（因含可見 UI 變更）。
+- **Phase 3 — 隨機閃退／卡頓診斷與 ABI 安全修復（2026-12-22，Build #78）**：
+  - **本機日誌觀察**：無最近 24h Event Viewer / WER / Discord `.dmp`；`discord-desktop.log` 有 2,222 次 `gpui::window` `RefCell already borrowed` 錯誤與 2 次異常結束（`pid=27640` `WM_LBUTTONUP` 5.7s `hang_watch` 停在 `Discord-original.exe+0xa53b279` / `pv_loader.dll+0x14f294`；`pid=28624` 於 `gateway_frame #1` 重啟）。
+  - **已實作保護 (`Build #78`)**：
+    - `crates/pv-loader/src/lib.rs`：新增 `install_crash_diagnostics()`（panic hook + `AddVectoredExceptionHandler` 記錄 `[crash-panic]` / `[crash-veh]` 到 `PV_LOG`）；`try_rewrite_bytes_in_place`、`try_rewrite_rust_string` 與 `observe_gateway_frame` 加入 `memory_range_accessible(..., true)` 可讀寫檢查。
+    - `crates/pv-loader/src/embedded/memory.rs`：新增 `is_writable()`，並於 `body_colors_detour`、`message_row_render_detour`、`open_context_menu_detour` 寫入前檢查。
+    - `crates/pv-loader/src/embedded/message_logger_ui.rs`：修正 `message_row_render_detour` 第 6 參數為 `a6: f32`（反組譯 `0x14df14926` 確認呼叫端以 `movss dword ptr [rsp + 0x28], xmm1` 傳遞浮點數）。
+  - **已驗證（Build #78）**：`cargo test -p pv-loader --offline -- --test-threads=1`（**92 passed, 0 failed**）、`cargo build --release -p pv-loader --offline`（`4,243,456` bytes），已同步 `local/PhoenixVencord-Beta/` 與 `local/iso-bundle/`；隔離複本 `local/phoenix-iso-test/Discord.exe` Live 驗證 `pv_debug_status` 11/11 hooks `ok`，0 筆 `[crash-veh]`/`[crash-panic]`，已清理行程（`iso_remaining=0`）。
+  - **鎖競爭已降（Build #78 後，未建置）**：`context_menu.rs` `inject_custom_items()` 已改為單次 `host_state().try_lock()`（不阻塞 UI 執行緒）；`pages/mod.rs` 稽核確認 13 處 `host_state().lock()` 皆在點擊/切換 handler 內且 `KEY_ENABLE_CSS` 已先釋放鎖再呼叫 `reload_quickcss()`，子分頁無額外鎖。
+- **Phase 3 — `MessageLogger` 實機截圖差異分析（2026-12-22，Build #73 回饋 → Build #75~#78 逆向與修復中）**：
+  - 使用者提供 7 張對照截圖（移植版 vs 原版 Vencord）：
+    1. **刪除訊息未變紅 & 互動列未隱藏**：原版應為**紅色文字（含左側時間戳）**且 hover 只保留 **Clear history** 按鈕。
+    2. **行內編輯位置錯誤 & 多餘的 `(edited HH:MM)`**：目前 `wrap_row_element` 包在整列 `message_row.render` 外面，導致舊版文字跑到**使用者名稱與頭像之上**！原版應在**使用者名稱下方、目前內容上方**，顯示灰色淡化文字並使用**原版已編輯標籤**，且點擊 `(已編輯)` 標籤應開啟 **`Message Edit History`** 分頁彈窗。
+    3. **右鍵選單缺少 `MessageLogger` 項目**：已確認根因為 `context_menu.rs` 的 `classify_menu()` 只檢查英文關鍵字，在**繁體中文介面**下全數分類為 `Unknown("generic")`。
+  - **已完成的修復與關鍵逆向發現（2026-12-22，觀察，Capstone 有界反組譯 `Discord.exe` `2.0.101989`）**：
+    - `crates/pv-loader/src/embedded/context_menu.rs`：`classify_menu()` 支援繁體中文與英文標籤（並將 `User/DM` 指標如 `關閉私人訊息` 置於泛用 `釘選` 之前避免 DM 選單誤判）；新增 `[ctx] menu labels=... kind=... injected=...` 診斷日誌；單元測試 `classifies_zh_tw_menus_correctly` 通過。
+    - `crates/pv-loader/src/embedded/message_logger_ui.rs`：為 `body_colors_detour` 增加 `orig=[0x04=...,0x10=...,0x18=...]` 診斷日誌、`PRIMARY_COLOR_OFFSETS` 補入 `0x08`/`0x34`；已反組譯驗證 `0x14cfcd060` 確實使用 `bswap edx` → **確認 `row_colors` 的 `u32` 格式就是 `0xRRGGBBAA`**。
+    - **為何 `body_colors_build` 無法讓正文與時間戳變紅（根因已確認，觀察）**：
+      - `body_colors_build` (`0x147f7c7cd..0x147f80921`，wrapper `0x147ddb84a`，caller `0x147f88a96`) 僅呼叫 1 次 `0x14d3b219e` (`0x147f7d777`) 並只讀取 `row_colors`（用於 `message-edited-` 等局部元素），**不會渲染訊息正文與時間戳**。
+      - **`message_content` (`0x147dce4ed..0x147dd0fb8`，唯一 caller `msg_body_wrapper` `0x148038b1b`)**：
+        - Prologue：`55 41 57 41 56 41 55 41 54 56 57 53`（12 bytes，後接 `48 81 ec 28 06 00 00`）。
+        - 參數：`rcx` (`rsi`) = `msg_data`（`0x147dce557` 確認 `msg_id` 在 **`[rcx + 0x568]`**）；`rdx` (`r12`) = `ctx_ptr`；`xmm2` = `f32`；`r9d = 0`；stack args 讀至 `[rbp + 0x658]`（即 `[rsp + 0x68]`，共 10 個 stack qword）。
+        - 顏色讀取：`[ctx_ptr + 0xd1c]`（`0x147dce6c0` → `0x147dce6ef`）與 `[ctx_ptr + 0x268 + 0xaec]` = **`[ctx_ptr + 0xd54]`**（`0x147dce945` → `0x147dcef0b` → `0x147dcef22`）；另 `0x147dcf00f` 讀 `[ctx_ptr + 0x268 + 0xab4]` = `[ctx_ptr + 0xd1c]`。
+      - **`message_header` (`0x147dd4ebe..0x147dd5955`，callers `0x147dd0f50` 與 `0x147f9eb8c`)**：
+        - `rcx` (`rbx`) = `msg_data`（`0x147dd4f11` 確認 `msg_id` 在 **`[rcx + 0x568]`**）；`rdx` (`rsi`) = `ctx_ptr`。
+        - 時間戳 `message-time-` 顏色直接讀 **`[ctx_ptr + 0xd38]`**（`0x147dd55e4` → `0x14a17ca8c`）。
+        - **推論**：`ctx_ptr + 0x268` 為主題色票表，因此 `[ctx_ptr + 0xd1c]` / `[ctx_ptr + 0xd38]` / `[ctx_ptr + 0xd54]` 分別對應正文、時間戳與次要文字顏色；Hook `message_content`（並在其中暫時覆寫這三個 `u32`）或同步 Hook `message_header` 即可讓刪除訊息正文與時間戳變紅。
+    - **行內編輯位置與 `Div` 插入機制（觀察）**：
+      - `message_content` 在 `0x147dd0af2` 呼叫 **`0x147e62255`**（全程式唯一 caller；prologue `55 41 56 56 57 53 48 81 ec 90 00 00 00`，13 bytes，0 個 stack args）。
+      - `0x147e62255(rcx = sret_div, rdx = args_ptr)`：`[rdx + 0x08]` = `msg_data`（`+0x568` 為 `msg_id`）、`[rdx + 0x28]` = `content` (`*mut Div`)、`[rdx + 0x38]` = `header` (`*mut Div` 或 `0`)；內部透過 `0x14a0055ad` 先 push `header` 再 push `content`。
+      - `0x14a0055ad` (`Div::child`) 呼叫 `0x14b01ece0` → `0x14afbaa30` 取得 `DivInner*`（`RcBox + 0x10`），再呼叫 **`0x14ae2e1a0(div_inner, slot_ptr: *const AnySlot)`** 將 `AnySlot` (32 bytes) push 進 **`DivInner + 0xb0`** 的 `Vec<AnyElement>`（`ptr=+0xb0`, `len=+0xb8`, `cap=+0xd0`）。
+      - **推論**：在 `0x147e62255`（或 `content` `Div`）中，透過 `0x14b01ece0` + `0x14ae2e1a0` 將行內編輯列插入 `content` 最前方（或插在 `header` 與 `content` 之間），即可讓行內編輯出現在**使用者名稱下方、目前內容上方**。
+    - **Hover 互動列與右鍵選單目標 ID（觀察，部分待確認）**：
+      - **`hover-bar_2` (`0x147e651b1..0x147e6547e`)**：唯一 caller 為 `message_content` `0x147dd0a16`（prologue `55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec b8 01 00 00`，19 bytes）；`[rdx + 0x28]` = `msg_data`（`+0x568` 為 `msg_id`）；建構訊息 hover 互動列並回傳 `rax`。
+      - `message_actions` (`0x145f29f58..0x145f2a45d`) 與 `0x14625445e` (`message-actions`) 亦有定位。
+      - `open_context_menu` (`0x14633bf23`，callers `0x14600bbd6`, `0x146405329`, `0x14643aaea`)：`rcx` = `sret`, `rdx` = `MenuVec`, `r8` = `closure_data`, `r9` = `vtable`（待確認 `r8` 或 `MenuItem` closure 內如何讀出 `msg_id` / `channel_id`）。
+    - **點擊 `(已編輯)` 開啟 `HistoryModal`（觀察，待實作）**：
+      - `body_colors_build` 在 `0x147f7d353` 建立 `Div::id("message-edited-...")` (`0x140992b1a`) 與 tooltip/互動 (`0x1412c6842`)；另可同時讓行內編輯列本身可點擊開啟 `build_history_modal()`。
+    - 最近一次已建置同步產物為 Build #78（`4,243,456` bytes），後續 `context_menu.rs` `try_lock()`、`PRIMARY_COLOR_OFFSETS` 與上述 4 項修復待實作完成後一併建置測試。
+- **Phase 3 — `MessageLogger` 1:1 原版還原（Build #73，2026-12-22）**：
+  - `crates/pv-plugins/src/message_logger.rs`：
+    - 移除 `ml-remove-history`、`vc-ml-clear-channel`、`clear_all` 的多餘 `MessageBox`，改為原版靜默立即生效；`ml-remove-history` 清除 `editHistory` 與已標記刪除的附件（若整則訊息已刪除則自快取移除）。
+    - 發出 `_pv_ml_clear_all`、`_pv_ml_clear_ids`、`_pv_ml_toggle_id` 同步訊號給原生 UI 層。
+    - `deleteStyle` 在 `const SettingDef` 中維持空字串預設並註解說明（`setting_choices("deleteStyle")[0]` 與 UI 層皆回退為 `"text"`）。
+  - `crates/pv-loader/src/embedded/message_logger_ui.rs`：
+    - `MessageMark` 新增 `highlight_hidden` 與 `expanded`；實作 `toggle_deleted_highlight()`、`toggle_deleted_expanded()` 與 `drain_host_ui_signals()`（皆觸發 `notify_redraw()`）。
+    - `body_colors_detour` 與 `wrap_row_element` 遵守 `!mark.highlight_hidden` 與 `!mark.expanded`。
+    - 行內編輯列改為帶精簡時間戳（`"{content} (edited HH:MM)"`）。
+  - `crates/pv-loader/src/embedded/context_menu.rs` 與 `crates/pv-loader/src/embedded/pages/mod.rs`：在 `messageLogger` 右鍵動作與插件設定動作執行後呼叫 `drain_host_ui_signals()`，確保紅字/紅底高亮切換與清除即時反映到畫面。
+  - **已驗證**：
+    - `cargo test -p pv-plugins --offline -- message_logger`：**8 passed, 0 failed**。
+    - `cargo test -p pv-loader --offline -- --test-threads=1`：**91 passed, 0 failed**（含新增 `toggle_highlight_expand_and_drain_signals`）。
+    - `cargo build --release -p pv-loader --offline`：**成功**（Build #73），已同步覆蓋至 `local/PhoenixVencord-Beta/pv_loader.dll` 與 `local/iso-bundle/pv_loader.dll`（`4,234,752` bytes）。
+    - **隔離複本 MCP + 截圖驗證**（`local/phoenix-iso-test/Discord.exe`，`2.0.101989`）：
+      - `pv_debug_status` → `status=ok`, `hooks=11/11`, `failed=0`。
+      - 日誌確認 `message_logger_ui hooks installed: body_colors_build=0x7f7c7cd, message_row_render=0xdf31426`。
+      - `PrintWindow` 截圖 `local/iso-bundle/ml-iso-window.png`（`1296x808`，`254,692` bytes）：視窗正常渲染於「好友」頁，左側 DM 清單可見，無崩潰或破圖。
+      - 測試後已關閉隔離複本行程（`iso_processes_remaining=0`）並移除 `local/iso-bundle/mcp-auth-token`（未影響正式 Discord）。
+  - **待實機互動確認（尚未觸發真實刪除/編輯）**：需在聊天室收到真實 `MESSAGE_DELETE` / `MESSAGE_UPDATE` 後確認紅字/紅底、時間戳與右鍵 `Toggle Deleted Highlight` / `Clear Message History` 視覺效果；以及後續可再補 `HistoryModal` 點擊入口與 `collapseDeleted` 點擊展開。
 - **Phase 3 — `pv-launcher` CLI/GUI 解析邏輯收斂（2026-12-22）**：
   - `crates/pv-launcher/src/gui.rs` 的 `resolve_phoenix_from_field()` 改為直接重用 `crate::resolve_phoenix_for_install()`（保留空白欄位在無 `LOCALAPPDATA` 時回退 `find_local_phoenix()`），消除 CLI 與 GUI 驗證/錯誤訊息/下載解析邏輯重複。
   - 已驗證：`cargo test -p pv-launcher --offline`（**22 passed, 0 failed, 1 ignored**）、`cargo test -p pv-shim --offline`（**21 passed, 0 failed**）、`cargo build --release -p pv-launcher --offline`，已同步覆蓋至 `local/PhoenixVencord-Beta/pv-launcher.exe` 與 `local/PhoenixVencord-Beta/PhoenixVencord.exe`（1,481,216 bytes）。

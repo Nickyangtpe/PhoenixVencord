@@ -16,7 +16,17 @@
   - 使用者已實機驗證 Build #67（QuickCSS 不凍結、開機自啟、頁尾 Build 小字、警告視窗不殘留、2 欄對齊）。
 - [~] **Phase 3 — 穩定化與插件擴充**：
   - [x] 收斂 `pv-launcher` CLI/GUI Phoenix 路徑解析與安裝/下載邏輯一致性（重用 `resolve_phoenix_for_install()`）。
-  - [ ] 在穩固的 Layer 2 (`widgets` + `pages/`) 與 Layer 3 (`debug_tools`) 基礎上，按優先序移植 Vencord 插件。
+  - [~] **隨機閃退／卡頓診斷與鎖競爭修復**（Build #78 已加入 `install_crash_diagnostics`、`is_writable`/`memory_range_accessible` 與 `a6: f32` ABI 修正並通過隔離 Live 驗證）：
+    - [x] `context_menu.rs` `inject_custom_items` 改用單次 `host_state().try_lock()` 並完成 `pages/mod.rs` 鎖稽核。
+    - [~] **本機安裝版閃退日誌（Build #79 → Build #80，`%LOCALAPPDATA%\PhoenixVencord\pv-loader.log`）**：
+      - [x] 修復 `pv_loader.dll+0x230a9f`（`std::str::from_utf8` `target=0x20000000002`）：`lib.rs` 中 `try_read_rust_string` / `try_read_bytes_slice` / `observe_http_send` / `observe_gateway_inflate` 補齊 `memory_range_accessible(..., false)`，並為 `veh_crash_logger` 加上 `VirtualQuery` 區域與 `RtlCaptureStackBackTrace` 堆疊記錄。
+      - [ ] 依 Build #80 新 log 確認 `mod=unknown addr=0x7ffb0f27c051`（`pid=4624/22040/12448`）的 `mem=[...]` / `bt=[...]` 來源（若仍復現），並確認 `message_content_detour` 實際命中與紅字效果。
+  - [~] **`MessageLogger` 1:1 原版還原**（依使用者 7 張截圖回饋深挖修復）：
+    - [x] 觀察上游 `../Vencord/src/plugins/messageLogger/` UI 與互動。
+    - [x] `ml-remove-history` / `vc-ml-clear-channel` / `clear_all` 移除多餘 `MessageBox` 並同步 `drain_host_ui_signals`。
+    - [x] **修復 #1~#4 實作與離線測試**：已完成 `context_menu.rs`（`last_hovered_message_id`、`buttonsToRemove`、項目過濾）、`message_logger_ui.rs`（`message_content_detour`、`message_inner_layout_detour`、`hover_bar_detour`、點擊 `(已編輯)` 開啟 `HistoryModal`）、`keys.rs`、`pages/mod.rs`、`build.rs` 與 `docs/technical/message-logger-native-ui-2.0.101989.md`；`pv-loader` 92 tests + `pv-plugins` 8 tests + release build (`4,273,664` bytes) 已同步 `local/PhoenixVencord-Beta/`。
+    - [x] **隔離複本 Live 驗證**：`local/phoenix-iso-test/Discord.exe` (`2.0.101989`) `pv_debug_status` **14/14 hooks `ok`**（含 `message_content=0x7dce4ed`、`message_inner_layout=0x7e62255`、`hover_bar_2=0x7e651b1`），0 筆 `[crash-veh]`/`[crash-panic]`，已清理行程。
+    - [ ] **實機互動與截圖確認**：請使用者於真實頻道/DM 觸發刪除、編輯、右鍵選單與點擊 `(已編輯)` 開啟 `HistoryModal`，確認無誤後再提交。
   - [ ] （選做）在需要真實互動時，以使用者聚焦視窗驗證 `nav::QuickSwitcher` 與 `dispatch_gpui_composer_send_text`（`POST /messages`）。
 
 ## D. 其他長期項目

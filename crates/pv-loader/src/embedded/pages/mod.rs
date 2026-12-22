@@ -533,6 +533,9 @@ fn handle_click(key: u64) {
     if super::modal::handle_modal_click(key) {
         return;
     }
+    if super::message_logger_ui::handle_click_key(key) {
+        return;
+    }
     if key != KEY_PLUGIN_SEARCH_FOCUS && key != KEY_PLUGIN_SEARCH_CLEAR {
         PLUGIN_SEARCH_FOCUSED.store(false, Ordering::Release);
     }
@@ -1597,6 +1600,9 @@ fn handle_click(key: u64) {
                     if let Some(action) = plugin.plugin_actions().get(a_idx) {
                         if let Ok(mut host) = host_state().lock() {
                             host.run_plugin_action(plugin.as_ref(), action.id);
+                            if plugin.meta().id == "messageLogger" {
+                                super::message_logger_ui::drain_host_ui_signals(&mut host);
+                            }
                         }
                         save_config_to_env();
                         notify_redraw();

@@ -9,6 +9,7 @@ const MEM_COMMIT: u32 = 0x1000;
 const PAGE_GUARD: u32 = 0x100;
 const PAGE_NOACCESS: u32 = 0x01;
 const READABLE_MASKS: u32 = 0x02 | 0x04 | 0x08 | 0x20 | 0x40 | 0x80;
+const WRITABLE_MASKS: u32 = 0x04 | 0x08 | 0x40 | 0x80;
 
 #[repr(C)]
 struct MemoryBasicInfo {
@@ -34,6 +35,15 @@ extern "system" {
 
 /// Returns `true` if `[addr, addr + len)` is committed, non-guard, readable memory.
 pub fn is_readable(addr: usize, len: usize) -> bool {
+    check_prot(addr, len, READABLE_MASKS)
+}
+
+/// Returns `true` if `[addr, addr + len)` is committed, non-guard, writable memory.
+pub fn is_writable(addr: usize, len: usize) -> bool {
+    check_prot(addr, len, WRITABLE_MASKS)
+}
+
+fn check_prot(addr: usize, len: usize, mask: u32) -> bool {
     if addr == 0 || len == 0 {
         return false;
     }
@@ -57,7 +67,7 @@ pub fn is_readable(addr: usize, len: usize) -> bool {
         if mbi.state != MEM_COMMIT
             || (mbi.protect & PAGE_GUARD) != 0
             || (mbi.protect & PAGE_NOACCESS) != 0
-            || (mbi.protect & READABLE_MASKS) == 0
+            || (mbi.protect & mask) == 0
         {
             return false;
         }
@@ -126,6 +136,8 @@ mod tests {
         let val: usize = 0x1122_3344_5566_7788;
         let addr = &val as *const usize as usize;
         assert!(is_readable(addr, 8));
+        assert!(is_writable(addr, 8));
+        assert!(!is_writable(stack_value_is_readable as *const () as usize, 8));
         assert_eq!(read_word(addr), Some(val));
         assert_eq!(read_u32(addr), Some(0x5566_7788));
         assert_eq!(read_u16(addr), Some(0x7788));

@@ -80,6 +80,185 @@ extern "system" {
         lp_buffer: *mut MemoryBasicInformation,
         dw_length: usize,
     ) -> usize;
+    fn AddVectoredExceptionHandler(
+        first: u32,
+        handler: unsafe extern "system" fn(*mut ExceptionPointers) -> i32,
+    ) -> Handle;
+    fn GetModuleHandleExW(
+        dw_flags: u32,
+        lp_module_name: *const u16,
+        ph_module: *mut Handle,
+    ) -> Bool;
+    fn GetModuleFileNameW(
+        h_module: Handle,
+        lp_filename: *mut u16,
+        n_size: u32,
+    ) -> u32;
+    fn GetCurrentThreadId() -> u32;
+    fn RtlCaptureStackBackTrace(
+        frames_to_skip: u32,
+        frames_to_capture: u32,
+        back_trace: *mut *mut c_void,
+        back_trace_hash: *mut u32,
+    ) -> u16;
+}
+
+#[repr(C)]
+struct ExceptionRecord {
+    exception_code: u32,
+    exception_flags: u32,
+    exception_record: *mut ExceptionRecord,
+    exception_address: *mut c_void,
+    number_parameters: u32,
+    exception_information: [usize; 15],
+}
+
+#[repr(C)]
+struct ExceptionPointers {
+    exception_record: *mut ExceptionRecord,
+    context_record: *mut c_void,
+}
+
+static CRASH_DIAG_INSTALLED: AtomicBool = AtomicBool::new(false);
+static FATAL_EX_LOGS: AtomicU64 = AtomicU64::new(0);
+
+fn append_crash_line(line: &str) {
+    abi_log(line.to_string());
+    if let Some(path) = std::env::var_os("PV_LOG").map(PathBuf::from) {
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(f, "{line}");
+            let _ = f.flush();
+        }
+    }
+}
+
+unsafe extern "system" fn veh_crash_logger(info: *mut ExceptionPointers) -> i32 {
+    const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
+    const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u32 = 0x0000_0004;
+    const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: u32 = 0x0000_0002;
+
+    if info.is_null() {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    let rec = (*info).exception_record;
+    if rec.is_null() {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    let code = (*rec).exception_code;
+    let is_fatal = matches!(
+        code,
+        0xC000_0005 // ACCESS_VIOLATION
+            | 0xC000_001D // ILLEGAL_INSTRUCTION (ud2)
+            | 0xC000_0094 // INT_DIVIDE_BY_ZERO
+            | 0xC000_00FD // STACK_OVERFLOW
+            | 0xC000_0409 // STACK_BUFFER_OVERRUN
+    );
+    if !is_fatal {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    if FATAL_EX_LOGS.fetch_add(1, Ordering::Relaxed) >= 8 {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    let addr = (*rec).exception_address as usize;
+    let mut hmod: Handle = std::ptr::null_mut();
+    let ok = GetModuleHandleExW(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        addr as *const u16,
+        &mut hmod,
+    );
+    let (mod_name, rva) = if ok != 0 && !hmod.is_null() {
+        let mut buf = [0u16; 260];
+        let n = GetModuleFileNameW(hmod, buf.as_mut_ptr(), buf.len() as u32) as usize;
+        let full = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
+        let short = full.rsplit(['\\', '/']).next().unwrap_or("unknown").to_string();
+        (short, addr.saturating_sub(hmod as usize))
+    } else {
+        ("unknown".to_string(), addr)
+    };
+    let access_info = if code == 0xC000_0005 && (*rec).number_parameters >= 2 {
+        format!(
+            " op={} target={:#x}",
+            (*rec).exception_information[0],
+            (*rec).exception_information[1]
+        )
+    } else {
+        String::new()
+    };
+    let mut mem_info = String::new();
+    if mod_name == "unknown" {
+        let mut mbi: MemoryBasicInformation = std::mem::zeroed();
+        if VirtualQuery(addr as *const c_void, &mut mbi, std::mem::size_of::<MemoryBasicInformation>()) != 0 {
+            mem_info = format!(
+                " mem=[base={:#x} alloc={:#x} size={:#x} state={:#x} prot={:#x} type={:#x}]",
+                mbi.base_address as usize,
+                mbi.allocation_base as usize,
+                mbi.region_size,
+                mbi.state,
+                mbi.protect,
+                mbi.mem_type
+            );
+        }
+    }
+    let mut frames = [std::ptr::null_mut::<c_void>(); 12];
+    let n_frames = RtlCaptureStackBackTrace(0, frames.len() as u32, frames.as_mut_ptr(), std::ptr::null_mut()) as usize;
+    let mut bt_parts = Vec::with_capacity(n_frames);
+    for &f in &frames[..n_frames.min(frames.len())] {
+        let fa = f as usize;
+        if fa == 0 {
+            continue;
+        }
+        let mut fm: Handle = std::ptr::null_mut();
+        if GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            fa as *const u16,
+            &mut fm,
+        ) != 0
+            && !fm.is_null()
+        {
+            let mut buf = [0u16; 260];
+            let n = GetModuleFileNameW(fm, buf.as_mut_ptr(), buf.len() as u32) as usize;
+            let full = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
+            let short = full.rsplit(['\\', '/']).next().unwrap_or("?").to_string();
+            bt_parts.push(format!("{short}+{:#x}", fa.saturating_sub(fm as usize)));
+        } else {
+            bt_parts.push(format!("{fa:#x}"));
+        }
+    }
+    append_crash_line(&format!(
+        "[crash-veh] pid={} tid={} code={code:#010x} mod={mod_name} rva={rva:#x} addr={addr:#x}{access_info}{mem_info} bt=[{}]",
+        std::process::id(),
+        GetCurrentThreadId(),
+        bt_parts.join(" <- ")
+    ));
+    EXCEPTION_CONTINUE_SEARCH
+}
+
+fn install_crash_diagnostics() {
+    if CRASH_DIAG_INSTALLED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown".to_string());
+        let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "non-string panic".to_string()
+        };
+        append_crash_line(&format!(
+            "[crash-panic] pid={} at {loc}: {msg}",
+            std::process::id()
+        ));
+        prev(info);
+    }));
+    unsafe {
+        let _ = AddVectoredExceptionHandler(1, veh_crash_logger);
+    }
 }
 
 #[repr(C)]
@@ -146,6 +325,7 @@ pub extern "system" fn DllMain(_hmodule: Handle, reason: u32, _reserved: *mut c_
 }
 
 extern "system" fn worker(_param: *mut c_void) -> u32 {
+    install_crash_diagnostics();
     let net_active_mode = NET_ACTIVE_MODE.lock().map(|g| *g).unwrap_or(false);
     if net_active_mode && std::env::var_os("PV_NO_UI").is_none() {
         ui::spawn_settings_ui_thread();
@@ -438,7 +618,7 @@ fn redact_route_ids(route: &str) -> String {
 }
 
 unsafe fn try_read_rust_string(base_ptr: usize) -> Option<(usize, usize, String)> {
-    if !looks_like_user_ptr(base_ptr) {
+    if !memory_range_accessible(base_ptr, 3 * std::mem::size_of::<usize>(), false) {
         return None;
     }
     let words = std::slice::from_raw_parts(base_ptr as *const usize, 3);
@@ -447,7 +627,12 @@ unsafe fn try_read_rust_string(base_ptr: usize) -> Option<(usize, usize, String)
         let cap = words[cap_i];
         let ptr = words[ptr_i];
         let len = words[len_i];
-        if looks_like_user_ptr(ptr) && len > 0 && len <= cap && len <= 65536 {
+        if looks_like_user_ptr(ptr)
+            && len > 0
+            && len <= cap
+            && len <= 65536
+            && memory_range_accessible(ptr, len, false)
+        {
             let slice = std::slice::from_raw_parts(ptr as *const u8, len);
             if let Ok(s) = std::str::from_utf8(slice) {
                 return Some((ptr_i, len, s.to_string()));
@@ -458,7 +643,7 @@ unsafe fn try_read_rust_string(base_ptr: usize) -> Option<(usize, usize, String)
 }
 
 unsafe fn try_read_bytes_slice<'a>(base_ptr: usize) -> Option<&'a [u8]> {
-    if !looks_like_user_ptr(base_ptr) {
+    if !memory_range_accessible(base_ptr, 4 * std::mem::size_of::<usize>(), false) {
         return None;
     }
     let words = std::slice::from_raw_parts(base_ptr as *const usize, 4);
@@ -466,7 +651,12 @@ unsafe fn try_read_bytes_slice<'a>(base_ptr: usize) -> Option<&'a [u8]> {
     let vtable = words[0];
     let ptr = words[1];
     let len = words[2];
-    if looks_like_user_ptr(vtable) && looks_like_user_ptr(ptr) && len > 0 && len <= 1024 * 1024 {
+    if looks_like_user_ptr(vtable)
+        && looks_like_user_ptr(ptr)
+        && len > 0
+        && len <= 1024 * 1024
+        && memory_range_accessible(ptr, len, false)
+    {
         Some(std::slice::from_raw_parts(ptr as *const u8, len))
     } else {
         None
@@ -786,7 +976,7 @@ const ACCENT_TOKENS: &[&str] = &[
 ];
 
 unsafe fn try_rewrite_bytes_in_place(base_ptr: usize, new_bytes: &[u8]) -> bool {
-    if !looks_like_user_ptr(base_ptr) {
+    if !memory_range_accessible(base_ptr, 4 * std::mem::size_of::<usize>(), true) {
         return false;
     }
     let words = std::slice::from_raw_parts_mut(base_ptr as *mut usize, 4);
@@ -797,6 +987,9 @@ unsafe fn try_rewrite_bytes_in_place(base_ptr: usize, new_bytes: &[u8]) -> bool 
         return false;
     }
     if new_bytes.len() <= len {
+        if !memory_range_accessible(ptr, new_bytes.len(), true) {
+            return false;
+        }
         std::ptr::copy_nonoverlapping(new_bytes.as_ptr(), ptr as *mut u8, new_bytes.len());
         words[2] = new_bytes.len();
         return true;
@@ -816,7 +1009,7 @@ unsafe fn try_rewrite_bytes_in_place(base_ptr: usize, new_bytes: &[u8]) -> bool 
 }
 
 unsafe fn try_rewrite_rust_string(base_ptr: usize, new_str: &str) -> bool {
-    if !looks_like_user_ptr(base_ptr) {
+    if !memory_range_accessible(base_ptr, 3 * std::mem::size_of::<usize>(), true) {
         return false;
     }
     let words = std::slice::from_raw_parts_mut(base_ptr as *mut usize, 3);
@@ -828,6 +1021,9 @@ unsafe fn try_rewrite_rust_string(base_ptr: usize, new_str: &str) -> bool {
         return false;
     }
     if new_str.len() <= cap {
+        if !memory_range_accessible(ptr, new_str.len(), true) {
+            return false;
+        }
         std::ptr::copy_nonoverlapping(new_str.as_ptr(), ptr as *mut u8, new_str.len());
         words[2] = new_str.len();
         return true;
@@ -940,7 +1136,10 @@ extern "C" fn observe_http_send(_self_ptr: usize, req_ptr: usize, _r8: usize, _r
     unsafe {
         capture_auth_token_from_request(req_ptr);
     }
-    if looks_like_user_ptr(req_ptr) {
+    if looks_like_user_ptr(req_ptr)
+        && memory_range_accessible(req_ptr + 0x78, 8, false)
+        && memory_range_accessible(req_ptr + 0xf8, 24, false)
+    {
         let url_info = unsafe { try_read_rust_string(req_ptr + 0xb0) };
         if let Some((_, _, raw)) = url_info {
             let m_bytes = unsafe { std::slice::from_raw_parts((req_ptr + 0xf8) as *const u8, 24) };
@@ -1047,7 +1246,12 @@ extern "C" fn observe_gateway_send_text(_sret: usize, _self_ptr: usize, str_ptr:
 
 extern "C" fn observe_gateway_inflate(_sret: usize, _buf: usize, ptr: usize, len: usize) {
     let n = GW_INFLATE_HITS.fetch_add(1, Ordering::Relaxed);
-    if n < 20 && looks_like_user_ptr(ptr) && len > 0 && len < 16 * 1024 * 1024 {
+    if n < 20
+        && looks_like_user_ptr(ptr)
+        && len > 0
+        && len < 16 * 1024 * 1024
+        && memory_range_accessible(ptr, len.min(4), false)
+    {
         let head = unsafe { std::slice::from_raw_parts(ptr as *const u8, len.min(4)) };
         abi_log(format!("[abi] gateway_inflate #{n}: len={len} head={}", hex(head)));
     }
@@ -1243,12 +1447,12 @@ fn install_pending_delete_hook(base: usize, prof: &build::BuildProfile) -> Resul
 
 extern "C" fn observe_gateway_frame(_sret: usize, _state: usize, payload_ptr: usize, _meta: usize) {
     let n = GW_FRAME_HITS.fetch_add(1, Ordering::Relaxed);
-    if !looks_like_user_ptr(payload_ptr) {
+    if !memory_range_accessible(payload_ptr, 2 * std::mem::size_of::<usize>(), true) {
         return;
     }
     let w = unsafe { std::slice::from_raw_parts_mut(payload_ptr as *mut usize, 2) };
     let (ptr, len, len_slot): (usize, usize, *mut usize) = if w[0] == 0 {
-        if looks_like_user_ptr(w[1]) {
+        if memory_range_accessible(w[1], 3 * std::mem::size_of::<usize>(), true) {
             let inner = unsafe { std::slice::from_raw_parts_mut(w[1] as *mut usize, 3) };
             (inner[1], inner[2], &mut inner[2] as *mut usize)
         } else {
@@ -1257,7 +1461,7 @@ extern "C" fn observe_gateway_frame(_sret: usize, _state: usize, payload_ptr: us
     } else {
         (w[0], w[1], &mut w[1] as *mut usize)
     };
-    if !looks_like_user_ptr(ptr) || len == 0 || len >= 16 * 1024 * 1024 {
+    if len == 0 || len >= 16 * 1024 * 1024 || !memory_range_accessible(ptr, len, true) {
         return;
     }
     let slice = unsafe { std::slice::from_raw_parts_mut(ptr as *mut u8, len) };

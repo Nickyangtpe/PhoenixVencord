@@ -7,7 +7,7 @@
 use crate::build::{self, MenuVecArg};
 use crate::detour::{apply_patch, encode_abs_jmp_rax, encode_trampoline};
 use crate::embedded::gpui::SharedString;
-use crate::embedded::memory::is_readable;
+use crate::embedded::memory::{is_readable, is_writable};
 use pv_core::{collect_context_menu_items, ContextMenuItem, ContextMenuKind, ContextMenuTarget};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -73,12 +73,16 @@ unsafe extern "C-unwind" fn on_menu_item_click(
                 crate::host_state()
                     .lock()
                     .map(|mut hs| {
-                        crate::plugin_chain().dispatch_context_menu_action(
+                        let ok = crate::plugin_chain().dispatch_context_menu_action(
                             &mut hs,
                             pid,
                             item.id,
                             &target,
-                        )
+                        );
+                        if pid == "messageLogger" {
+                            crate::embedded::message_logger_ui::drain_host_ui_signals(&mut hs);
+                        }
+                        ok
                     })
                     .unwrap_or(false)
             } else {
@@ -131,32 +135,137 @@ pub unsafe fn read_item_label(item_ptr: *const u8) -> Option<String> {
     None
 }
 
-/// Classifies context menu based on item labels present.
+/// Classifies context menu based on item labels present (English & Traditional Chinese).
+/// Checks User/DM and Channel indicators before generic Message indicators so DM menus
+/// containing "釘選" / "Pin" are not misclassified as Message menus.
 pub fn classify_menu(labels: &[String]) -> ContextMenuTarget {
-    let mut kind = ContextMenuKind::Unknown("generic".into());
-    for l in labels {
-        let low = l.to_lowercase();
-        if low.contains("message") || low.contains("reply") || low.contains("pin") {
-            kind = ContextMenuKind::Message;
-            break;
-        } else if low.contains("user") || low.contains("profile") || low.contains("mention") {
-            kind = ContextMenuKind::User;
-            break;
-        } else if low.contains("channel") {
-            kind = ContextMenuKind::Channel;
-            break;
-        } else if low.contains("server") || low.contains("guild") {
-            kind = ContextMenuKind::Guild;
-            break;
-        } else if low.contains("link") {
-            kind = ContextMenuKind::Attachment;
-            break;
-        }
-    }
+    let has_any = |keys: &[&str]| {
+        labels.iter().any(|l| {
+            let low = l.to_lowercase();
+            keys.iter().any(|k| low.contains(k))
+        })
+    };
+    let kind = if has_any(&[
+        "關閉私人訊息",
+        "移除好友",
+        "開始通話",
+        "加入備註",
+        "close dm",
+        "remove friend",
+        "start call",
+        "add note",
+        "add friend nickname",
+        "新增好友暱稱",
+    ]) {
+        ContextMenuKind::User
+    } else if has_any(&[
+        "reply",
+        "forward",
+        "copy text",
+        "report message",
+        "add reaction",
+        "create thread",
+        "copy message link",
+        "回覆",
+        "轉寄",
+        "複製文字",
+        "檢舉訊息",
+        "加入表情符號",
+        "建立討論串",
+        "複製訊息連結",
+        "語音訊息",
+    ]) {
+        ContextMenuKind::Message
+    } else if has_any(&[
+        "user",
+        "profile",
+        "mention",
+        "使用者",
+        "個人資料",
+        "提及",
+        "傳送訊息",
+    ]) {
+        ContextMenuKind::User
+    } else if has_any(&[
+        "channel",
+        "mark as read",
+        "mute channel",
+        "頻道",
+        "標示為已讀",
+        "靜音頻道",
+        "編輯頻道",
+        "刪除頻道",
+        "討論串",
+    ]) {
+        ContextMenuKind::Channel
+    } else if has_any(&[
+        "server",
+        "guild",
+        "伺服器",
+        "邀請至伺服器",
+        "離開伺服器",
+    ]) {
+        ContextMenuKind::Guild
+    } else if has_any(&["message", "pin", "訊息", "釘選"]) {
+        ContextMenuKind::Message
+    } else if has_any(&["link", "連結"]) {
+        ContextMenuKind::Attachment
+    } else {
+        ContextMenuKind::Unknown("generic".into())
+    };
     ContextMenuTarget {
         kind,
         id: None,
         secondary_id: None,
+    }
+}
+
+fn is_deleted_message_removed_button(label: &str) -> bool {
+    let low = label.trim().to_lowercase();
+    matches!(
+        low.as_str(),
+        "reply"
+            | "forward"
+            | "edit"
+            | "edit message"
+            | "pin message"
+            | "unpin message"
+            | "add reaction"
+            | "add super reaction"
+            | "create thread"
+            | "mark unread"
+            | "回覆"
+            | "轉寄"
+            | "編輯訊息"
+            | "釘選訊息"
+            | "取消釘選訊息"
+            | "加入表情符號"
+            | "加入超級反應"
+            | "建立討論串"
+            | "標示為未讀"
+    )
+}
+
+unsafe fn remove_deleted_message_buttons(vec: &mut MenuVec, item_size: usize) {
+    let mut i = 0usize;
+    while i < vec.len {
+        let item_ptr = vec.ptr.add(i * item_size);
+        let should_remove = read_item_label(item_ptr)
+            .as_deref()
+            .is_some_and(is_deleted_message_removed_button);
+        if should_remove {
+            let remaining = vec.len - i - 1;
+            if remaining > 0 {
+                std::ptr::copy(
+                    vec.ptr.add((i + 1) * item_size),
+                    item_ptr,
+                    remaining * item_size,
+                );
+            }
+            vec.len -= 1;
+        } else {
+            i += 1;
+        }
     }
 }
 
@@ -178,25 +287,79 @@ pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
         }
     }
 
-    let target = classify_menu(&labels);
+    let mut target = classify_menu(&labels);
+    let hovered_msg_id = if target.kind == ContextMenuKind::Message {
+        let id = crate::embedded::message_logger_ui::last_hovered_message_id();
+        if id != 0 {
+            target.id = Some(id);
+        }
+        id
+    } else {
+        0
+    };
+
+    if target.kind == ContextMenuKind::Message
+        && hovered_msg_id != 0
+        && crate::embedded::message_logger_ui::is_deleted(hovered_msg_id)
+    {
+        remove_deleted_message_buttons(vec, item_size);
+    }
     let mut custom_items: Vec<(Option<&'static str>, ContextMenuItem)> =
         collect_context_menu_items(&target)
             .into_iter()
             .map(|item| (None, item))
             .collect();
 
-    // Also collect context menu items from enabled plugins
-    for plugin in crate::plugin_chain().plugins() {
-        let meta = plugin.meta();
-        let enabled = crate::host_state()
-            .lock()
-            .map(|h| h.config.is_enabled(meta.id, meta.required))
-            .unwrap_or(false);
+    // Also collect context menu items from enabled plugins (single lock check)
+    let target_kind_log = format!("{:?}", target.kind);
+    let enabled_flags: Vec<bool> = {
+        let plugins = crate::plugin_chain().plugins();
+        match crate::host_state().try_lock() {
+            Ok(h) => plugins
+                .iter()
+                .map(|p| {
+                    let meta = p.meta();
+                    h.config.is_enabled(meta.id, meta.required)
+                })
+                .collect(),
+            Err(_) => plugins.iter().map(|p| p.meta().required).collect(),
+        }
+    };
+    for (plugin, enabled) in crate::plugin_chain().plugins().iter().zip(enabled_flags) {
         if enabled {
+            let meta = plugin.meta();
             for item in plugin.context_menu_items(&target) {
+                if meta.id == "messageLogger"
+                    && target.kind == ContextMenuKind::Message
+                    && hovered_msg_id != 0
+                {
+                    let keep = match item.id {
+                        "ml-toggle-style" => {
+                            crate::embedded::message_logger_ui::is_deleted(hovered_msg_id)
+                        }
+                        "ml-view-history" => {
+                            crate::embedded::message_logger_ui::has_edits(hovered_msg_id)
+                        }
+                        "ml-remove-history" => {
+                            crate::embedded::message_logger_ui::has_history(hovered_msg_id)
+                        }
+                        _ => true,
+                    };
+                    if !keep {
+                        continue;
+                    }
+                }
                 custom_items.push((Some(meta.id), item));
             }
         }
+    }
+    crate::abi_log(format!(
+        "[ctx] menu labels={} kind={target_kind_log} injected={}",
+        labels.len(),
+        custom_items.len()
+    ));
+    if custom_items.is_empty() && !labels.is_empty() {
+        crate::abi_log(format!("[ctx] sample_labels={:?}", &labels[..labels.len().min(6)]));
     }
 
     if custom_items.is_empty() {
@@ -269,7 +432,7 @@ unsafe extern "C" fn open_context_menu_detour(
         }
         MenuVecArg::Arg2Rdx => rdx,
     };
-    if menu_vec_addr != 0 && is_readable(menu_vec_addr, std::mem::size_of::<MenuVec>()) {
+    if menu_vec_addr != 0 && is_writable(menu_vec_addr, std::mem::size_of::<MenuVec>()) {
         let vec = &mut *(menu_vec_addr as *mut MenuVec);
         inject_custom_items(vec);
     }
@@ -387,6 +550,34 @@ mod tests {
         ];
         let target = classify_menu(&labels);
         assert_eq!(target.kind, ContextMenuKind::Message);
+    }
+
+    #[test]
+    fn classifies_zh_tw_menus_correctly() {
+        let dm = vec![
+            "標示為已讀".to_string(),
+            "釘選".to_string(),
+            "個人資料".to_string(),
+            "關閉私人訊息".to_string(),
+        ];
+        // Note: "釘選" is also on Message menus, so verify a pure DM/user menu:
+        let user_dm = vec![
+            "個人資料".to_string(),
+            "開始通話".to_string(),
+            "關閉私人訊息".to_string(),
+        ];
+        assert_eq!(classify_menu(&user_dm).kind, ContextMenuKind::User);
+        assert_eq!(classify_menu(&dm).kind, ContextMenuKind::User);
+
+        let msg = vec![
+            "回覆".to_string(),
+            "複製文字".to_string(),
+            "檢舉訊息".to_string(),
+        ];
+        assert_eq!(classify_menu(&msg).kind, ContextMenuKind::Message);
+
+        let ch = vec!["標示為已讀".to_string(), "靜音頻道".to_string()];
+        assert_eq!(classify_menu(&ch).kind, ContextMenuKind::Channel);
     }
 
     #[test]
