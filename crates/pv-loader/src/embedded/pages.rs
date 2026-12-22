@@ -473,65 +473,18 @@ fn compact_json(value: &serde_json::Value, max: usize) -> String {
 }
 
 unsafe fn build_badge(b: &Builders, text: String, bg: Hsla) -> AnySlot {
-    let mut st = Style::row();
-    st.align = Some(ALIGN_CENTER);
-    st.padding = Some([4.0, 10.0, 4.0, 10.0]);
-    st.radius = Some(10.0);
-    st.background = Some(bg);
-    let txt = styled_text(b, SharedString::from_owned(text), 12.0, TEXT_PRIMARY);
-    b.div_box(Some(false), Some(&st), None, vec![txt])
+    super::widgets::badge(b, text, bg)
 }
 
 /// Custom GPUI checkbox (`checked` = filled accent box + ✓, `indeterminate` = partial `–`).
-/// Does NOT use Discord's native Switch element so state always reflects our exact
-/// `disabled_tools` set without animation/cached-state jumping.
+/// Delegates to `embedded::widgets::checkbox`.
 unsafe fn build_checkbox(
     b: &Builders,
     checked: bool,
     indeterminate: bool,
     click: Option<(u64, &'static str)>,
 ) -> AnySlot {
-    let mut box_st = Style::row();
-    box_st.width = Some(Length::Px(16.0));
-    box_st.height = Some(Length::Px(16.0));
-    box_st.min_width = Some(Length::Px(16.0));
-    box_st.min_height = Some(Length::Px(16.0));
-    box_st.align = Some(ALIGN_CENTER);
-    box_st.justify = Some(JUSTIFY_CENTER);
-    box_st.radius = Some(4.0);
-    if click.is_some() {
-        box_st.pointer = true;
-    }
-    if checked {
-        box_st.background = Some(BG_ACCENT);
-        box_st.border = Some((1.5, BG_ACCENT));
-    } else if indeterminate {
-        box_st.background = Some(BG_WARN_BTN);
-        box_st.border = Some((1.5, BORDER_WARN));
-    } else {
-        box_st.background = Some(BG_INPUT);
-        box_st.border = Some((1.5, BORDER_SUBTLE));
-    }
-    let mark = if checked {
-        vec![styled_text_weighted(
-            b,
-            SharedString::of("✓"),
-            11.0,
-            TEXT_PRIMARY,
-            Some(WEIGHT_SEMIBOLD),
-        )]
-    } else if indeterminate {
-        vec![styled_text_weighted(
-            b,
-            SharedString::of("–"),
-            11.0,
-            TEXT_PRIMARY,
-            Some(WEIGHT_SEMIBOLD),
-        )]
-    } else {
-        Vec::new()
-    };
-    b.div_box(Some(false), Some(&box_st), click, mark)
+    super::widgets::checkbox(b, checked, indeterminate, click)
 }
 
 /// Pending approval ids newest first (capped to the 10 rows shown in the UI),
@@ -2132,11 +2085,7 @@ pub unsafe fn build_page(b: &Builders, page: VencordPage) -> AnySlot {
 }
 
 unsafe fn build_divider(b: &Builders) -> AnySlot {
-    let mut st = Style::default();
-    st.width = Some(Length::Fraction(1.0));
-    st.height = Some(Length::Px(1.0));
-    st.background = Some(BORDER_SUBTLE);
-    b.div_box(None, Some(&st), None, Vec::new())
+    super::widgets::divider(b)
 }
 
 unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
@@ -4870,26 +4819,7 @@ unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
                                 vec![cb, text_col],
                             ));
                         }
-                        let mut grid_rows: Vec<AnySlot> = Vec::new();
-                        let mut iter = tool_cells.into_iter();
-                        while let Some(c1) = iter.next() {
-                            let mut pair = vec![c1];
-                            if let Some(c2) = iter.next() {
-                                pair.push(c2);
-                            } else {
-                                let mut sp = Style::default();
-                                sp.grow = Some(1.0);
-                                sp.shrink = Some(1.0);
-                                sp.width = Some(Length::Fraction(0.5));
-                                sp.min_width = Some(Length::Px(0.0));
-                                pair.push(b.div_box(None, Some(&sp), None, Vec::new()));
-                            }
-                            let mut r_st = Style::row();
-                            r_st.width = Some(Length::Fraction(1.0));
-                            r_st.min_width = Some(Length::Px(0.0));
-                            r_st.gap = Some(6.0);
-                            grid_rows.push(b.div_box(Some(false), Some(&r_st), None, pair));
-                        }
+                        let grid_rows = super::widgets::equal_grid_2col(b, tool_cells, 6.0);
                         sub_children.push(b.div_box(Some(true), Some(&grid_st), None, grid_rows));
                     }
                     let mut sub_card_st = Style::column();
@@ -5067,26 +4997,7 @@ unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
                             vec![cb, text_col],
                         ));
                     }
-                    let mut grid_rows: Vec<AnySlot> = Vec::new();
-                    let mut iter = tool_cells.into_iter();
-                    while let Some(c1) = iter.next() {
-                        let mut pair = vec![c1];
-                        if let Some(c2) = iter.next() {
-                            pair.push(c2);
-                        } else {
-                            let mut sp = Style::default();
-                            sp.grow = Some(1.0);
-                            sp.shrink = Some(1.0);
-                            sp.width = Some(Length::Fraction(0.5));
-                            sp.min_width = Some(Length::Px(0.0));
-                            pair.push(b.div_box(None, Some(&sp), None, Vec::new()));
-                        }
-                        let mut r_st = Style::row();
-                        r_st.width = Some(Length::Fraction(1.0));
-                        r_st.min_width = Some(Length::Px(0.0));
-                        r_st.gap = Some(6.0);
-                        grid_rows.push(b.div_box(Some(false), Some(&r_st), None, pair));
-                    }
+                    let grid_rows = super::widgets::equal_grid_2col(b, tool_cells, 6.0);
                     card_children.push(b.div_box(Some(true), Some(&grid_st), None, grid_rows));
                 }
 

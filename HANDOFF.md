@@ -8,6 +8,10 @@
 
 ## 目前進行中（MCP UI / 設定整合與嵌入式 AccessKit Beta）
 
+- **Phase 1 基礎設施收斂已完成前兩項（2026-12-22，Build #53）**：
+  1. 新增 `crates/pv-loader/src/hook_registry.rs`：集中記錄所有 hook 的 `name`、`configured_rva`、`resolved_rva`、`status`（`ok` / `relocated` / `failed`）與 `detail`，提供 `record_ok` / `record_err` / `snapshot` / `summary_counts` 與 JSON 輸出；已接入全部 8 處 `sigscan::resolve_hook` 呼叫點（`lib.rs`、`sidebar.rs`、`section.rs` ×3、`context_menu.rs`、`message_logger_ui.rs`、`ui_accesskit.rs`）。
+  2. 新增 `crates/pv-loader/src/embedded/widgets.rs`：抽出共用自訂 GPUI primitives（`checkbox`、`badge`、`divider`、`equal_grid_2col`、`apply_grid_cell_style`、`text_styled`），並讓 `modal.rs` 與 `pages.rs`（含 2 處 MCP 2 欄等寬 grid）改為共用此層，消除重複繪製程式碼。
+  - 已驗證：`cargo test -p pv-loader --offline -- --test-threads=1`（**88 passed, 0 failed**，新增 `hook_registry::tests::records_updates_and_summarizes_hooks`）、`cargo build --release -p pv-loader --offline`（Build #53），已同步覆蓋至 `local/PhoenixVencord-Beta/pv_loader.dll`（4,179,456 bytes / `2026/12/22 19:17:55`）。
 - **修復開啟 QuickCSS 直接死鎖（Freeze）（2026-12-22，Build #50）**：
   - 根因：`crates/pv-loader/src/embedded/pages.rs`（`handle_switch` 的 `KEY_ENABLE_CSS` 分支）在持有 `host_state().lock()` 期間呼叫了 `reload_quickcss()`，而 `lib.rs` 的 `reload_quickcss()` 內部會再次呼叫 `host_state().lock()`，造成同執行緒 `Mutex` 自我死鎖（UI thread 永久凍結）。
   - 修復：先釋放 `host_state()` lock 後再呼叫 `reload_quickcss()`（並在關閉時同步避免重複呼叫）。

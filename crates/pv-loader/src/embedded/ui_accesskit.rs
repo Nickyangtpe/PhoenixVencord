@@ -1191,8 +1191,14 @@ fn install_single_detour(
         return Err(format!("{name}: invalid prologue spec"));
     }
     let target = match crate::sigscan::resolve_hook(base, rva, expected, fallback_sig) {
-        Ok(addr) => addr,
-        Err(e) => return Err(format!("{name}: {e}")),
+        Ok(addr) => {
+            crate::hook_registry::record_ok(name, rva, addr.saturating_sub(base));
+            addr
+        }
+        Err(e) => {
+            crate::hook_registry::record_err(name, rva, &e);
+            return Err(format!("{name}: {e}"));
+        }
     };
     let resolved_rva = target.saturating_sub(base);
     if resolved_rva != rva {

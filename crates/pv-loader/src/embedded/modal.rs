@@ -143,27 +143,7 @@ unsafe fn render_modal_dialog(b: &Builders, modal: &ModalDef) -> AnySlot {
     middle_items.push(b.div_scroll_box("pv_modal_body_scroll", &body_st, vec![content_elem]));
     if let Some(cb_label) = &modal.checkbox_label {
         let is_checked = MODAL_CHECKBOX_STATE.load(Ordering::Acquire);
-
-        let mut box_st = Style::row();
-        box_st.width = Some(Length::Px(16.0));
-        box_st.height = Some(Length::Px(16.0));
-        box_st.min_width = Some(Length::Px(16.0));
-        box_st.min_height = Some(Length::Px(16.0));
-        box_st.align = Some(ALIGN_CENTER);
-        box_st.justify = Some(JUSTIFY_CENTER);
-        box_st.radius = Some(4.0);
-        if is_checked {
-            box_st.background = Some(COLOR_BTN_PRIMARY);
-            box_st.border = Some((1.5, COLOR_BTN_PRIMARY));
-        } else {
-            box_st.background = Some(Hsla { h: 0.61, s: 0.06, l: 0.13, a: 1.0 });
-            box_st.border = Some((1.5, Hsla { h: 0.60, s: 0.05, l: 0.45, a: 1.0 }));
-        }
-        let mut box_children = Vec::new();
-        if is_checked {
-            box_children.push(owned_text(b, "✓".to_string(), 11.0, COLOR_TEXT_TITLE));
-        }
-        let cb_box = b.div_box(Some(false), Some(&box_st), None, box_children);
+        let cb_box = super::widgets::checkbox(b, is_checked, false, None);
 
         let cb_text = owned_text(
             b,

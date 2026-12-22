@@ -117,13 +117,25 @@ fn pick_and_cache_icon(
 
 pub fn install(base: usize) -> Result<(), String> {
     let prof = build::current();
-    let call_va = crate::sigscan::resolve_hook(
+    let call_va = match crate::sigscan::resolve_hook(
         base,
         prof.rva_list_call,
         &prof.expected_list_call,
         prof.list_call_sig,
-    )
-    .map_err(|e| format!("sidebar list call: {e}"))?;
+    ) {
+        Ok(va) => {
+            crate::hook_registry::record_ok(
+                "sidebar_list_call",
+                prof.rva_list_call,
+                va.saturating_sub(base),
+            );
+            va
+        }
+        Err(e) => {
+            crate::hook_registry::record_err("sidebar_list_call", prof.rva_list_call, &e);
+            return Err(format!("sidebar list call: {e}"));
+        }
+    };
     if call_va != base + prof.rva_list_call {
         crate::early_log(format!(
             "sidebar: auto-relocated list_call RVA {:#x} -> {:#x}",

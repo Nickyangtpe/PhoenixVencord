@@ -310,6 +310,11 @@ pub fn install(base: usize) -> Result<(), String> {
         prof.open_context_menu_sig,
     ) {
         Ok(addr) => {
+            crate::hook_registry::record_ok(
+                "open_context_menu",
+                prof.rva_open_context_menu,
+                addr.saturating_sub(base),
+            );
             if addr != base + prof.rva_open_context_menu {
                 crate::early_log(format!(
                     "context_menu: auto-relocated open_context_menu RVA {:#x} -> {:#x}",
@@ -320,6 +325,11 @@ pub fn install(base: usize) -> Result<(), String> {
             addr
         }
         Err(e) => {
+            crate::hook_registry::record_err(
+                "open_context_menu",
+                prof.rva_open_context_menu,
+                &e,
+            );
             INSTALLED.store(false, Ordering::Release);
             return Err(format!("open_context_menu: {e}"));
         }

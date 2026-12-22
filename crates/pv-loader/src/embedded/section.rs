@@ -46,13 +46,21 @@ static LOGGED_RENDER: AtomicBool = AtomicBool::new(false);
 
 fn install_developer_render(base: usize, dev_rva: usize) -> Result<(), String> {
     let prof = build::current();
-    let target = crate::sigscan::resolve_hook(
+    let target = match crate::sigscan::resolve_hook(
         base,
         dev_rva,
         &EXPECTED_PROLOGUE,
         prof.developer_render_sig,
-    )
-    .map_err(|e| format!("developer_render: {e}"))?;
+    ) {
+        Ok(va) => {
+            crate::hook_registry::record_ok("developer_render", dev_rva, va.saturating_sub(base));
+            va
+        }
+        Err(e) => {
+            crate::hook_registry::record_err("developer_render", dev_rva, &e);
+            return Err(format!("developer_render: {e}"));
+        }
+    };
     if target != base + dev_rva {
         crate::early_log(format!(
             "section: auto-relocated developer_render RVA {dev_rva:#x} -> {:#x}",
@@ -137,13 +145,25 @@ unsafe extern "C" fn settings_title_detour(
 
 fn install_settings_title(base: usize) -> Result<(), String> {
     let prof = build::current();
-    let target = crate::sigscan::resolve_hook(
+    let target = match crate::sigscan::resolve_hook(
         base,
         prof.rva_settings_title,
         &EXPECTED_TITLE_PROLOGUE,
         prof.settings_title_sig,
-    )
-    .map_err(|e| format!("settings_title: {e}"))?;
+    ) {
+        Ok(va) => {
+            crate::hook_registry::record_ok(
+                "settings_title",
+                prof.rva_settings_title,
+                va.saturating_sub(base),
+            );
+            va
+        }
+        Err(e) => {
+            crate::hook_registry::record_err("settings_title", prof.rva_settings_title, &e);
+            return Err(format!("settings_title: {e}"));
+        }
+    };
     if target != base + prof.rva_settings_title {
         crate::early_log(format!(
             "section: auto-relocated settings_title RVA {:#x} -> {:#x}",
@@ -246,13 +266,25 @@ unsafe extern "C" fn on_developer_post(sret: usize, _a2: usize, _window: usize, 
 
 pub fn install(base: usize) -> Result<(), String> {
     let prof = build::current();
-    let target = crate::sigscan::resolve_hook(
+    let target = match crate::sigscan::resolve_hook(
         base,
         prof.rva_settings_section,
         &EXPECTED_PROLOGUE,
         prof.settings_section_sig,
-    )
-    .map_err(|e| format!("settings_section: {e}"))?;
+    ) {
+        Ok(va) => {
+            crate::hook_registry::record_ok(
+                "settings_section",
+                prof.rva_settings_section,
+                va.saturating_sub(base),
+            );
+            va
+        }
+        Err(e) => {
+            crate::hook_registry::record_err("settings_section", prof.rva_settings_section, &e);
+            return Err(format!("settings_section: {e}"));
+        }
+    };
     if target != base + prof.rva_settings_section {
         crate::early_log(format!(
             "section: auto-relocated settings_section RVA {:#x} -> {:#x}",

@@ -25,6 +25,7 @@ pub mod stub;
 pub mod style;
 pub mod context_menu;
 pub mod ui_accesskit;
+pub mod widgets;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

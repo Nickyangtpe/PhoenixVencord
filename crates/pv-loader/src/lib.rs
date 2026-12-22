@@ -18,6 +18,7 @@ mod access_gate;
 mod build;
 mod detour;
 mod embedded;
+pub mod hook_registry;
 mod sigscan;
 mod ui;
 
@@ -1176,12 +1177,29 @@ fn install_pending_delete_hook(base: usize, prof: &build::BuildProfile) -> Resul
         return Err("pending_delete_record layout unavailable for this build".into());
     }
     let expected = prof.pending_delete_prologue;
-    let target = crate::sigscan::resolve_hook(
+    let target = match crate::sigscan::resolve_hook(
         base,
         prof.rva_pending_delete_record,
         expected,
         prof.pending_delete_sig,
-    )?;
+    ) {
+        Ok(addr) => {
+            crate::hook_registry::record_ok(
+                "pending_delete_record",
+                prof.rva_pending_delete_record,
+                addr.saturating_sub(base),
+            );
+            addr
+        }
+        Err(e) => {
+            crate::hook_registry::record_err(
+                "pending_delete_record",
+                prof.rva_pending_delete_record,
+                &e,
+            );
+            return Err(e);
+        }
+    };
     if target != base + prof.rva_pending_delete_record {
         early_log(format!(
             "auto-relocated pending_delete_record RVA {:#x} -> {:#x}",

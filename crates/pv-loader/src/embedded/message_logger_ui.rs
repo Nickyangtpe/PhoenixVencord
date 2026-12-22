@@ -443,8 +443,16 @@ fn install_single_detour(
     if expected.len() < 12 {
         return Err(format!("{name}: unavailable on this build"));
     }
-    let target = crate::sigscan::resolve_hook(base, rva, expected, fallback_sig)
-        .map_err(|e| format!("{name}: {e}"))?;
+    let target = match crate::sigscan::resolve_hook(base, rva, expected, fallback_sig) {
+        Ok(addr) => {
+            crate::hook_registry::record_ok(name, rva, addr.saturating_sub(base));
+            addr
+        }
+        Err(e) => {
+            crate::hook_registry::record_err(name, rva, &e);
+            return Err(format!("{name}: {e}"));
+        }
+    };
     let resolved_rva = target.saturating_sub(base);
     if resolved_rva != rva {
         crate::early_log(format!(
