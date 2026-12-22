@@ -2,7 +2,7 @@
 
 > 本檔只保留**目前狀態、仍需要的資源、已排除方向與下一步**。歷史紀錄已歸檔至 `local/notes/handoff-archive-2026-12-23.md`（更早紀錄在 `local/notes/handoff-archive-2026-12-21.md`，皆由 git 忽略）。
 
-最後更新：2026-12-23 08:35（Build #89 已修復並隔離驗證「開啟設定即閃退」：移除 Build #86 加入的 `-C control-flow-guard=y`；commit 待推 `origin/main`，前次已提交 `bf29cfb`）
+最後更新：2026-12-23 08:35（Build #89 已修復並隔離驗證「開啟設定即閃退」：移除 Build #86 加入的 `-C control-flow-guard=y`；已提交並推送 commit `c1746c4`（`pv-loader` 93 tests、`pv-inject` 2 tests 全數通過））
 
 ## 目前進行中
 
