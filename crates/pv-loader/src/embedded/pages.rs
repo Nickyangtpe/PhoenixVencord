@@ -1736,19 +1736,22 @@ fn handle_click(key: u64) {
 
 fn handle_switch(key: u64, on: bool) {
     if key == KEY_ENABLE_CSS {
-        if let Ok(mut host) = host_state().lock() {
-            if on {
-                let p = ensure_quickcss_file();
+        if on {
+            let p = ensure_quickcss_file();
+            if let Ok(mut host) = host_state().lock() {
                 host.config.theme.css_file = Some(p.to_string_lossy().to_string());
-                let _ = reload_quickcss();
-            } else {
+            }
+            // Must be called AFTER releasing host_state() lock (reload_quickcss locks it too).
+            let _ = reload_quickcss();
+        } else {
+            if let Ok(mut host) = host_state().lock() {
                 host.config.theme.css_file = None;
                 host.config.theme.css = None;
             }
+            save_config_to_env();
+            refresh_theme_overlay_from_host();
+            mark_theme_dirty();
         }
-        save_config_to_env();
-        refresh_theme_overlay_from_host();
-        mark_theme_dirty();
         notify_redraw();
         return;
     }

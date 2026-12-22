@@ -8,6 +8,10 @@
 
 ## 目前進行中（MCP UI / 設定整合與嵌入式 AccessKit Beta）
 
+- **修復開啟 QuickCSS 直接死鎖（Freeze）（2026-12-22，Build #50）**：
+  - 根因：`crates/pv-loader/src/embedded/pages.rs`（`handle_switch` 的 `KEY_ENABLE_CSS` 分支）在持有 `host_state().lock()` 期間呼叫了 `reload_quickcss()`，而 `lib.rs` 的 `reload_quickcss()` 內部會再次呼叫 `host_state().lock()`，造成同執行緒 `Mutex` 自我死鎖（UI thread 永久凍結）。
+  - 修復：先釋放 `host_state()` lock 後再呼叫 `reload_quickcss()`（並在關閉時同步避免重複呼叫）。
+  - 已驗證：`cargo test -p pv-loader --offline -- --test-threads=1`（**87 passed, 0 failed**）、`cargo build --release -p pv-loader --offline`（Build #50），並已同步覆蓋至 `local/PhoenixVencord-Beta/pv_loader.dll`（4,180,992 bytes / `2026/12/22 19:13:46`）。
 - **完成外部 AI 評估的 3 項安全／正確性修復（2026-12-22，Build #48）**：
   1. **`dispatch_gpui_composer_send_text` 不再吞錯**：`crates/pv-loader/src/embedded/mcp/ui_backend.rs` 改為檢查 `Result`，失敗時回傳 `ui_composer_dispatch_failed` 而非假裝 `Ok(())`。
   2. **`Scope Allow-List` 改為 fail-closed**：
