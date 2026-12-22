@@ -27,6 +27,7 @@
 pub mod approval;
 mod audit;
 mod catalog;
+pub mod debug_tools;
 mod exec;
 mod http;
 mod redact;
@@ -1272,7 +1273,7 @@ pub fn handle_jsonrpc(state: &mut McpState, req: &Value, now: u64) -> Value {
                 .filter(|t| state.config.is_tool_enabled(&t.name))
                 .collect();
             tools.sort_by(|a, b| a.name.cmp(&b.name));
-            let list: Vec<Value> = tools
+            let mut list: Vec<Value> = tools
                 .iter()
                 .map(|t| {
                     json!({
@@ -1283,6 +1284,12 @@ pub fn handle_jsonrpc(state: &mut McpState, req: &Value, now: u64) -> Value {
                     })
                 })
                 .collect();
+            list.extend(debug_tools::tool_definitions());
+            list.sort_by(|a, b| {
+                let an = a["name"].as_str().unwrap_or("");
+                let bn = b["name"].as_str().unwrap_or("");
+                an.cmp(bn)
+            });
             state.push_audit(
                 "tools_listed",
                 json!({
@@ -1303,7 +1310,11 @@ pub fn handle_jsonrpc(state: &mut McpState, req: &Value, now: u64) -> Value {
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let tool_res = exec::dispatch_tool(state, tool_name, args, now);
+            let tool_res = if let Some(dbg_res) = debug_tools::try_dispatch(state, tool_name, &args) {
+                dbg_res
+            } else {
+                exec::dispatch_tool(state, tool_name, args, now)
+            };
             json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -1501,7 +1512,10 @@ mod tests {
         let tools = list["result"]["tools"].as_array().unwrap();
         let default_disabled = default_disabled_tools();
         assert_eq!(default_disabled.len(), 36);
-        assert_eq!(tools.len(), 257 - default_disabled.len());
+        assert_eq!(tools.len(), 257 - default_disabled.len() + 3);
+        assert!(tools.iter().any(|t| t["name"] == "pv_debug_status"));
+        assert!(tools.iter().any(|t| t["name"] == "pv_debug_logs"));
+        assert!(tools.iter().any(|t| t["name"] == "pv_debug_ui_tree"));
         assert!(!tools.iter().any(|t| t["name"] == "delete_message"));
         assert!(!tools.iter().any(|t| t["name"] == "block_user"));
         // Sorted by name and carrying annotations + inputSchema.

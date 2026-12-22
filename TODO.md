@@ -12,7 +12,10 @@
   - [x] 新增 `embedded/widgets.rs`（`checkbox`、`badge`、`divider`、`equal_grid_2col`）並由 `modal.rs` / `pages.rs` 共用。
   - [x] 新增 `hook_registry.rs` 並接入全部 8 處 `sigscan::resolve_hook` 呼叫點。
   - [x] 新增 `embedded/keys.rs` 統一 `KEY_*` 分段常數並附不重疊單元測試。
-  - [~] 拆分 `embedded/pages/` 子模組：已完成 `pages/mod.rs` 與 `pages/misc.rs`（Updater/Cloud/PatchHelper/Backup），待續拆 `themes.rs`、`plugins.rs`、`mcp.rs`。
+  - [~] 拆分 `embedded/pages/` 子模組：已完成 `pages/mod.rs`、`pages/misc.rs`（Updater/Cloud/PatchHelper/Backup）、`pages/themes.rs`（Themes/QuickCSS），剩餘 `plugins.rs`、`mcp.rs` 可按需續拆。
+- [~] **Phase 2 — 核心功能與除錯閉環**：
+  - [x] 新增 `embedded/mcp/debug_tools.rs`（`pv_debug_status`、`pv_debug_logs`、`pv_debug_ui_tree`）並接入 `tools/list` 與 `tools/call`。
+  - [ ] 隔離複本 Live 驗證：`nav::QuickSwitcher`、`dispatch_gpui_composer_send_text`（`POST /messages`）、Build #61（QuickCSS 不凍結、開機自啟、頁尾 Build 小字、警告視窗不殘留、2 欄對齊）。
   1. 新增 `crates/pv-loader/src/embedded/widgets.rs`（抽出共用 `checkbox`、`badge`、`button`、`divider`、`equal_grid_2col` 供 `modal.rs` 與 `pages.rs` 共用）。
   2. 新增 `crates/pv-loader/src/hook_registry.rs` 集中記錄 20 個 hook 安裝/重定位結果。
   3. 統一 `KEY_*` 分段常數並逐步拆分 `embedded/pages.rs`（~5,400 行）至 `embedded/pages/` 子模組。

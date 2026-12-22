@@ -8,6 +8,13 @@
 
 ## 目前進行中（MCP UI / 設定整合與嵌入式 AccessKit Beta）
 
+- **Phase 1 收尾 + Phase 2 實作 `debug_tools.rs` 完成（2026-12-22，Build #61）**：
+  - `embedded/pages/themes.rs` 已拆出（`pages/mod.rs` 再減少 ~220 行）。
+  - 新增 `crates/pv-loader/src/embedded/mcp/debug_tools.rs`（唯讀行程內除錯 MCP 工具），並接入 `mcp.rs` 的 `tools/list`（自動排序）與 `tools/call`（221 + 3 = 224 預設啟用工具）：
+    - `pv_debug_status`：回傳 `build_profile`、`hook_registry` 彙整與每筆 hook 狀態/重定位、`active_vencord_page`、MCP 狀態。
+    - `pv_debug_logs`：回傳記憶體與檔案尾端 N 筆已遮罩 audit events。
+    - `pv_debug_ui_tree`：回傳有界且可過濾的行程內 AccessKit 快照節點。
+  - 已驗證：`cargo test -p pv-loader --offline -- --test-threads=1`（**90 passed, 0 failed**，含新增 `debug_tools::tests::debug_tools_return_structured_snapshots` 與 `tools/list` 數量/名稱驗證）、`cargo build --release -p pv-loader --offline`（Build #61），已同步覆蓋至 `local/PhoenixVencord-Beta/pv_loader.dll`（4,236,800 bytes / `2026/12/22 19:24:00`）。
 - **Phase 1 — 開始拆分 `embedded/pages/` 子模組（2026-12-22，Build #57）**：
   - 將 `embedded/pages.rs` 轉為目錄模組 `embedded/pages/mod.rs`，並先拆出 `embedded/pages/misc.rs`（`Updater`、`Cloud`、`Patch Helper`、`Backup & Restore` 4 個分頁，`mod.rs` 減少 ~270 行）。
   - 已驗證：`cargo test -p pv-loader --offline -- --test-threads=1`（**89 passed, 0 failed**）、`cargo build --release -p pv-loader --offline`（Build #57），已同步覆蓋至 `local/PhoenixVencord-Beta/pv_loader.dll`（4,180,480 bytes / `2026/12/22 19:21:58`）。
