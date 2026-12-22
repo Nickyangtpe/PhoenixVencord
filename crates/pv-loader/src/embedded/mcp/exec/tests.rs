@@ -539,7 +539,9 @@ fn local_tools_and_dispatch_guards_work() {
     );
     assert_eq!(unknown["error"]["code"], "approval_not_found");
 
-    // High-risk approval exposes the typed phrase requirement.
+    // High-risk approval exposes the typed phrase requirement (opt-in first since
+    // sensitive/destructive tools are disabled by default).
+    state.config.disabled_tools.remove("delete_message");
     let high = dispatch_tool(
         &mut state,
         "delete_message",
@@ -828,6 +830,7 @@ fn reset_global_state() {
         allowed_channels: vec![],
         allowed_guilds: vec![],
         disabled_tools: std::collections::HashSet::new(),
+        skip_enable_warning: false,
     };
     s.approvals.clear();
     s.approval_order.clear();

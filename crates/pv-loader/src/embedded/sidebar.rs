@@ -68,6 +68,52 @@ type CloneWeakFn = unsafe extern "C-unwind" fn(usize, usize) -> usize;
 
 static BASE_ADDR: AtomicUsize = AtomicUsize::new(0);
 static LOGGED_ONCE: AtomicBool = AtomicBool::new(false);
+/// Cached `(best_priority_idx, icon_id)` per `VencordPage` (indexed by `page.number() - 1`).
+/// Prevents 1-frame icon flicker when Settings temporarily rebuilds a partial/reordered
+/// sidebar list where a preferred client row or the first `donor` row differs.
+static CACHED_ICONS: [std::sync::atomic::AtomicU32; 8] = [
+    std::sync::atomic::AtomicU32::new(0),
+    std::sync::atomic::AtomicU32::new(0),
+    std::sync::atomic::AtomicU32::new(0),
+    std::sync::atomic::AtomicU32::new(0),
+    std::sync::atomic::AtomicU32::new(0),
+    std::sync::atomic::AtomicU32::new(0),
+    std::sync::atomic::AtomicU32::new(0),
+    std::sync::atomic::AtomicU32::new(0),
+];
+
+fn pick_and_cache_icon(
+    page: VencordPage,
+    icons: &[(u8, u16)],
+    fallback: u16,
+) -> u16 {
+    let slot_idx = (page.number() as usize).saturating_sub(1);
+    let Some(slot) = CACHED_ICONS.get(slot_idx) else {
+        return pick_icon(icons, page.icon_priorities(), fallback);
+    };
+    let prev = slot.load(Ordering::Acquire);
+    let prev_rank = (prev >> 16) as u16; // 0 = empty, 1.. = priority_idx + 1, u16::MAX = fallback
+    let prev_icon = (prev & 0xffff) as u16;
+
+    // Find best matching priority in this snapshot (lower rank = higher priority).
+    let mut best_rank = u16::MAX;
+    let mut best_icon = fallback;
+    for (idx, &wanted) in page.icon_priorities().iter().enumerate() {
+        if let Some(&(_, icon)) = icons.iter().find(|&&(p, _)| p == wanted) {
+            best_rank = (idx as u16).saturating_add(1);
+            best_icon = icon;
+            break;
+        }
+    }
+
+    if prev_rank == 0 || best_rank < prev_rank {
+        let packed = ((best_rank as u32) << 16) | (best_icon as u32);
+        slot.store(packed, Ordering::Release);
+        best_icon
+    } else {
+        prev_icon
+    }
+}
 
 pub fn install(base: usize) -> Result<(), String> {
     let prof = build::current();
@@ -277,9 +323,11 @@ fn extend_sidebar_list(list_ptr: usize) {
     };
 
     // If the client reopened Settings (or navigated) onto any non-carrier page,
-    // clear any stale Vencord selection so our row does not stay highlighted.
+    // clear any stale Vencord selection and transient MCP warning modal so
+    // neither persists across closing and reopening Settings.
     let mut active_ours = SELECTION.current();
     if active_ours.is_some() && selected_client_page.is_some_and(|p| p != CARRIER) {
+        let _ = pv_core::close_modal("mcp_enable_risk_warning");
         SELECTION.select(None);
         active_ours = None;
     }
@@ -303,7 +351,7 @@ fn extend_sidebar_list(list_ptr: usize) {
     push_item(base, list_ptr, &heading);
 
     for page in VencordPage::ALL {
-        let icon = pick_icon(&page_icons[..icon_count], page.icon_priorities(), donor.icon);
+        let icon = pick_and_cache_icon(page, &page_icons[..icon_count], donor.icon);
         let selected = active_ours == Some(page);
         if let Some(item) = build_page_row(base, donor.captures, icon, page, selected, &client_vt) {
             push_item(base, list_ptr, &item);

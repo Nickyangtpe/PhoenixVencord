@@ -77,11 +77,28 @@ const KEY_MCP_TOOLS_ENABLE_ALL: u64 = 258;
 const KEY_MCP_TOOLS_DISABLE_ALL: u64 = 259;
 const KEY_MCP_TOOLS_EXPAND_ALL: u64 = 260;
 const KEY_MCP_TOOLS_COLLAPSE_ALL: u64 = 261;
+const KEY_MCP_UI_GROUP_TOGGLE: u64 = 262;
+const KEY_MCP_UI_GROUP_EXPAND: u64 = 263;
+const KEY_MCP_SCOPE_USERS_TAB: u64 = 264;
+const KEY_MCP_SCOPE_CHANNELS_TAB: u64 = 265;
+const KEY_MCP_SCOPE_GUILDS_TAB: u64 = 266;
+const KEY_MCP_SCOPE_INPUT_FOCUS: u64 = 267;
+const KEY_MCP_SCOPE_ADD: u64 = 268;
+const KEY_MCP_SCOPE_CLEAR_LIST: u64 = 269;
+const KEY_MCP_API_GROUP_TOGGLE: u64 = 270;
+const KEY_MCP_API_GROUP_EXPAND: u64 = 271;
+const KEY_MCP_TOOLS_RESET_DEFAULTS: u64 = 272;
 const KEY_MCP_APPROVE_BASE: u64 = 700; // + idx (max 50)
 const KEY_MCP_DENY_BASE: u64 = 760; // + idx (max 50)
 const KEY_MCP_CAT_TOGGLE_BASE: u64 = 820; // + cat_idx (max 64)
 const KEY_MCP_CAT_EXPAND_BASE: u64 = 890; // + cat_idx (max 64)
-const KEY_MCP_TOOL_TOGGLE_BASE: u64 = 1500; // + tool_idx in catalog (max 400)
+const KEY_MCP_TOOL_TOGGLE_BASE: u64 = 5000; // + tool_idx in catalog (max 400)
+const KEY_MCP_UI_TOOL_TOGGLE_BASE: u64 = 5500; // + ui_tool_idx (max 64)
+const KEY_MCP_SCOPE_REM_USER_BASE: u64 = 5600; // + idx (max 64)
+const KEY_MCP_SCOPE_REM_CHAN_BASE: u64 = 5670; // + idx (max 64)
+const KEY_MCP_SCOPE_REM_GUILD_BASE: u64 = 5740; // + idx (max 64)
+const KEY_MCP_UI_SUBCAT_EXPAND_BASE: u64 = 5820; // + idx (max 16)
+const KEY_MCP_UI_SUBCAT_TOGGLE_BASE: u64 = 5840; // + idx (max 16)
 const KEY_THEME_PRESET_BASE: u64 = 300; // + idx
 const KEY_THEME_FILE_BASE: u64 = 600; // + idx in list_local_themes() (disjoint from modal.rs 500..582)
 const KEY_PLUGIN_TOGGLE_BASE: u64 = 1000; // + plugin index
@@ -127,6 +144,12 @@ static MCP_PHRASE_FOCUSED: AtomicBool = AtomicBool::new(false);
 static MCP_FEEDBACK: Mutex<Option<String>> = Mutex::new(None);
 static MCP_SUBTAB: AtomicU8 = AtomicU8::new(0); // 0 = Overview, 1 = Approvals, 2 = Tools, 3 = Audit
 static MCP_EXPANDED_CATS: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+static MCP_UI_GROUP_EXPANDED: AtomicBool = AtomicBool::new(true);
+static MCP_API_GROUP_EXPANDED: AtomicBool = AtomicBool::new(true);
+static MCP_UI_EXPANDED_SUBCATS: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+static MCP_SCOPE_TAB: AtomicU8 = AtomicU8::new(0); // 0 = Users, 1 = Channels, 2 = Guilds
+static MCP_SCOPE_INPUT_FOCUSED: AtomicBool = AtomicBool::new(false);
+static MCP_SCOPE_INPUT: Mutex<String> = Mutex::new(String::new());
 static SEARCH_SUBCLASS_HWND: AtomicUsize = AtomicUsize::new(0);
 static SEARCH_ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 static SEARCH_HIGH_SURROGATE: std::sync::atomic::AtomicU16 =
@@ -234,9 +257,37 @@ fn paste_into_mcp_phrase(clip: &str) {
     }
 }
 
+fn append_mcp_scope_char(ch: char) {
+    if ch.is_ascii_digit() {
+        if let Ok(mut q) = MCP_SCOPE_INPUT.lock() {
+            if q.len() < 24 {
+                q.push(ch);
+            }
+        }
+    }
+}
+
+fn paste_into_mcp_scope(clip: &str) {
+    if let Ok(mut q) = MCP_SCOPE_INPUT.lock() {
+        for ch in clip.chars() {
+            if ch.is_ascii_digit() && q.len() < 24 {
+                q.push(ch);
+            }
+        }
+    }
+}
+
+fn current_mcp_scope_input() -> String {
+    MCP_SCOPE_INPUT
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default()
+}
+
 fn unfocus_text_inputs() {
     PLUGIN_SEARCH_FOCUSED.store(false, Ordering::Release);
     MCP_PHRASE_FOCUSED.store(false, Ordering::Release);
+    MCP_SCOPE_INPUT_FOCUSED.store(false, Ordering::Release);
     SEARCH_HIGH_SURROGATE.store(0, Ordering::Release);
 }
 
@@ -249,7 +300,8 @@ unsafe extern "system" fn search_wnd_proc(
     let orig = SEARCH_ORIG_WNDPROC.load(Ordering::Acquire);
     let search_focused = PLUGIN_SEARCH_FOCUSED.load(Ordering::Acquire);
     let mcp_focused = MCP_PHRASE_FOCUSED.load(Ordering::Acquire);
-    if !search_focused && !mcp_focused {
+    let scope_focused = MCP_SCOPE_INPUT_FOCUSED.load(Ordering::Acquire);
+    if !search_focused && !mcp_focused && !scope_focused {
         return if orig != 0 {
             CallWindowProcW(orig, hwnd, msg, wparam, lparam)
         } else {
@@ -272,6 +324,8 @@ unsafe extern "system" fn search_wnd_proc(
                 if let Some(clip) = read_clipboard_text() {
                     if search_focused {
                         paste_into_search(&clip);
+                    } else if scope_focused {
+                        paste_into_mcp_scope(&clip);
                     } else {
                         paste_into_mcp_phrase(&clip);
                     }
@@ -288,6 +342,10 @@ unsafe extern "system" fn search_wnd_proc(
                     if let Ok(mut q) = PLUGIN_SEARCH_QUERY.lock() {
                         q.pop();
                     }
+                } else if scope_focused {
+                    if let Ok(mut q) = MCP_SCOPE_INPUT.lock() {
+                        q.pop();
+                    }
                 } else if let Ok(mut q) = MCP_APPROVE_PHRASE.lock() {
                     q.pop();
                 }
@@ -295,6 +353,13 @@ unsafe extern "system" fn search_wnd_proc(
                 return 0;
             }
             if code == 0x0D || code == 0x1B || code < 0x20 || code == 0x7F {
+                return 0;
+            }
+            if scope_focused {
+                if let Some(ch) = char::from_u32(code) {
+                    append_mcp_scope_char(ch);
+                    notify_redraw();
+                }
                 return 0;
             }
             if !search_focused {
@@ -417,6 +482,58 @@ unsafe fn build_badge(b: &Builders, text: String, bg: Hsla) -> AnySlot {
     b.div_box(Some(false), Some(&st), None, vec![txt])
 }
 
+/// Custom GPUI checkbox (`checked` = filled accent box + ✓, `indeterminate` = partial `–`).
+/// Does NOT use Discord's native Switch element so state always reflects our exact
+/// `disabled_tools` set without animation/cached-state jumping.
+unsafe fn build_checkbox(
+    b: &Builders,
+    checked: bool,
+    indeterminate: bool,
+    click: Option<(u64, &'static str)>,
+) -> AnySlot {
+    let mut box_st = Style::row();
+    box_st.width = Some(Length::Px(16.0));
+    box_st.height = Some(Length::Px(16.0));
+    box_st.min_width = Some(Length::Px(16.0));
+    box_st.min_height = Some(Length::Px(16.0));
+    box_st.align = Some(ALIGN_CENTER);
+    box_st.justify = Some(JUSTIFY_CENTER);
+    box_st.radius = Some(4.0);
+    if click.is_some() {
+        box_st.pointer = true;
+    }
+    if checked {
+        box_st.background = Some(BG_ACCENT);
+        box_st.border = Some((1.5, BG_ACCENT));
+    } else if indeterminate {
+        box_st.background = Some(BG_WARN_BTN);
+        box_st.border = Some((1.5, BORDER_WARN));
+    } else {
+        box_st.background = Some(BG_INPUT);
+        box_st.border = Some((1.5, BORDER_SUBTLE));
+    }
+    let mark = if checked {
+        vec![styled_text_weighted(
+            b,
+            SharedString::of("✓"),
+            11.0,
+            TEXT_PRIMARY,
+            Some(WEIGHT_SEMIBOLD),
+        )]
+    } else if indeterminate {
+        vec![styled_text_weighted(
+            b,
+            SharedString::of("–"),
+            11.0,
+            TEXT_PRIMARY,
+            Some(WEIGHT_SEMIBOLD),
+        )]
+    } else {
+        Vec::new()
+    };
+    b.div_box(Some(false), Some(&box_st), click, mark)
+}
+
 /// Pending approval ids newest first (capped to the 10 rows shown in the UI),
 /// used by both the GPUI builder and its click handlers so indices stay aligned.
 fn mcp_pending_ids(state: &super::mcp::McpState) -> Vec<String> {
@@ -474,6 +591,70 @@ fn is_plugin_favorite(config: &pv_core::Config, plugin_id: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn start_mcp_server_with_feedback() {
+    match super::mcp::start_server() {
+        Ok(port) => {
+            set_status(format!(
+                "MCP server listening on 127.0.0.1:{port}/mcp."
+            ));
+            set_mcp_feedback(format!(
+                "MCP server listening on http://127.0.0.1:{port}/mcp."
+            ));
+        }
+        Err(e) => {
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                s.last_error = Some(e.clone());
+            }
+            set_status(format!("MCP start failed: {e}"));
+            set_mcp_feedback(format!("MCP start failed: {e}"));
+        }
+    }
+}
+
+fn open_mcp_risk_warning_modal() {
+    use pv_core::{open_modal, ModalAction, ModalActionVariant, ModalDef};
+    use std::sync::Arc;
+
+    super::modal::reset_checkbox_state();
+    open_modal(
+        ModalDef {
+            id: "mcp_enable_risk_warning".to_string(),
+            title: "Enable Local MCP Server? (Self-Bot & Ban Risk)".to_string(),
+            content: "Automating a user account violates Discord's Terms of Service. Using the MCP server — especially in API Requests mode — may be detected as self-botting and can result in your account being suspended or permanently banned.\n\nIn addition, local AI/MCP clients connected to 127.0.0.1 will be able to read your Discord messages, channels, and account data (and perform actions if enabled).\n\nKeep Read-Only Mode, Require Approval, and Scope Allow-List enabled, and only enable MCP if you accept these risks.".to_string(),
+            actions: vec![
+                ModalAction {
+                    id: "cancel".to_string(),
+                    label: "Cancel".to_string(),
+                    variant: ModalActionVariant::Secondary,
+                },
+                ModalAction {
+                    id: "confirm".to_string(),
+                    label: "I Understand, Enable MCP".to_string(),
+                    variant: ModalActionVariant::Critical,
+                },
+            ],
+            checkbox_label: Some("Don't show this warning again".to_string()),
+            tabs: Vec::new(),
+        },
+        Some(Arc::new(|res| {
+            if res.action_id.as_deref() == Some("confirm") {
+                if res.checkbox_checked {
+                    if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                        s.config.skip_enable_warning = true;
+                        s.push_audit(
+                            "setting_changed",
+                            serde_json::json!({"setting": "skip_enable_warning", "value": true}),
+                        );
+                        let _ = super::mcp::save_mcp_config(&s.config);
+                    }
+                }
+                start_mcp_server_with_feedback();
+                notify_redraw();
+            }
+        })),
+    );
+}
+
 fn handle_click(key: u64) {
     if super::modal::handle_modal_click(key) {
         return;
@@ -511,22 +692,14 @@ fn handle_click(key: u64) {
                 set_status("MCP server stopped.");
                 set_mcp_feedback("MCP server stopped.");
             } else {
-                match super::mcp::start_server() {
-                    Ok(port) => {
-                        set_status(format!(
-                            "MCP server listening on 127.0.0.1:{port}/mcp."
-                        ));
-                        set_mcp_feedback(format!(
-                            "MCP server listening on http://127.0.0.1:{port}/mcp."
-                        ));
-                    }
-                    Err(e) => {
-                        if let Ok(mut s) = super::mcp::mcp_state().lock() {
-                            s.last_error = Some(e.clone());
-                        }
-                        set_status(format!("MCP start failed: {e}"));
-                        set_mcp_feedback(format!("MCP start failed: {e}"));
-                    }
+                let skip_warning = super::mcp::mcp_state()
+                    .lock()
+                    .map(|s| s.config.skip_enable_warning)
+                    .unwrap_or(false);
+                if skip_warning {
+                    start_mcp_server_with_feedback();
+                } else {
+                    open_mcp_risk_warning_modal();
                 }
             }
             notify_redraw();
@@ -537,7 +710,7 @@ fn handle_click(key: u64) {
                 s.push_audit("mode_changed", serde_json::json!({"mode": "ui_interaction"}));
                 let _ = super::mcp::save_mcp_config(&s.config);
             }
-            set_mcp_feedback("Interaction method set to UI Interaction (Recommended).");
+            set_mcp_feedback("Interaction method set to UI Interaction (Beta).");
             notify_redraw();
         }
         KEY_MCP_MODE_API => {
@@ -546,7 +719,7 @@ fn handle_click(key: u64) {
                 s.push_audit("mode_changed", serde_json::json!({"mode": "api_request"}));
                 let _ = super::mcp::save_mcp_config(&s.config);
             }
-            set_mcp_feedback("Interaction method set to API Requests. Mutating actions still require approval.");
+            set_mcp_feedback("Interaction method set to API Requests (Default). Mutating actions still require approval.");
             notify_redraw();
         }
         KEY_MCP_TOGGLE_READONLY => {
@@ -717,7 +890,34 @@ fn handle_click(key: u64) {
             set_mcp_feedback("All MCP tools disabled.");
             notify_redraw();
         }
+        KEY_MCP_TOOLS_RESET_DEFAULTS => {
+            let defaults = super::mcp::default_disabled_tools();
+            let disabled_count = defaults.len();
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                s.config.disabled_tools = defaults;
+                s.push_audit(
+                    "tools_bulk_changed",
+                    serde_json::json!({"action": "reset_defaults", "disabled": disabled_count}),
+                );
+                let _ = super::mcp::save_mcp_config(&s.config);
+            }
+            set_mcp_feedback(format!(
+                "Reset to defaults: {disabled_count} sensitive/destructive tools disabled."
+            ));
+            notify_redraw();
+        }
         KEY_MCP_TOOLS_EXPAND_ALL => {
+            MCP_UI_GROUP_EXPANDED.store(true, Ordering::Release);
+            MCP_API_GROUP_EXPANDED.store(true, Ordering::Release);
+            let ui_subcats: std::collections::HashSet<String> = super::mcp::catalog_categories()
+                .into_iter()
+                .flat_map(|(_, list)| list.into_iter())
+                .filter(|t| super::mcp::ui_backend::is_supported_ui_tool(&t.name))
+                .map(|t| super::mcp::ui_backend::ui_tool_subcategory(&t.name).to_string())
+                .collect();
+            if let Ok(mut g) = MCP_UI_EXPANDED_SUBCATS.lock() {
+                *g = Some(ui_subcats);
+            }
             let cats: std::collections::HashSet<String> = super::mcp::catalog_categories()
                 .into_iter()
                 .map(|(c, _)| c)
@@ -728,8 +928,355 @@ fn handle_click(key: u64) {
             notify_redraw();
         }
         KEY_MCP_TOOLS_COLLAPSE_ALL => {
+            MCP_UI_GROUP_EXPANDED.store(false, Ordering::Release);
+            MCP_API_GROUP_EXPANDED.store(false, Ordering::Release);
+            if let Ok(mut g) = MCP_UI_EXPANDED_SUBCATS.lock() {
+                *g = Some(std::collections::HashSet::new());
+            }
             if let Ok(mut g) = MCP_EXPANDED_CATS.lock() {
                 *g = Some(std::collections::HashSet::new());
+            }
+            notify_redraw();
+        }
+        KEY_MCP_UI_GROUP_EXPAND => {
+            let cur = MCP_UI_GROUP_EXPANDED.load(Ordering::Acquire);
+            MCP_UI_GROUP_EXPANDED.store(!cur, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_MCP_API_GROUP_EXPAND => {
+            let cur = MCP_API_GROUP_EXPANDED.load(Ordering::Acquire);
+            MCP_API_GROUP_EXPANDED.store(!cur, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_MCP_UI_GROUP_TOGGLE => {
+            let ui_names: Vec<String> = super::mcp::catalog_categories()
+                .into_iter()
+                .flat_map(|(_, list)| list.into_iter())
+                .filter(|t| super::mcp::ui_backend::is_supported_ui_tool(&t.name))
+                .map(|t| t.name.clone())
+                .collect();
+        let mut next_on = true;
+        if let Ok(mut s) = super::mcp::mcp_state().lock() {
+            let all_on = !ui_names.is_empty()
+                && ui_names.iter().all(|n| s.config.is_tool_enabled(n));
+            next_on = !all_on;
+                for name in &ui_names {
+                    if next_on {
+                        s.config.disabled_tools.remove(name);
+                    } else {
+                        s.config.disabled_tools.insert(name.clone());
+                    }
+                }
+                s.push_audit(
+                    "category_toggled",
+                    serde_json::json!({"category": "ui_interaction", "enabled": next_on, "count": ui_names.len()}),
+                );
+                let _ = super::mcp::save_mcp_config(&s.config);
+            }
+            set_mcp_feedback(format!(
+                "UI Interaction tools {} ({} tools).",
+                if next_on { "enabled" } else { "disabled" },
+                ui_names.len()
+            ));
+            notify_redraw();
+        }
+        KEY_MCP_API_GROUP_TOGGLE => {
+            let all_names: Vec<String> = super::mcp::catalog_categories()
+                .into_iter()
+                .flat_map(|(_, list)| list.into_iter().map(|t| t.name.clone()))
+                .collect();
+            let mut next_on = true;
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                let all_on = !all_names.is_empty()
+                    && all_names.iter().all(|n| s.config.is_tool_enabled(n));
+                next_on = !all_on;
+                if next_on {
+                    s.config.disabled_tools.clear();
+                } else {
+                    s.config.disabled_tools = all_names.iter().cloned().collect();
+                }
+                s.push_audit(
+                    "category_toggled",
+                    serde_json::json!({"category": "api_requests", "enabled": next_on, "count": all_names.len()}),
+                );
+                let _ = super::mcp::save_mcp_config(&s.config);
+            }
+            set_mcp_feedback(format!(
+                "API Request tools {} ({} tools).",
+                if next_on { "enabled" } else { "disabled" },
+                all_names.len()
+            ));
+            notify_redraw();
+        }
+        k if (KEY_MCP_UI_SUBCAT_TOGGLE_BASE..KEY_MCP_UI_SUBCAT_TOGGLE_BASE + 16).contains(&k) => {
+            let idx = (k - KEY_MCP_UI_SUBCAT_TOGGLE_BASE) as usize;
+            let ui_tools: Vec<_> = super::mcp::catalog_categories()
+                .into_iter()
+                .flat_map(|(_, list)| list.into_iter())
+                .filter(|t| super::mcp::ui_backend::is_supported_ui_tool(&t.name))
+                .collect();
+            let mut subcats: Vec<String> = ui_tools
+                .iter()
+                .map(|t| super::mcp::ui_backend::ui_tool_subcategory(&t.name).to_string())
+                .collect();
+            subcats.sort();
+            subcats.dedup();
+            if let Some(sub_name) = subcats.get(idx) {
+                let names: Vec<String> = ui_tools
+                    .iter()
+                    .filter(|t| super::mcp::ui_backend::ui_tool_subcategory(&t.name) == sub_name)
+                    .map(|t| t.name.clone())
+                    .collect();
+                let mut next_on = true;
+                if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                    let all_on = !names.is_empty()
+                        && names.iter().all(|n| s.config.is_tool_enabled(n));
+                    next_on = !all_on;
+                    for name in &names {
+                        if next_on {
+                            s.config.disabled_tools.remove(name);
+                        } else {
+                            s.config.disabled_tools.insert(name.clone());
+                        }
+                    }
+                    s.push_audit(
+                        "category_toggled",
+                        serde_json::json!({"category": format!("ui:{sub_name}"), "enabled": next_on, "count": names.len()}),
+                    );
+                    let _ = super::mcp::save_mcp_config(&s.config);
+                }
+                set_mcp_feedback(format!(
+                    "UI '{sub_name}' {} ({} tools).",
+                    if next_on { "enabled" } else { "disabled" },
+                    names.len()
+                ));
+            }
+            notify_redraw();
+        }
+        k if (KEY_MCP_UI_TOOL_TOGGLE_BASE..KEY_MCP_UI_TOOL_TOGGLE_BASE + 64).contains(&k) => {
+            let idx = (k - KEY_MCP_UI_TOOL_TOGGLE_BASE) as usize;
+            let ui_name: Option<String> = super::mcp::catalog_categories()
+                .into_iter()
+                .flat_map(|(_, list)| list.into_iter())
+                .filter(|t| super::mcp::ui_backend::is_supported_ui_tool(&t.name))
+                .nth(idx)
+                .map(|t| t.name.clone());
+            if let Some(name) = ui_name {
+                let mut next_on = true;
+                if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                    next_on = !s.config.is_tool_enabled(&name);
+                    if next_on {
+                        s.config.disabled_tools.remove(&name);
+                    } else {
+                        s.config.disabled_tools.insert(name.clone());
+                    }
+                    s.push_audit(
+                        "tool_toggled",
+                        serde_json::json!({"tool": name, "enabled": next_on}),
+                    );
+                    let _ = super::mcp::save_mcp_config(&s.config);
+                }
+                set_mcp_feedback(format!(
+                    "Tool '{name}' {}.",
+                    if next_on { "enabled" } else { "disabled" }
+                ));
+            }
+            notify_redraw();
+        }
+        k if (KEY_MCP_CAT_TOGGLE_BASE..KEY_MCP_CAT_TOGGLE_BASE + 64).contains(&k) => {
+            let idx = (k - KEY_MCP_CAT_TOGGLE_BASE) as usize;
+            let cats = super::mcp::catalog_categories();
+            if let Some((cat_name, tools)) = cats.get(idx) {
+                let mut next_on = true;
+                if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                    let all_on = !tools.is_empty()
+                        && tools.iter().all(|t| s.config.is_tool_enabled(&t.name));
+                    next_on = !all_on;
+                    for t in tools {
+                        if next_on {
+                            s.config.disabled_tools.remove(&t.name);
+                        } else {
+                            s.config.disabled_tools.insert(t.name.clone());
+                        }
+                    }
+                    s.push_audit(
+                        "category_toggled",
+                        serde_json::json!({"category": cat_name, "enabled": next_on, "count": tools.len()}),
+                    );
+                    let _ = super::mcp::save_mcp_config(&s.config);
+                }
+                set_mcp_feedback(format!(
+                    "Category '{cat_name}' {} ({} tools).",
+                    if next_on { "enabled" } else { "disabled" },
+                    tools.len()
+                ));
+            }
+            notify_redraw();
+        }
+        k if (KEY_MCP_TOOL_TOGGLE_BASE..KEY_MCP_TOOL_TOGGLE_BASE + 400).contains(&k) => {
+            let idx = (k - KEY_MCP_TOOL_TOGGLE_BASE) as usize;
+            let tools_by_cat = super::mcp::catalog_categories();
+            let flat_name: Option<String> = tools_by_cat
+                .into_iter()
+                .flat_map(|(_, list)| list.into_iter())
+                .nth(idx)
+                .map(|t| t.name.clone());
+            if let Some(name) = flat_name {
+                let mut next_on = true;
+                if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                    next_on = !s.config.is_tool_enabled(&name);
+                    if next_on {
+                        s.config.disabled_tools.remove(&name);
+                    } else {
+                        s.config.disabled_tools.insert(name.clone());
+                    }
+                    s.push_audit(
+                        "tool_toggled",
+                        serde_json::json!({"tool": name, "enabled": next_on}),
+                    );
+                    let _ = super::mcp::save_mcp_config(&s.config);
+                }
+                set_mcp_feedback(format!(
+                    "Tool '{name}' {}.",
+                    if next_on { "enabled" } else { "disabled" }
+                ));
+            }
+            notify_redraw();
+        }
+        k if (KEY_MCP_UI_SUBCAT_EXPAND_BASE..KEY_MCP_UI_SUBCAT_EXPAND_BASE + 16).contains(&k) => {
+            let idx = (k - KEY_MCP_UI_SUBCAT_EXPAND_BASE) as usize;
+            let mut subcats: Vec<String> = super::mcp::catalog_categories()
+                .into_iter()
+                .flat_map(|(_, list)| list.into_iter())
+                .filter(|t| super::mcp::ui_backend::is_supported_ui_tool(&t.name))
+                .map(|t| super::mcp::ui_backend::ui_tool_subcategory(&t.name).to_string())
+                .collect();
+            subcats.sort();
+            subcats.dedup();
+            if let Some(name) = subcats.get(idx) {
+                if let Ok(mut g) = MCP_UI_EXPANDED_SUBCATS.lock() {
+                    let set = g.get_or_insert_with(|| subcats.iter().cloned().collect());
+                    if !set.remove(name) {
+                        set.insert(name.clone());
+                    }
+                }
+            }
+            notify_redraw();
+        }
+        KEY_MCP_SCOPE_USERS_TAB => {
+            MCP_SCOPE_TAB.store(0, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_MCP_SCOPE_CHANNELS_TAB => {
+            MCP_SCOPE_TAB.store(1, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_MCP_SCOPE_GUILDS_TAB => {
+            MCP_SCOPE_TAB.store(2, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_MCP_SCOPE_INPUT_FOCUS => {
+            ensure_search_wndproc_installed();
+            PLUGIN_SEARCH_FOCUSED.store(false, Ordering::Release);
+            MCP_PHRASE_FOCUSED.store(false, Ordering::Release);
+            MCP_SCOPE_INPUT_FOCUSED.store(true, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_MCP_SCOPE_ADD => {
+            let id = current_mcp_scope_input().trim().to_string();
+            if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+                set_mcp_feedback("Enter a numeric Discord ID first.");
+            } else {
+                let tab = MCP_SCOPE_TAB.load(Ordering::Acquire);
+                let mut added = false;
+                if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                    let (list, label) = match tab {
+                        0 => (&mut s.config.allowed_users, "allowed_users"),
+                        1 => (&mut s.config.allowed_channels, "allowed_channels"),
+                        _ => (&mut s.config.allowed_guilds, "allowed_guilds"),
+                    };
+                    if !list.iter().any(|x| x == &id) {
+                        list.push(id.clone());
+                        added = true;
+                        s.push_audit(
+                            "setting_changed",
+                            serde_json::json!({"setting": label, "action": "add", "id": id}),
+                        );
+                        let _ = super::mcp::save_mcp_config(&s.config);
+                    }
+                }
+                if let Ok(mut inp) = MCP_SCOPE_INPUT.lock() {
+                    inp.clear();
+                }
+                set_mcp_feedback(if added {
+                    format!("Added {id} to allow-list.")
+                } else {
+                    format!("{id} is already in allow-list.")
+                });
+            }
+            notify_redraw();
+        }
+        KEY_MCP_SCOPE_CLEAR_LIST => {
+            let tab = MCP_SCOPE_TAB.load(Ordering::Acquire);
+            let label = match tab {
+                0 => "Users",
+                1 => "Channels",
+                _ => "Guilds",
+            };
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                match tab {
+                    0 => s.config.allowed_users.clear(),
+                    1 => s.config.allowed_channels.clear(),
+                    _ => s.config.allowed_guilds.clear(),
+                }
+                s.push_audit(
+                    "setting_changed",
+                    serde_json::json!({"setting": label, "action": "clear"}),
+                );
+                let _ = super::mcp::save_mcp_config(&s.config);
+            }
+            set_mcp_feedback(format!("{label} allow-list cleared (unrestricted)."));
+            notify_redraw();
+        }
+        k if (KEY_MCP_SCOPE_REM_USER_BASE..KEY_MCP_SCOPE_REM_USER_BASE + 64).contains(&k) => {
+            let idx = (k - KEY_MCP_SCOPE_REM_USER_BASE) as usize;
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                if idx < s.config.allowed_users.len() {
+                    let removed = s.config.allowed_users.remove(idx);
+                    s.push_audit(
+                        "setting_changed",
+                        serde_json::json!({"setting": "allowed_users", "action": "remove", "id": removed}),
+                    );
+                    let _ = super::mcp::save_mcp_config(&s.config);
+                }
+            }
+            notify_redraw();
+        }
+        k if (KEY_MCP_SCOPE_REM_CHAN_BASE..KEY_MCP_SCOPE_REM_CHAN_BASE + 64).contains(&k) => {
+            let idx = (k - KEY_MCP_SCOPE_REM_CHAN_BASE) as usize;
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                if idx < s.config.allowed_channels.len() {
+                    let removed = s.config.allowed_channels.remove(idx);
+                    s.push_audit(
+                        "setting_changed",
+                        serde_json::json!({"setting": "allowed_channels", "action": "remove", "id": removed}),
+                    );
+                    let _ = super::mcp::save_mcp_config(&s.config);
+                }
+            }
+            notify_redraw();
+        }
+        k if (KEY_MCP_SCOPE_REM_GUILD_BASE..KEY_MCP_SCOPE_REM_GUILD_BASE + 64).contains(&k) => {
+            let idx = (k - KEY_MCP_SCOPE_REM_GUILD_BASE) as usize;
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                if idx < s.config.allowed_guilds.len() {
+                    let removed = s.config.allowed_guilds.remove(idx);
+                    s.push_audit(
+                        "setting_changed",
+                        serde_json::json!({"setting": "allowed_guilds", "action": "remove", "id": removed}),
+                    );
+                    let _ = super::mcp::save_mcp_config(&s.config);
+                }
             }
             notify_redraw();
         }
@@ -1276,6 +1823,131 @@ fn handle_switch(key: u64, on: bool) {
         notify_redraw();
         return;
     }
+    if key == KEY_MCP_API_GROUP_TOGGLE {
+        let all_names: Vec<String> = super::mcp::catalog_categories()
+            .into_iter()
+            .flat_map(|(_, list)| list.into_iter().map(|t| t.name.clone()))
+            .collect();
+        if let Ok(mut s) = super::mcp::mcp_state().lock() {
+            if on {
+                s.config.disabled_tools.clear();
+            } else {
+                s.config.disabled_tools = all_names.iter().cloned().collect();
+            }
+            s.push_audit(
+                "category_toggled",
+                serde_json::json!({"category": "api_requests", "enabled": on, "count": all_names.len()}),
+            );
+            let _ = super::mcp::save_mcp_config(&s.config);
+        }
+        set_mcp_feedback(format!(
+            "API Request tools {} ({} tools).",
+            if on { "enabled" } else { "disabled" },
+            all_names.len()
+        ));
+        notify_redraw();
+        return;
+    }
+    if (KEY_MCP_UI_SUBCAT_TOGGLE_BASE..KEY_MCP_UI_SUBCAT_TOGGLE_BASE + 16).contains(&key) {
+        let idx = (key - KEY_MCP_UI_SUBCAT_TOGGLE_BASE) as usize;
+        let ui_tools: Vec<_> = super::mcp::catalog_categories()
+            .into_iter()
+            .flat_map(|(_, list)| list.into_iter())
+            .filter(|t| super::mcp::ui_backend::is_supported_ui_tool(&t.name))
+            .collect();
+        let mut subcats: Vec<String> = ui_tools
+            .iter()
+            .map(|t| super::mcp::ui_backend::ui_tool_subcategory(&t.name).to_string())
+            .collect();
+        subcats.sort();
+        subcats.dedup();
+        if let Some(sub_name) = subcats.get(idx) {
+            let names: Vec<String> = ui_tools
+                .iter()
+                .filter(|t| super::mcp::ui_backend::ui_tool_subcategory(&t.name) == sub_name)
+                .map(|t| t.name.clone())
+                .collect();
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                for name in &names {
+                    if on {
+                        s.config.disabled_tools.remove(name);
+                    } else {
+                        s.config.disabled_tools.insert(name.clone());
+                    }
+                }
+                s.push_audit(
+                    "category_toggled",
+                    serde_json::json!({"category": format!("ui:{sub_name}"), "enabled": on, "count": names.len()}),
+                );
+                let _ = super::mcp::save_mcp_config(&s.config);
+            }
+            set_mcp_feedback(format!(
+                "UI '{sub_name}' {} ({} tools).",
+                if on { "enabled" } else { "disabled" },
+                names.len()
+            ));
+        }
+        notify_redraw();
+        return;
+    }
+    if key == KEY_MCP_UI_GROUP_TOGGLE {
+        let ui_names: Vec<String> = super::mcp::catalog_categories()
+            .into_iter()
+            .flat_map(|(_, list)| list.into_iter())
+            .filter(|t| super::mcp::ui_backend::is_supported_ui_tool(&t.name))
+            .map(|t| t.name.clone())
+            .collect();
+        if let Ok(mut s) = super::mcp::mcp_state().lock() {
+            for name in &ui_names {
+                if on {
+                    s.config.disabled_tools.remove(name);
+                } else {
+                    s.config.disabled_tools.insert(name.clone());
+                }
+            }
+            s.push_audit(
+                "category_toggled",
+                serde_json::json!({"category": "ui_interaction", "enabled": on, "count": ui_names.len()}),
+            );
+            let _ = super::mcp::save_mcp_config(&s.config);
+        }
+        set_mcp_feedback(format!(
+            "UI Interaction tools {} ({} tools).",
+            if on { "enabled" } else { "disabled" },
+            ui_names.len()
+        ));
+        notify_redraw();
+        return;
+    }
+    if (KEY_MCP_UI_TOOL_TOGGLE_BASE..KEY_MCP_UI_TOOL_TOGGLE_BASE + 64).contains(&key) {
+        let idx = (key - KEY_MCP_UI_TOOL_TOGGLE_BASE) as usize;
+        let ui_name: Option<String> = super::mcp::catalog_categories()
+            .into_iter()
+            .flat_map(|(_, list)| list.into_iter())
+            .filter(|t| super::mcp::ui_backend::is_supported_ui_tool(&t.name))
+            .nth(idx)
+            .map(|t| t.name.clone());
+        if let Some(name) = ui_name {
+            if let Ok(mut s) = super::mcp::mcp_state().lock() {
+                if on {
+                    s.config.disabled_tools.remove(&name);
+                } else {
+                    s.config.disabled_tools.insert(name.clone());
+                }
+                s.push_audit(
+                    "tool_toggled",
+                    serde_json::json!({"tool": name, "enabled": on}),
+                );
+                let _ = super::mcp::save_mcp_config(&s.config);
+            }
+            set_mcp_feedback(format!(
+                "Tool '{name}' {}.",
+                if on { "enabled" } else { "disabled" }
+            ));
+        }
+        notify_redraw();
+        return;
+    }
     if (KEY_MCP_CAT_TOGGLE_BASE..KEY_MCP_CAT_TOGGLE_BASE + 64).contains(&key) {
         let idx = (key - KEY_MCP_CAT_TOGGLE_BASE) as usize;
         let cats = super::mcp::catalog_categories();
@@ -1465,46 +2137,33 @@ unsafe fn build_divider(b: &Builders) -> AnySlot {
 }
 
 unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
-    let (enabled_count, total_count, theme_name, disable_analytics, allow_badge_tracking, css_on) =
-        host_state()
-            .lock()
-            .map(|h| {
-                let total = plugin_chain().plugins().len();
-                let en = plugin_chain()
-                    .plugins()
-                    .iter()
-                    .filter(|p| h.config.is_enabled(p.meta().id, p.meta().required))
-                    .count();
-                let th = h
-                    .config
-                    .theme
-                    .base_theme
-                    .clone()
-                    .unwrap_or_else(|| "default".to_string());
-                let da = h
-                    .config
-                    .plugins
-                    .get("noTrack")
-                    .and_then(|p| p.settings.get("disableAnalytics"))
-                    .and_then(|v| match v {
-                        SettingValue::Bool(b) => Some(*b),
-                        _ => None,
-                    })
-                    .unwrap_or(true);
-                let bt = h
-                    .config
-                    .plugins
-                    .get("noTrack")
-                    .and_then(|p| p.settings.get("allowBadgeTracking"))
-                    .and_then(|v| match v {
-                        SettingValue::Bool(b) => Some(*b),
-                        _ => None,
-                    })
-                    .unwrap_or(true);
-                let css = h.config.theme.css_file.is_some() || h.config.theme.css.is_some();
-                (en, total, th, da, bt, css)
-            })
-            .unwrap_or((0, 0, "default".to_string(), true, true, false));
+    let (disable_analytics, allow_badge_tracking, css_on) = host_state()
+        .lock()
+        .map(|h| {
+            let da = h
+                .config
+                .plugins
+                .get("noTrack")
+                .and_then(|p| p.settings.get("disableAnalytics"))
+                .and_then(|v| match v {
+                    SettingValue::Bool(b) => Some(*b),
+                    _ => None,
+                })
+                .unwrap_or(true);
+            let bt = h
+                .config
+                .plugins
+                .get("noTrack")
+                .and_then(|p| p.settings.get("allowBadgeTracking"))
+                .and_then(|v| match v {
+                    SettingValue::Bool(b) => Some(*b),
+                    _ => None,
+                })
+                .unwrap_or(true);
+            let css = h.config.theme.css_file.is_some() || h.config.theme.css.is_some();
+            (da, bt, css)
+        })
+        .unwrap_or((true, true, false));
 
     // SpecialCard matching upstream Vencord's lavender-pink "Support the Project" banner.
     let support_card = {
@@ -1603,10 +2262,10 @@ unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
         )
     };
 
-    let sig_banner = label_text(
+    let build_footer = styled_text(
         b,
-        concat!("PhoenixVencord · ", env!("PV_BUILD_LABEL")),
-        12.0,
+        SharedString::of(concat!("PhoenixVencord · ", env!("PV_BUILD_LABEL"))),
+        11.0,
         TEXT_MUTED,
     );
 
@@ -1642,15 +2301,6 @@ unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
             None,
             vec![
                 label_text(b, "Settings", 14.0, TEXT_PRIMARY),
-                styled_text(
-                    b,
-                    SharedString::from_owned(format!(
-                        "Hint: Changes save immediately to PV_CONFIG. Built-in plugins: {enabled_count}/{total_count} enabled | Theme: {theme_name}"
-                    )),
-                    12.0,
-                    TEXT_MUTED,
-                ),
-                sig_banner,
                 sw_css,
                 sw_analytics,
                 sw_badge,
@@ -1716,6 +2366,7 @@ unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
             settings_section,
             build_divider(b),
             notifications_section,
+            build_footer,
         ],
     )
 }
@@ -3084,6 +3735,7 @@ unsafe fn build_mcp_section(
     b.div_box(Some(true), Some(&st), None, all)
 }
 
+#[allow(dead_code)]
 unsafe fn build_mcp_metric_tile(
     b: &Builders,
     label: &'static str,
@@ -3232,30 +3884,57 @@ unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
     let reg = &cat["registry"];
     let reg_status = &reg["by_status"];
 
-    // --- 1. Top Command Bar -------------------------------------------------
+    // --- 1. Compact Header Bar ----------------------------------------------
     let mut left_hdr = Style::row();
     left_hdr.gap = Some(8.0);
     left_hdr.align = Some(ALIGN_CENTER);
     left_hdr.wrap = true;
-    let hdr_left = b.div_box(
+    let endpoint = if running {
+        format!("127.0.0.1:{active_port}")
+    } else {
+        format!("127.0.0.1:{}", cfg.bind_port)
+    };
+    let mut meta_parts = vec![
+        if running {
+            format!("● Online · {endpoint}")
+        } else {
+            format!("○ Offline · {endpoint}")
+        },
+        if token_configured {
+            format!("Token {}", clip_chars(token_fingerprint, 10))
+        } else {
+            "Token waiting".to_string()
+        },
+    ];
+    if !pending.is_empty() {
+        meta_parts.push(format!("{} pending", pending.len()));
+    }
+    let mut title_col_st = Style::column();
+    title_col_st.gap = Some(2.0);
+    let title_row = b.div_box(
         Some(false),
         Some(&left_hdr),
         None,
         vec![
-            label_text_bold(b, "MCP Server", 16.0, TEXT_PRIMARY),
+            label_text_bold(b, "MCP Server", 15.5, TEXT_PRIMARY),
             build_badge(
                 b,
-                if running {
-                    format!("● ONLINE :{active_port}")
-                } else {
-                    "○ OFFLINE".to_string()
-                },
+                if running { "ONLINE".to_string() } else { "OFFLINE".to_string() },
                 if running { BG_SUCCESS } else { BG_DANGER },
             ),
-            build_badge(
+        ],
+    );
+    let hdr_left = b.div_box(
+        Some(true),
+        Some(&title_col_st),
+        None,
+        vec![
+            title_row,
+            styled_text(
                 b,
-                cfg.mode.short_label().to_string(),
-                if cfg.mode == McpMode::UiInteraction { BG_ACCENT } else { BG_WARN_BTN },
+                SharedString::from_owned(meta_parts.join("  ·  ")),
+                11.5,
+                TEXT_MUTED,
             ),
         ],
     );
@@ -3272,20 +3951,7 @@ unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
     top_row.align = Some(ALIGN_CENTER);
     let cmd_row = b.div_box(Some(false), Some(&top_row), None, vec![hdr_left, status_btn]);
 
-    let endpoint = if running {
-        format!("http://127.0.0.1:{active_port}/mcp")
-    } else {
-        format!("http://127.0.0.1:{}/mcp (idle)", cfg.bind_port)
-    };
-    let mut hdr_children = vec![
-        cmd_row,
-        styled_text(
-            b,
-            SharedString::from_owned(format!("Endpoint: {endpoint} · Local JSON-RPC 2.0")),
-            12.0,
-            TEXT_MUTED,
-        ),
-    ];
+    let mut hdr_children = vec![cmd_row];
     if let Some(err) = last_err {
         hdr_children.push(build_mcp_notice_banner(
             b,
@@ -3299,69 +3965,13 @@ unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
     }
     let mut hdr_box = Style::column();
     hdr_box.gap = Some(8.0);
-    hdr_box.padding = Some([14.0, 14.0, 14.0, 14.0]);
+    hdr_box.padding = Some([12.0, 14.0, 12.0, 14.0]);
     hdr_box.radius = Some(10.0);
     hdr_box.background = Some(BG_CARD);
     hdr_box.border = Some((1.0, BORDER_SUBTLE));
     let header_card = b.div_box(Some(true), Some(&hdr_box), None, hdr_children);
 
-    // --- 2. 4-Tile KPI Strip ------------------------------------------------
-    let mut kpi_st = Style::row();
-    kpi_st.width = Some(Length::Fraction(1.0));
-    kpi_st.gap = Some(8.0);
-    let kpi_strip = b.div_box(
-        Some(false),
-        Some(&kpi_st),
-        None,
-        vec![
-            build_mcp_metric_tile(
-                b,
-                "TOKEN",
-                if token_configured { "Captured".to_string() } else { "Waiting".to_string() },
-                if token_configured {
-                    clip_chars(token_fingerprint, 18)
-                } else {
-                    "Memory-only cache".to_string()
-                },
-                if token_configured { BG_SUCCESS } else { BG_WARN_BTN },
-            ),
-            build_mcp_metric_tile(
-                b,
-                "PENDING",
-                format!("{}", pending.len()),
-                if pending.is_empty() {
-                    "Queue clear".to_string()
-                } else {
-                    "Awaiting review".to_string()
-                },
-                if pending.is_empty() { BG_PILL } else { BG_WARN_BTN },
-            ),
-            build_mcp_metric_tile(
-                b,
-                "TOOLS",
-                format!("{}", cat["total"].as_u64().unwrap_or(0)),
-                format!(
-                    "{} local · {} REST",
-                    cat["local"].as_u64().unwrap_or(0),
-                    cat["rest"].as_u64().unwrap_or(0)
-                ),
-                BG_ACCENT,
-            ),
-            build_mcp_metric_tile(
-                b,
-                "REGISTRY",
-                format!("{}", reg["total"].as_u64().unwrap_or(0)),
-                format!(
-                    "{} active · {} doc",
-                    reg_status["implemented"].as_u64().unwrap_or(0),
-                    reg_status["documented"].as_u64().unwrap_or(0)
-                ),
-                BG_PILL,
-            ),
-        ],
-    );
-
-    // --- 3. Segmented Sub-Tab Bar -------------------------------------------
+    // --- 2. Segmented Sub-Tab Bar -------------------------------------------
     let subtab = MCP_SUBTAB.load(Ordering::Acquire).min(3);
     let seg_btn = |label: String, idx: u8, key: u64, eid: &'static str| -> AnySlot {
         let active = subtab == idx;
@@ -3427,46 +4037,46 @@ unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
                 vec![
                     build_mcp_mode_card(
                         b,
-                        "1. UI Interaction (Recommended)",
-                        "Active",
-                        "Automates native Discord UI elements directly without REST API calls.",
+                        "UI Interaction (Beta)",
+                        "Experimental",
+                        "Controls native Discord UI in-process.",
                         cfg.mode == McpMode::UiInteraction,
-                        BG_ACCENT,
+                        BG_WARN_BTN,
                         KEY_MCP_MODE_UI,
                         "pv_mcp_mode_ui",
                     ),
                     build_mcp_mode_card(
                         b,
-                        "2. API Requests (Risky)",
-                        "Active",
-                        "Executes REST requests with approval gate, scope limits, and audit log.",
+                        "API Requests (Default)",
+                        "Recommended",
+                        "REST API with approval gate & audit log.",
                         cfg.mode == McpMode::ApiRequest,
-                        BG_WARN_BTN,
+                        BG_ACCENT,
                         KEY_MCP_MODE_API,
                         "pv_mcp_mode_api",
                     ),
                 ],
             );
-            let mode_card = build_mcp_section(b, "Interaction Method", None, vec![mode_cards]);
+            let mode_card = build_mcp_section(b, "Mode", None, vec![mode_cards]);
 
             let sw_ro = b.switch_row(
                 "pv_mcp_ro_sw",
                 "Read-Only Mode",
-                Some("Block all mutating tools (POST/PUT/PATCH/DELETE) at the gate."),
+                Some("Block all mutating tools (POST/PUT/PATCH/DELETE)."),
                 cfg.read_only,
                 KEY_MCP_TOGGLE_READONLY,
             );
             let sw_ra = b.switch_row(
                 "pv_mcp_ra_sw",
-                "Require Approval Gate",
-                Some("Hold mutating calls until approved here. High-risk actions require typing APPROVE."),
+                "Require Approval",
+                Some("Hold mutating calls until approved here."),
                 cfg.require_approval,
                 KEY_MCP_TOGGLE_APPROVAL,
             );
             let sw_au = b.switch_row(
                 "pv_mcp_au_sw",
-                "Audit Logging",
-                Some("Write redacted JSONL audit events (5 MiB auto-rotation)."),
+                "Audit Log",
+                Some("Record redacted JSONL events."),
                 cfg.audit_enabled,
                 KEY_MCP_TOGGLE_AUDIT,
             );
@@ -3512,31 +4122,199 @@ unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
                 vec![sw_ro, sw_ra, sw_au, knobs_row],
             );
 
-            let fmt_scope = |list: &[String]| -> String {
-                if list.is_empty() {
-                    "Unrestricted".to_string()
-                } else {
-                    clip_chars(&list.join(", "), 100)
-                }
+            let scope_tab = MCP_SCOPE_TAB.load(Ordering::Acquire);
+            let scope_focused = MCP_SCOPE_INPUT_FOCUSED.load(Ordering::Acquire);
+            let scope_input = current_mcp_scope_input();
+            let scope_tab_btn = |label: String, active: bool, key: u64, eid: &'static str| -> AnySlot {
+                let mut st = Style::row();
+                st.align = Some(ALIGN_CENTER);
+                st.justify = Some(JUSTIFY_CENTER);
+                st.padding = Some([5.0, 10.0, 5.0, 10.0]);
+                st.radius = Some(6.0);
+                st.background = Some(if active { BG_ACCENT } else { BG_CARD_ALT });
+                st.border = Some((1.0, if active { BG_ACCENT } else { BORDER_SUBTLE }));
+                st.pointer = true;
+                b.div_box(
+                    Some(false),
+                    Some(&st),
+                    Some((key, eid)),
+                    vec![styled_text_weighted(
+                        b,
+                        SharedString::from_owned(label),
+                        11.5,
+                        if active { TEXT_PRIMARY } else { TEXT_MUTED },
+                        Some(if active { WEIGHT_SEMIBOLD } else { 500.0 }),
+                    )],
+                )
             };
+            let mut scope_tabs_st = Style::row();
+            scope_tabs_st.wrap = true;
+            scope_tabs_st.gap = Some(6.0);
+            let scope_tabs = b.div_box(
+                Some(false),
+                Some(&scope_tabs_st),
+                None,
+                vec![
+                    scope_tab_btn(
+                        format!("Users ({})", cfg.allowed_users.len()),
+                        scope_tab == 0,
+                        KEY_MCP_SCOPE_USERS_TAB,
+                        "pv_mcp_sc_tab_u",
+                    ),
+                    scope_tab_btn(
+                        format!("Channels ({})", cfg.allowed_channels.len()),
+                        scope_tab == 1,
+                        KEY_MCP_SCOPE_CHANNELS_TAB,
+                        "pv_mcp_sc_tab_c",
+                    ),
+                    scope_tab_btn(
+                        format!("Guilds ({})", cfg.allowed_guilds.len()),
+                        scope_tab == 2,
+                        KEY_MCP_SCOPE_GUILDS_TAB,
+                        "pv_mcp_sc_tab_g",
+                    ),
+                ],
+            );
+
+            let (active_list, rem_base, rem_prefix, active_label) = match scope_tab {
+                0 => (
+                    &cfg.allowed_users,
+                    KEY_MCP_SCOPE_REM_USER_BASE,
+                    "pv_mcp_sc_ru",
+                    "User",
+                ),
+                1 => (
+                    &cfg.allowed_channels,
+                    KEY_MCP_SCOPE_REM_CHAN_BASE,
+                    "pv_mcp_sc_rc",
+                    "Channel",
+                ),
+                _ => (
+                    &cfg.allowed_guilds,
+                    KEY_MCP_SCOPE_REM_GUILD_BASE,
+                    "pv_mcp_sc_rg",
+                    "Guild",
+                ),
+            };
+
+            let mut scope_inp_st = Style::row();
+            scope_inp_st.grow = Some(1.0);
+            scope_inp_st.align = Some(ALIGN_CENTER);
+            scope_inp_st.height = Some(Length::Px(32.0));
+            scope_inp_st.padding = Some([0.0, 10.0, 0.0, 10.0]);
+            scope_inp_st.radius = Some(6.0);
+            scope_inp_st.background = Some(BG_INPUT);
+            scope_inp_st.border = Some((1.0, if scope_focused { BG_ACCENT } else { BORDER_SUBTLE }));
+            scope_inp_st.pointer = true;
+            let scope_inp_text = if scope_input.is_empty() {
+                if scope_focused {
+                    styled_text(b, SharedString::of("|"), 12.0, TEXT_PRIMARY)
+                } else {
+                    styled_text(
+                        b,
+                        SharedString::from_owned(format!(
+                            "Click and enter numeric {active_label} ID (Ctrl+V supported)"
+                        )),
+                        11.5,
+                        TEXT_MUTED,
+                    )
+                }
+            } else {
+                styled_text(
+                    b,
+                    SharedString::from_owned(if scope_focused {
+                        format!("{scope_input}|")
+                    } else {
+                        scope_input.clone()
+                    }),
+                    12.0,
+                    TEXT_PRIMARY,
+                )
+            };
+            let scope_inp_box = b.div_box(
+                Some(false),
+                Some(&scope_inp_st),
+                Some((KEY_MCP_SCOPE_INPUT_FOCUS, "pv_mcp_sc_inp")),
+                vec![scope_inp_text],
+            );
+            let mut scope_add_row_st = Style::row();
+            scope_add_row_st.width = Some(Length::Fraction(1.0));
+            scope_add_row_st.gap = Some(6.0);
+            scope_add_row_st.align = Some(ALIGN_CENTER);
+            let scope_add_row = b.div_box(
+                Some(false),
+                Some(&scope_add_row_st),
+                None,
+                vec![
+                    scope_inp_box,
+                    build_styled_button(b, "Add", KEY_MCP_SCOPE_ADD, "pv_mcp_sc_add", BG_SUCCESS),
+                    build_styled_button(
+                        b,
+                        "Clear",
+                        KEY_MCP_SCOPE_CLEAR_LIST,
+                        "pv_mcp_sc_clr",
+                        BG_CARD_ALT,
+                    ),
+                ],
+            );
+
+            let mut pills_st = Style::row();
+            pills_st.wrap = true;
+            pills_st.gap = Some(6.0);
+            let scope_list_view = if active_list.is_empty() {
+                styled_text(
+                    b,
+                    SharedString::from_owned(format!(
+                        "Unrestricted — all {active_label}s allowed. Add IDs above to restrict."
+                    )),
+                    11.5,
+                    TEXT_MUTED,
+                )
+            } else {
+                let mut pills: Vec<AnySlot> = Vec::with_capacity(active_list.len());
+                for (i, id) in active_list.iter().take(64).enumerate() {
+                    let mut pill_st = Style::row();
+                    pill_st.align = Some(ALIGN_CENTER);
+                    pill_st.gap = Some(6.0);
+                    pill_st.padding = Some([4.0, 8.0, 4.0, 8.0]);
+                    pill_st.radius = Some(6.0);
+                    pill_st.background = Some(BG_CARD_ALT);
+                    pill_st.border = Some((1.0, BORDER_SUBTLE));
+                    let mut x_st = Style::row();
+                    x_st.pointer = true;
+                    x_st.padding = Some([0.0, 3.0, 0.0, 3.0]);
+                    let x_btn = b.div_box(
+                        Some(false),
+                        Some(&x_st),
+                        Some((rem_base + i as u64, rem_prefix)),
+                        vec![styled_text_weighted(
+                            b,
+                            SharedString::of("×"),
+                            12.0,
+                            TEXT_MUTED,
+                            Some(WEIGHT_SEMIBOLD),
+                        )],
+                    );
+                    pills.push(b.div_box(
+                        Some(false),
+                        Some(&pill_st),
+                        None,
+                        vec![styled_text(b, SharedString::from_owned(id.clone()), 11.5, TEXT_PRIMARY), x_btn],
+                    ));
+                }
+                b.div_box(Some(false), Some(&pills_st), None, pills)
+            };
+
             let scope_card = build_mcp_section(
                 b,
                 "Scope Allow-List",
                 Some(SharedString::of(
-                    "Empty list allows all targets. Settings persist in %LOCALAPPDATA%\\PhoenixVencord\\mcp-settings.json.",
+                    "Empty list allows all targets.",
                 )),
                 vec![
-                    styled_text(
-                        b,
-                        SharedString::from_owned(format!(
-                            "Users: {}   ·   Channels: {}   ·   Guilds: {}",
-                            fmt_scope(&cfg.allowed_users),
-                            fmt_scope(&cfg.allowed_channels),
-                            fmt_scope(&cfg.allowed_guilds),
-                        )),
-                        12.0,
-                        TEXT_PRIMARY,
-                    ),
+                    scope_tabs,
+                    scope_add_row,
+                    scope_list_view,
                 ],
             );
 
@@ -3848,6 +4626,13 @@ unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
                     ),
                     build_styled_button(
                         b,
+                        "Reset Defaults",
+                        KEY_MCP_TOOLS_RESET_DEFAULTS,
+                        "pv_mcp_tl_reset",
+                        BG_WARN_BTN,
+                    ),
+                    build_styled_button(
+                        b,
                         "Expand All",
                         KEY_MCP_TOOLS_EXPAND_ALL,
                         "pv_mcp_tl_exp_all",
@@ -3862,6 +4647,261 @@ unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
                     ),
                 ],
             );
+
+            let ui_tools: Vec<_> = cats
+                .iter()
+                .flat_map(|(_, list)| list.iter().copied())
+                .filter(|t| super::mcp::ui_backend::is_supported_ui_tool(&t.name))
+                .collect();
+            let ui_total = ui_tools.len();
+            let ui_enabled = ui_tools
+                .iter()
+                .filter(|t| cfg.is_tool_enabled(&t.name))
+                .count();
+            let ui_all_on = ui_total > 0 && ui_enabled == ui_total;
+            let ui_expanded = MCP_UI_GROUP_EXPANDED.load(Ordering::Acquire);
+
+            let ui_tools_vec: Vec<_> = ui_tools.iter().copied().collect();
+            let ui_name_idx: std::collections::HashMap<&str, usize> = ui_tools_vec
+                .iter()
+                .enumerate()
+                .map(|(i, t)| (t.name.as_str(), i))
+                .collect();
+            let mut ui_subcat_names: Vec<String> = ui_tools
+                .iter()
+                .map(|t| super::mcp::ui_backend::ui_tool_subcategory(&t.name).to_string())
+                .collect();
+            ui_subcat_names.sort();
+            ui_subcat_names.dedup();
+            let ui_expanded_subcats = MCP_UI_EXPANDED_SUBCATS
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .unwrap_or_else(|| ui_subcat_names.iter().cloned().collect());
+
+            let mut ui_left_st = Style::row();
+            ui_left_st.grow = Some(1.0);
+            ui_left_st.gap = Some(8.0);
+            ui_left_st.align = Some(ALIGN_CENTER);
+            ui_left_st.pointer = true;
+            let ui_cat_left = b.div_box(
+                Some(false),
+                Some(&ui_left_st),
+                Some((KEY_MCP_UI_GROUP_EXPAND, "pv_mcp_ui_grp_exp")),
+                vec![
+                    styled_text_weighted(
+                        b,
+                        SharedString::from_owned(format!(
+                            "{} UI Interaction (Beta)",
+                            if ui_expanded { "▾" } else { "▸" }
+                        )),
+                        13.5,
+                        TEXT_PRIMARY,
+                        Some(WEIGHT_SEMIBOLD),
+                    ),
+                    build_badge(
+                        b,
+                        format!("{ui_enabled}/{ui_total}"),
+                        if ui_enabled == 0 {
+                            BG_PILL
+                        } else if ui_all_on {
+                            BG_ACCENT
+                        } else {
+                            BG_WARN_BTN
+                        },
+                    ),
+                ],
+            );
+            let ui_cat_check = build_checkbox(
+                b,
+                ui_all_on,
+                ui_enabled > 0 && !ui_all_on,
+                Some((KEY_MCP_UI_GROUP_TOGGLE, "pv_mcp_ui_grp_cb")),
+            );
+            let mut ui_hdr_st = Style::row();
+            ui_hdr_st.width = Some(Length::Fraction(1.0));
+            ui_hdr_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+            ui_hdr_st.align = Some(ALIGN_CENTER);
+            ui_hdr_st.padding = Some([8.0, 10.0, 8.0, 10.0]);
+            let ui_hdr = b.div_box(
+                Some(false),
+                Some(&ui_hdr_st),
+                None,
+                vec![ui_cat_left, ui_cat_check],
+            );
+            let mut ui_card_children: Vec<AnySlot> = vec![ui_hdr];
+            if ui_expanded {
+                let mut sub_wrap_st = Style::column();
+                sub_wrap_st.gap = Some(6.0);
+                sub_wrap_st.padding = Some([2.0, 8.0, 8.0, 14.0]);
+                let mut sub_cards: Vec<AnySlot> = Vec::with_capacity(ui_subcat_names.len());
+                for (sub_idx, sub_name) in ui_subcat_names.iter().enumerate() {
+                    let sub_tools: Vec<(usize, _)> = ui_tools
+                        .iter()
+                        .filter(|t| super::mcp::ui_backend::ui_tool_subcategory(&t.name) == sub_name)
+                        .map(|t| (ui_name_idx.get(t.name.as_str()).copied().unwrap_or(0), *t))
+                        .collect();
+                    let sub_total = sub_tools.len();
+                    let sub_enabled = sub_tools
+                        .iter()
+                        .filter(|(_, t)| cfg.is_tool_enabled(&t.name))
+                        .count();
+                    let sub_all_on = sub_total > 0 && sub_enabled == sub_total;
+                    let sub_exp = ui_expanded_subcats.contains(sub_name);
+
+                    let mut sub_left_st = Style::row();
+                    sub_left_st.grow = Some(1.0);
+                    sub_left_st.gap = Some(8.0);
+                    sub_left_st.align = Some(ALIGN_CENTER);
+                    sub_left_st.pointer = true;
+                    let sub_left = b.div_box(
+                        Some(false),
+                        Some(&sub_left_st),
+                        Some((KEY_MCP_UI_SUBCAT_EXPAND_BASE + sub_idx as u64, "pv_mcp_ui_sub_exp")),
+                        vec![
+                            styled_text_weighted(
+                                b,
+                                SharedString::from_owned(format!(
+                                    "{} {sub_name}",
+                                    if sub_exp { "▾" } else { "▸" }
+                                )),
+                                12.5,
+                                TEXT_PRIMARY,
+                                Some(WEIGHT_SEMIBOLD),
+                            ),
+                            build_badge(
+                                b,
+                                format!("{sub_enabled}/{sub_total}"),
+                                if sub_enabled == 0 {
+                                    BG_PILL
+                                } else if sub_all_on {
+                                    BG_ACCENT
+                                } else {
+                                    BG_WARN_BTN
+                                },
+                            ),
+                        ],
+                    );
+                    let sub_cb = build_checkbox(
+                        b,
+                        sub_all_on,
+                        sub_enabled > 0 && !sub_all_on,
+                        Some((KEY_MCP_UI_SUBCAT_TOGGLE_BASE + sub_idx as u64, "pv_mcp_ui_sub_cb")),
+                    );
+                    let mut sub_hdr_st = Style::row();
+                    sub_hdr_st.width = Some(Length::Fraction(1.0));
+                    sub_hdr_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+                    sub_hdr_st.align = Some(ALIGN_CENTER);
+                    sub_hdr_st.padding = Some([6.0, 10.0, 6.0, 10.0]);
+                    let sub_hdr = b.div_box(
+                        Some(false),
+                        Some(&sub_hdr_st),
+                        None,
+                        vec![sub_left, sub_cb],
+                    );
+                    let mut sub_children: Vec<AnySlot> = vec![sub_hdr];
+                    if sub_exp {
+                        let mut grid_st = Style::column();
+                        grid_st.gap = Some(4.0);
+                        grid_st.padding = Some([2.0, 8.0, 8.0, 12.0]);
+                        let mut tool_cells: Vec<AnySlot> = Vec::with_capacity(sub_tools.len());
+                        for (ui_idx, tool) in sub_tools {
+                            let is_on = cfg.is_tool_enabled(&tool.name);
+                            let cb = build_checkbox(b, is_on, false, None);
+                            let mut text_col_st = Style::column();
+                            text_col_st.grow = Some(1.0);
+                            text_col_st.min_width = Some(Length::Px(0.0));
+                            text_col_st.gap = Some(1.0);
+                            let mut title_row_st = Style::row();
+                            title_row_st.align = Some(ALIGN_CENTER);
+                            title_row_st.gap = Some(4.0);
+                            title_row_st.wrap = true;
+                            let mut title_items = vec![styled_text_weighted(
+                                b,
+                                SharedString::from_owned(tool.display_title()),
+                                12.0,
+                                if is_on { TEXT_PRIMARY } else { TEXT_MUTED },
+                                Some(500.0),
+                            )];
+                            if tool.risk != "read" {
+                                title_items.push(build_badge(b, tool.risk.clone(), BG_PILL));
+                            }
+                            let title_row = b.div_box(
+                                Some(false),
+                                Some(&title_row_st),
+                                None,
+                                title_items,
+                            );
+                            let id_label = styled_text(
+                                b,
+                                SharedString::from_owned(tool.name.clone()),
+                                10.0,
+                                TEXT_MUTED,
+                            );
+                            let text_col = b.div_box(
+                                Some(true),
+                                Some(&text_col_st),
+                                None,
+                                vec![title_row, id_label],
+                            );
+                            let mut cell_st = Style::row();
+                            cell_st.grow = Some(1.0);
+                            cell_st.shrink = Some(1.0);
+                            cell_st.width = Some(Length::Fraction(0.5));
+                            cell_st.min_width = Some(Length::Px(0.0));
+                            cell_st.height = Some(Length::Px(54.0));
+                            cell_st.align = Some(ALIGN_CENTER);
+                            cell_st.gap = Some(8.0);
+                            cell_st.padding = Some([6.0, 8.0, 6.0, 8.0]);
+                            cell_st.radius = Some(6.0);
+                            cell_st.background = Some(BG_INPUT);
+                            cell_st.border = Some((1.0, BORDER_SUBTLE));
+                            cell_st.pointer = true;
+                            tool_cells.push(b.div_box(
+                                Some(false),
+                                Some(&cell_st),
+                                Some((
+                                    KEY_MCP_UI_TOOL_TOGGLE_BASE + ui_idx as u64,
+                                    "pv_mcp_ui_tl_row",
+                                )),
+                                vec![cb, text_col],
+                            ));
+                        }
+                        let mut grid_rows: Vec<AnySlot> = Vec::new();
+                        let mut iter = tool_cells.into_iter();
+                        while let Some(c1) = iter.next() {
+                            let mut pair = vec![c1];
+                            if let Some(c2) = iter.next() {
+                                pair.push(c2);
+                            } else {
+                                let mut sp = Style::default();
+                                sp.grow = Some(1.0);
+                                sp.shrink = Some(1.0);
+                                sp.width = Some(Length::Fraction(0.5));
+                                sp.min_width = Some(Length::Px(0.0));
+                                pair.push(b.div_box(None, Some(&sp), None, Vec::new()));
+                            }
+                            let mut r_st = Style::row();
+                            r_st.width = Some(Length::Fraction(1.0));
+                            r_st.min_width = Some(Length::Px(0.0));
+                            r_st.gap = Some(6.0);
+                            grid_rows.push(b.div_box(Some(false), Some(&r_st), None, pair));
+                        }
+                        sub_children.push(b.div_box(Some(true), Some(&grid_st), None, grid_rows));
+                    }
+                    let mut sub_card_st = Style::column();
+                    sub_card_st.radius = Some(6.0);
+                    sub_card_st.background = Some(BG_CARD);
+                    sub_card_st.border = Some((1.0, BORDER_SUBTLE));
+                    sub_cards.push(b.div_box(Some(true), Some(&sub_card_st), None, sub_children));
+                }
+                ui_card_children.push(b.div_box(Some(true), Some(&sub_wrap_st), None, sub_cards));
+            }
+            let mut ui_card_st = Style::column();
+            ui_card_st.radius = Some(8.0);
+            ui_card_st.background = Some(BG_CARD_ALT);
+            ui_card_st.border = Some((1.0, BORDER_WARN));
+            let ui_card = b.div_box(Some(true), Some(&ui_card_st), None, ui_card_children);
 
             let mut cat_cards: Vec<AnySlot> = Vec::new();
             let mut flat_tool_idx: usize = 0;
@@ -3922,10 +4962,11 @@ unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
                     ],
                 );
 
-                let cat_switch = b.switch_only(
-                    "pv_mcp_cat_sw",
+                let cat_cb = build_checkbox(
+                    b,
                     all_on,
-                    KEY_MCP_CAT_TOGGLE_BASE + cat_idx as u64,
+                    cat_enabled > 0 && !all_on,
+                    Some((KEY_MCP_CAT_TOGGLE_BASE + cat_idx as u64, "pv_mcp_cat_cb")),
                 );
 
                 let mut hdr_row_st = Style::row();
@@ -3937,84 +4978,113 @@ unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
                     Some(false),
                     Some(&hdr_row_st),
                     None,
-                    vec![cat_left, cat_switch],
+                    vec![cat_left, cat_cb],
                 );
 
                 let mut card_children: Vec<AnySlot> = vec![cat_hdr];
 
                 if expanded {
-                    let mut list_st = Style::column();
-                    list_st.gap = Some(4.0);
-                    list_st.padding = Some([4.0, 10.0, 10.0, 22.0]);
-                    let mut tool_rows: Vec<AnySlot> = Vec::with_capacity(tools.len());
+                    let mut grid_st = Style::column();
+                    grid_st.gap = Some(4.0);
+                    grid_st.padding = Some([4.0, 10.0, 10.0, 12.0]);
+                    let mut tool_cells: Vec<AnySlot> = Vec::with_capacity(tools.len());
                     for (local_i, tool) in tools.iter().enumerate() {
                         let global_idx = flat_tool_idx + local_i;
                         let is_on = cfg.is_tool_enabled(&tool.name);
                         let title_text = tool.display_title();
                         let id_text = tool.name.clone();
 
-                        let mut label_group_st = Style::row();
-                        label_group_st.grow = Some(1.0);
-                        label_group_st.wrap = true;
-                        label_group_st.gap = Some(6.0);
-                        label_group_st.align = Some(ALIGN_CENTER);
+                        let cb = build_checkbox(b, is_on, false, None);
 
-                        let mut label_children = vec![
-                            styled_text_weighted(
-                                b,
-                                SharedString::from_owned(title_text),
-                                12.5,
-                                if is_on { TEXT_PRIMARY } else { TEXT_MUTED },
-                                Some(500.0),
-                            ),
-                            styled_text(
-                                b,
-                                SharedString::from_owned(id_text),
-                                11.0,
-                                TEXT_MUTED,
-                            ),
-                        ];
+                        let mut text_col_st = Style::column();
+                        text_col_st.grow = Some(1.0);
+                        text_col_st.min_width = Some(Length::Px(0.0));
+                        text_col_st.gap = Some(1.0);
+
+                        let mut title_row_st = Style::row();
+                        title_row_st.align = Some(ALIGN_CENTER);
+                        title_row_st.gap = Some(4.0);
+                        title_row_st.wrap = true;
+                        let mut title_items = vec![styled_text_weighted(
+                            b,
+                            SharedString::from_owned(title_text),
+                            12.0,
+                            if is_on { TEXT_PRIMARY } else { TEXT_MUTED },
+                            Some(500.0),
+                        )];
                         if super::mcp::ui_backend::is_supported_ui_tool(&tool.name) || tool.local {
-                            label_children.push(build_badge(b, "UI".to_string(), BG_ACCENT));
+                            title_items.push(build_badge(b, "UI".to_string(), BG_ACCENT));
                         }
                         if tool.risk != "read" {
-                            label_children.push(build_badge(
+                            title_items.push(build_badge(
                                 b,
                                 tool.risk.clone(),
                                 BG_PILL,
                             ));
                         }
-
-                        let label_group = b.div_box(
+                        let title_row = b.div_box(
                             Some(false),
-                            Some(&label_group_st),
+                            Some(&title_row_st),
                             None,
-                            label_children,
+                            title_items,
+                        );
+                        let id_label = styled_text(
+                            b,
+                            SharedString::from_owned(id_text),
+                            10.0,
+                            TEXT_MUTED,
+                        );
+                        let text_col = b.div_box(
+                            Some(true),
+                            Some(&text_col_st),
+                            None,
+                            vec![title_row, id_label],
                         );
 
-                        let tool_sw = b.switch_only(
-                            "pv_mcp_tl_sw",
-                            is_on,
-                            KEY_MCP_TOOL_TOGGLE_BASE + global_idx as u64,
-                        );
-
-                        let mut row_st = Style::row();
-                        row_st.width = Some(Length::Fraction(1.0));
-                        row_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
-                        row_st.align = Some(ALIGN_CENTER);
-                        row_st.gap = Some(8.0);
-                        row_st.padding = Some([6.0, 10.0, 6.0, 10.0]);
-                        row_st.radius = Some(6.0);
-                        row_st.background = Some(BG_INPUT);
-                        row_st.border = Some((1.0, BORDER_SUBTLE));
-                        tool_rows.push(b.div_box(
+                        let mut cell_st = Style::row();
+                        cell_st.grow = Some(1.0);
+                        cell_st.shrink = Some(1.0);
+                        cell_st.width = Some(Length::Fraction(0.5));
+                        cell_st.min_width = Some(Length::Px(0.0));
+                        cell_st.height = Some(Length::Px(54.0));
+                        cell_st.align = Some(ALIGN_CENTER);
+                        cell_st.gap = Some(8.0);
+                        cell_st.padding = Some([6.0, 8.0, 6.0, 8.0]);
+                        cell_st.radius = Some(6.0);
+                        cell_st.background = Some(BG_INPUT);
+                        cell_st.border = Some((1.0, BORDER_SUBTLE));
+                        cell_st.pointer = true;
+                        tool_cells.push(b.div_box(
                             Some(false),
-                            Some(&row_st),
-                            None,
-                            vec![label_group, tool_sw],
+                            Some(&cell_st),
+                            Some((
+                                KEY_MCP_TOOL_TOGGLE_BASE + global_idx as u64,
+                                "pv_mcp_tl_row",
+                            )),
+                            vec![cb, text_col],
                         ));
                     }
-                    card_children.push(b.div_box(Some(true), Some(&list_st), None, tool_rows));
+                    let mut grid_rows: Vec<AnySlot> = Vec::new();
+                    let mut iter = tool_cells.into_iter();
+                    while let Some(c1) = iter.next() {
+                        let mut pair = vec![c1];
+                        if let Some(c2) = iter.next() {
+                            pair.push(c2);
+                        } else {
+                            let mut sp = Style::default();
+                            sp.grow = Some(1.0);
+                            sp.shrink = Some(1.0);
+                            sp.width = Some(Length::Fraction(0.5));
+                            sp.min_width = Some(Length::Px(0.0));
+                            pair.push(b.div_box(None, Some(&sp), None, Vec::new()));
+                        }
+                        let mut r_st = Style::row();
+                        r_st.width = Some(Length::Fraction(1.0));
+                        r_st.min_width = Some(Length::Px(0.0));
+                        r_st.gap = Some(6.0);
+                        grid_rows.push(b.div_box(Some(false), Some(&r_st), None, pair));
+                    }
+                    card_children.push(b.div_box(Some(true), Some(&grid_st), None, grid_rows));
                 }
 
                 flat_tool_idx += tools.len();
@@ -4026,17 +5096,87 @@ unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
                 cat_cards.push(b.div_box(Some(true), Some(&cat_card_st), None, card_children));
             }
 
-            let mut tools_body = vec![toolbar_row];
-            tools_body.extend(cat_cards);
-
-            build_mcp_section(
+            let api_all_on = total_tools > 0 && enabled_tools == total_tools;
+            let api_expanded = MCP_API_GROUP_EXPANDED.load(Ordering::Acquire);
+            let mut api_left_st = Style::row();
+            api_left_st.grow = Some(1.0);
+            api_left_st.gap = Some(8.0);
+            api_left_st.align = Some(ALIGN_CENTER);
+            api_left_st.pointer = true;
+            let api_cat_left = b.div_box(
+                Some(false),
+                Some(&api_left_st),
+                Some((KEY_MCP_API_GROUP_EXPAND, "pv_mcp_api_grp_exp")),
+                vec![
+                    styled_text_weighted(
+                        b,
+                        SharedString::from_owned(format!(
+                            "{} API Requests (Default)",
+                            if api_expanded { "▾" } else { "▸" }
+                        )),
+                        13.5,
+                        TEXT_PRIMARY,
+                        Some(WEIGHT_SEMIBOLD),
+                    ),
+                    build_badge(
+                        b,
+                        format!("{enabled_tools}/{total_tools}"),
+                        if enabled_tools == 0 {
+                            BG_PILL
+                        } else if api_all_on {
+                            BG_ACCENT
+                        } else {
+                            BG_WARN_BTN
+                        },
+                    ),
+                ],
+            );
+            let api_cat_cb = build_checkbox(
                 b,
-                "Tool Catalog & Per-Tool Controls",
-                Some(SharedString::from_owned(format!(
-                    "{enabled_tools} of {total_tools} tools enabled across {} categories. Disabled tools are hidden from tools/list and blocked at runtime.",
-                    cats.len()
-                ))),
-                tools_body,
+                api_all_on,
+                enabled_tools > 0 && !api_all_on,
+                Some((KEY_MCP_API_GROUP_TOGGLE, "pv_mcp_api_grp_cb")),
+            );
+            let mut api_hdr_st = Style::row();
+            api_hdr_st.width = Some(Length::Fraction(1.0));
+            api_hdr_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+            api_hdr_st.align = Some(ALIGN_CENTER);
+            api_hdr_st.padding = Some([8.0, 10.0, 8.0, 10.0]);
+            let api_hdr = b.div_box(
+                Some(false),
+                Some(&api_hdr_st),
+                None,
+                vec![api_cat_left, api_cat_cb],
+            );
+            let mut api_card_children: Vec<AnySlot> = vec![api_hdr];
+            if api_expanded {
+                let mut api_wrap_st = Style::column();
+                api_wrap_st.gap = Some(6.0);
+                api_wrap_st.padding = Some([2.0, 8.0, 8.0, 14.0]);
+                api_card_children.push(b.div_box(Some(true), Some(&api_wrap_st), None, cat_cards));
+            }
+            let mut api_card_st = Style::column();
+            api_card_st.radius = Some(8.0);
+            api_card_st.background = Some(BG_CARD_ALT);
+            api_card_st.border = Some((1.0, BORDER_SUBTLE));
+            let api_card = b.div_box(Some(true), Some(&api_card_st), None, api_card_children);
+
+            let mut col_st = Style::column();
+            col_st.gap = Some(10.0);
+            b.div_box(
+                Some(true),
+                Some(&col_st),
+                None,
+                vec![
+                    build_mcp_section(
+                        b,
+                        "Tool Permissions",
+                        Some(SharedString::from_owned(format!(
+                            "{enabled_tools}/{total_tools} enabled · Sensitive & destructive tools default off",
+                        ))),
+                        vec![toolbar_row, ui_card, api_card],
+                    ),
+                ],
             )
         }
         _ => {
@@ -4169,7 +5309,7 @@ unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
         Some(true),
         Some(&col_st),
         None,
-        vec![header_card, kpi_strip, subtab_bar, body_slot],
+        vec![header_card, subtab_bar, body_slot],
     )
 }
 unsafe fn build_card(

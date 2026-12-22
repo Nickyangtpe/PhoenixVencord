@@ -64,9 +64,31 @@ pub const SIG_ACCESSKIT_ADAPTER_NEW: &str =
 /// GPUI `Window::dispatch_action_on_node(window, node_id, action_data, action_vtable, cx)`.
 pub const RVA_GPUI_DISPATCH_ACTION: usize = 0x0b96_a100;
 
-/// Verified `dyn gpui::Action` vtable RVAs on `Discord.exe` `2.0.101989`.
+/// `RichTextState::replace_range(self, start, end, text_ptr, text_len, flag0, flag1)`.
+/// Verified on `Discord.exe` `2.0.101989` at `0xb2df73a..0xb2df751`, `0xb2e1125`, `0xb2e121d`.
+pub const RVA_RICH_TEXT_REPLACE_RANGE: usize = 0x0b2e_1000;
+/// `EntityMap::lease(entities, slot, gen)` returning `(*mut T, *const dyn Any vtable)`.
+/// Pairs with `cx.entities` lease flag (`[entities + 0x48]`) — caller MUST restore
+/// the saved lease flag word after use so GPUI does not panic with "entity already leased".
+pub const RVA_ENTITY_MAP_LEASE: usize = 0x0b8e_d1a0;
+/// `TypeId` of `RichTextState` (verified at `0x1414_ce00` via `0x617d575`).
+pub const RICH_TEXT_STATE_TYPE_ID: (u64, u64) = (0x3506_f3ce_1040_e63f, 0x960c_a65a_8c99_8c7a);
+/// Offset of `EntityId` (`slot: u32, gen: u32`) for the composer `RichTextState` inside `ChatPaneView`.
+pub const CHAT_PANE_RICH_TEXT_ENTITY_OFFSET: usize = 0x1aa8;
+
+/// Verified `dyn gpui::Action` metadata/dispatch vtable RVAs on `Discord.exe` `2.0.101989`.
+/// `dispatch_action_on_node` (`0xb96a100`) calls `[vtable + 0x18]` expecting
+/// `fn(&self, &mut TypeId)` (returns 16-byte `TypeId` via hidden sret `rcx`).
+/// Verified: `0x1720_f128 + 0x18` = `0x8ac8e80` (loads 16-byte `TypeId` into `[rcx]`).
+/// By contrast, `0x1724_b398 + 0x18` = `0x8db5a00` is `name()` (`&'static str`).
 pub const RVA_ACTION_VT_QUICK_SWITCHER: usize = 0x1720_f128;
 pub const RVA_ACTION_VT_JUMP_TO_GUILD: usize = 0x1720_e4e8;
+/// `chat::ComposerSubmit` ZST `dyn gpui::Action` vtable (TypeId `13 7f be 50 54 a6 9f b4 08 01 fd 3b ac f8 67 a8`).
+pub const RVA_ACTION_VT_COMPOSER_SUBMIT: usize = 0x1490_1450;
+/// `conjure_chat::SendMessage` ZST `dyn gpui::Action` vtable.
+pub const RVA_ACTION_VT_CONJURE_SEND_MESSAGE: usize = 0x144b_c9c0;
+/// `conjure_enter_submits::SubmitOnEnter` ZST `dyn gpui::Action` vtable.
+pub const RVA_ACTION_VT_SUBMIT_ON_ENTER: usize = 0x144c_dc90;
 
 /// Sentinel node id used to wake `handle_accessibility_action` on the UI thread
 /// without clicking or modifying any real Discord UI element.
@@ -165,6 +187,8 @@ struct AccessKitState {
 enum PendingGpuiAction {
     QuickSwitcher,
     JumpToGuild(u64),
+    ComposerSubmit,
+    ComposerSendText(String),
 }
 
 static STATE: OnceLock<RwLock<AccessKitState>> = OnceLock::new();
@@ -761,20 +785,62 @@ pub fn dispatch_gpui_jump_to_guild(guild_id: u64) -> Result<(), String> {
     dispatch_action(SENTINEL_WAKE_NODE_ID, ActionKind::HideTooltip, None)
 }
 
+pub fn dispatch_gpui_composer_submit() -> Result<(), String> {
+    if HANDLE_A11Y_TRAMP.load(Ordering::Acquire) == 0 {
+        return Err("handle_accessibility_action hook not installed.".to_string());
+    }
+    if let Ok(mut s) = state().write() {
+        s.pending_gpui_actions.push(PendingGpuiAction::ComposerSubmit);
+    }
+    dispatch_action(SENTINEL_WAKE_NODE_ID, ActionKind::HideTooltip, None)
+}
+
+/// Inserts `content` into the active `ChatPaneView`'s `RichTextState` via
+/// `RichTextState::replace_range` (`0xb2e1000`) and dispatches `chat::ComposerSubmit`
+/// on the GPUI UI thread.
+pub fn dispatch_gpui_composer_send_text(content: &str) -> Result<(), String> {
+    if HANDLE_A11Y_TRAMP.load(Ordering::Acquire) == 0 {
+        return Err("handle_accessibility_action hook not installed.".to_string());
+    }
+    if let Ok(mut s) = state().write() {
+        s.pending_gpui_actions
+            .push(PendingGpuiAction::ComposerSendText(content.to_string()));
+    }
+    dispatch_action(SENTINEL_WAKE_NODE_ID, ActionKind::HideTooltip, None)
+}
+
 type HandleA11yFn = unsafe extern "C" fn(*mut c_void, *const RawActionRequest, *mut c_void);
 type DispatchGpuiActionFn =
     unsafe extern "C" fn(*mut c_void, usize, *const c_void, usize, *mut c_void);
+#[repr(C)]
+struct LeaseResult {
+    data: *mut c_void,
+    vtable: usize,
+}
+type EntityMapLeaseFn = unsafe extern "C" fn(*mut c_void, u32, u32) -> LeaseResult;
+type TypeIdSretFn = unsafe extern "C" fn(*mut [u64; 2], *mut c_void);
+type RichTextReplaceRangeFn =
+    unsafe extern "C" fn(*mut c_void, usize, usize, *const u8, usize, u8, u8);
 
 unsafe extern "C" fn handle_a11y_action_detour(
     window: *mut c_void,
     req: *const RawActionRequest,
     cx: *mut c_void,
 ) {
-    let is_sentinel = if !req.is_null() && is_readable(req as usize, 0x48) {
-        std::ptr::read_unaligned((req as usize + 0x38) as *const u64) == SENTINEL_WAKE_NODE_ID
-    } else {
-        false
-    };
+    let (is_sentinel, dbg_action, dbg_node, dbg_tag) =
+        if !req.is_null() && is_readable(req as usize, 0x48) {
+            let node = std::ptr::read_unaligned((req as usize + 0x38) as *const u64);
+            let act = std::ptr::read_unaligned((req as usize + 0x40) as *const u8);
+            let tag = std::ptr::read_unaligned((req as usize + 0x00) as *const u32);
+            (node == SENTINEL_WAKE_NODE_ID, act, node, tag)
+        } else {
+            (false, 0, 0, 0)
+        };
+    if !is_sentinel && !req.is_null() {
+        crate::abi_log(format!(
+            "[ak-req] action={dbg_action:#x} node={dbg_node:#x} data_tag={dbg_tag:#x}"
+        ));
+    }
 
     let pending: Vec<PendingGpuiAction> = state()
         .write()
@@ -791,31 +857,145 @@ unsafe extern "C" fn handle_a11y_action_detour(
             // `window + 0xb00..0xb20`) so actions bound to Workspace / App
             // views receive the dispatch instead of only root node 0.
             let win_addr = window as usize;
+            let nodes_ptr = if is_readable(win_addr + 0xad0, 8) {
+                std::ptr::read_unaligned((win_addr + 0xad0) as *const usize)
+            } else {
+                0
+            };
             let tree_len = if is_readable(win_addr + 0xad8, 8) {
                 std::ptr::read_unaligned((win_addr + 0xad8) as *const usize)
             } else {
                 0
             };
-            let target_node_id = if tree_len > 1 { tree_len - 1 } else { 0 };
+
+            // Scan DispatchTree for nodes with matching listeners:
+            // QuickSwitcher TypeId: 0xbf26_ddeb_900b_c320, 0x0c72_4280_1b5c_f6ee
+            // ComposerSubmit TypeId: 0xb49f_a654_50be_7f13, 0xa867_f8ac_3bfd_0108
+            let mut qs_nodes: Vec<usize> = Vec::new();
+            let mut cs_nodes: Vec<usize> = Vec::new();
+            let mut cs_view_ptrs: Vec<usize> = Vec::new();
+            let mut all_listeners_count = 0usize;
+
+            if nodes_ptr != 0 && tree_len > 0 && tree_len < 200_000 {
+                for node_id in 0..tree_len {
+                    let node_addr = nodes_ptr + node_id * 0x80;
+                    if !is_readable(node_addr, 0x80) {
+                        break;
+                    }
+                    let l_ptr = std::ptr::read_unaligned((node_addr + 0x30) as *const usize);
+                    let l_len = std::ptr::read_unaligned((node_addr + 0x38) as *const usize);
+                    if l_ptr != 0 && l_len > 0 && l_len < 1000 && is_readable(l_ptr, l_len * 0x20) {
+                        all_listeners_count += l_len;
+                        for li in 0..l_len {
+                            let entry = l_ptr + li * 0x20;
+                            let tid_lo = std::ptr::read_unaligned((entry + 0x10) as *const u64);
+                            let tid_hi = std::ptr::read_unaligned((entry + 0x18) as *const u64);
+                            if tid_lo == 0xbf26_ddeb_900b_c320 && tid_hi == 0x0c72_4280_1b5c_f6ee {
+                                qs_nodes.push(node_id);
+                                let vt = std::ptr::read_unaligned((entry + 0x08) as *const usize);
+                                let fn_ptr = if vt != 0 && is_readable(vt, 0x30) {
+                                    std::ptr::read_unaligned((vt + 0x28) as *const usize)
+                                } else {
+                                    0
+                                };
+                                crate::abi_log(format!(
+                                    "[ak-gpui] QS listener on node {node_id}: vt={vt:#x} fn_rva={:#x}",
+                                    fn_ptr.saturating_sub(base)
+                                ));
+                            }
+                            if tid_lo == 0xb49f_a654_50be_7f13 && tid_hi == 0xa867_f8ac_3bfd_0108 {
+                                cs_nodes.push(node_id);
+                                let vt = std::ptr::read_unaligned((entry + 0x08) as *const usize);
+                                let _fn_ptr = if vt != 0 && is_readable(vt, 0x30) {
+                                    std::ptr::read_unaligned((vt + 0x28) as *const usize)
+                                } else {
+                                    0
+                                };
+                                let obj = std::ptr::read_unaligned((entry + 0x00) as *const usize);
+                                // obj + 0x10 is the listener data
+                                let data_ptr = obj + 0x10;
+                                let mut words = [0usize; 6];
+                                if is_readable(data_ptr, 48) {
+                                    for i in 0..6 {
+                                        words[i] = std::ptr::read_unaligned((data_ptr + i * 8) as *const usize);
+                                    }
+                                }
+                                let view_vt = words[1];
+                                let method_ptr = if view_vt != 0 && is_readable(view_vt + 0x28, 8) {
+                                    std::ptr::read_unaligned((view_vt + 0x28) as *const usize)
+                                } else { 0 };
+                                // Note: `words[0]` is `EntityId` / pointer slot for `ChatPaneView`;
+                                // also probe `obj + 0x10` for an inline `ChatPaneView` or `Entity<ChatPaneView>`.
+                                if words[0] != 0 && !cs_view_ptrs.contains(&words[0]) {
+                                    cs_view_ptrs.push(words[0]);
+                                }
+                                crate::abi_log(format!(
+                                    "[ak-gpui] CS listener on node {node_id}: method_rva={:#x} view={:#x} view_vt={:#x} data=[{:#x}, {:#x}, {:#x}, {:#x}, {:#x}, {:#x}]",
+                                    method_ptr.saturating_sub(base),
+                                    words[0],
+                                    words[1],
+                                    words[0],
+                                    words[1],
+                                    words[2],
+                                    words[3],
+                                    words[4],
+                                    words[5]
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            crate::abi_log(format!(
+                "[ak-gpui] scan DispatchTree: total_nodes={tree_len} listeners={all_listeners_count} qs_nodes={qs_nodes:?} cs_nodes={cs_nodes:?}"
+            ));
+
+            // Read focus handle info at [window + 0xb00..0xb30]
+            let focus_count = if is_readable(win_addr + 0xb18, 8) {
+                std::ptr::read_unaligned((win_addr + 0xb18) as *const usize)
+            } else {
+                0
+            };
+            let focus_node = if focus_count > 0 && is_readable(win_addr + 0xb00, 8) {
+                let table = std::ptr::read_unaligned((win_addr + 0xb00) as *const usize);
+                if table != 0 && is_readable(table, 0x40) {
+                    std::ptr::read_unaligned((table + 0x18) as *const usize)
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
             for act in pending {
                 let n = GPUI_DISPATCH_HITS.fetch_add(1, Ordering::Relaxed) + 1;
                 match act {
                     PendingGpuiAction::QuickSwitcher => {
                         crate::abi_log(format!(
-                            "[ak-gpui] #{n}: dispatch nav::QuickSwitcher window={window:p} cx={cx:p} tree_len={tree_len} node={target_node_id}"
+                            "[ak-gpui] #{n}: dispatch nav::QuickSwitcher window={window:p} cx={cx:p} tree_len={tree_len} qs_nodes={qs_nodes:?}"
                         ));
-                        // ZST Box<dyn Action>: non-null aligned dummy pointer (align=1).
-                        dispatch(
-                            window,
-                            target_node_id,
-                            1usize as *const c_void,
-                            base + RVA_ACTION_VT_QUICK_SWITCHER,
-                            cx,
-                        );
+                        if qs_nodes.is_empty() {
+                            dispatch(
+                                window,
+                                0,
+                                1usize as *const c_void,
+                                base + RVA_ACTION_VT_QUICK_SWITCHER,
+                                cx,
+                            );
+                        } else {
+                            for &qn in &qs_nodes {
+                                dispatch(
+                                    window,
+                                    qn,
+                                    1usize as *const c_void,
+                                    base + RVA_ACTION_VT_QUICK_SWITCHER,
+                                    cx,
+                                );
+                            }
+                        }
                     }
                     PendingGpuiAction::JumpToGuild(gid) => {
                         crate::abi_log(format!(
-                            "[ak-gpui] #{n}: dispatch nav::JumpToGuild({gid}) window={window:p} cx={cx:p} tree_len={tree_len} node={target_node_id}"
+                            "[ak-gpui] #{n}: dispatch nav::JumpToGuild({gid}) window={window:p} cx={cx:p} tree_len={tree_len}"
                         ));
                         let alloc: RustAllocFn =
                             std::mem::transmute(base + build::current().rva_rust_alloc);
@@ -824,11 +1004,160 @@ unsafe extern "C" fn handle_a11y_action_detour(
                             std::ptr::write(p, gid);
                             dispatch(
                                 window,
-                                target_node_id,
+                                0,
                                 p as *const c_void,
                                 base + RVA_ACTION_VT_JUMP_TO_GUILD,
                                 cx,
                             );
+                        }
+                    }
+                    PendingGpuiAction::ComposerSendText(ref text) => {
+                        crate::abi_log(format!(
+                            "[ak-gpui] #{n}: ComposerSendText len={} cs_nodes={cs_nodes:?} view_slots={cs_view_ptrs:?}",
+                            text.len()
+                        ));
+                        let mut injected = false;
+                        // Try resolving `Entity<RichTextState>` from `ChatPaneView + 0x1aa8` via
+                        // `EntityMap::lease` (`cx + 0x28`) and verifying `TypeId`.
+                        let entities_addr = (cx as usize) + 0x28;
+                        let lease_flag_addr = entities_addr + 0x48;
+                        if is_readable(lease_flag_addr, 8) {
+                            let saved_lease =
+                                std::ptr::read_unaligned(lease_flag_addr as *const u64);
+                            if saved_lease == 0 {
+                                let lease_fn: EntityMapLeaseFn =
+                                    std::mem::transmute(base + RVA_ENTITY_MAP_LEASE);
+                                let replace_fn: RichTextReplaceRangeFn =
+                                    std::mem::transmute(base + RVA_RICH_TEXT_REPLACE_RANGE);
+                                for &vp in &cs_view_ptrs {
+                                    if !is_readable(vp + CHAT_PANE_RICH_TEXT_ENTITY_OFFSET, 8) {
+                                        continue;
+                                    }
+                                    let slot = std::ptr::read_unaligned(
+                                        (vp + CHAT_PANE_RICH_TEXT_ENTITY_OFFSET) as *const u32,
+                                    );
+                                    let gen = std::ptr::read_unaligned(
+                                        (vp + CHAT_PANE_RICH_TEXT_ENTITY_OFFSET + 4) as *const u32,
+                                    );
+                                    if slot == 0 && gen == 0 {
+                                        continue;
+                                    }
+                                    let lr = lease_fn(entities_addr as *mut c_void, slot, gen);
+                                    if !lr.data.is_null() && lr.vtable != 0 && is_readable(lr.vtable + 0x18, 8) {
+                                        let tid_fn: TypeIdSretFn = std::mem::transmute(
+                                            std::ptr::read_unaligned((lr.vtable + 0x18) as *const usize),
+                                        );
+                                        let mut tid = [0u64; 2];
+                                        tid_fn(&mut tid, lr.data);
+                                        if tid[0] == RICH_TEXT_STATE_TYPE_ID.0
+                                            && tid[1] == RICH_TEXT_STATE_TYPE_ID.1
+                                        {
+                                            let cur_len = if is_readable(lr.data as usize + 0x40, 8) {
+                                                std::ptr::read_unaligned(
+                                                    (lr.data as usize + 0x40) as *const usize,
+                                                )
+                                            } else {
+                                                0
+                                            };
+                                            replace_fn(
+                                                lr.data,
+                                                0,
+                                                cur_len,
+                                                text.as_ptr(),
+                                                text.len(),
+                                                0,
+                                                0,
+                                            );
+                                            injected = true;
+                                            crate::abi_log(format!(
+                                                "[ak-gpui] injected {} bytes into RichTextState={:p} (prev_len={cur_len}, slot={slot}, gen={gen})",
+                                                text.len(),
+                                                lr.data
+                                            ));
+                                        } else {
+                                            crate::abi_log(format!(
+                                                "[ak-gpui] lease TypeId mismatch: ({:#x}, {:#x}) for slot={slot} gen={gen}",
+                                                tid[0], tid[1]
+                                            ));
+                                        }
+                                    }
+                                    // Restore lease flag so GPUI does not see an active lease.
+                                    std::ptr::write_unaligned(
+                                        lease_flag_addr as *mut u64,
+                                        saved_lease,
+                                    );
+                                    if injected {
+                                        break;
+                                    }
+                                }
+                            } else {
+                                crate::abi_log(format!(
+                                    "[ak-gpui] skipped RichTextState inject: entities already leased ({saved_lease:#x})"
+                                ));
+                            }
+                        }
+                        if injected {
+                            if cs_nodes.is_empty() {
+                                dispatch(
+                                    window,
+                                    0,
+                                    1usize as *const c_void,
+                                    base + RVA_ACTION_VT_COMPOSER_SUBMIT,
+                                    cx,
+                                );
+                            } else {
+                                for &cn in &cs_nodes {
+                                    dispatch(
+                                        window,
+                                        cn,
+                                        1usize as *const c_void,
+                                        base + RVA_ACTION_VT_COMPOSER_SUBMIT,
+                                        cx,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    PendingGpuiAction::ComposerSubmit => {
+                        crate::abi_log(format!(
+                            "[ak-gpui] #{n}: dispatch chat::ComposerSubmit window={window:p} cx={cx:p} tree_len={tree_len} cs_nodes={cs_nodes:?}"
+                        ));
+                        if cs_nodes.is_empty() {
+                            if focus_node != 0 {
+                                dispatch(
+                                    window,
+                                    focus_node,
+                                    1usize as *const c_void,
+                                    base + RVA_ACTION_VT_COMPOSER_SUBMIT,
+                                    cx,
+                                );
+                            }
+                            if tree_len > 1 {
+                                dispatch(
+                                    window,
+                                    tree_len - 1,
+                                    1usize as *const c_void,
+                                    base + RVA_ACTION_VT_COMPOSER_SUBMIT,
+                                    cx,
+                                );
+                            }
+                            dispatch(
+                                window,
+                                0,
+                                1usize as *const c_void,
+                                base + RVA_ACTION_VT_COMPOSER_SUBMIT,
+                                cx,
+                            );
+                        } else {
+                            for &cn in &cs_nodes {
+                                dispatch(
+                                    window,
+                                    cn,
+                                    1usize as *const c_void,
+                                    base + RVA_ACTION_VT_COMPOSER_SUBMIT,
+                                    cx,
+                                );
+                            }
                         }
                     }
                 }

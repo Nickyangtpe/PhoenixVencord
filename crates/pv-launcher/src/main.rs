@@ -256,9 +256,6 @@ fn inject_args(dest_dir: &Path, phoenix_exe: &Path, passthrough: &[String]) -> V
         phoenix_exe.as_os_str().to_os_string(),
         dest_dir.join("pv_loader.dll").into_os_string(),
         "--".into(),
-        "--no-store".into(),
-        "--secrets".into(),
-        "file".into(),
     ];
     args.extend(passthrough.iter().map(std::ffi::OsString::from));
     args
@@ -1082,8 +1079,8 @@ mod tests {
         assert_eq!(rendered[0], phoenix_exe.to_string_lossy());
         assert_eq!(rendered[1], dst.join("pv_loader.dll").to_string_lossy());
         assert!(!rendered.contains(&"--multi-instance".to_string()));
-        assert!(rendered.contains(&"--no-store".to_string()));
-        assert!(rendered.windows(2).any(|w| w == ["--secrets", "file"]));
+        assert!(!rendered.contains(&"--no-store".to_string()));
+        assert!(!rendered.windows(2).any(|w| w == ["--secrets", "file"]));
         assert_eq!(&rendered[rendered.len() - 2..], &["--some-flag", "value"]);
         assert!(!rendered.iter().any(|a| a == "--start-minimized"));
 

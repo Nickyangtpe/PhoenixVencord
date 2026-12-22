@@ -6,8 +6,8 @@
 //! directly in the native GPUI `MCP` settings page (`embedded/pages.rs`).
 //!
 //! Two modes are defined:
-//! 1. `UiInteraction` (recommended): interact through native client UI.
-//! 2. `ApiRequest` (risky): HTTP user-API requests behind a hard server-side
+//! 1. `UiInteraction` (beta): interact through native client UI.
+//! 2. `ApiRequest` (default): HTTP user-API requests behind a hard server-side
 //!    approval gate, read-only switch, scope allow-list, and loopback-only
 //!    JSON-RPC 2.0 MCP endpoint (`POST /mcp`).
 //!
@@ -67,7 +67,7 @@ pub enum McpMode {
 
 impl Default for McpMode {
     fn default() -> Self {
-        Self::UiInteraction
+        Self::ApiRequest
     }
 }
 
@@ -81,15 +81,15 @@ impl McpMode {
 
     pub fn from_str(s: &str) -> Self {
         match s {
-            "api_request" => Self::ApiRequest,
-            _ => Self::UiInteraction,
+            "ui_interaction" => Self::UiInteraction,
+            _ => Self::ApiRequest,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::UiInteraction => "UI Interaction (Recommended)",
-            Self::ApiRequest => "API Requests (Risky)",
+            Self::UiInteraction => "UI Interaction (Beta)",
+            Self::ApiRequest => "API Requests (Default)",
         }
     }
 
@@ -216,13 +216,26 @@ pub struct McpConfig {
     pub allowed_guilds: Vec<String>,
     /// Tools explicitly disabled by the user in the GPUI Tool Catalog.
     pub disabled_tools: HashSet<String>,
+    /// Skip the embedded risk warning modal when enabling the MCP server.
+    pub skip_enable_warning: bool,
+}
+
+/// Returns the default set of disabled tools (sensitive and destructive tools
+/// are disabled by default so the user must opt in from the GPUI Tools UI).
+pub fn default_disabled_tools() -> HashSet<String> {
+    catalog::catalog()
+        .tools
+        .iter()
+        .filter(|t| matches!(t.risk.as_str(), "sensitive" | "destructive"))
+        .map(|t| t.name.clone())
+        .collect()
 }
 
 impl Default for McpConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            mode: McpMode::UiInteraction,
+            mode: McpMode::ApiRequest,
             bind_port: DEFAULT_MCP_PORT,
             read_only: true,
             require_approval: true,
@@ -231,7 +244,8 @@ impl Default for McpConfig {
             allowed_users: Vec::new(),
             allowed_channels: Vec::new(),
             allowed_guilds: Vec::new(),
-            disabled_tools: HashSet::new(),
+            disabled_tools: default_disabled_tools(),
+            skip_enable_warning: false,
         }
     }
 }
@@ -815,7 +829,12 @@ pub fn load_mcp_config() -> McpConfig {
     cfg.allowed_users = read_str_list("allowed_users");
     cfg.allowed_channels = read_str_list("allowed_channels");
     cfg.allowed_guilds = read_str_list("allowed_guilds");
-    cfg.disabled_tools = read_str_list("disabled_tools").into_iter().collect();
+    if v.get("disabled_tools").is_some() {
+        cfg.disabled_tools = read_str_list("disabled_tools").into_iter().collect();
+    }
+    if let Some(b) = v.get("skip_enable_warning").and_then(Value::as_bool) {
+        cfg.skip_enable_warning = b;
+    }
     cfg
 }
 
@@ -838,6 +857,7 @@ pub fn save_mcp_config(cfg: &McpConfig) -> Result<(), String> {
         "allowed_channels": cfg.allowed_channels,
         "allowed_guilds": cfg.allowed_guilds,
         "disabled_tools": disabled_sorted,
+        "skip_enable_warning": cfg.skip_enable_warning,
     });
     let json = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
     std::fs::write(&path, json).map_err(|e| e.to_string())
@@ -1269,7 +1289,9 @@ mod tests {
             "approval_already_decided"
         );
 
-        // High-risk approval needs the typed phrase.
+        // High-risk approval needs the typed phrase (opt-in first since
+        // sensitive/destructive tools are disabled by default).
+        state.config.disabled_tools.remove("delete_message");
         let queued2 = dispatch_tool(
             &mut state,
             "delete_message",
@@ -1398,7 +1420,11 @@ mod tests {
             1,
         );
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 257);
+        let default_disabled = default_disabled_tools();
+        assert_eq!(default_disabled.len(), 36);
+        assert_eq!(tools.len(), 257 - default_disabled.len());
+        assert!(!tools.iter().any(|t| t["name"] == "delete_message"));
+        assert!(!tools.iter().any(|t| t["name"] == "block_user"));
         // Sorted by name and carrying annotations + inputSchema.
         let names: Vec<&str> = tools
             .iter()
@@ -1457,5 +1483,17 @@ mod tests {
         assert!(resp.starts_with("HTTP/1.1 200 OK"));
         assert!(resp.contains("phoenix-vencord-mcp"));
         assert!(!resp.contains("Access-Control-Allow-Origin"));
+    }
+
+    #[test]
+    fn default_mode_is_api_request_and_skip_warning_defaults_false() {
+        let cfg = McpConfig::default();
+        assert_eq!(cfg.mode, McpMode::ApiRequest);
+        assert_eq!(McpMode::default(), McpMode::ApiRequest);
+        assert_eq!(McpMode::from_str("unknown"), McpMode::ApiRequest);
+        assert_eq!(McpMode::from_str("ui_interaction"), McpMode::UiInteraction);
+        assert_eq!(McpMode::UiInteraction.label(), "UI Interaction (Beta)");
+        assert_eq!(McpMode::ApiRequest.label(), "API Requests (Default)");
+        assert!(!cfg.skip_enable_warning);
     }
 }

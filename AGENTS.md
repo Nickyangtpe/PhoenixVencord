@@ -1,5 +1,11 @@
 # AGENTS.md — PhoenixVencord 工作規則
 
+> **最高優先級鐵律（開工必讀、全程遵守）**：
+> 1. **自己即時更新 `HANDOFF.md` 與 `TODO.md`**：每取得一個關鍵發現、完成一個子步驟、變更設計或跑完一次測試，**當下就必須主動、即時寫進 `HANDOFF.md`（`## 目前進行中`）並同步更新 `TODO.md`**，絕對不能等到階段結束或等使用者提醒才補寫，更不能只留在對話裡。
+> 2. **開工先對焦 `HANDOFF.md` 與 `TODO.md`**：每次開始或接續工作前先讀這兩份文件，沿著已記錄的進度與結論繼續，避免失焦或重複研究。
+> 3. **每次 release build 完成後，必須立刻更新 `local/PhoenixVencord-Beta/`**：只要執行了 `cargo build --release` 建置 `pv_loader.dll`、`pv-shim.exe`、`pv-launcher.exe`（同步複製為 `PhoenixVencord.exe`）、`pv-inject.exe` 或 `pv-proxy.exe`，**當下就必須把對應的新產物複製覆蓋到 `local/PhoenixVencord-Beta/`** 並回報檔案大小與修改時間，絕不可漏更新。
+> 4. **嵌入式 GPUI 介面不限於 Discord 原生元件**：實作插件／MCP／設定介面時，**不要受限於 Discord 原本既有的 UI 元素**；若原生元件樣式、互動（例如需要真正的勾選框 Checkbox、多欄排版、自訂控制項）或行為不敷使用，應直接以 GPUI primitives 自行繪製／新增自訂元件。
+
 本檔案是給在此 repo 工作的代理（AI 或人類）遵守的規則。動手前先讀完 `README.md`、`HANDOFF.md`（目前交接報告與重要資源清單）、`TODO.md`（待辦清單與目前主線）與本檔。
 
 ## 任務目標

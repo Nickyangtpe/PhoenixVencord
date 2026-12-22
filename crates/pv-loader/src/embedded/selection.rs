@@ -117,9 +117,14 @@ impl Selection {
     }
 
     pub fn select(&self, page: Option<VencordPage>) {
-        self.page
-            .store(page.map_or(0, VencordPage::number), Ordering::Release);
+        let next = page.map_or(0, VencordPage::number);
+        let prev = self.page.swap(next, Ordering::AcqRel);
         self.owner.store(0, Ordering::Release);
+        if prev != next && next != VencordPage::Mcp.number() {
+            // Dismiss transient risk-warning modal whenever navigating away from MCP.
+            let _ = pv_core::close_modal("mcp_enable_risk_warning");
+            super::modal::reset_checkbox_state();
+        }
     }
 
     pub fn current(&self) -> Option<VencordPage> {

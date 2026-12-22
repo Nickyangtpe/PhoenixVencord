@@ -4,21 +4,115 @@
 > `local/notes/handoff-archive-2026-12-21.md`（`local/` 不進 git）。每次完成一個小階段就更新
 > `## 目前進行中`，並同步修剪 `TODO.md`。
 
-最後更新：2026-12-21
+最後更新：2026-12-22
 
-## 目前進行中（重構 `UiInteraction` 為純行程內嵌入式 AccessKit UI 讀寫）
+## 目前進行中（MCP UI / 設定整合與嵌入式 AccessKit Beta）
+
+- **修復警告視窗殘留、側欄圖示閃跳、移除冗長 Hint（2026-12-22，Build #43）**：
+  - `crates/pv-loader/src/embedded/selection.rs`、`crates/pv-loader/src/embedded/sidebar.rs`、`crates/pv-loader/src/embedded/modal.rs`：
+    - 切換離開 MCP 分頁、或關閉再重開 Discord Settings 落在非 carrier 分頁時，立即關閉暫態 `mcp_enable_risk_warning` modal 並呼叫 `modal::reset_checkbox_state()`；`open_mcp_risk_warning_modal()` 開啟前亦重置 checkbox 狀態，避免警告視窗跨開啟設定殘留重複出現。
+    - `sidebar.rs` 新增 `CACHED_ICONS` 與 `pick_and_cache_icon()`，快取每個 `VencordPage` 已取得之最高優先級 icon ID，防止切換選項瞬間 Discord 重建部分側欄項目時圖示亂跳。
+  - `crates/pv-loader/src/embedded/pages.rs`：刪除 Vencord 主頁 `Hint: Changes save immediately to PV_CONFIG. Built-in plugins: ... | Theme: ...` 文字與不再使用的變數。
+  - 已驗證：`cargo test -p pv-loader --offline -- --test-threads=1`（**86 passed, 0 failed**）、`cargo build --release -p pv-loader --offline`（Build #43），並已同步覆蓋至 `local/PhoenixVencord-Beta/pv_loader.dll`（4,169,216 bytes / `2026/12/22 19:02:26`）。
+- **更新 MCP 風險警告視窗文案（2026-12-22，Build #41）**：
+  - `crates/pv-loader/src/embedded/pages.rs`（`open_mcp_risk_warning_modal`）：將標題改為 `"Enable Local MCP Server? (Self-Bot & Ban Risk)"`，內文以 **Self-Bot 違反 ToS、可能導致帳號停權或永久封禁** 為主軸，並補充本機 AI/MCP 客戶端可讀取訊息、頻道與帳號資料的隱私風險與防護建議。
+  - 已驗證：`cargo build --release -p pv-loader --offline`（Build #41），並已同步覆蓋至 `local/PhoenixVencord-Beta/pv_loader.dll`（4,168,704 bytes / `2026/12/22 18:54:42`）。
+- **修復 MCP 工具 2 欄卡片長度與高度對齊（2026-12-22，Build #40）**：
+  - `crates/pv-loader/src/embedded/pages.rs`：
+    - `UI Interaction (Beta)` 子類別與 `API Requests (Default)` 類別內的 2 欄工具卡片原本只設 `grow = 1.0`（缺少 `shrink = 1.0` 與 `width = Length::Fraction(0.5)`），導致 GPUI/Taffy 以文字內容寬度為 `flex-basis` 計算而出現左右寬度不一、換行高度不一的問題。
+    - 已比照 `build_plugin_grid_rows` 幫每張工具卡片與單數尾端 spacer 補上 `width = Some(Length::Fraction(0.5))`、`shrink = Some(1.0)`、`min_width = Some(Length::Px(0.0))`、`height = Some(Length::Px(54.0))`，並幫列容器加上 `min_width = Some(Length::Px(0.0))`，確保左右兩欄嚴格 50/50 等寬、等高對齊。
+  - 已驗證：`cargo test -p pv-loader --offline -- --test-threads=1`（**86 passed, 0 failed**）、`cargo build --release -p pv-loader --offline`（Build #40）、並已同步覆蓋至 `local/PhoenixVencord-Beta/pv_loader.dll`（4,168,704 bytes / `2026/12/22 18:50:36`）。
+- **精簡 MCP 介面 + Build label 改為頁尾小字（2026-12-22，Build #38）**：
+  - `crates/pv-loader/src/embedded/pages.rs`：
+    - Vencord 主頁的 `PhoenixVencord · Build #...` 從獨立 `build_badge` 移到頁面最底部，改為 `11px` 灰色小字 (`build_footer`)。
+    - 精簡 MCP 主畫面：移除重複又雜亂的 4 格 KPI 卡片列（`TOKEN`/`PENDING`/`TOOLS`/`REGISTRY`）與多餘 mode badge，將頂部合併成單一緊湊列（狀態徽章 + `Endpoint · Token` 單行摘要 + `Start/Stop Server` 按鈕）。
+    - 移除 `Scope Allow-List` 底部多餘的 `Open Tool Catalog (Enable / Disable Tools) ->` 按鈕，並精簡 `Mode`、`Read-Only Mode`、`Require Approval`、`Audit Log` 與 `Tool Permissions` 的冗長說明文字。
+  - 已驗證：`cargo test -p pv-loader --offline -- --test-threads=1`（**86 passed, 0 failed**）、`cargo build --release -p pv-loader --offline`（Build #38）、並已同步覆蓋至 `local/PhoenixVencord-Beta/pv_loader.dll`（4,169,728 bytes / `2026/12/22 18:46:47`）。
+- **Tools 分頁與警告視窗改用自訂 GPUI 勾選框 + 2 欄排版 + 修復勾選狀態跳動（2026-12-22，Build #36）**：
+  - `AGENTS.md` 新增鐵律 #4：**嵌入式 GPUI 介面不限於 Discord 原生元件**，需要真正的勾選框、多欄排版或自訂控制項時直接以 GPUI primitives 自行繪製。
+  - `crates/pv-loader/src/embedded/modal.rs`：警告視窗的 `"Don't show this warning again"` 從 `[x] / [ ]` 文字改為真正的自訂 GPUI `16×16` 勾選框（已勾選填滿 `#5865f2` + `✓`）。
+  - `crates/pv-loader/src/embedded/pages.rs`：
+    - 新增自訂 GPUI `build_checkbox(b, checked, indeterminate, click)` 元件（支援 `✓` 與部分選取 `–`），全面取代 `Tools` 分頁上所有頂層／子類別／工具的 Discord 原生 `switch_only`。
+    - 所有 `Tools` 勾選切換從 `handle_switch`（依賴 Discord 原生 Switch 回傳值）改走 `handle_click` 直接在 `mcp_state().lock()` 內原子翻轉 `disabled_tools`，徹底消除開關動畫與快取狀態導致的「狀態一直跳」問題；工具卡片整列可點擊，且不再重複掛載子元件 click key。
+    - `UI Interaction (Beta)` 子類別與 `API Requests (Default)` 類別內的工具清單改為 **2 直欄（multi-column grid）** 排版，每格左側為勾選框、右側為標題（含風險 badge）與小字工具 ID。
+  - 已驗證：`cargo test -p pv-loader --offline -- --test-threads=1`（**86 passed, 0 failed**）、`cargo build --release -p pv-loader --offline`（Build #36）、並已同步覆蓋至 `local/PhoenixVencord-Beta/pv_loader.dll`（4,174,336 bytes / `2026/12/22 18:43:46`）。
+- **已定位「切換到 Phoenix 要求重新登入」與「開機自啟仍開原版 Discord」兩個根因（2026-12-22，唯讀確認）**：
+  1. **重新登入根因**：`crates/pv-shim/src/lib.rs`（`injector_args` / `spawn_direct_uninjected`）與 `crates/pv-launcher/src/main.rs`（`inject_args`）硬編碼傳入 `--no-store --secrets file`，強制 Phoenix 忽略 OS keychain（Windows 認證管理員）與本地 store。`Discord-original.exe`（`2.0.101989`）`0x14b21260` 說明字串明確記載預設使用 OS keychain（`--secrets auto`）。
+  2. **開機自啟根因**：唯讀檢查 `HKCU:\Software\Microsoft\Windows\CurrentVersion\Run` 顯示 `Discord` 值指向 `"%LOCALAPPDATA%\Discord\Update.exe" --processStart Discord.exe --process-start-args "--start-inactive"`（`SquirrelSetup.log` 證實 2026-12-22 啟動了 `app-1.0.9275\Discord.exe`）。先前 `pv-shim` 僅 shim `Discord.exe`、`phoenix-*\Discord.exe`、`app-*\updater_launcher.exe`，未涵蓋 `Update.exe`。
+  - 修復方向與已完成實作（2026-12-22）：
+    - 已移除 `crates/pv-shim/src/lib.rs`（`injector_args`、`spawn_direct_uninjected`）與 `crates/pv-launcher/src/main.rs`（`inject_args`）硬編碼的 `--no-store --secrets file`，讓 Phoenix 回到官方預設 `--secrets auto`（OS keychain）與正常本地 store。
+    - 已在 `crates/pv-shim/src/lib.rs` 新增 root `Update.exe`（備份 `Update-original.exe`）純檔案 shim（`ShimRole::Update`、`run_update_shim`、`ensure_child_shim`、`auto-inject.json` 選填 `update` 欄位、`uninstall_auto_inject` 還原、`auto_inject_status` / `self_heal_needed` 偵測），不碰 registry 即可攔截開機自啟的 `Update.exe --processStart Discord.exe --process-start-args "--start-inactive"`。
+    - 測試結果：`cargo test -p pv-shim -p pv-launcher --offline`：**`pv-launcher` 22 passed / 0 failed / 1 ignored、`pv-shim` 21 passed / 0 failed**（含新增 `shims_and_restores_root_update_exe`）；`cargo build --release -p pv-shim -p pv-launcher --offline` 成功。
 
 ### 正在做什麼
-- 依使用者明確指示，已將 `UiInteraction` mode 從外部 `IUIAutomation` COM / `HWND` / `PostMessageW` **全面重構為純行程內嵌入式 AccessKit UI 讀寫**：
-  - `crates/pv-loader/src/embedded/ui_accesskit.rs`：hook `0xf0a01a0`（`accesskit_update`，即使 `win+0x1988 == 0xff` 仍會收到 live `TreeUpdate`）與 `0xda494c9`（`AdapterInner::new`，擷取 `ActionHandler` fat pointer 供 `vtable+0x18` `do_action` 分派）。
-  - `crates/pv-loader/src/embedded/mcp/ui_backend.rs`：移除所有 `IUIAutomation` / `HWND` / `PostMessageW` 程式碼，改由 `EmbeddedAccessKitDriver` 讀取行程內節點快取並分派 `ActionKind`（`Click`/`Focus`/`ScrollIntoView`/`SetValue`）。
-  - `crates/pv-loader/src/embedded.rs` 已註冊 `ui_accesskit::install(base)`；`crates/pv-loader/src/embedded/mcp/exec.rs` 已改用 `EmbeddedAccessKitDriver`。
-- **最新檢查結果**：`cargo test --workspace --offline` 全綠（`pv-core` 9、`pv-inject` 2、`pv-launcher` 22、`pv-loader` 84、`pv-plugins` 66、`pv-proxy` 4、`pv-shim` 20），`cargo build --release -p pv-loader --offline` 成功（僅既有 `switch_row_len` dead_code warning）。
-- **接下來**：部署 `target\release\pv_loader.dll` 到 `local/iso-bundle/`，在隔離複本 `local/phoenix-iso-test/Discord.exe` 實測：
-  1. 確認 `ui_accesskit` hook 命中並檢視 `[ak]` / `[ak-probe]` 日誌以鎖定 `accesskit::Node` (`0x80` bytes) 的確切欄位偏移與 `PropertyId`。
-  2. 確認 `UiInteraction` 模式下的工具回傳、`disabled_tools` 過濾與詳細審計日誌。
-  3. 測完立即停止複本行程並把實測結果寫回 `docs/technical/mcp-ui-mode-2.0.101989.md` 與 `HANDOFF.md`。
-- GPUI `MCP` 分頁介面重構（`crates/pv-loader/src/embedded/pages.rs`，含 `Tools` 31 分類可展開工具開關）已更新於工作區，依規則待使用者確認後再 commit。
+- 已完成使用者要求的 MCP UI 與設定整合更新：
+  - **預設模式與標籤調整**（`crates/pv-loader/src/embedded/mcp.rs`、`crates/pv-loader/src/embedded/pages.rs`）：
+    - `1. UI Interaction (Recommended)` 改為 **`1. UI Interaction (Beta)`**。
+    - `2. API Requests (Risky)` 改為 **`2. API Requests (Default)`**，並將 `McpMode::default()` 與 `McpConfig::default().mode` 改為 `McpMode::ApiRequest`。
+  - **開啟 MCP 嵌入式風險提示 MessageBox**（`crates/pv-loader/src/embedded/pages.rs`、`crates/pv-loader/src/embedded/modal.rs`）：
+    - 點擊 Start Server 開啟 MCP 時，若 `skip_enable_warning == false`，會先彈出嵌入式 GPUI `ModalDef`（`mcp_enable_risk_warning`）提醒風險，並提供 `"Don't show this warning again"`（不再提示）勾選框；確認後才啟動 MCP server，若勾選則持久化寫入 `mcp-settings.json` 的 `skip_enable_warning`。
+    - 修正 `modal.rs` `KEY_MODAL_BACKDROP` 點擊遮罩關閉時一併重設 `MODAL_CHECKBOX_STATE`。
+  - **Tools 分頁改為分離 `UI` 與 `API` 兩大種類並預設展開 UI 工具**（`crates/pv-loader/src/embedded/pages.rs`）：
+    - 在 `Tools (enabled/total)` 分頁中，拆分為兩個獨立區塊：**`1. UI Interaction Tools (Beta)`**（預設展開 `MCP_UI_GROUP_EXPANDED = true`，含整組與個別開關 `KEY_MCP_UI_GROUP_TOGGLE` / `KEY_MCP_UI_TOOL_TOGGLE_BASE`）與 **`2. API Request Tools (Default)`**（依類別可展開/收合，含 `Enable All / Disable All / Expand All / Collapse All` 工具列、類別開關與個別工具開關）。
+    - 調整 `KEY_MCP_TOOL_TOGGLE_BASE = 5000`、`KEY_MCP_UI_TOOL_TOGGLE_BASE = 5500` 避免與 `KEY_PLUGIN_TOGGLE_BASE`/`KEY_PLUGIN_SELECT_BASE` 衝突。
+    - 每個工具列皆顯示：`Display Title`（例如 `Send Message`）+ 小字 `tool.name`（例如 `send_message`）+ `UI` / 風險標籤 + 獨立唯一 ID 的開關（`pv_mcp_ui_tl_sw_{name}` / `pv_mcp_tl_sw_{name}` / `pv_mcp_cat_sw_{cat_idx}`），且所有工具直接列出並預設開啟（`disabled_tools` 預設為空），無需手動編輯 `mcp-settings.json`。
+    - 在 `Overview & Safety` 的 `Scope Allow-List` 卡片新增 **`Open Tool Catalog (Enable / Disable Tools) ->`** 按鈕，方便直接跳轉至 `Tools` 分頁。
+  - **規範強化**（`AGENTS.md`）：已將「自己即時更新 `HANDOFF.md` 與 `TODO.md`」與「開工先對焦 `HANDOFF.md` 與 `TODO.md`」置頂於 `AGENTS.md` 最上方最高優先級鐵律欄位。
+  - **追蹤 `RichTextState` 文字插入函式（`0xb2df5c0`）**：
+    - `0x5fc36c0` 為 `chat::ComposerNewline` listener（插入 `"\n"` `0x14921fd8`, len=`1`）。
+    - 呼叫 `0xb2df5c0(state: &mut RichTextState, text_ptr: *const u8, text_len: usize, emit_cx: &EmitCtx)`，其中 `emit_cx` 為 `{ [0x00]: cx, [0x08]: cloned_handle (via 0xb8f97a0) }`。
+    - `0xb2db160(r12: &RichTextState)` 回傳 `(cursor_start: [r12+0x1c0], cursor_end: [r12+0x1c8])`；`[r12+0x38]` 與 `[r12+0x40]` 為 `(text_ptr, text_len)`。
+  - **已實作 `RichTextState::replace_range` (`0xb2e1000`) + `chat::ComposerSubmit` 串接（2026-12-22，待 live 驗證）**：
+    - `crates/pv-loader/src/embedded/ui_accesskit.rs`：新增 `RVA_RICH_TEXT_REPLACE_RANGE` (`0x0b2e_1000`)、`RVA_ENTITY_MAP_LEASE` (`0x0b8e_d1a0`)、`RICH_TEXT_STATE_TYPE_ID` (`0x3506_f3ce_1040_e63f, 0x960c_a65a_8c99_8c7a`)、`CHAT_PANE_RICH_TEXT_ENTITY_OFFSET` (`0x1aa8`)、`PendingGpuiAction::ComposerSendText(String)` 與 `dispatch_gpui_composer_send_text(content)`。
+    - 執行時會先檢查 `cx.entities + 0x48` lease 旗標為 0，透過 `EntityMap::lease` 取得並以 `vtable + 0x18` (`TypeId`) 確認為 `RichTextState` 後才呼叫 `replace_range` 寫入文字，並立刻還原 `lease_flag`；成功注入後才派發 `chat::ComposerSubmit`。
+    - `crates/pv-loader/src/embedded/mcp/ui_backend.rs`：`EmbeddedAccessKitDriver::send_chat_message` 改為 `Focus` + `dispatch_gpui_composer_send_text(content)`（移除已知無效的 `SetValue` + `Click`）。
+    - `cargo test -p pv-loader --offline -- --test-threads=1`：**86 passed, 0 failed**。
+    - 已將最新 release 產物同步複製至 `local/PhoenixVencord-Beta/`（`pv_loader.dll` 4,153,344 bytes / 2026-12-22 18:11:51；`pv-shim.exe` 751,616 bytes / 07:30:22；`pv-launcher.exe` 與 `PhoenixVencord.exe` 1,482,240 bytes / 07:30:24），並已將「每次 release build 後必須立即更新 `local/PhoenixVencord-Beta/`」寫入 `AGENTS.md` 最上方鐵律。
+  - **已確認 `0xb2e1000` (`RichTextState::replace_range`) 完整 7 參數 ABI（2026-12-22）**：
+    - `rcx`: `&mut RichTextState`
+    - `rdx`: `start: usize`（byte offset，clamp 到 `[rcx + 0x40]`）
+    - `r8`: `end: usize`（byte offset，clamp 到 `[rcx + 0x40]`）
+    - `r9`: `text_ptr: *const u8`
+    - `[rsp + 0x20]`: `text_len: usize`
+    - `[rsp + 0x28]`: `flag0: u8`（`0`）
+    - `[rsp + 0x30]`: `flag1: u8`（`0`）
+    - 驗證自 `0xb2df73a..0xb2df751` 呼叫點與 `0xb2e1125` (`mov r8, [rbp+0xf0]`) / `0xb2e114f` (`call 0xb3ea1b0(out, text_ptr, text_len)`) / `0xb2e121d` (`movzx ecx, byte ptr [rbp+0xf8]`)。
+    - 另確認 `0xb8ed1a0(&mut cx.entities, slot, gen)` 為 GPUI `EntityMap::lease`；若直接使用需與 `entities` 的借用計數配對歸還，或透過 `cx` 正常派發。
+- **最新靜態驗證（2026-12-22）**：
+  - 確認 `crates/pv-loader/src/embedded/ui_accesskit.rs` 的 `RVA_ACTION_VT_QUICK_SWITCHER` (`0x1720_f128`)、`RVA_ACTION_VT_JUMP_TO_GUILD` (`0x1720_e4e8`)、`RVA_ACTION_VT_COMPOSER_SUBMIT` (`0x1490_1450`) 皆為正確的 dispatch vtable（`+0x18` 以 hidden sret `rcx` 寫入 16-byte `TypeId`）。
+  - 追蹤 `chat::ComposerSubmit` listener (`0x5f66d10`) 完整鏈：`0x5f66d10` → `0x5f15360`（解析 `Entity<ChatPaneView>`）→ `0x5fc5de0` → `jmp 0x617d51a`。
+  - 在 `0x617d51a` 內直接確認：`ChatPaneView + 0x1aa8` 為 `EntityId`（`[rsi+0x1aa8]`, `[rsi+0x1aac]`），經 `0xb8ed1a0(&mut cx.entities, slot, gen)` 解析出 `r12 = *mut RichTextState` 後：
+    - `0x617d58c..0x617d599`: 取 `r13 = [r12+0x38]`, `rbp = [r12+0x40]`, `rax = 0xb2db160(r12)` 呼叫 `0xa130980(r13, rbp, rax)`；
+    - 回傳 `0` 時走 `0x617d638` → `0x5ee9ec4` 送出訊息！
+  - 已確認 `Window::dispatch_event` (`0xb95c030`) 的入口：`rcx = window`、`rdx = &PlatformInput`（`[rdx]` 為 enum discriminant）、`r8 = cx`。
+  - 另確認 `ui_accesskit.rs` 的 `RVA_ACTION_VT_QUICK_SWITCHER` / `RVA_ACTION_VT_JUMP_TO_GUILD` 原本就是正確的，已同步修正 `HANDOFF.md` 與 `docs/technical/mcp-ui-mode-2.0.101989.md` 的舊敘述。
+- **全介面化 MCP 設定、`UI`/`API` 雙主類與子類別、預設關閉敏感工具與 Build #32 建置完成（2026-12-22）**：
+  - `crates/pv-loader/src/embedded/mcp.rs`：新增 `default_disabled_tools()`（預設停用 36 個 `sensitive` 與 `destructive` 工具；其餘 221 個工具預設啟用），`load_mcp_config()` 在舊設定缺少 `disabled_tools` 欄位時保留預設值。
+  - `crates/pv-loader/src/embedded/mcp/ui_backend.rs`：新增 `ui_tool_subcategory()`（`Profile & Account`、`Guilds & Channels`、`Direct Messages`、`Messages`）。
+  - `crates/pv-loader/src/embedded/pages.rs`：
+    - `Scope Allow-List` 改為全介面管理（`Users` / `Channels` / `Guilds` 切換分頁、數字 ID 輸入框支援 Ctrl+V、`Add` / `Clear` / 個別 `×` 刪除），不再要求手動編輯 `mcp-settings.json`。
+    - `Tools` 分頁重構為 **`UI Interaction (Beta)`** 與 **`API Requests (Default)`** 兩大主類別（各有獨立展開/收合與總開關），每個主類別底下再細分子類別（各有展開/收合與子類別開關）；單一工具列排版改為左側顯示功能名稱（含風險標籤）、右側小字顯示工具 ID 與開關；新增 `Reset Defaults` 按鈕。
+    - Vencord 主頁 `sig_banner` 升級為 `build_badge` 顯示 `PhoenixVencord · Build #32 (...)`。
+  - 測試與建置結果：
+    - `cargo test -p pv-loader --offline -- --test-threads=1`：**86 passed, 0 failed**。
+    - `cargo build --release -p pv-loader --offline`：成功（`target/release/pv_loader.dll`，4,148,224 bytes，2026-12-22 17:29:09，`build_count = 32`）。
+    - 確認既有 `target/release/pv-shim.exe`（751,616 bytes，07:30:22）與 `target/release/pv-launcher.exe`（1,482,240 bytes，07:30:24）皆已包含先前修復。
+- **最新檢查與 Build 狀態（2026-12-22）**：
+  - `TODO.md` 已依使用者要求完整寫入：全介面化 MCP 設定（零手動編輯 JSON）、`Tools` 分頁簡潔 UI（`UI` 與 `API` 雙主類、各主類下再細分子類別、每層與每個工具皆可開關、左側功能名稱 + 右側小字 ID）、敏感工具預設關閉／一般工具預設開啟、`PV_BUILD_COUNT`/`PV_BUILD_ID` 在 Vencord 介面顯示確認，以及核對最新 release build 是否包含所有變更。
+  - 確認 `crates/pv-loader/build.rs` 已自動產生 `PV_BUILD_COUNT`、`PV_BUILD_ID`、`PV_BUILD_LABEL`，且 `crates/pv-loader/src/embedded/pages.rs` 第 1730–1735 行已將 `concat!("PhoenixVencord · ", env!("PV_BUILD_LABEL"))` 放進 Vencord 主頁 `sig_banner`（待重新確認實際畫面與最新 build 時間戳）。
+  - `cargo test -p pv-loader --offline -- --test-threads=1`：**86 passed, 0 failed**（含新增 `default_mode_is_api_request_and_skip_warning_defaults_false`）。
+  - `cargo build --release -p pv-loader --offline`：成功。
+- **尚未完成 / 待後續處理**：
+  - `UiInteraction (Beta)` 模式下的 `nav::QuickSwitcher` 與 `chat-composer` 真實送訊（`POST /messages`）仍待後續隔離實測驗證（詳見下方技術紀錄與 `TODO.md`）。
+  - 本次包含 `pages.rs`、`modal.rs` UI 變更，依 `AGENTS.md` 規則待使用者確認後再行 commit & push。
+
+### 既有嵌入式 AccessKit (`UiInteraction` Beta) 研究與進度紀錄
+- `crates/pv-loader/src/embedded/ui_accesskit.rs`：
+  - 動態掃描 `DispatchTree`（`[window + 0xad0]` 節點陣列、stride `0x80`、`[node + 0x30/0x38]` listeners、entry `0x20` bytes：`+0x00` closure obj、`+0x08` vtable、`+0x10..0x20` `TypeId`）。
+  - 已實測命中 `nav::QuickSwitcher`（`0xbf26_ddeb_900b_c320`, `0x0c72_4280_1b5c_f6ee`）位於 **node 16**（`fn_rva = 0xb89a810`）。
+  - 已實測命中 `chat::ComposerSubmit`（`0xb49f_a654_50be_7f13`, `0xa867_f8ac_3bfd_0108`）位於 **node 1860 / 1877**（`method_rva = 0x5f66d10`）。
+  - Live 實測已確認 `chat-composer` 的 AccessKit `actions=0x2`（僅支援 Focus），`ActionKind::SetValue`（`0x14`）被 GPUI `handle_accessibility_action`（`0xb963fa0`）忽略，導致 `RichTextState`（`ChatPaneView + 0x1aa8`）為空、`ComposerSubmit` 不觸發 `POST /messages`。
+  - 後續改用 GPUI `Window::dispatch_event`（`0xb95c030`）或 `RichTextState`（`0x5fc36c0` / `0xb2df5c0`）寫入文字並觸發 `chat::ComposerSubmit`。
 
 ### 剛完成的實測與關鍵發現（`Discord.exe` `2.0.101989`，2026-12-22）
 - **已實作行程內 Gateway `READY` / `GUILD_CREATE` / `GUILD_UPDATE` / `CHANNEL_CREATE` 被動索引（零 REST、零 token）**：
@@ -42,8 +136,8 @@
   - **關鍵逆向發現：`dispatch_action_on_node` (`0xb96a100`) 與 `DispatchTree::dispatch_path` (`0xcf9e590`) 完整機制**：
     - `0xb96a100`（callers: `0xb8964d9`, `0xb95f446`, `0xb9690bd`）先呼叫 `0xcf9e590` 沿 `[window + 0xa80 + 0x50]`（stride `0x80`，長度 `[window + 0xa80 + 0x58]`，offset `+0` `has_parent: u8`、`+8` `parent_id: usize`）建立從目標節點往上走到根節點的 `dispatch_path`。
     - 接著呼叫 `action_vtable + 0x18` 取 `TypeId`，先查 `cx + 0x3e8`（`global_action_listeners` hash table），再沿 `dispatch_path` 派發至 `window + 0x2f20` 的 node listeners。
-    - 已確認 `nav::QuickSwitcher` 的正確 `dyn gpui::Action` vtable 是 **`0x1724b398`**（`+0x18` `name() = 0x8db5a00` 回傳 `"nav::QuickSwitcher"`，size=`0`, align=`1`），而 `0x1720f128` 是另一張含 `type_id` (`0x8ac8e80`) 的 metadata/helper vtable（`+0x18` = `type_id`，`+0x20` = `name`），**兩張 vtable layout 不同**，之前呼叫 `dispatch_action_on_node` 傳入 `0x1720f128` 因此無法匹配 `TypeId`！
-    - 同理 `nav::JumpToGuild` 的 `dyn Action` vtable 在 `0x1724a758`，metadata vtable 在 `0x1720e4e8`。
+    - **已驗證修正（2026-12-22）**：`dispatch_action_on_node` (`0xb96a100`) 呼叫 `[action_vtable + 0x18]` 並傳入 `rcx = &mut TypeId`（sret），實測反組譯證實 `0x1720_f128 + 0x18 = 0x8ac8e80` 寫入 `nav::QuickSwitcher` TypeId（`0xbf26ddeb900bc320, 0x0c7242801b5cf6ee`）、`0x1490_1450 + 0x18 = 0x61318f0` 寫入 `chat::ComposerSubmit` TypeId（`0xb49fa65450be7f13, 0xa867f8ac3bfd0108`），因此 **`0x1720_f128` / `0x1720_e4e8` / `0x1490_1450` 才是正確的 dispatch vtable**（`0x1724_b398` / `0x1724_a758` 的 `+0x18` 是 `name()`，不可傳給 `0xb96a100`）。
+    - 同理 `chat::ComposerSubmit` listener (`0x5f66d10`) 比對 `[action_vtable + 0x18]` 後呼叫 `0x5f15360`。
   - 測完已停止 `local/phoenix-iso-test/Discord.exe` 並還原 `local/iso-bundle/mcp-settings.json` 至 `api_request` / `require_approval: true`。
 - **自動定位與 Build ID（2026-12-22）**：
   - `crates/pv-loader/build.rs`：每次建置自動遞增 `target/.pv_build_count` 並產生 FNV-1a 短雜湊，透過 `PV_BUILD_COUNT` / `PV_BUILD_ID` / `PV_BUILD_LABEL` 編譯期注入，顯示於 Vencord 分頁（`pages.rs`）。

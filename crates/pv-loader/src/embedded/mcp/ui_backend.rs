@@ -76,6 +76,18 @@ pub trait UiDriver {
     fn send_chat_message(&self, content: &str) -> Result<(), ApiError>;
 }
 
+pub fn ui_tool_subcategory(name: &str) -> &'static str {
+    match name {
+        "get_current_user" => "Profile & Account",
+        "get_basic_guild" | "get_guild" | "list_guild_channels" => "Guilds & Channels",
+        "list_private_channels" | "get_channel" | "open_dm" | "get_dm_channel" => {
+            "Direct Messages"
+        }
+        "list_messages" | "send_message" => "Messages",
+        _ => "Other",
+    }
+}
+
 pub fn is_supported_ui_tool(name: &str) -> bool {
     matches!(
         name,
@@ -764,9 +776,19 @@ impl UiDriver for EmbeddedAccessKitDriver {
     }
 
     fn send_chat_message(&self, content: &str) -> Result<(), ApiError> {
-        let composer_id = match Self::find_node(|n| n.author_id == "chat-composer") {
-            Ok(id) => id,
-            Err(_) => {
+        let composer = ui_accesskit::cached_nodes()
+            .into_iter()
+            .rev()
+            .find(|n| n.author_id == "chat-composer");
+        let composer_id = match composer {
+            Some(n) => {
+                crate::abi_log(format!(
+                    "[ak-cmp] found composer id={:#x} role={:#x} actions={:#x} val={:?} name={:?}",
+                    n.id, n.role, n.actions, n.value, n.name
+                ));
+                n.id
+            }
+            None => {
                 // Dump candidate input nodes so we can see how the composer is exposed.
                 let nodes = ui_accesskit::cached_nodes();
                 let mut shown = 0;
@@ -795,8 +817,8 @@ impl UiDriver for EmbeddedAccessKitDriver {
         };
         crate::abi_log(format!("[ak-cmp] sending via composer id={composer_id:#x}"));
         Self::dispatch(composer_id, ActionKind::Focus, None)?;
-        Self::dispatch(composer_id, ActionKind::SetValue, Some(content))?;
-        Self::dispatch(composer_id, ActionKind::Click, None)
+        let _ = ui_accesskit::dispatch_gpui_composer_send_text(content);
+        Ok(())
     }
 }
 

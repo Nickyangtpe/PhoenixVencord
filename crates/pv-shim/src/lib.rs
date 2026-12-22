@@ -39,6 +39,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub const SHIM_FILENAME: &str = "pv-shim.exe";
 pub const BACKUP_FILENAME: &str = "Discord-original.exe";
+pub const UPDATE_EXE_FILENAME: &str = "Update.exe";
+pub const UPDATE_BACKUP_FILENAME: &str = "Update-original.exe";
 pub const PHOENIX_BACKUP_FILENAME: &str = "Discord-original.exe";
 pub const LEGACY_BACKUP_FILENAME: &str = "Discord.exe.pv-backup";
 pub const APP_UPDATER_EXE: &str = "updater_launcher.exe";
@@ -324,6 +326,9 @@ pub enum ShimRole {
     Root {
         discord_dir: PathBuf,
     },
+    Update {
+        discord_dir: PathBuf,
+    },
     Phoenix {
         discord_dir: PathBuf,
         phoenix_dir: PathBuf,
@@ -379,6 +384,11 @@ pub fn resolve_shim_role(exe: &Path) -> ShimRole {
                 app_dir: parent,
             };
         }
+    }
+    if file == "update.exe" {
+        return ShimRole::Update {
+            discord_dir: parent,
+        };
     }
     ShimRole::Root {
         discord_dir: parent,
@@ -586,9 +596,6 @@ pub fn injector_args(phoenix_exe: &Path, loader_dll: &Path, client_args: &[Strin
         phoenix_exe.as_os_str().to_os_string(),
         loader_dll.as_os_str().to_os_string(),
         "--".into(),
-        "--no-store".into(),
-        "--secrets".into(),
-        "file".into(),
     ];
     args.extend(
         client_args
@@ -788,9 +795,18 @@ fn write_state(
     official_size: u64,
     shim_sha256: &str,
     shim_size: u64,
+    update: Option<&ShimRecord>,
     phoenix: &[ShimRecord],
     app: &[ShimRecord],
 ) -> Result<(), String> {
+    let update_json = update.map(|r| {
+        serde_json::json!({
+            "version": r.version,
+            "official_sha256": r.official_sha256,
+            "official_size": r.official_size,
+            "shim_sha256": r.shim_sha256,
+        })
+    });
     let value = serde_json::json!({
         "scheme": 1,
         "discord_dir": discord_dir.to_string_lossy(),
@@ -799,6 +815,7 @@ fn write_state(
         "official_size": official_size,
         "shim_sha256": shim_sha256,
         "shim_size": shim_size,
+        "update": update_json,
         "phoenix": shim_records_to_json(phoenix),
         "app": shim_records_to_json(app),
     });
@@ -815,6 +832,7 @@ struct AutoState {
     shim_sha256: String,
     #[allow(dead_code)]
     shim_size: u64,
+    update: Option<ShimRecord>,
     phoenix: Vec<ShimRecord>,
     app: Vec<ShimRecord>,
 }
@@ -841,6 +859,26 @@ fn read_state(bundle_dir: &Path) -> Result<AutoState, String> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_ascii_lowercase();
+    let update = value.get("update").and_then(|item| {
+        let official_sha256 = item.get("official_sha256")?.as_str()?;
+        Some(ShimRecord {
+            version: item
+                .get("version")
+                .and_then(Value::as_str)
+                .unwrap_or("root")
+                .to_string(),
+            official_sha256: official_sha256.to_ascii_lowercase(),
+            official_size: item
+                .get("official_size")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            shim_sha256: item
+                .get("shim_sha256")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase(),
+        })
+    });
     Ok(AutoState {
         discord_dir: PathBuf::from(discord_dir),
         official_sha256,
@@ -850,6 +888,7 @@ fn read_state(bundle_dir: &Path) -> Result<AutoState, String> {
             .unwrap_or(0),
         shim_sha256,
         shim_size: value.get("shim_size").and_then(Value::as_u64).unwrap_or(0),
+        update,
         phoenix: parse_shim_records(&value, "phoenix"),
         app: parse_shim_records(&value, "app"),
     })
@@ -1224,8 +1263,29 @@ pub fn install_auto_inject(
         (official_sha, official_size, false, true)
     };
 
+    // Shim root `Update.exe` (used by HKCU\...\Run autostart and Squirrel
+    // shortcuts). Backed up as `Update-original.exe`.
+    let (update_record, update_changed) = if discord_dir.join(UPDATE_EXE_FILENAME).is_file() {
+        match ensure_child_shim(
+            discord_dir,
+            "root",
+            UPDATE_EXE_FILENAME,
+            UPDATE_BACKUP_FILENAME,
+            &shim_bytes,
+            &shim_sha,
+        ) {
+            Ok((rec, changed)) => (Some(rec), changed),
+            Err(e) => {
+                log_shim(bundle_dir, &format!("auto-inject Update.exe shim warning: {e}"));
+                (None, false)
+            }
+        }
+    } else {
+        (None, false)
+    };
+
     // Shim every versioned Phoenix executable (real binary renamed in place to
-    // `Discord.exe.pv-backup`) and app updater launcher (so official self-heal
+    // `Discord-original.exe`) and app updater launcher (so official self-heal
     // copies our shim back to the root `Discord.exe`).
     let phoenix_scan = collect_child_shims(
         discord_dir,
@@ -1246,7 +1306,7 @@ pub fn install_auto_inject(
     for e in phoenix_scan.errors.iter().chain(app_scan.errors.iter()) {
         log_shim(bundle_dir, &format!("auto-inject child shim warning: {e}"));
     }
-    let any_child_changed = phoenix_scan.changed || app_scan.changed;
+    let any_child_changed = update_changed || phoenix_scan.changed || app_scan.changed;
 
     if let Err(e) = write_state(
         discord_dir,
@@ -1255,6 +1315,7 @@ pub fn install_auto_inject(
         official_size,
         &shim_sha,
         shim_size,
+        update_record.as_ref(),
         &phoenix_scan.records,
         &app_scan.records,
     ) {
@@ -1439,6 +1500,7 @@ fn uninstall_with_unreadable_state(
         ));
     };
     let discord_dir = parent.join("Discord");
+    let _ = restore_one_child(&discord_dir, UPDATE_EXE_FILENAME, UPDATE_BACKUP_FILENAME, None);
     restore_child_shims(&discord_dir, &[], &[])
         .map_err(|e| format!("auto-inject: state is unreadable; {e}"))?;
     let _ = migrate_legacy_backup(&discord_dir, BACKUP_FILENAME);
@@ -1484,8 +1546,14 @@ pub fn uninstall_auto_inject(bundle_dir: &Path) -> Result<UninstallOutcome, Stri
     };
     let discord_dir = state.discord_dir.clone();
 
-    // Restore versioned launchers first: if one is locked/running, keep root
-    // and state intact so a later uninstall can finish cleanly.
+    // Restore versioned launchers and root `Update.exe` first: if one is
+    // locked/running, keep root and state intact so a later uninstall can finish cleanly.
+    restore_one_child(
+        &discord_dir,
+        UPDATE_EXE_FILENAME,
+        UPDATE_BACKUP_FILENAME,
+        state.update.as_ref(),
+    )?;
     restore_child_shims(&discord_dir, &state.phoenix, &state.app)?;
 
     let _ = migrate_legacy_backup(&discord_dir, BACKUP_FILENAME);
@@ -1573,6 +1641,17 @@ pub fn auto_inject_status(bundle_dir: &Path) -> AutoInjectStatus {
 
     let mut unshimmed = false;
     let mut missing_backup = false;
+    let update_exe = state.discord_dir.join(UPDATE_EXE_FILENAME);
+    if update_exe.is_file() {
+        if is_shim_file(&update_exe) {
+            let b = state.discord_dir.join(UPDATE_BACKUP_FILENAME);
+            if !(b.is_file() && starts_with_mz(&b)) {
+                missing_backup = true;
+            }
+        } else {
+            unshimmed = true;
+        }
+    }
     for (_, dir) in list_named_dirs(&state.discord_dir, "phoenix-") {
         let exe = dir.join("Discord.exe");
         if !exe.is_file() {
@@ -1625,6 +1704,16 @@ fn self_heal_needed(discord_dir: &Path) -> bool {
     }
     if discord_dir.join(LEGACY_BACKUP_FILENAME).is_file() {
         return true;
+    }
+    let update_exe = discord_dir.join(UPDATE_EXE_FILENAME);
+    if update_exe.is_file() {
+        if !is_shim_file(&update_exe) {
+            return true;
+        }
+        let b = discord_dir.join(UPDATE_BACKUP_FILENAME);
+        if !(b.is_file() && starts_with_mz(&b)) {
+            return true;
+        }
     }
     for (_, dir) in list_named_dirs(discord_dir, "phoenix-") {
         let exe = dir.join("Discord.exe");
@@ -1741,11 +1830,7 @@ fn spawn_delegate(backup: &Path, discord_dir: &Path, args: &[String]) -> Result<
 }
 
 fn spawn_direct_uninjected(phoenix_exe: &Path, client_args: &[String]) -> Result<(), String> {
-    let mut args: Vec<String> = vec![
-        "--no-store".into(),
-        "--secrets".into(),
-        "file".into(),
-    ];
+    let mut args: Vec<String> = Vec::new();
     args.extend(
         client_args
             .iter()
@@ -2001,12 +2086,67 @@ pub fn run_shim(discord_dir: &Path, args: &[String]) -> Result<(), String> {
     run_root_shim(discord_dir, args)
 }
 
+/// Launch of root `Update.exe` (used by Windows `HKCU\...\Run` autostart and
+/// legacy Squirrel shortcuts). Normal `--processStart Discord.exe` launches
+/// inject Phoenix when `distribution = "phoenix"`; management/update flags
+/// delegate unchanged to `Update-original.exe`.
+fn run_update_shim(discord_dir: &Path, args: &[String]) -> Result<(), String> {
+    let bundle_for_log = bundle_dir_for(discord_dir);
+    best_effort_self_heal(discord_dir, bundle_for_log.as_deref());
+    let own_backup = discord_dir.join(UPDATE_BACKUP_FILENAME);
+
+    let delegate_own = |raw: &[String]| -> Result<(), String> {
+        if own_backup.is_file() && starts_with_mz(&own_backup) {
+            spawn_delegate(&own_backup, discord_dir, raw)
+        } else {
+            direct_fallback(discord_dir, raw).map_err(|fallback| {
+                format!(
+                    "backup Update-original.exe missing; fallback failed: {fallback}"
+                )
+            })
+        }
+    };
+
+    match classify_launcher_args(args) {
+        ArgDecision::Normal { client_args } => {
+            if read_distribution(&discord_dir.join("launcher_settings.toml"))
+                != Distribution::Phoenix
+            {
+                return delegate_own(args);
+            }
+            let Some(phoenix_exe) = discover_official_phoenix(discord_dir) else {
+                return delegate_own(args);
+            };
+            let Some(bundle_dir) =
+                bundle_dir_for(discord_dir).filter(|b| bundle_has_injection(b))
+            else {
+                return delegate_own(args);
+            };
+            match run_injector(&bundle_dir, &phoenix_exe, &client_args) {
+                Ok(()) => Ok(()),
+                Err(inject_error) => {
+                    log_shim(
+                        &bundle_dir,
+                        &format!(
+                            "injection failed for {} via Update.exe shim: {inject_error}",
+                            phoenix_exe.display()
+                        ),
+                    );
+                    delegate_own(args)
+                }
+            }
+        }
+        ArgDecision::Delegate => delegate_own(args),
+    }
+}
+
 /// Runtime entry used by the `pv-shim` binary. Detects whether the running
-/// executable is the root launcher shim, a versioned Phoenix shim, or an app
-/// updater shim from its own path.
+/// executable is the root launcher shim, root `Update.exe` shim, a versioned
+/// Phoenix shim, or an app updater shim from its own path.
 pub fn run_shim_for_exe(exe: &Path, args: &[String]) -> Result<(), String> {
     match resolve_shim_role(exe) {
         ShimRole::Root { discord_dir } => run_root_shim(&discord_dir, args),
+        ShimRole::Update { discord_dir } => run_update_shim(&discord_dir, args),
         ShimRole::Phoenix {
             discord_dir,
             phoenix_dir,
@@ -2271,9 +2411,9 @@ mod tests {
         .collect();
         assert_eq!(rendered[0], r"C:\X\phoenix-2.0.1\Discord.exe");
         assert_eq!(rendered[1], r"C:\X\pv_loader.dll");
-        assert!(rendered.windows(2).any(|w| w == ["--secrets", "file"]));
+        assert!(!rendered.windows(2).any(|w| w == ["--secrets", "file"]));
         assert!(!rendered.contains(&"--multi-instance".to_string()));
-        assert!(rendered.contains(&"--no-store".to_string()));
+        assert!(!rendered.contains(&"--no-store".to_string()));
         assert!(rendered.contains(&"--start-inactive".to_string()));
         assert!(!rendered.iter().any(|a| a.starts_with("--start-minimized")));
     }
@@ -2540,6 +2680,14 @@ mod tests {
                 app_dir: canonical_app_dir.clone()
             }
         );
+        let update_exe = fx.discord_dir.join(UPDATE_EXE_FILENAME);
+        fs::write(&update_exe, b"MZ-squirrel-update").unwrap();
+        assert_eq!(
+            resolve_shim_role(&update_exe),
+            ShimRole::Update {
+                discord_dir: canonical_root_dir.clone()
+            }
+        );
         // Unrelated locations fall back to root semantics.
         let stray = fx.base.join("other").join("Discord.exe");
         assert!(matches!(resolve_shim_role(&stray), ShimRole::Root { .. }));
@@ -2567,6 +2715,65 @@ mod tests {
                     .join(PHOENIX_BACKUP_FILENAME)
             )
         );
+    }
+
+    #[test]
+    fn shims_and_restores_root_update_exe() {
+        let fx = Fixture::new("update_exe");
+        fx.write_bundle(SHIM_BYTES_V1);
+        fx.write_settings("distribution = \"phoenix\"\n");
+        fx.write_phoenix("2.0.100002");
+        fx.write_root(b"MZ official root launcher");
+        let official_update = b"MZ official squirrel Update.exe";
+        let update_exe = fx.discord_dir.join(UPDATE_EXE_FILENAME);
+        let update_backup = fx.discord_dir.join(UPDATE_BACKUP_FILENAME);
+        fs::write(&update_exe, official_update).unwrap();
+
+        assert_eq!(
+            install_auto_inject(&fx.discord_dir, &fx.bundle_dir).unwrap(),
+            AutoInjectOutcome::Applied
+        );
+        assert_eq!(fs::read(&update_exe).unwrap(), SHIM_BYTES_V1);
+        assert_eq!(fs::read(&update_backup).unwrap(), official_update);
+        assert_eq!(auto_inject_status(&fx.bundle_dir), AutoInjectStatus::Active);
+
+        // Idempotent reinstall leaves backup untouched.
+        assert_eq!(
+            install_auto_inject(&fx.discord_dir, &fx.bundle_dir).unwrap(),
+            AutoInjectOutcome::AlreadyActive
+        );
+        assert_eq!(fs::read(&update_backup).unwrap(), official_update);
+
+        // Unshimmed Update.exe is detected by status and self_heal_needed.
+        let newer_update = b"MZ newer official Update.exe";
+        fs::write(&update_exe, newer_update).unwrap();
+        assert_eq!(
+            auto_inject_status(&fx.bundle_dir),
+            AutoInjectStatus::PartiallyActive
+        );
+        assert!(self_heal_needed(&fx.discord_dir));
+
+        // Uninstall restores root Discord.exe but never overwrites a newer official Update.exe.
+        assert_eq!(
+            uninstall_auto_inject(&fx.bundle_dir).unwrap(),
+            UninstallOutcome::Restored
+        );
+        assert_eq!(fs::read(&update_exe).unwrap(), newer_update);
+        assert!(!update_backup.exists());
+
+        // Reinstall and normal uninstall restores original Update.exe.
+        assert_eq!(
+            install_auto_inject(&fx.discord_dir, &fx.bundle_dir).unwrap(),
+            AutoInjectOutcome::Applied
+        );
+        assert_eq!(fs::read(&update_exe).unwrap(), SHIM_BYTES_V1);
+        assert_eq!(fs::read(&update_backup).unwrap(), newer_update);
+        assert_eq!(
+            uninstall_auto_inject(&fx.bundle_dir).unwrap(),
+            UninstallOutcome::Restored
+        );
+        assert_eq!(fs::read(&update_exe).unwrap(), newer_update);
+        assert!(!update_backup.exists());
     }
 
     #[test]
