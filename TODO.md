@@ -14,8 +14,8 @@
   - `embedded/mcp/debug_tools.rs`（`pv_debug_status`、`pv_debug_logs`、`pv_debug_ui_tree`）、per-run loopback auth 落檔 (`mcp-auth-token`)、`set_nonblocking(false)` 修復 `10053/10054` 連線重置（連發 5 次穩定 `ok`）。
   - 隔離複本 Live 驗證通過：401/200 auth、`pv_debug_status`（11/11 hooks `ok`）、`pv_debug_logs`、`pv_debug_ui_tree`、`get_guild`、`list_messages` route match；確認 `READY` 與 `READY_SUPPLEMENTAL` 皆為 `data_mode: "partial"` 不含 guild `name`/`channels`。
   - 使用者已實機驗證 Build #67（QuickCSS 不凍結、開機自啟、頁尾 Build 小字、警告視窗不殘留、2 欄對齊）。
-- [ ] **Phase 3 — 穩定化與插件擴充**：
-  - [ ] 收斂 `pv-launcher` 完整安裝/更新流程與 CLI/GUI 一致性。
+- [~] **Phase 3 — 穩定化與插件擴充**：
+  - [x] 收斂 `pv-launcher` CLI/GUI Phoenix 路徑解析與安裝/下載邏輯一致性（重用 `resolve_phoenix_for_install()`）。
   - [ ] 在穩固的 Layer 2 (`widgets` + `pages/`) 與 Layer 3 (`debug_tools`) 基礎上，按優先序移植 Vencord 插件。
   - [ ] （選做）在需要真實互動時，以使用者聚焦視窗驗證 `nav::QuickSwitcher` 與 `dispatch_gpui_composer_send_text`（`POST /messages`）。
 

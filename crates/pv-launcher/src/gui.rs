@@ -326,24 +326,22 @@ fn resolve_phoenix_from_field(
     progress: &mut dyn FnMut(&str),
 ) -> Result<PathBuf, String> {
     let trimmed = phoenix_text.trim();
-    if !trimmed.is_empty() {
-        let path = PathBuf::from(trimmed);
-        if !is_allowed_phoenix_exe(&path) {
-            return Err("Refused: select %LOCALAPPDATA%\\Discord\\phoenix-*\\Discord.exe or a PhoenixVencord\\local\\ copy.".into());
+    let explicit = if trimmed.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(trimmed))
+    };
+    match crate::resolve_phoenix_for_install(explicit, progress) {
+        Ok(exe) => Ok(exe),
+        Err(err) => {
+            if trimmed.is_empty() {
+                if let Some(local) = find_local_phoenix() {
+                    return Ok(local);
+                }
+            }
+            Err(err)
         }
-        if !path.is_file() {
-            return Err(format!("Phoenix executable not found: {}", path.display()));
-        }
-        return Ok(path);
     }
-    if let Some(discord_dir) = default_discord_dir() {
-        let (install, _) = crate::phoenix_download::ensure_latest_phoenix(&discord_dir, progress)?;
-        return Ok(install.exe);
-    }
-    if let Some(local) = find_local_phoenix() {
-        return Ok(local);
-    }
-    Err("No Phoenix install found and LOCALAPPDATA is not set; select a Phoenix Discord.exe.".into())
 }
 
 unsafe fn browse_phoenix(owner: Hwnd) {

@@ -8,6 +8,9 @@
 
 ## 目前進行中（MCP UI / 設定整合與嵌入式 AccessKit Beta）
 
+- **Phase 3 — `pv-launcher` CLI/GUI 解析邏輯收斂（2026-12-22）**：
+  - `crates/pv-launcher/src/gui.rs` 的 `resolve_phoenix_from_field()` 改為直接重用 `crate::resolve_phoenix_for_install()`（保留空白欄位在無 `LOCALAPPDATA` 時回退 `find_local_phoenix()`），消除 CLI 與 GUI 驗證/錯誤訊息/下載解析邏輯重複。
+  - 已驗證：`cargo test -p pv-launcher --offline`（**22 passed, 0 failed, 1 ignored**）、`cargo test -p pv-shim --offline`（**21 passed, 0 failed**）、`cargo build --release -p pv-launcher --offline`，已同步覆蓋至 `local/PhoenixVencord-Beta/pv-launcher.exe` 與 `local/PhoenixVencord-Beta/PhoenixVencord.exe`（1,481,216 bytes）。
 - **Phase 2 — 結案：`READY_SUPPLEMENTAL` 結構確認（2026-12-22，Build #71）**：
   - `crates/pv-loader/src/embedded/ui_accesskit.rs` 新增 `READY_SUPPLEMENTAL` 診斷與 `insert_guild_name` / `ingest_guild_list_entries` 輔助函式。
   - 在隔離複本 `local/phoenix-iso-test/Discord.exe`（`2.0.101989`）實測確認：
