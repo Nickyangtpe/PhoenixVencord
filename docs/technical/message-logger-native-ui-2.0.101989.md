@@ -277,6 +277,70 @@ All other bytes are zero-initialized via `std::ptr::write_bytes(dest, 0, item_si
 - Live isolated verification (`local/iso-bundle/pv-loader.log` + user screenshot confirmation): `[ctx] menu labels=12 kind=Message injected=3`, **0 `[crash-veh]`** entries. All three items render native left-side icons (`Eye`, `PaperClock`, red danger `ClockX`) aligned with native Discord menu items (`複製訊息 ID`), with zero right-side placeholders.
 - Remaining: verify clicking each of the 3 items triggers the expected action & `HistoryModal`.
 
+### 歷史安裝版崩潰紀錄分析（`%LOCALAPPDATA%\PhoenixVencord\pv-loader.log`，2026-12-23）
+- 最新兩次啟動（`pid=13608`, `pid=17812`, Build #88 `4,280,320` bytes）日誌尾端**沒有 `[crash-veh]`**，但在開啟設定前即被重啟/退出；`pid=13608` 存活至 `tick=1525`（`ws=793MB private=252MB mlui=[rows=1136 body=1136]`），且 `[ctx] menu labels=12 kind=Message injected=3` 正常運作。
+- 較早的 8 筆 `[crash-veh]`（`pid=4624/22040/12448/25604/4216/9808/28264/23548`）**全部**落在同一條 `ntdll` CFG 檢查指令 `0x7ffb0f27c051`（`code=0xc0000005`）：
+  - `stk=[+0x0:Discord-original.exe+0x6405314 +0x50:Discord-original.exe+0x632b612 +0x80:Discord-original.exe+0x6329af1]`
+  - 反組譯確認 `0x640530e` (`submenu_thunk_64052e0`) 與 `0x632b60c` (`sub_14632B5DA`) 都是透過 `__guard_dispatch_icall_fptr`（`0x1aec11a0`）間接呼叫 context menu 項目的 `[vtable + 0x28]`（slot 5）。
+  - 該批崩潰發生於 Build #85（無 CFG 的 `pv_loader.dll`）與 Build #83（`injected=0`，疑似其他 submenu item 觸發）。
+  - `pid=23548` 最後一行剛好是 `[emb] sidebar row clicked: page=Some(Plugins) slot=2`，但呼叫堆疊仍在 `0x6405314 -> 0x632b612 -> 0x6329af1`（context menu）。
+- **待釐清**：`pid=17812` 開啟設定閃退時未產生 `[crash-veh]`（也沒有 Windows Event Log `Id=1000`），表示可能是 **CFG fail-fast (`0xc0000409`)、stack overflow、或 unhandled panic/terminate**，或尚未經過 VEH。
+
+### 開啟設定閃退調查（Build #88，2026-12-23 進行中）
+
+**觀察**
+- 隔離複本測試（PID `2844`，`local/iso-bundle/pv-loader.log`，Build #88 DLL 已啟用 CFG）：4 個 settings hooks 安裝成功（`sidebar 0x176225`、`settings_section 0x140dcd`、`developer_render 0x77c5729`、`settings_title 0xa0a0d46`），日誌到 `[mem] pid=2844 tick=25 ...`、`gateway_frame #22 t=MESSAGE_DELETE` 後結束；**0 筆 `[emb]`、0 筆 `[crash-veh]`、0 筆 `[crash-panic]`**，Windows Application Event Log 無 `Discord.exe Id=1000`。使用者手動點擊設定確認復現。
+- 安裝版日誌中成功的 `[emb] on_list_call` / `[emb] sidebar extended` / `[emb] developer_render entered` 全都早於 Build #86；Build #86–#88 之後沒有成功記錄。
+- `git log`：`-C control-flow-guard=y` 於 commit `bfc5876`（Build #86）加入；Build #85→#88 之間唯一影響 settings 路徑的變更即此旗標。
+- CFG 行為實驗（`rustc 1.100.0 -C control-flow-guard=y`，`local/tmp/cfgtest`）：從 CFG 插樁程式碼間接呼叫無效位址（`0x12345678`）→ 行程以 `0xC0000409` 結束（`__fastfail`，VEH 不執行）；間接呼叫 `VirtualAlloc(PAGE_EXECUTE_READWRITE)` 頁面成功（RWX 頁面預設為有效 CFG 目標；`VirtualProtect` 的 `0x40000000` 為 `PAGE_TARGETS_NO_UPDATE`，不等於 invalidate）。
+- 以 dbghelp（`local/tools/enum_syms.py`，PDB 副本 `local/tmp/pvsym/pv_loader.pdb`）列舉 3650 個符號；`local/tools/check_cfg_membership.py` 檢查 `local/iso-bundle/pv_loader.dll`：`GuardFlags=0x10017500`、`GuardCFFunctionCount=923`（stride 5）；`forward::<PAGE,SLOT>` 27/27 在 CFG table、`on_menu_item_click`（rva `0xc0520`）在 CFG table；`abi_log`（rva `0x93fb0`）不在（僅直接呼叫）；225 個函式引用 CFG dispatch/check slot。
+- 既有 `ui_accesskit` detour 以 VirtualAlloc trampoline 執行 `orig(window, req, cx)`，在 Build #88 日誌中 `[ak] update #1..#36` 正常，代表 VirtualAlloc trampoline 本身通過 CFG。
+
+**推論（尚未驗證）**
+- 最可能原因：Build #86 啟用 `-C control-flow-guard=y` 後，settings 渲染路徑某個 CFG 插樁間接呼叫的目標不在 process CFG bitmap 中，觸發 `__fastfail(0xC0000409)`；因此 VEH 不執行、200ms `abi_log` flush 來不及、外部也無崩潰事件。
+- 待檢查的呼叫目標：settings hooks 內部（`on_section_enter/post`、`on_developer_enter/post`、`on_list_call`、`settings_title_detour`）的間接呼叫，以及 `abi_log`/`format!`/std 路徑的中間接呼叫。`forward::<N,M>` 與 `on_menu_item_click` 已證實在 CFG table。
+- 較不可能：單純 access violation（VEH 會同步寫 `[crash-veh]`）；VirtualAlloc stub/trampoline 缺少 CFG 註冊（預設有效且 accesskit 正常）。
+
+**未知 / 下一步**
+- `on_section_enter/post`、`on_developer_enter/post`、`on_list_call`、`settings_title_detour` 的符號位址/CFG table 成員身分尚未取得（簡單子字串列舉未命中）。
+- 下一步：將 `[emb]` 的 `abi_log` 改為同步寫入+flush，於 settings 入口函式加同步日誌，在隔離複本重現以取得 fastfail 前最後到達點；必要時做無 CFG 對照 build 確認，再以 `SetProcessValidCallTargets` 或改寫呼叫方式保留 context menu 所需 CFG。
+
+### 開啟設定閃退根因定位與修復（Build #89，2026-12-23 完成）
+
+**觀察**
+- 外部 watcher 加入 dbghelp `StackWalk64`（`SymSetOptions(SYMOPT_DEFERRED_LOADS|SYMOPT_UNDNAME|SYMOPT_LOAD_LINES)`、`SymInitialize(h_process, null, TRUE)`、`StackWalk64`/`SymFunctionTableAccess64`/`SymGetModuleBase64`，結束時 `SymCleanup`）後，隔離 client（PID `29520`，Build #88 CFG DLL）`Ctrl+,` 取得：
+  `[crash-watch] second-chance pid=29520 tid=19676 code=0xc0000409 flags=0x1 addr=ntdll.dll+0x127670 (0x7ffb0f137670) params=[0xa] ... bt=[#0 ntdll.dll+0x127670 RtlRaiseNoncontinuableException+0x2a0 | #1 ntdll.dll+0x14bd4d | #2 ntdll.dll+0x127488 | #3 pv_loader.dll+0xd3011 | ...]`
+- 靜態分析 `target/release/pv_loader.dll`（Build #88，`4,280,320` bytes）：
+  - `.pdata` 函式 `0x0d1b90..0x0d32fb` 內含字串參照 `[emb] sidebar list rejected...`、`[emb] sidebar client_vt validation failed...`、`[emb] sidebar extended...`，確認為 `sidebar::extend_sidebar_list`（PDB 最近公開符號 `section::install` 只是因為該函式沒有公開符號而誤導）。
+  - `0xd3011` 是 `0xd300b: call qword ptr [rip + 0x17560f]` 的下一條指令；`0xd300b` 目標位址 `0xd3011 + 0x17560f = 0x248620`，即 `__guard_dispatch_icall_fptr`。
+  - 呼叫前序列（`0xd2fd7..0xd3011`）：
+    - `mov ecx, [0x3ff980]`、`lea rax, [0x255698]`（`PROFILE_101652`）、`jne` / `mov rax, [0x3ff978]` 取得 `build::current()` profile；
+    - `0xd2fef: mov rax, qword ptr [rax + 0x2f0]` 載入 `BuildProfile.rva_clone_weak`（2.0.101989 為 `0x0b8f97a0`；`0x255988 = PROFILE_101652 + 0x2f0` 的值為 `0x0a8d8bd0`）；
+    - `0xd2ff6: add rax, qword ptr [rbp + 0x1550]`（`0xd1bf2` 寫入的 Discord module base）；
+    - `lea rcx, [rbp + 0x1228]`（out）、`mov rdx, r15`（donor + `0x38`）→ 呼叫 `clone_weak(out, donor+0x38)`。
+  - 追蹤源碼確認此即 `sidebar.rs::clone_captures` 的 `clone_weak` 間接呼叫（`CloneWeakFn` 由 `base + build::current().rva_clone_weak` transmute）。
+- `Discord.exe` 2.0.101989（`local/phoenix-iso-test/Discord.exe`，`569,340,856` bytes，SHA-256 `12419bc30b7ed74ed5d02dbbf6da0a9ae6df7266c8d2153a9c93f461b2737085`）Load Config：
+  - `GuardFlags=0x10500`、`GuardCFFunctionTable` RVA `0x1adf5abc`、`GuardCFFunctionCount=208308`；stride = `4 + ((GuardFlags >> 28) & 0xF) = 4`。表內 208,304/208,308 項為 16-byte 對齊。
+  - `0x0b8f97a0`（`rva_clone_weak`）**不在** `GuardCFFunctionTable` 內（前後最近項 `0xb8ef2e0`、`0xb94feb0`）；`0x209331`（`rva_row_builder`）、`0x25f600`（`rva_grow_list`）、`0x0cfd50a0`（`rva_div`）等多個 pv_loader 以函式指標呼叫的 Discord 內部 RVA 也都不在表內（Discord 本身只用直接呼叫，linker 未列入 GFIDS address-taken table）。
+- 對照實驗（`local/tmp/cfgdll`，`rustc 1.100.0`）：以 `-C control-flow-guard=y` 編譯的 host 透過函式指標呼叫**未啟用 CFG** 的 DLL 匯出函式 `plugin_fn(35)` 成功回傳 `result=42`（`exit=0`）。Windows CFG 在一般（非 strict）模式會把未插樁模組視為有效呼叫目標；Build #86 加 CFG 的理由（宣稱 pv_loader 回呼需要 CFG）未經實測，Build #84/#85 崩潰實際是 `MenuItem` layout/refcount 問題。
+
+**修復**
+- 刪除 `.cargo/config.toml`（移除 Build #86 `bfc5876` 加入的全域 `-C control-flow-guard=y`）。
+- `cargo build --release --offline` 重建全部 workspace；`target/release/pv_loader.dll` 變成 `DllCharacteristics=0x160`、`GuardFlags=0x100`、`GuardCFFunctionCount=0`、`4,270,080` bytes，不再對 Discord 內部函式做 CFG dispatch 檢查。
+- 同步 `local/PhoenixVencord-Beta/`（`pv_loader.dll`、`pv_loader.pdb`、`pv-inject.exe`、`pv-launcher.exe`、`PhoenixVencord.exe`、`pv-proxy.exe`）與 `local/iso-bundle/`（`pv_loader.dll`、`pv_loader.pdb`、`pv-inject.exe`）。
+
+**Build #89 隔離實測（PID `29060`，`local/iso-bundle/pv-loader.log`）**
+- `local/tools/launch_iso.ps1` 啟動後送 `Ctrl+,`：行程持續存活（`Responding=True`），日誌出現
+  `[emb] on_list_call: list=0x... cap=Some(32) ptr=Some(...) len=Some(30)`、
+  `[emb] sidebar extended: client_rows=19 donor_icon=659 new_len=Some(40)`；
+  截圖 `local/iso-bundle/window-build89-settings.png` 顯示設定視窗正常開啟；無 `[crash-watch]` 例外、無 `[crash-veh]`。
+- 右鍵訊息：日誌 `[ctx] menu labels=14 kind=Message injected=3`；截圖 `local/iso-bundle/window-build89-ctx-scroll.png` 顯示三個自訂項目（`Toggle Deleted Highlight`/`View Edit History`/`Clear Message History`）與原生左側圖示；點擊 `Toggle Deleted Highlight` 後選單關閉、訊息列背景樣式切換（`window-build89-click.png`），行程仍存活、無崩潰，證明 Discord 對非 CFG `pv_loader.dll` 回呼的間接呼叫可正常通過。
+
+**結論 / 推論**
+- 開啟設定閃退的根因是 Build #86 的 `-C control-flow-guard=y` 讓 pv_loader 內所有 Rust 函式指標呼叫改走 CFG dispatch；第一個被觸發的是開啟設定擴充 sidebar 時的 `clone_captures` → `Discord.exe+0x0b8f97a0`（未列入 Discord GFIDS），因此 `FAST_FAIL_GUARD_ICALL_CHECK_FAILURE`，且在 200ms `abi_log` flush 前排隊的 `[emb]` 日誌全部遺失。
+- 移除全域 CFG flag 後，pv_loader 的 Rust 內部與 Discord 目標函式指標呼叫回到一般 `call`（Windows 仍保護 Discord 自身 CFG 檢查）；Discord 呼叫未插樁 pv_loader 回呼也由 loader 預設有效規則通過。若未來要重新開啟 CFG，必須先以 `SetProcessValidCallTargets` 標記所有被 pv_loader 間接呼叫的 Discord 內部 RVA（含 `clone_weak 0x0b8f97a0`、`row_builder 0x209331`、`grow_list 0x25f600`、Builders 等），否則設定路徑會再次 fastfail。
+- 仍未驗證：`View Edit History` / `Clear Message History` 的實際功能與 `HistoryModal` 點擊（列於 TODO）。
+
 ### Resolution Plan (Completed — Builds #84–#87)
 1. [x] Configure `.cargo/config.toml` to enforce `-C control-flow-guard=y` on Windows targets (`DllCharacteristics = 0x4160`, `GuardCFFunctionCount = 923`).
 2. [x] In `crates/pv-loader/src/embedded/context_menu.rs`:
@@ -288,7 +352,7 @@ All other bytes are zero-initialized via `std::ptr::write_bytes(dest, 0, item_si
 
 ## Implementation Files
 
-- `.cargo/config.toml`: enables `-C control-flow-guard=y` on Windows targets.
+- `.cargo/config.toml`（已於 Build #89 移除）: 原本在 Build #86 啟用 `-C control-flow-guard=y`，造成 pv_loader 對 Discord 內部非 GFIDS 函式的間接呼叫 fastfail；已刪除。
 - `crates/pv-loader/src/build.rs`: `BuildProfile` fields for `2.0.101989` (disabled/0 on `2.0.101652`).
 - `crates/pv-loader/src/embedded/context_menu.rs`: canonical `MenuItem::Action` synthesis, CFG vtable, `None` & `0xFFFF` icon sentinels, and layout unit test.
 - `crates/pv-loader/src/embedded/message_logger_ui.rs`: shared mark/config registry and native detours.
@@ -299,6 +363,6 @@ All other bytes are zero-initialized via `std::ptr::write_bytes(dest, 0, item_si
 
 ## Limitations / Remaining Unverified Items
 
-- Isolated client right-click menu rendering verified in Builds #86–#87 with **0 crashes** and clean layout (no `'A'` glyphs).
-- Optional parity polish: map native left-side `Icon` indices (`item + 0x1f8`) for `Toggle Deleted Highlight` (eye/hide) and `Clear Message History` (history arrow) to match upstream Vencord, and confirm click actions for all 3 items.
+- Isolated client right-click menu rendering verified in Builds #86–#89 with **0 crashes** and clean layout (no `'A'` glyphs); settings opening verified in Build #89.
+- Optional parity polish: confirm click actions for `View Edit History` and `Clear Message History` and `HistoryModal` interaction (left-side icon mapping done in Build #88).
 - Full live visual verification of `row_colors` slot coverage on embeds/links/compact mode and `HistoryModal` click interaction.
