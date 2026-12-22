@@ -13,6 +13,7 @@
 #![allow(dead_code)]
 
 pub mod gpui;
+pub mod keys;
 pub mod mcp;
 pub mod memory;
 pub mod message_logger_ui;
