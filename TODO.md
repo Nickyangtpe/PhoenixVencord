@@ -12,7 +12,7 @@
   - [x] 新增 `embedded/widgets.rs`（`checkbox`、`badge`、`divider`、`equal_grid_2col`）並由 `modal.rs` / `pages.rs` 共用。
   - [x] 新增 `hook_registry.rs` 並接入全部 8 處 `sigscan::resolve_hook` 呼叫點。
   - [x] 新增 `embedded/keys.rs` 統一 `KEY_*` 分段常數並附不重疊單元測試。
-  - [ ] 拆分 `embedded/pages.rs` 至 `embedded/pages/` 子模組。
+  - [~] 拆分 `embedded/pages/` 子模組：已完成 `pages/mod.rs` 與 `pages/misc.rs`（Updater/Cloud/PatchHelper/Backup），待續拆 `themes.rs`、`plugins.rs`、`mcp.rs`。
   1. 新增 `crates/pv-loader/src/embedded/widgets.rs`（抽出共用 `checkbox`、`badge`、`button`、`divider`、`equal_grid_2col` 供 `modal.rs` 與 `pages.rs` 共用）。
   2. 新增 `crates/pv-loader/src/hook_registry.rs` 集中記錄 20 個 hook 安裝/重定位結果。
   3. 統一 `KEY_*` 分段常數並逐步拆分 `embedded/pages.rs`（~5,400 行）至 `embedded/pages/` 子模組。

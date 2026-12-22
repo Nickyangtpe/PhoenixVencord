@@ -8,6 +8,9 @@
 
 ## 目前進行中（MCP UI / 設定整合與嵌入式 AccessKit Beta）
 
+- **Phase 1 — 開始拆分 `embedded/pages/` 子模組（2026-12-22，Build #57）**：
+  - 將 `embedded/pages.rs` 轉為目錄模組 `embedded/pages/mod.rs`，並先拆出 `embedded/pages/misc.rs`（`Updater`、`Cloud`、`Patch Helper`、`Backup & Restore` 4 個分頁，`mod.rs` 減少 ~270 行）。
+  - 已驗證：`cargo test -p pv-loader --offline -- --test-threads=1`（**89 passed, 0 failed**）、`cargo build --release -p pv-loader --offline`（Build #57），已同步覆蓋至 `local/PhoenixVencord-Beta/pv_loader.dll`（4,180,480 bytes / `2026/12/22 19:21:58`）。
 - **Phase 1 — 統一 `KEY_*` 分段常數完成（2026-12-22，Build #55）**：
   - 新增 `crates/pv-loader/src/embedded/keys.rs`，集中管理所有 `KEY_*` 常數與區間（保留 `modal.rs` 的 `500..=582`），並附單元測試 `key_ranges_do_not_overlap` 防止跨分頁撞號；`pages.rs` 改為 `use super::keys::*;`（減少 86 行）。
   - 已驗證：`cargo test -p pv-loader --offline -- --test-threads=1`（**89 passed, 0 failed**）、`cargo build --release -p pv-loader --offline`（Build #55），已同步覆蓋至 `local/PhoenixVencord-Beta/pv_loader.dll`（4,179,456 bytes / `2026/12/22 19:20:18`）。

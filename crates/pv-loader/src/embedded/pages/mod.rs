@@ -5,6 +5,8 @@
 //! `pv-core` and `pv-plugins` (`host_state()`, `plugin_chain()`,
 //! `save_config_to_env()`, `mark_theme_dirty()`).
 
+mod misc;
+
 use super::gpui::{notify_redraw, register_handlers, AnySlot, Builders, SharedString};
 use super::selection::{VencordPage, SELECTION};
 use super::style::{
@@ -1930,29 +1932,29 @@ fn handle_switch(key: u64, on: bool) {
 
 // Exact Discord dark-theme palette matching upstream Vencord CSS variables
 // (--card-background-default, --background-floating, --border-subtle, --brand-500, etc.).
-const BG_SURFACE: Hsla = Hsla { h: 0.62, s: 0.05, l: 0.11, a: 1.0 }; // #1a1b1f (matches Phoenix dark settings surface)
-const BG_CARD: Hsla = Hsla { h: 0.62, s: 0.06, l: 0.18, a: 1.0 }; // #2b2d31
-const BG_CARD_ALT: Hsla = Hsla { h: 0.62, s: 0.05, l: 0.16, a: 1.0 }; // #27282c
-const BG_MODAL: Hsla = Hsla { h: 0.61, s: 0.05, l: 0.20, a: 1.0 }; // #313338
-const BG_SCRIM: Hsla = Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.72 };
-const BG_SPECIAL: Hsla = Hsla { h: 0.80, s: 0.34, l: 0.72, a: 1.0 };
-const BORDER_SPECIAL: Hsla = Hsla { h: 0.80, s: 0.34, l: 0.64, a: 1.0 };
-const TEXT_ON_SPECIAL: Hsla = Hsla { h: 0.64, s: 0.15, l: 0.14, a: 1.0 };
-const BG_WARN: Hsla = Hsla { h: 0.11, s: 0.86, l: 0.57, a: 0.14 }; // #f0b232 @ 14%
-const BORDER_WARN: Hsla = Hsla { h: 0.11, s: 0.86, l: 0.57, a: 0.65 }; // #f0b232
-const BG_WARN_BTN: Hsla = Hsla { h: 0.11, s: 0.86, l: 0.50, a: 1.0 }; // --icon-status-idle
-const BG_INFO_GREEN: Hsla = Hsla { h: 0.42, s: 0.32, l: 0.15, a: 1.0 };
-const BORDER_INFO_GREEN: Hsla = Hsla { h: 0.42, s: 0.40, l: 0.28, a: 1.0 };
-const BG_ACCENT: Hsla = Hsla { h: 0.65, s: 0.85, l: 0.65, a: 1.0 }; // #5865f2
-const BG_SUCCESS: Hsla = Hsla { h: 0.40, s: 0.65, l: 0.39, a: 1.0 }; // #23a559
-const BG_DANGER: Hsla = Hsla { h: 0.99, s: 0.69, l: 0.54, a: 1.0 }; // #da373c
-const BG_PILL: Hsla = Hsla { h: 0.62, s: 0.05, l: 0.24, a: 1.0 }; // #383a40
-const BG_INPUT: Hsla = Hsla { h: 0.63, s: 0.06, l: 0.125, a: 1.0 }; // #1e1f22
-const BORDER_SUBTLE: Hsla = Hsla { h: 0.62, s: 0.06, l: 0.26, a: 1.0 }; // #3f4147
-const TEXT_PRIMARY: Hsla = Hsla { h: 0.60, s: 0.11, l: 0.95, a: 1.0 }; // #f2f3f5
-const TEXT_MUTED: Hsla = Hsla { h: 0.60, s: 0.06, l: 0.61, a: 1.0 }; // #949ba4
-const TEXT_LINK: Hsla = Hsla { h: 0.55, s: 0.98, l: 0.48, a: 1.0 }; // #00a8fc
-const TEXT_FAVORITE: Hsla = Hsla { h: 0.12, s: 0.90, l: 0.58, a: 1.0 }; // #f0b232
+pub(crate) const BG_SURFACE: Hsla = Hsla { h: 0.62, s: 0.05, l: 0.11, a: 1.0 }; // #1a1b1f (matches Phoenix dark settings surface)
+pub(crate) const BG_CARD: Hsla = Hsla { h: 0.62, s: 0.06, l: 0.18, a: 1.0 }; // #2b2d31
+pub(crate) const BG_CARD_ALT: Hsla = Hsla { h: 0.62, s: 0.05, l: 0.16, a: 1.0 }; // #27282c
+pub(crate) const BG_MODAL: Hsla = Hsla { h: 0.61, s: 0.05, l: 0.20, a: 1.0 }; // #313338
+pub(crate) const BG_SCRIM: Hsla = Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.72 };
+pub(crate) const BG_SPECIAL: Hsla = Hsla { h: 0.80, s: 0.34, l: 0.72, a: 1.0 };
+pub(crate) const BORDER_SPECIAL: Hsla = Hsla { h: 0.80, s: 0.34, l: 0.64, a: 1.0 };
+pub(crate) const TEXT_ON_SPECIAL: Hsla = Hsla { h: 0.64, s: 0.15, l: 0.14, a: 1.0 };
+pub(crate) const BG_WARN: Hsla = Hsla { h: 0.11, s: 0.86, l: 0.57, a: 0.14 }; // #f0b232 @ 14%
+pub(crate) const BORDER_WARN: Hsla = Hsla { h: 0.11, s: 0.86, l: 0.57, a: 0.65 }; // #f0b232
+pub(crate) const BG_WARN_BTN: Hsla = Hsla { h: 0.11, s: 0.86, l: 0.50, a: 1.0 }; // --icon-status-idle
+pub(crate) const BG_INFO_GREEN: Hsla = Hsla { h: 0.42, s: 0.32, l: 0.15, a: 1.0 };
+pub(crate) const BORDER_INFO_GREEN: Hsla = Hsla { h: 0.42, s: 0.40, l: 0.28, a: 1.0 };
+pub(crate) const BG_ACCENT: Hsla = Hsla { h: 0.65, s: 0.85, l: 0.65, a: 1.0 }; // #5865f2
+pub(crate) const BG_SUCCESS: Hsla = Hsla { h: 0.40, s: 0.65, l: 0.39, a: 1.0 }; // #23a559
+pub(crate) const BG_DANGER: Hsla = Hsla { h: 0.99, s: 0.69, l: 0.54, a: 1.0 }; // #da373c
+pub(crate) const BG_PILL: Hsla = Hsla { h: 0.62, s: 0.05, l: 0.24, a: 1.0 }; // #383a40
+pub(crate) const BG_INPUT: Hsla = Hsla { h: 0.63, s: 0.06, l: 0.125, a: 1.0 }; // #1e1f22
+pub(crate) const BORDER_SUBTLE: Hsla = Hsla { h: 0.62, s: 0.06, l: 0.26, a: 1.0 }; // #3f4147
+pub(crate) const TEXT_PRIMARY: Hsla = Hsla { h: 0.60, s: 0.11, l: 0.95, a: 1.0 }; // #f2f3f5
+pub(crate) const TEXT_MUTED: Hsla = Hsla { h: 0.60, s: 0.06, l: 0.61, a: 1.0 }; // #949ba4
+pub(crate) const TEXT_LINK: Hsla = Hsla { h: 0.55, s: 0.98, l: 0.48, a: 1.0 }; // #00a8fc
+pub(crate) const TEXT_FAVORITE: Hsla = Hsla { h: 0.12, s: 0.90, l: 0.58, a: 1.0 }; // #f0b232
 
 pub unsafe fn build_page(b: &Builders, page: VencordPage) -> AnySlot {
     ensure_handlers_registered();
@@ -3308,277 +3310,19 @@ unsafe fn build_themes_tab(b: &Builders) -> AnySlot {
 }
 
 unsafe fn build_updater_tab(b: &Builders) -> AnySlot {
-    let prof = build::current();
-    let repo_card = build_card(
-        b,
-        "Repo",
-        Some(SharedString::from_owned(format!(
-            "Nickyangtpe/PhoenixVencord — Native Rust/GPUI build (pv-loader / pv-proxy). Target client: Discord Phoenix {}.",
-            prof.build.as_str()
-        ))),
-        Vec::new(),
-    );
-    let updates_card = build_card(
-        b,
-        "Updates",
-        Some(SharedString::of(
-            "Automatic JS-bundle hot-updating from upstream Vencord is not applicable on native Phoenix builds. Update by rebuilding or replacing the Beta package.",
-        )),
-        vec![build_styled_button(
-            b,
-            "Show Build Info",
-            KEY_UPDATER_BUILD_INFO,
-            "pv_updater_log",
-            BG_ACCENT,
-        )],
-    );
-    let mut col_st = Style::column();
-    col_st.gap = Some(12.0);
-    b.div_box(Some(true), Some(&col_st), None, vec![repo_card, updates_card])
+    misc::build_updater_tab(b)
 }
 
 unsafe fn build_cloud_tab(b: &Builders) -> AnySlot {
-    let setup_section = {
-        let sw_cloud = b.switch_row(
-            "pv_cloud_enable",
-            "Enable Cloud Integrations",
-            Some("This will request authorization if you have not yet set up cloud integrations (not active in PhoenixVencord yet)."),
-            false,
-            KEY_CLOUD_INFO,
-        );
-
-        let backend_box = {
-            let mut st = Style::column();
-            st.padding = Some([10.0, 14.0, 10.0, 14.0]);
-            st.radius = Some(6.0);
-            st.background = Some(BG_INPUT);
-            st.border = Some((1.0, BORDER_SUBTLE));
-            b.div_box(
-                Some(true),
-                Some(&st),
-                None,
-                vec![label_text(b, "https://api.vencord.dev/", 13.0, TEXT_PRIMARY)],
-            )
-        };
-
-        let mut sec_st = Style::column();
-        sec_st.gap = Some(10.0);
-        b.div_box(
-            Some(true),
-            Some(&sec_st),
-            None,
-            vec![
-                label_text(b, "Cloud Integrations", 15.0, TEXT_PRIMARY),
-                label_text(
-                    b,
-                    "Vencord comes with a cloud integration that adds goodies like settings sync across devices. It respects your privacy, and the source code is AGPL 3.0 licensed so you can host it yourself.",
-                    13.0,
-                    TEXT_MUTED,
-                ),
-                sw_cloud,
-                label_text(b, "Backend URL", 13.0, TEXT_PRIMARY),
-                backend_box,
-                build_styled_button(
-                    b,
-                    "Reauthorise (Not yet active on Phoenix)",
-                    KEY_CLOUD_INFO,
-                    "pv_cloud_reauth",
-                    BG_ACCENT,
-                ),
-            ],
-        )
-    };
-
-    let sync_section = {
-        let sw_sync = b.switch_row(
-            "pv_cloud_sync",
-            "Enable Settings Sync",
-            Some("Save your Vencord settings to the cloud so you can easily keep them the same on all your devices."),
-            false,
-            KEY_CLOUD_INFO,
-        );
-        let mut row_st = Style::row();
-        row_st.gap = Some(10.0);
-        let sync_btns = b.div_box(
-            Some(false),
-            Some(&row_st),
-            None,
-            vec![
-                build_styled_button(
-                    b,
-                    "Upload Settings",
-                    KEY_TAB_BASE + VencordPage::Backup.number() as u64,
-                    "pv_cloud_upload",
-                    BG_SUCCESS,
-                ),
-                build_styled_button(
-                    b,
-                    "Download Settings",
-                    KEY_TAB_BASE + VencordPage::Backup.number() as u64,
-                    "pv_cloud_download",
-                    BG_DANGER,
-                ),
-            ],
-        );
-
-        let mut sec_st = Style::column();
-        sec_st.gap = Some(10.0);
-        b.div_box(
-            Some(true),
-            Some(&sec_st),
-            None,
-            vec![
-                label_text(b, "Settings Sync", 15.0, TEXT_PRIMARY),
-                sw_sync,
-                sync_btns,
-            ],
-        )
-    };
-
-    let reset_section = {
-        let mut row_st = Style::row();
-        row_st.gap = Some(10.0);
-        let reset_btns = b.div_box(
-            Some(false),
-            Some(&row_st),
-            None,
-            vec![
-                build_styled_button(
-                    b,
-                    "Delete Settings from Cloud",
-                    KEY_CLOUD_INFO,
-                    "pv_cloud_del_settings",
-                    BG_DANGER,
-                ),
-                build_styled_button(
-                    b,
-                    "Delete your Cloud Account",
-                    KEY_CLOUD_INFO,
-                    "pv_cloud_del_acct",
-                    BG_DANGER,
-                ),
-            ],
-        );
-        let mut sec_st = Style::column();
-        sec_st.gap = Some(8.0);
-        b.div_box(
-            Some(true),
-            Some(&sec_st),
-            None,
-            vec![label_text(b, "Reset Cloud Data", 15.0, TEXT_PRIMARY), reset_btns],
-        )
-    };
-
-    let mut col_st = Style::column();
-    col_st.gap = Some(18.0);
-    b.div_box(
-        Some(true),
-        Some(&col_st),
-        None,
-        vec![setup_section, sync_section, reset_section],
-    )
+    misc::build_cloud_tab(b)
 }
 
 unsafe fn build_patch_helper_tab(b: &Builders) -> AnySlot {
-    let prof = build::current();
-    let info_card = build_card(
-        b,
-        "Patch Helper",
-        Some(SharedString::of(
-            "Upstream Vencord webpack Patch Helper applies to JS bundles. On Discord Phoenix (native Rust + GPUI), PhoenixVencord uses RVA/prologue-verified native detours and REST/Gateway observers.",
-        )),
-        Vec::new(),
-    );
-    let dev_rva_str = prof
-        .rva_developer_render
-        .map(|r| format!("{r:#x}"))
-        .unwrap_or_else(|| "none".to_string());
-    let hooks_body = format!(
-        "— http_send ({:#x}) / gateway_send_text ({:#x}) / gateway_inflate ({:#x}) / gateway_frame ({:#x})\n— mana_set_global ({:#x}) / mana_theme_sync ({:#x})\n— settings_sidebar ({:#x})\n— settings_section ({:#x})\n— developer_render ({dev_rva_str})\n— settings_title ({:#x})",
-        prof.http_send.rva,
-        prof.gateway_send_text.rva,
-        prof.gateway_inflate.rva,
-        prof.gateway_frame.rva,
-        prof.mana_set_global.rva,
-        prof.mana_theme_sync.rva,
-        prof.rva_list_call,
-        prof.rva_settings_section,
-        prof.rva_settings_title,
-    );
-    let hooks_card = build_card(
-        b,
-        "Active Native Hooks",
-        Some(SharedString::from_owned(format!(
-            "Target build: Discord Phoenix {}\n{hooks_body}",
-            prof.build.as_str()
-        ))),
-        Vec::new(),
-    );
-    let mut col_st = Style::column();
-    col_st.gap = Some(12.0);
-    b.div_box(Some(true), Some(&col_st), None, vec![info_card, hooks_card])
+    misc::build_patch_helper_tab(b)
 }
 
 unsafe fn build_backup_tab(b: &Builders) -> AnySlot {
-    let json_len = host_state()
-        .lock()
-        .ok()
-        .and_then(|h| serde_json::to_string(&h.config).ok())
-        .map(|s| s.len())
-        .unwrap_or(0);
-    let warn_card = build_colored_card(
-        b,
-        "Warning",
-        Some(SharedString::of(
-            "Importing a settings file will overwrite your current settings.",
-        )),
-        BG_INFO_GREEN,
-        BORDER_INFO_GREEN,
-        Vec::new(),
-    );
-    let desc = format!(
-        "You can import and export your Vencord settings as a JSON file. This allows you to easily transfer your settings to another device, or recover your settings after reinstalling Vencord or Discord.\nCurrent serialized PV_CONFIG size: {json_len} bytes."
-    );
-    let list_text = "— Custom QuickCSS\n— Theme Links\n— Plugin Settings";
-
-    let mut btn_row = Style::row();
-    btn_row.gap = Some(10.0);
-    let btns = b.div_box(
-        Some(false),
-        Some(&btn_row),
-        None,
-        vec![
-            build_styled_button(
-                b,
-                "Import Settings",
-                KEY_BACKUP_IMPORT,
-                "pv_backup_import",
-                BG_ACCENT,
-            ),
-            build_styled_button(
-                b,
-                "Export Settings",
-                KEY_BACKUP_EXPORT,
-                "pv_backup_export",
-                BG_ACCENT,
-            ),
-        ],
-    );
-
-    let mut col_st = Style::column();
-    col_st.gap = Some(12.0);
-    b.div_box(
-        Some(true),
-        Some(&col_st),
-        None,
-        vec![
-            warn_card,
-            styled_text(b, SharedString::from_owned(desc), 13.0, TEXT_MUTED),
-            label_text(b, "Settings Export contains:", 13.0, TEXT_PRIMARY),
-            label_text(b, list_text, 13.0, TEXT_MUTED),
-            btns,
-        ],
-    )
+    misc::build_backup_tab(b)
 }
 
 unsafe fn build_mcp_section(
@@ -5141,7 +4885,7 @@ unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
         vec![header_card, subtab_bar, body_slot],
     )
 }
-unsafe fn build_card(
+pub(crate) unsafe fn build_card(
     b: &Builders,
     title: &'static str,
     body: Option<SharedString>,
@@ -5150,7 +4894,7 @@ unsafe fn build_card(
     build_colored_card(b, title, body, BG_CARD, BORDER_SUBTLE, extra)
 }
 
-unsafe fn build_colored_card(
+pub(crate) unsafe fn build_colored_card(
     b: &Builders,
     title: &'static str,
     body: Option<SharedString>,
@@ -5204,7 +4948,7 @@ unsafe fn build_owned_button(
     b.div_box(Some(false), Some(&st), Some((key, elem_id)), vec![txt])
 }
 
-unsafe fn build_styled_button(
+pub(crate) unsafe fn build_styled_button(
     b: &Builders,
     label: &'static str,
     key: u64,
@@ -5232,7 +4976,7 @@ unsafe fn icon_or_text(
         .unwrap_or_else(|| label_text(b, fallback, size, color))
 }
 
-unsafe fn label_text(b: &Builders, text: &'static str, size: f32, color: Hsla) -> AnySlot {
+pub(crate) unsafe fn label_text(b: &Builders, text: &'static str, size: f32, color: Hsla) -> AnySlot {
     styled_text(b, SharedString::of(text), size, color)
 }
 
@@ -5244,7 +4988,7 @@ unsafe fn label_text_semibold(b: &Builders, text: &'static str, size: f32, color
     styled_text_weighted(b, SharedString::of(text), size, color, Some(WEIGHT_SEMIBOLD))
 }
 
-unsafe fn styled_text(b: &Builders, ss: SharedString, size: f32, color: Hsla) -> AnySlot {
+pub(crate) unsafe fn styled_text(b: &Builders, ss: SharedString, size: f32, color: Hsla) -> AnySlot {
     styled_text_weighted(b, ss, size, color, None)
 }
 
