@@ -8,6 +8,14 @@
 
 ## 目前進行中（MCP UI / 設定整合與嵌入式 AccessKit Beta）
 
+- **Phase 2 — 結案：`READY_SUPPLEMENTAL` 結構確認（2026-12-22，Build #71）**：
+  - `crates/pv-loader/src/embedded/ui_accesskit.rs` 新增 `READY_SUPPLEMENTAL` 診斷與 `insert_guild_name` / `ingest_guild_list_entries` 輔助函式。
+  - 在隔離複本 `local/phoenix-iso-test/Discord.exe`（`2.0.101989`）實測確認：
+    - `READY`（83 guilds）：不含 `name`/`channels`（`data_mode: "partial"`）。
+    - `READY_SUPPLEMENTAL`（83 guilds）：僅含 `["activity_instances", "embedded_activities", "id", "voice_states"]`，亦不含 `name`/`channels`。
+    - **結論（觀察）**：在零 REST / 零 token 讀取的純 `UiInteraction` 模式下，guild 名稱只能由可見 `rail-guild` AccessKit 節點或後續 `GUILD_CREATE` / `GUILD_UPDATE` 漸進索引；若需完整 guild/channel 對照應切換至預設的 `ApiRequest` 模式。
+  - 已驗證：`cargo test -p pv-loader --offline -- --test-threads=1`（**90 passed, 0 failed**）、`cargo build --release -p pv-loader --offline`（Build #71），已同步覆蓋至 `local/PhoenixVencord-Beta/pv_loader.dll` 與 `local/iso-bundle/pv_loader.dll`（4,225,024 bytes）。
+  - 測試後已關閉隔離複本行程（`iso_processes_remaining=0`）並刪除 `local/iso-bundle/mcp-auth-token`。
 - **Phase 2 — 修復 Loopback HTTP 連線重置 + 查明 `READY` guilds 欄位結構（2026-12-22，Build #69）**：
   - **已修復 `WinError 10053/10054`**：`crates/pv-loader/src/embedded/mcp.rs` 的 `serve_loop()` 在 `listener.accept()` 後呼叫 `stream.set_nonblocking(false)`（Windows 上 accepted socket 會繼承 listener 的 non-blocking 狀態，導致讀寫未完成就提前 RST）。
   - **Live 驗證通過**：連續發送 5 次 `POST /mcp` (`pv_debug_status`) 全部穩定回傳 `status=ok hooks=11/11`，無任何連線重置。

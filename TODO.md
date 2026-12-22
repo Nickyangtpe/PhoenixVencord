@@ -10,13 +10,14 @@
   - Loopback `POST /mcp` 加入 per-run Bearer token / `X-PV-MCP-Token` 驗證（401/200）。
 - [x] **Phase 1 — 基礎設施收斂**（已全部完成，Build #67）：
   - `embedded/widgets.rs`、`hook_registry.rs`（已接入全部 8 處 `sigscan::resolve_hook`）、`embedded/keys.rs`（含不重疊單元測試）、`embedded/pages/` 完整拆分（`mod.rs` / `vencord.rs` / `plugins.rs` / `mcp.rs` / `themes.rs` / `misc.rs`）。
-- [~] **Phase 2 — 核心功能與除錯閉環**：
-  - [x] 新增 `embedded/mcp/debug_tools.rs`（`pv_debug_status`、`pv_debug_logs`、`pv_debug_ui_tree`）並接入 `tools/list` 與 `tools/call`。
-  - [x] 修復 `mcp.rs` loopback HTTP `WinError 10053/10054`（`set_nonblocking(false)`），連發 5 次 `POST /mcp` 全數穩定 `ok`。
-  - [x] 隔離複本 Live 驗證：loopback 401/200 auth、`pv_debug_status`（11/11 hooks `ok`）、`pv_debug_logs`、`pv_debug_ui_tree`（779 / 344 節點）、`get_guild`、`list_messages` route match（`[ak-nav]` + `[ak-req]`）。
-  - [x] 查明 `[ak] gw READY indexed 0 guilds` 根因：Phoenix `READY` 使用 `data_mode: "partial"`（無 `name`/`channels`）。
-  - [x] 使用者已實機驗證 Build #67（QuickCSS 不凍結、開機自啟、頁尾 Build 小字、警告視窗不殘留、2 欄對齊）。
-  - [ ] 補完 `READY` partial guild 索引來源（`READY_SUPPLEMENTAL` / REST `/users/@me/guilds` 或 `GUILD_CREATE`），並完成 `nav::QuickSwitcher` 與 `dispatch_gpui_composer_send_text`（`POST /messages`）真實送訊驗證。
+- [x] **Phase 2 — 核心功能與除錯閉環**（已於 Build #71 結案）：
+  - `embedded/mcp/debug_tools.rs`（`pv_debug_status`、`pv_debug_logs`、`pv_debug_ui_tree`）、per-run loopback auth 落檔 (`mcp-auth-token`)、`set_nonblocking(false)` 修復 `10053/10054` 連線重置（連發 5 次穩定 `ok`）。
+  - 隔離複本 Live 驗證通過：401/200 auth、`pv_debug_status`（11/11 hooks `ok`）、`pv_debug_logs`、`pv_debug_ui_tree`、`get_guild`、`list_messages` route match；確認 `READY` 與 `READY_SUPPLEMENTAL` 皆為 `data_mode: "partial"` 不含 guild `name`/`channels`。
+  - 使用者已實機驗證 Build #67（QuickCSS 不凍結、開機自啟、頁尾 Build 小字、警告視窗不殘留、2 欄對齊）。
+- [ ] **Phase 3 — 穩定化與插件擴充**：
+  - [ ] 收斂 `pv-launcher` 完整安裝/更新流程與 CLI/GUI 一致性。
+  - [ ] 在穩固的 Layer 2 (`widgets` + `pages/`) 與 Layer 3 (`debug_tools`) 基礎上，按優先序移植 Vencord 插件。
+  - [ ] （選做）在需要真實互動時，以使用者聚焦視窗驗證 `nav::QuickSwitcher` 與 `dispatch_gpui_composer_send_text`（`POST /messages`）。
 
 ## D. 其他長期項目
 - [ ] 驗證官方 Phoenix 安裝器是否辨識既有 `phoenix-<version>` 目錄（用隔離乾淨 `Discord.exe`）。

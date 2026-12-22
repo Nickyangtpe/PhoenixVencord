@@ -260,6 +260,38 @@ pub fn known_guild_count() -> usize {
     state().read().map(|s| s.guild_names.len()).unwrap_or(0)
 }
 
+/// Inserts a `guild_id -> guild_name` mapping (used by tests or lazy updates).
+pub fn insert_guild_name(guild_id: &str, name: &str) {
+    if guild_id.is_empty() || name.is_empty() {
+        return;
+    }
+    if let Ok(mut s) = state().write() {
+        s.guild_names.insert(guild_id.to_string(), name.to_string());
+    }
+}
+
+/// Fetches guild names from a cached `GUILD_LIST_UPDATE` or `READY_SUPPLEMENTAL`
+/// passive dispatch if present (stays strictly zero-REST / passive-only).
+/// Note: Discord Phoenix `READY` sends `data_mode: "partial"` guilds without `name`,
+/// so `guild_names` populates incrementally as `GUILD_CREATE` / `GUILD_UPDATE` arrive.
+pub fn ingest_guild_list_entries(entries: &[serde_json::Value]) {
+    if let Ok(mut s) = state().write() {
+        for g in entries {
+            let Some(gid) = g.get("id").and_then(|v| v.as_str()).filter(|v| !v.is_empty()) else {
+                continue;
+            };
+            if let Some(name) = g
+                .get("name")
+                .or_else(|| g.get("properties").and_then(|p| p.get("name")))
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.is_empty())
+            {
+                s.guild_names.insert(gid.to_string(), name.to_string());
+            }
+        }
+    }
+}
+
 /// Passively records `guild_id -> guild_name` and `channel_id -> guild_id` from
 /// in-process Gateway dispatch frames (`READY`, `GUILD_CREATE`, `GUILD_UPDATE`).
 /// Stores no tokens, cookies, or message bodies.
@@ -306,6 +338,34 @@ pub fn ingest_gateway_dispatch(event: &str, data: &serde_json::Value) {
                         crate::abi_log(format!(
                             "[ak] gw READY indexed {} guilds, {} channels",
                             s.guild_names.len(),
+                            s.channel_to_guild.len()
+                        ));
+                    }
+                }
+            }
+        }
+        "READY_SUPPLEMENTAL" => {
+            if let Some(guilds) = data.get("guilds").and_then(|v| v.as_array()) {
+                if let Ok(mut s) = state().write() {
+                    let before = s.guild_names.len();
+                    for g in guilds {
+                        record_guild(&mut s, g);
+                    }
+                    let after = s.guild_names.len();
+                    if after == before && !guilds.is_empty() {
+                        let first_keys: Vec<&str> = guilds[0]
+                            .as_object()
+                            .map(|o| o.keys().map(String::as_str).collect())
+                            .unwrap_or_default();
+                        crate::abi_log(format!(
+                            "[ak] gw READY_SUPPLEMENTAL guilds_len={} indexed={} first_keys={first_keys:?}",
+                            guilds.len(),
+                            after
+                        ));
+                    } else if after > before {
+                        crate::abi_log(format!(
+                            "[ak] gw READY_SUPPLEMENTAL indexed {} guilds, {} channels",
+                            after,
                             s.channel_to_guild.len()
                         ));
                     }
