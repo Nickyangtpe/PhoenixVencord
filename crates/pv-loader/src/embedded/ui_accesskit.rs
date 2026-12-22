@@ -293,11 +293,22 @@ pub fn ingest_gateway_dispatch(event: &str, data: &serde_json::Value) {
                     for g in guilds {
                         record_guild(&mut s, g);
                     }
-                    crate::abi_log(format!(
-                        "[ak] gw READY indexed {} guilds, {} channels",
-                        s.guild_names.len(),
-                        s.channel_to_guild.len()
-                    ));
+                    if s.guild_names.is_empty() && !guilds.is_empty() {
+                        let first_keys: Vec<&str> = guilds[0]
+                            .as_object()
+                            .map(|o| o.keys().map(String::as_str).collect())
+                            .unwrap_or_default();
+                        crate::abi_log(format!(
+                            "[ak] gw READY guilds_len={} indexed=0 first_keys={first_keys:?}",
+                            guilds.len()
+                        ));
+                    } else {
+                        crate::abi_log(format!(
+                            "[ak] gw READY indexed {} guilds, {} channels",
+                            s.guild_names.len(),
+                            s.channel_to_guild.len()
+                        ));
+                    }
                 }
             }
         }

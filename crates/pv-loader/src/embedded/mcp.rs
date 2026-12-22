@@ -1133,6 +1133,10 @@ fn serve_loop(listener: TcpListener) {
     while !SERVER_STOP.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((mut stream, _addr)) => {
+                // On Windows, accepted sockets inherit the listener's non-blocking mode.
+                // Switch back to blocking so read/write timeouts behave reliably and
+                // partial HTTP requests never trigger premature RST (10053/10054).
+                let _ = stream.set_nonblocking(false);
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                 let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
                 handle_http_conn(&mut stream);

@@ -12,12 +12,11 @@
   - `embedded/widgets.rs`、`hook_registry.rs`（已接入全部 8 處 `sigscan::resolve_hook`）、`embedded/keys.rs`（含不重疊單元測試）、`embedded/pages/` 完整拆分（`mod.rs` / `vencord.rs` / `plugins.rs` / `mcp.rs` / `themes.rs` / `misc.rs`）。
 - [~] **Phase 2 — 核心功能與除錯閉環**：
   - [x] 新增 `embedded/mcp/debug_tools.rs`（`pv_debug_status`、`pv_debug_logs`、`pv_debug_ui_tree`）並接入 `tools/list` 與 `tools/call`。
+  - [x] 修復 `mcp.rs` loopback HTTP `WinError 10053/10054`（`set_nonblocking(false)`），連發 5 次 `POST /mcp` 全數穩定 `ok`。
   - [x] 隔離複本 Live 驗證：loopback 401/200 auth、`pv_debug_status`（11/11 hooks `ok`）、`pv_debug_logs`、`pv_debug_ui_tree`（779 / 344 節點）、`get_guild`、`list_messages` route match（`[ak-nav]` + `[ak-req]`）。
+  - [x] 查明 `[ak] gw READY indexed 0 guilds` 根因：Phoenix `READY` 使用 `data_mode: "partial"`（無 `name`/`channels`）。
   - [x] 使用者已實機驗證 Build #67（QuickCSS 不凍結、開機自啟、頁尾 Build 小字、警告視窗不殘留、2 欄對齊）。
-  - [ ] 修復 Phase 2 Live 驗證新發現：
-    1. 查明 `[ak] gw READY indexed 0 guilds, 0 channels`（檢查 `READY` / `READY_SUPPLEMENTAL` JSON 結構）。
-    2. 排查點擊 DM 連結（`[ak-req] action=0x0`）後 AccessKit 樹未出現 `chat-composer` 的原因，並完成 `nav::QuickSwitcher` 與 `dispatch_gpui_composer_send_text`（`POST /messages`）真實送訊驗證。
-    3. 留意 `mcp.rs` loopback HTTP 單執行緒偶發 `WinError 10053/10054` 連線重置。
+  - [ ] 補完 `READY` partial guild 索引來源（`READY_SUPPLEMENTAL` / REST `/users/@me/guilds` 或 `GUILD_CREATE`），並完成 `nav::QuickSwitcher` 與 `dispatch_gpui_composer_send_text`（`POST /messages`）真實送訊驗證。
 
 ## D. 其他長期項目
 - [ ] 驗證官方 Phoenix 安裝器是否辨識既有 `phoenix-<version>` 目錄（用隔離乾淨 `Discord.exe`）。
