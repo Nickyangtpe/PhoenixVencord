@@ -132,12 +132,131 @@ custom context-menu items are temporarily unavailable until a verified native
   process remained alive; test processes stopped by path filter under `local/`
   and `local/iso-bundle/mcp-auth-token` removed.
 
-### Unknown / next
+## Right-click restore and root cause resolution (Build #84, in progress)
 
-- Exact corrupted field inside the native `MenuItem` clone (owned fields other
-  than closure/label vs. fake `Rc` vtable layout) is not proven.
-- Restore custom right-click items only after locating a safe native
-  `MenuItem` construction/clone API (or a GPUI-drawn custom menu).
+### User decision
+The temporary disable approach (`NATIVE_CONTEXT_MENU_INJECTION_ENABLED = false`) from
+Build #83 is explicitly rejected by the user. The MessageLogger right-click custom items
+(`Clear Message Log`, `Toggle Deleted Highlight`, `Clear Message History`) must be
+retained, and the right-click crash must be properly fixed with structured planning
+recorded in `TODO.md` and `HANDOFF.md`, backed by headless decompilation via `idat.exe`.
+
+### Headless Hex-Rays Decompilation (`idat.exe` on `Discord.exe` 2.0.101989)
+To eliminate guesswork, `Discord.exe` (`569,340,856` bytes, SHA-256 `EAA3A786BDE32ACBC0062DCD6EBDF0D5A328BD65F42BE3DE6152ECB546EC0FF3`)
+was analyzed via headless `idat.exe` with precise `.pdata` function bounds, producing pseudocode
+in `local/notes/decompiled_context_menu_cpp.c`:
+
+1. **`transform_items_633772a` (`0x633772a..0x6337b95`) — Menu transformer & tag dispatch**:
+   ```c
+   v49 = item[0]; // tag
+   v8 = v49 - 2;
+   if (v49 < 2)
+       v8 = 1;
+   if (v8 != 0) {
+       if (v8 != 1) {
+           // separator / other tags
+           goto LABEL_21;
+       }
+       // SUBMENU BRANCH: tag == 0 or 1
+       // Binds off_15495D348 / off_15495D318 (containing submenu_thunk_64052e0)
+       ...
+   } else {
+       // ACTION BRANCH: tag == 2 (MenuItem::Action)
+       // Calls unk_153C2D4F0(props, item + 32, 496);
+       // Calls sub_1460A8FC5(&closure, item + 8, arg3, arg4);
+       ...
+   }
+   ```
+   - **Root Cause of Crash**: In Build #82, when custom items were byte-cloned or injected with non-2 tags, or when the props layout was interpreted as a submenu descriptor, Discord routed the item into the Submenu branch. When the submenu builder or click dispatcher fired `submenu_thunk_64052e0`, it read `a2[1] + 40` expecting an action function pointer. Because `a2[1]` mapped to props memory holding label ASCII bytes (`"ssage Hi"`, `"eleted H"`), `RAX` loaded garbage label text, which immediately failed Windows Control Flow Guard (CFG) at `0x640530e: call __guard_dispatch_icall_fptr` -> `ntdll!LdrpDispatchUserCallTarget`.
+
+2. **`wrap_closure_60a8fc5` (`0x60a8fc5..0x60a9037`) — Action closure wrapper**:
+   ```c
+   void sub_1460A8FC5(__int64 *out_closure, __int64 *in_item_closure, __int64 a3, __int64 a4) {
+       __int64 rcbox = in_item_closure[1];   // item + 0x10: RcBox pointer
+       __int64 vtable = in_item_closure[2];  // item + 0x18: vtable pointer
+       if (*(_DWORD *)in_item_closure == 1) { // item + 0x08: slot kind
+           // allocate wrapper node with native vtable 0x154925350
+       } else {
+           // allocate wrapper node with native vtable 0x154925320
+       }
+   }
+   ```
+   - `item + 0x08`: Slot kind (`u64`, normally 0).
+   - `item + 0x10`: `RcBox` pointer holding `[strong: usize, weak: usize, key: u64]`.
+   - `item + 0x18`: Pointer to 6-slot Rust trait vtable:
+     `[drop_in_place, size, align, call_once, call_mut, call]`.
+     - `size` = `16` (`0x10`, size of callback payload in RcBox).
+     - `align` = `8`.
+     - `call_once`, `call_mut`, `call` = address of `on_menu_item_click`.
+
+3. **Control Flow Guard (CFG) Enforcement on Indirect Calls**:
+   - `Discord.exe` has `IMAGE_DLLCHARACTERISTICS_GUARD_CF` (`0x4000`) enabled in PE header.
+   - Native closure invocation at `0x14008f0` and `0x13d52b0` calls `[vtable + 0x28]` (slot 5) through `__guard_dispatch_icall_fptr`.
+   - In previous builds, `pv_loader.dll` was compiled without CFG (`DllCharacteristics = 0x160`). Any indirect call from `Discord.exe` into `pv_loader.dll`'s `on_menu_item_click` or `no_op_drop` caused CFG violations.
+   - Enabling `-C control-flow-guard=y` in `.cargo/config.toml` generates `pv_loader.dll` with `0x4160` and registers 900+ CFG functions in the PE Load Config Directory (`GuardCFFunctionTable`), causing Windows NT loader to mark `on_menu_item_click` as valid CFG call targets automatically.
+
+4. **`drop_props_630a87b` (`0x630a87b..0x630aa3f`) — Deallocation safety rules**:
+   - `item + 0xb0` (label) is a `SharedString`:
+     `0x3440`: if `byte ptr [rcx] < 0x19` (e.g. static tag `0x18`), it returns immediately without decrementing reference counts or freeing memory.
+   - Nested props pointers at `+56`, `+112`, `+168`, `+192`, `+216`, `+240`, `+264`, `+288`, `+312` all check `al < 0x19` or `ptr == 0`, returning immediately if zeroed.
+   - Rc/Arc fields at `+408`, `+424`, `+440`, `+456`, `+464` check `if (ptr != nullptr) (*ptr)--;`, safely skipping if null.
+   - Therefore, zeroing all bytes in `MenuItemProps` except `label` (`+0xb0`), inline `element_id` (`+0xc8`), and `variant` (`+0x20e`) completely prevents memory corruption or double-free crashes when the menu closes.
+
+### Canonical `MenuItem::Action` Record Layout (544 bytes, `0x220`)
+```
++0x00: u64      = 2                    (Tag: MenuItem::Action)
++0x08: u64      = 0                    (Slot index)
++0x10: usize    = *const MenuItemRcBox (Leaked RcBox: strong=1<<60, weak=1, key)
++0x18: usize    = *const [usize; 6]    (6-slot vtable: [noop_drop, 16, 8, click, click, click])
++0x20..+0xb0:   = [0u8; 0x90]          (Zeroed props fields)
++0xb0: u8       = 0x18                 (SharedString static form tag)
++0xb8: *const u8= label text pointer   (Static UTF-8 bytes)
++0xc0: usize    = label length         (Length in bytes)
++0xc8: [u8; 16] = inline element ID    (byte 0: len, bytes 1..=len: ASCII id)
++0xd8..+0x20e:  = [0u8; 0x136]         (Zeroed remaining props fields)
++0x20e: u8      = 0 or 2               (Variant: 2 for danger, 0 for default)
++0x20f..+0x220: = [0u8; 0x11]          (Zeroed padding to 544 bytes)
+```
+
+### Build #84 live test finding (`0x8d4c100` null-pointer crash when zeroing full `MenuItem`)
+- First Build #84 test (`local/iso-bundle/pv-loader.log`, `pid=7280`) showed `[ctx] menu labels=12 kind=Message injected=3` followed immediately by:
+  `[crash-veh] ... mod=Discord.exe rva=0x8d4c100 op=1 target=0x0` (`inc qword ptr [r8]`).
+- Disassembly of `0x8d4c08a..0x8d4c21e` (called by `0x6329a67` -> `0x8d4bd06`) proved that zeroing the entire `MenuItem` struct destroyed internal `Option` niche/sentinel tags:
+  - `cmp byte ptr [r13 + 0x178], 0xff` (`0x8d4c0a5`): `0xff` means `None`; zeroing set it to `0` (`Some`), causing `mov r8, [r13 + 0x1a8]; inc qword ptr [r8]` to dereference null!
+  - `0xa0c6add` / `0xa0c6afa` read `props + 0x1e0` (`item + 0x200`) as disabled flag (`0` = enabled).
+  - `0x8d4c1de` reads `item + 0x1f0` as an optional `Rc` pointer (skips if null).
+- **Updated Synthesis Strategy (Build #85)**:
+  - Clone native `vec[0]` as the base template so all internal niche/enum sentinel bytes stay valid.
+  - Force `tag = 2` (`+0x00`), `slot_kind = 0` (`+0x08`), `RcBox` (`+0x10`), 6-slot CFG-enabled vtable `[noop_drop, 16, 8, click, click, click]` (`+0x18`).
+  - Explicitly set safe `None` / disabled-off sentinels: `item + 0x178 = 0xff`, `item + 0x1a8..0x1b8 = 0`, `item + 0x1f0 = 0`, `item + 0x200 = 0`.
+  - Write static `SharedString` (`form = 0x18`) at `+0xb0`, inline element ID at `+0xc8`, and variant byte at `+0x20e`.
+- Verified `cargo test -p pv-loader --offline -- --test-threads=1` (**93 passed, 0 failed**) and `cargo build --release -p pv-loader --offline` (`4,279,808` bytes, `DllCharacteristics = 0x4160`, `GuardCFFunctionCount = 923`), synced to `local/PhoenixVencord-Beta/pv_loader.dll` and `local/iso-bundle/pv_loader.dll`.
+
+### Build #85 live test finding & Build #86 complete `None`-sentinel synthesis (`0x344e` double-free crash)
+- Build #85 (`local/iso-bundle/pv-loader.log`, `pid=22492`) confirmed `..\IDA\Discord-original.exe` is bit-identical to `local/phoenix-iso-test/Discord.exe` (`569,340,856` bytes, SHA-256 `12419bc30b7ed74ed5d02dbbf6da0a9ae6df7266c8d2153a9c93f461b2737085`).
+- Build #85 crashed on right-click at `Discord.exe+0x344e` (`SharedString::drop`, `lock dec qword ptr [rax]` on `0x0`), backtrace:
+  `Discord.exe+0x344e <- Discord.exe+0x8bcee11 <- Discord.exe+0x8bc0f3d <- Discord.exe+0x8bd9bcf <- Discord.exe+0x36ce8b <- Discord.exe+0x632a2a3`.
+- Headless `idat.exe` decompilation of `Discord-original.exe` (with `ida_auto.plan_and_wait`, saved to `local/notes/decompiled_crash_344e.c` and `local/notes/decompiled_render_props.c`) revealed:
+  - Cloning `vec[0]` copied uncounted `SharedString`/`Rc`/`Vec` pointers, causing double-free in `sub_148BCEDAC(props)` (`props = item + 0x20`) when `sub_148BD9BA2` dropped `Vec<MenuItem>`.
+  - `sub_148BCEDAC` (`drop_props`) and `sub_148D4D1DC` (`render_props_8d4d1dc`) define every `None` sentinel inside `MenuItem::Action`:
+    - `item + 0x20` (`props + 0`): `-2i64` (`0xffff_ffff_ffff_fffe`) -> skips `sub_148BD7C08`
+    - `item + 0x88` (`props + 104`): `2u8` -> `None`
+    - `item + 0xa8` (`props + 136`): `0xffu8` -> skips `unk_1400770F0`
+    - `item + 0xe0`, `0xf8`, `0x110`, `0x128`, `0x140`, `0x158` (`props + 192..312`): `0xffu8` -> `None::<SharedString>`
+    - `item + 0x178` (`props + 344`): `0xffu8` -> `None<SubStruct>` (skips `sub_1401E00FB` and `+0x1a8` read)
+- **Build #86 Synthesis Strategy**: Zero-initialize the entire `MenuItem` buffer (`write_bytes(dest, 0, item_size)` — zero borrowed pointers), then write `tag = 2`, `slot_kind = 0`, `RcBox`, CFG-enabled 6-slot vtable, all exact `None` sentinels above, static `SharedString` (`+0xb0`), inline `element_id` (`+0xc8`), and `variant` (`+0x20e`).
+- Verified `cargo test -p pv-loader --offline -- --test-threads=1` (**93 passed, 0 failed**) and `cargo build --release -p pv-loader --offline` (`4,279,808` bytes), synced to `local/PhoenixVencord-Beta/pv_loader.dll` and `local/iso-bundle/pv_loader.dll`.
+
+### Resolution Plan
+1. Configure `.cargo/config.toml` to enforce `-C control-flow-guard=y` on Windows targets.
+2. In `crates/pv-loader/src/embedded/context_menu.rs`:
+   - Re-enable `NATIVE_CONTEXT_MENU_INJECTION_ENABLED = true`.
+   - Update `menu_item_vtable()` to `[noop_drop, 16, 8, on_click, on_click, on_click]`.
+   - Construct synthesized `MenuItem::Action` items matching the exact canonical byte layout above.
+   - Ensure all non-essential props fields are strictly zeroed.
+3. Run offline unit tests (`cargo test -p pv-loader --offline`, `cargo test -p pv-plugins --offline`).
+4. Build release DLL with CFG enabled and immediately synchronize to `local/PhoenixVencord-Beta/` and `local/iso-bundle/`.
+5. Execute live verification in isolated client (`local/phoenix-iso-test/Discord.exe`), right-click messages, click MessageLogger items, and verify 0 crashes.
 
 ## Implementation Files
 

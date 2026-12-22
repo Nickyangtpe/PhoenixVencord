@@ -12,6 +12,7 @@
 | [access-gate-bypass.md](access-gate-bypass.md) | No-Nitro／無存取權 access-gate bypass：2.0.101652 legacy reader patch、2.0.101989 experiment-slot／RIP-reference／`.pdata` evaluator 與路由／`ClientAccessGate` mapper（`0x1508c419d` → `mov eax, 2; ret`）逆向分析、靜態位址與實作對照（動態 blocked 帳號待驗證） | Phoenix 2.0.101652、2.0.101989 stable/win |
 | [official-phoenix-downloader.md](official-phoenix-downloader.md) | 官方 Phoenix 自動下載與安裝：官方 manifest、`full.distro` SHA-256、`DMTBR001` Brotli／ustar TAR／`delta_manifest.json` 格式、下載續傳與安全解壓器設計、CLI/GUI 整合、合成 fixtures 測試與完整 `full.distro` 隔離端到端證據與未知清單 | Phoenix 2.0.101989 stable/win |
 | [auto-inject.md](auto-inject.md) | 正常開啟 Discord 自動注入：官方 root launcher 唯讀觀察、以 `pv-shim.exe` 替換 root `Discord.exe`（備份 `Discord.exe.pv-backup`＋`auto-inject.json`）、參數分類與管理命令委派、fallback、解除安裝還原、官方更新覆寫處理、缺備份時由 `app-*\updater_launcher.exe` 修復、單元測試與 `local/` 隔離端到端證據與未知清單 | Phoenix 2.0.101989（root launcher 0.1.3）、本機 `phoenix-2.0.101652`／`2.0.101989` 複本 |
+| [message-logger-native-ui-2.0.101989.md](message-logger-native-ui-2.0.101989.md) | 原生 MessageLogger UI 與右鍵選單修復：刪除染色、行內歷史編輯列、hover 互動條、右鍵自訂項目（`Clear Message Log` / `Toggle Deleted Highlight` / `Clear Message History`）還原、headless `idat.exe` 反編譯 C++ 偽代碼根因分析、Windows CFG（Control Flow Guard）間接呼叫驗證與 canonical `MenuItem::Action` 記憶體合成結構 | Phoenix 2.0.101989 stable/win |
 
 ## 相關本機資源（不進 repo）
 

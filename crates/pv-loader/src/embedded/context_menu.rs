@@ -16,9 +16,11 @@ use std::sync::{Mutex, OnceLock};
 
 /// Shared offsets inside `MenuItem`.
 pub const OFFSET_TAG: usize = 0x00;
+pub const OFFSET_SLOT_KIND: usize = 0x08;
 pub const OFFSET_CLOSURE_DATA: usize = 0x10;
 pub const OFFSET_VTABLE: usize = 0x18;
 pub const OFFSET_LABEL: usize = 0xb0;
+pub const OFFSET_ELEMENT_ID: usize = 0xc8;
 
 /// In-memory representation of Rust's standard `Vec<MenuItem>` in Phoenix.
 #[repr(C)]
@@ -28,12 +30,20 @@ pub struct MenuVec {
     pub len: usize,
 }
 
-/// Trampoline box holding the custom menu item click key.
+/// Custom closure payload stored inside `MenuItemRcBox` (value size: 16 bytes, align: 8).
+#[repr(C)]
+pub struct CustomActionClosure {
+    pub key: u64,
+    pub _pad: u64,
+}
+
+/// Trampoline box holding the custom menu item click closure.
+/// Matches standard Rust `RcBox<CustomActionClosure>` ABI.
 #[repr(C)]
 pub struct MenuItemRcBox {
     pub strong: AtomicUsize,
     pub weak: AtomicUsize,
-    pub key: u64,
+    pub closure: CustomActionClosure,
 }
 
 type GrowOneFn = unsafe extern "C" fn(*mut MenuVec);
@@ -51,10 +61,10 @@ fn action_registry(
     ACTION_REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-unsafe extern "C-unwind" fn no_op_drop(_closure_data: *const MenuItemRcBox) {}
+unsafe extern "C-unwind" fn no_op_drop(_closure_data: *mut CustomActionClosure) {}
 
 unsafe extern "C-unwind" fn on_menu_item_click(
-    closure_data: *const MenuItemRcBox,
+    closure_data: *const CustomActionClosure,
     _event: usize,
     _window: usize,
     _app: usize,
@@ -100,8 +110,8 @@ static MENU_ITEM_VTABLE: OnceLock<[usize; 6]> = OnceLock::new();
 fn menu_item_vtable() -> &'static [usize; 6] {
     MENU_ITEM_VTABLE.get_or_init(|| [
         no_op_drop as *const () as usize,
-        0x40,
-        8,
+        16, // size of CustomActionClosure in bytes
+        8,  // alignment of CustomActionClosure
         on_menu_item_click as *const () as usize,
         on_menu_item_click as *const () as usize,
         on_menu_item_click as *const () as usize,
@@ -269,14 +279,13 @@ unsafe fn remove_deleted_message_buttons(vec: &mut MenuVec, item_size: usize) {
     }
 }
 
-/// Native `MenuVec` item injection is disabled: appending items built from a
-/// byte-cloned native `MenuItem` template corrupted the context-menu builder and
-/// crashed right-click (`LdrpDispatchUserCallTarget` with label bytes in `RAX`).
-/// Keep the label scan / deleted-message button filtering, but do not mutate the
-/// native `MenuItem` array with custom items until a verified native constructor is used.
-const NATIVE_CONTEXT_MENU_INJECTION_ENABLED: bool = false;
+/// Native `MenuVec` item injection is re-enabled with canonical `MenuItem::Action`
+/// record synthesis. The record has Tag 2, a leaked `RcBox<CustomActionClosure>`,
+/// a 6-slot vtable with size 16 and align 8, a static `SharedString` at +0xb0,
+/// an inline element ID at +0xc8, and zeroed nested props fields so drop glue safely skips them.
+const NATIVE_CONTEXT_MENU_INJECTION_ENABLED: bool = true;
 
-/// Injects custom items into `vec` using `vec[0]` as template.
+/// Injects custom items into `vec` by synthesizing verified `MenuItem::Action` records.
 pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
     let prof = build::current();
     let item_size = prof.menu_item_size;
@@ -391,30 +400,64 @@ pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
             break;
         }
 
-        // Clone template from item 0
         let dest = vec.ptr.add(vec.len * item_size);
-        std::ptr::copy_nonoverlapping(vec.ptr, dest, item_size);
 
-        // Allocate callback box
+        // Zero-initialize the full item buffer so no uncounted Rc/SharedString/Vec pointers
+        // are ever copied from vec[0] (which would cause double-free in sub_148BCEDAC).
+        std::ptr::write_bytes(dest, 0, item_size);
+
+        // 1. Force Tag = 2 (MenuItem::Action)
+        *(dest.add(OFFSET_TAG) as *mut u64) = 2;
+
+        // 2. Slot kind = 0
+        *(dest.add(OFFSET_SLOT_KIND) as *mut u64) = 0;
+
+        // 3. Allocate callback box
         let key = KEY_COUNTER.fetch_add(1, Ordering::Relaxed);
         let rc_box = Box::leak(Box::new(MenuItemRcBox {
             strong: AtomicUsize::new(1 << 60),
             weak: AtomicUsize::new(1),
-            key,
+            closure: CustomActionClosure { key, _pad: 0 },
         }));
-
-        // Set closure data & vtable
         *(dest.add(OFFSET_CLOSURE_DATA) as *mut *const MenuItemRcBox) = rc_box;
+
+        // 4. Set vtable: [noop_drop, 16, 8, on_click, on_click, on_click]
         *(dest.add(OFFSET_VTABLE) as *mut *const usize) = menu_item_vtable().as_ptr();
 
-        // Set label
+        // 5. Set all Option/enum None sentinels verified in sub_148BCEDAC (drop) and
+        //    sub_148D4D1DC (render_props) on Discord 2.0.101989:
+        //    - `+0x20`  (props+0):   -2i64 (None enum tag; skips sub_148BD7C08)
+        //    - `+0x88`  (props+104): 2u8   (None)
+        //    - `+0xa8`  (props+136): 0xff  (None; skips unk_1400770F0)
+        //    - `+0xe0`, `+0xf8`, `+0x110`, `+0x128`, `+0x140`, `+0x158`: 0xff (None::<SharedString>)
+        //    - `+0x178` (props+344): 0xff  (None<SubStruct>; skips sub_1401E00FB & +0x1a8 read)
+        *(dest.add(0x20) as *mut i64) = -2;
+        *(dest.add(0x88) as *mut u8) = 2;
+        *(dest.add(0xa8) as *mut u8) = 0xff;
+        for &off in &[0xe0usize, 0xf8, 0x110, 0x128, 0x140, 0x158, 0x178] {
+            if off < item_size {
+                *(dest.add(off) as *mut u8) = 0xff;
+            }
+        }
+
+        // 6. Set label SharedString at +0xb0 (static form: tag 0x18, ptr, len)
         let label_shared = SharedString::from_owned(item.label.clone());
         *(dest.add(OFFSET_LABEL) as *mut SharedString) = label_shared;
 
-        // Set variant byte (2 = destructive/danger, 0 = default)
-        *(dest.add(offset_variant) as *mut u8) = if item.danger { 2 } else { 0 };
+        // 7. Set inline element_id at +0xc8 ([u8; 16]: byte 0 = len, byte 1..=len = ASCII id)
+        let id_bytes = item.id.as_bytes();
+        let id_len = id_bytes.len().min(15);
+        let mut inline_id_buf = [0u8; 16];
+        inline_id_buf[0] = id_len as u8;
+        inline_id_buf[1..=id_len].copy_from_slice(&id_bytes[..id_len]);
+        std::ptr::copy_nonoverlapping(inline_id_buf.as_ptr(), dest.add(OFFSET_ELEMENT_ID), 16);
 
-        // Save into registry
+        // 8. Set variant byte (2 = destructive/danger, 0 = default)
+        if offset_variant < item_size {
+            *(dest.add(offset_variant) as *mut u8) = if item.danger { 2 } else { 0 };
+        }
+
+        // 9. Register into action registry
         action_registry()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -611,8 +654,86 @@ mod tests {
     fn menu_item_size_and_offsets_match_abi() {
         assert_eq!(build::PROFILE_101652.menu_item_size, 0x218);
         assert_eq!(build::PROFILE_101989.menu_item_size, 0x220);
+        assert_eq!(OFFSET_TAG, 0x00);
+        assert_eq!(OFFSET_SLOT_KIND, 0x08);
+        assert_eq!(OFFSET_CLOSURE_DATA, 0x10);
+        assert_eq!(OFFSET_VTABLE, 0x18);
         assert_eq!(OFFSET_LABEL, 0xb0);
+        assert_eq!(OFFSET_ELEMENT_ID, 0xc8);
         assert_eq!(build::PROFILE_101652.menu_offset_variant, 0x206);
         assert_eq!(build::PROFILE_101989.menu_offset_variant, 0x20e);
+
+        let vt = menu_item_vtable();
+        assert_eq!(vt[1], 16, "vtable slot 1 must be size of CustomActionClosure");
+        assert_eq!(vt[2], 8, "vtable slot 2 must be align of CustomActionClosure");
+        assert_eq!(vt[3], vt[4], "call_once and call_mut must match");
+        assert_eq!(vt[4], vt[5], "call_mut and call must match");
+    }
+
+    #[test]
+    fn synthesized_menu_action_item_layout_valid() {
+        let item_size = build::current().menu_item_size;
+        let mut buf = vec![0xccu8; item_size * 6];
+
+        unsafe {
+            let mut vec = MenuVec {
+                cap: 6,
+                ptr: buf.as_mut_ptr(),
+                len: 1, // simulates 1 existing item
+            };
+
+            // Set up existing item label as Message menu so classify_menu works
+            let existing_item = vec.ptr;
+            std::ptr::write_bytes(existing_item, 0, item_size);
+            let sample_lbl = SharedString::from_owned("Reply".to_string());
+            *(existing_item.add(OFFSET_LABEL) as *mut SharedString) = sample_lbl;
+
+            inject_custom_items(&mut vec);
+
+            // Verify injected items
+            assert!(vec.len > 1, "custom items should be injected into message menu");
+            for i in 1..vec.len {
+                let item = vec.ptr.add(i * item_size);
+                // 1. Tag == 2 (MenuItem::Action)
+                let tag = *(item.add(OFFSET_TAG) as *const u64);
+                assert_eq!(tag, 2, "item {i} tag must be MenuItem::Action (2)");
+
+                // 2. Slot kind == 0
+                let slot_kind = *(item.add(OFFSET_SLOT_KIND) as *const u64);
+                assert_eq!(slot_kind, 0, "item {i} slot kind must be 0");
+
+                // 3. RcBox pointer
+                let rc_ptr = *(item.add(OFFSET_CLOSURE_DATA) as *const usize);
+                assert_ne!(rc_ptr, 0, "closure RcBox pointer must be non-null");
+
+                // 4. Vtable pointer
+                let vt_ptr = *(item.add(OFFSET_VTABLE) as *const usize);
+                assert_eq!(vt_ptr, menu_item_vtable().as_ptr() as usize);
+
+                // 5. SharedString static form (form == 0x18)
+                let form = *item.add(OFFSET_LABEL);
+                assert_eq!(form, 0x18, "SharedString form byte must be 0x18 (static)");
+
+                // 6. Element ID prefix
+                let id_len = *item.add(OFFSET_ELEMENT_ID);
+                assert!(id_len > 0 && id_len <= 15, "element_id len must be 1..=15");
+
+                // 7. Verify None sentinels for optional props fields
+                assert_eq!(*(item.add(0x20) as *const i64), -2, "item+0x20 must be -2 (None)");
+                assert_eq!(*item.add(0x88), 2, "item+0x88 must be 2 (None)");
+                assert_eq!(*item.add(0xa8), 0xff, "item+0xa8 must be 0xff (None)");
+                for &off in &[0xe0usize, 0xf8, 0x110, 0x128, 0x140, 0x158, 0x178] {
+                    if off < item_size {
+                        assert_eq!(*item.add(off), 0xff, "item+{off:#x} must be 0xff (None)");
+                    }
+                }
+                if 0x1a8 + 8 <= item_size {
+                    assert_eq!(*(item.add(0x1a8) as *const u64), 0, "item+0x1a8 must be 0");
+                }
+                if 0x1f0 + 8 <= item_size {
+                    assert_eq!(*(item.add(0x1f0) as *const u64), 0, "item+0x1f0 must be 0");
+                }
+            }
+        }
     }
 }

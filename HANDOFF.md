@@ -4,21 +4,23 @@
 > `local/notes/handoff-archive-2026-12-21.md`（`local/` 不進 git）。每次完成一個小階段就更新
 > `## 目前進行中`，並同步修剪 `TODO.md`。
 
-最後更新：2026-12-22
+最後更新：2026-12-23
 
 ## 目前進行中（MCP UI / 設定整合與嵌入式 AccessKit Beta）
 
-- **Phase 3 — 右鍵訊息閃退修復（2026-12-22，Build #83 已驗證）**：
-  - **使用者關鍵觀察**：停用 `MessageLogger` 後右鍵訊息不再閃退 → 問題在 `MessageLogger` 右鍵選單路徑。
-  - **觀察（Build #82 隔離複本與本機日誌）**：崩潰前 `mlui` 計數全為 0（渲染 hook 未觸發），崩潰於 `0x64052e0` closure → `call __guard_dispatch_icall_fptr`（`0x640530e`）→ `ntdll!LdrpDispatchUserCallTarget`；`rax` 為垃圾/選單標籤位元組（`"ssage Hi"`、`"eleted H"`），`[ctx]` 記錄 `injected=3`。
-  - **推論**：`context_menu.rs::inject_custom_items()` 以 byte-clone `MenuItem` 模板 + 覆寫 closure/vtable 將自訂項目注入原生 `MenuVec`，會破壞選單 builder 狀態（`SharedString` 標籤／closure 指標所有權），造成右鍵路徑崩潰；`MessageLogger` 的三個右鍵項目正走此路徑。
-  - **已套用修復（Build #83）**：`context_menu.rs` 新增 `NATIVE_CONTEXT_MENU_INJECTION_ENABLED = false`，停用對原生 `MenuVec` 的自訂項目注入（保留 label 讀取、menu kind 分類與已刪除訊息的 `remove_deleted_message_buttons` 過濾，log 改為 `injected=0 (native injection disabled)`）。`MessageLogger` 主要功能（刪除訊息標紅、inline 編輯歷史、`(已編輯)` 開啟 HistoryModal、hover `Clear history`）仍保留；**副作用**：`MessageLogger` 的三個右鍵項目（`Clear Message Log` / `Toggle Deleted Highlight` / `Clear Message History`）與其他插件的自訂右鍵項目暫停，改用設定頁／hover 按鈕替代，待有可驗證的原生 `MenuItem` 建構 API 再恢復。
-  - **已驗證（Build #83）**：
-    - `cargo test -p pv-loader --offline -- --test-threads=1`：**92 passed, 0 failed**。
-    - `cargo build --release -p pv-loader --offline`：成功，`target/release/pv_loader.dll` `4,249,600` bytes，SHA-256 `FE5AF6218C8F6F18FD43F1BB6A89277AD731A17E41DCD005A5FB10C7173D9409`；已同步 `local/PhoenixVencord-Beta/pv_loader.dll` 與 `local/iso-bundle/pv_loader.dll`。
-    - 隔離複本 Live 驗證（`local/phoenix-iso-test/Discord.exe` `2.0.101989`，`MessageLogger` 啟用）：真實前景右鍵 DM 訊息，`local/iso-bundle/pv-loader.log` 共 50 筆 `[ctx]`（含 `kind=Message labels=11/12`，全部 `injected=0 (native injection disabled)`），右鍵選單正常顯示（`local/iso-bundle/window-build83-dm4.png`），**0 筆 `[crash-veh]` / `[crash-panic]`**，行程存活；測試後已依 `local/` 路徑過濾終止行程並刪除 `local/iso-bundle/mcp-auth-token`。
-  - **技術文件**：`docs/technical/message-logger-native-ui-2.0.101989.md` 已新增「Right-click crash (Build #83)」觀察／推論／修復／驗證／未知。
-  - **下一步（阻塞）**：待找到可安全使用的原生 `MenuItem` 建構／clone API 或改以 GPUI 自繪選單，恢復自訂右鍵項目；在此之前不再對原生 `MenuVec` 做 byte-clone 注入。
+- **Phase 3 — 還原 `MessageLogger` 右鍵項目並修復閃退（2026-12-22 ~ 2026-12-23，Build #86，核心崩潰已修復並通過實機驗證）**：
+  - **實機驗證通過（Build #86，2026-12-23）**：
+    - 隔離複本 `local/phoenix-iso-test/Discord.exe`（`2.0.101989`）手動實機右鍵訊息成功開啟選單，畫面完整顯示 `Toggle Deleted Highlight`、`View Edit History`、`Clear Message History`。
+    - `local/iso-bundle/pv-loader.log` 連續多次 `[ctx] menu labels=12 kind=Message injected=3`，**0 筆 `[crash-veh]` / `[crash-panic]`**。
+    - **待優化外觀細節**：注入項目左右兩側目前有預留字元 `"A"`（推測來自 `sub_148D4D1DC` 對 `item + 0x20` 或快捷鍵/圖示欄位的預設解讀），後續再依 `decompiled_render_props.c` 微調移除。
+  - **根因與修復摘要（詳見 `docs/technical/message-logger-native-ui-2.0.101989.md`）**：
+    - 透過 `.cargo/config.toml` 加入 `-C control-flow-guard=y`（`DllCharacteristics = 0x4160`，`GuardCFFunctionCount = 923`），解決原生 `call __guard_dispatch_icall_fptr` 呼叫 `pv_loader.dll` callback 時的 CFG 違規。
+    - 以無 `.i64` headless `idat.exe`（`Discord-original.exe` SHA-256 `12419bc30b7ed74ed5d02dbbf6da0a9ae6df7266c8d2153a9c93f461b2737085`）反編譯 `open_context_menu`、`transform_items_633772a`、`sub_148BCEDAC`（`drop_props`）與 `sub_148D4D1DC`（`render_props`），產出於 `local/notes/decompiled_context_menu_cpp.c`、`local/notes/decompiled_crash_344e.c`、`local/notes/decompiled_render_props.c`。
+    - `crates/pv-loader/src/embedded/context_menu.rs` 改用零借用指標的 `write_bytes(dest, 0, item_size)` + 完整 `None` sentinel（`+0x20 = -2i64`、`+0x88 = 2`、`+0xa8 = 0xff`、`+0xe0/+0xf8/+0x110/+0x128/+0x140/+0x158/+0x178 = 0xff`）、`tag = 2`、`slot_kind = 0`、6-slot vtable（`size=16, align=8`）、靜態 `SharedString`（`+0xb0`）與 inline `element_id`（`+0xc8`）。
+    - **已驗證**：`cargo test -p pv-loader --offline -- --test-threads=1`（**93 passed, 0 failed**）、`cargo build --release -p pv-loader --offline`（`4,279,808` bytes），已同步 `local/PhoenixVencord-Beta/pv_loader.dll` 與 `local/iso-bundle/pv_loader.dll`。
+  - **下一步**：
+    1. 依 `local/notes/decompiled_render_props.c` 排查右鍵注入項目左右 `"A"` 佔位符號並優化樣式，實測點擊各項目的實際功能。
+    2. 檢查並修正先前 ABI 稽核記錄的 `hover_bar_detour`（`cap < 2` 不寫 `+0xb8`）與 `open_context_menu_detour` sret 回傳值。
 
 - **Phase 3 — Build #81 實機崩潰紀錄分析、ABI 稽核與 18GB 記憶體排查（2026-12-22，進行中）**：
   - **觀察（`pid=4216` 首次完整崩潰紀錄）**：`regs=[rax=0xa45b rcx=0xac875f2a00 rdx=0x207d9dc34b0 rbx=0xac875f2b38 rsp=0xac875f29d8 rbp=0xac875f2ae0]`、`target=0x7df56e010290`、`stk=[+0x0:Discord-original.exe+0x6405314 +0x50:+0x632b612 +0x60:+0x14942ff0 +0x80:+0x6329af1 +0x130:+0x17233300]`。
