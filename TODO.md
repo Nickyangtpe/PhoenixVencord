@@ -8,21 +8,12 @@
   - `send_chat_message` 正確傳遞 `dispatch_gpui_composer_send_text` 錯誤。
   - `scope_allows` 與 `scope_allows_args` 改為 fail-closed。
   - Loopback `POST /mcp` 加入 per-run Bearer token / `X-PV-MCP-Token` 驗證（401/200）。
-- [~] **Phase 1 — 基礎設施收斂**：
-  - [x] 新增 `embedded/widgets.rs`（`checkbox`、`badge`、`divider`、`equal_grid_2col`）並由 `modal.rs` / `pages.rs` 共用。
-  - [x] 新增 `hook_registry.rs` 並接入全部 8 處 `sigscan::resolve_hook` 呼叫點。
-  - [x] 新增 `embedded/keys.rs` 統一 `KEY_*` 分段常數並附不重疊單元測試。
-  - [~] 拆分 `embedded/pages/` 子模組：已完成 `pages/mod.rs`、`pages/misc.rs`（Updater/Cloud/PatchHelper/Backup）、`pages/themes.rs`（Themes/QuickCSS），剩餘 `plugins.rs`、`mcp.rs` 可按需續拆。
+- [x] **Phase 1 — 基礎設施收斂**（已全部完成，Build #67）：
+  - `embedded/widgets.rs`、`hook_registry.rs`（已接入全部 8 處 `sigscan::resolve_hook`）、`embedded/keys.rs`（含不重疊單元測試）、`embedded/pages/` 完整拆分（`mod.rs` / `vencord.rs` / `plugins.rs` / `mcp.rs` / `themes.rs` / `misc.rs`）。
 - [~] **Phase 2 — 核心功能與除錯閉環**：
   - [x] 新增 `embedded/mcp/debug_tools.rs`（`pv_debug_status`、`pv_debug_logs`、`pv_debug_ui_tree`）並接入 `tools/list` 與 `tools/call`。
   - [x] 隔離複本 Live 驗證：loopback 401/200 auth、`pv_debug_status`（11/11 hooks `ok`）、`pv_debug_logs`、`pv_debug_ui_tree`（779 節點）。
   - [ ] 隔離複本 Live 驗證（互動類）：進入頻道後驗證 `nav::QuickSwitcher`、`dispatch_gpui_composer_send_text`（`POST /messages`），以及實機確認 QuickCSS 開啟不凍結、開機自啟、頁尾 Build 小字、警告視窗不殘留、2 欄對齊。
-  1. 新增 `crates/pv-loader/src/embedded/widgets.rs`（抽出共用 `checkbox`、`badge`、`button`、`divider`、`equal_grid_2col` 供 `modal.rs` 與 `pages.rs` 共用）。
-  2. 新增 `crates/pv-loader/src/hook_registry.rs` 集中記錄 20 個 hook 安裝/重定位結果。
-  3. 統一 `KEY_*` 分段常數並逐步拆分 `embedded/pages.rs`（~5,400 行）至 `embedded/pages/` 子模組。
-- [ ] **Phase 2 — 核心功能與除錯閉環**：
-  1. 實作唯讀除錯工具（`pv_debug_status`、`pv_debug_logs`、`pv_debug_ui_tree`）。
-  2. 隔離複本 live 驗證 `nav::QuickSwitcher`（`qs_nodes=[16]`）與 `dispatch_gpui_composer_send_text`（`POST /messages`）。
 - [ ] 使用者以新版 `local/PhoenixVencord-Beta/` 部署新版 `pv-shim.exe` / `pv_loader.dll`（Build #43），實機驗證：
   1. 開機自啟（`Update.exe`）直接開啟注入後的 Phoenix 且不再要求重新登入。
   2. Vencord 主頁無 `Hint: ...` 文字，最底部顯示 `PhoenixVencord · Build #43 (...)` 灰色小字；切換設定分頁時側欄 Vencord 圖示不閃跳。

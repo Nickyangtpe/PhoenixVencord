@@ -8,6 +8,9 @@
 
 ## 目前進行中（MCP UI / 設定整合與嵌入式 AccessKit Beta）
 
+- **Phase 1 — 完整拆分 `embedded/pages/` 子模組（2026-12-22，Build #67）**：
+  - 將 `pages/mod.rs`（原 ~5,250 行）完整拆分為：`vencord.rs`、`plugins.rs`、`mcp.rs`、`themes.rs`、`misc.rs`，`mod.rs` 僅保留路由、事件分發與共用色票/helper（降至 2,191 行）。
+  - 已驗證：`cargo test -p pv-loader --offline -- --test-threads=1`（**90 passed, 0 failed**）、`cargo build --release -p pv-loader --offline`（Build #67），已同步覆蓋至 `local/PhoenixVencord-Beta/pv_loader.dll` 與 `local/iso-bundle/pv_loader.dll`（4,221,952 bytes）。
 - **Phase 2 — 隔離複本 Live 驗證通過（2026-12-22，Build #63）**：
   - 在隔離複本 `local/phoenix-iso-test/Discord.exe`（`PV_MODE=net-active`，`2.0.101989`）實測：
     1. `GET /health` → `{"port":38421,"running":true,"status":"ok"}`。
