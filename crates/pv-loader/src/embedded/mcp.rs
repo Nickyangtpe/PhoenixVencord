@@ -772,6 +772,30 @@ fn auth_token_slot() -> &'static Mutex<Option<String>> {
     LOCAL_AUTH_TOKEN.get_or_init(|| Mutex::new(None))
 }
 
+pub fn auth_token_file_path() -> std::path::PathBuf {
+    crate::settings_dir().join("mcp-auth-token")
+}
+
+fn write_auth_token_file(token: &str) {
+    #[cfg(not(test))]
+    {
+        let p = auth_token_file_path();
+        if let Some(parent) = p.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&p, token);
+    }
+    let _ = token;
+}
+
+fn remove_auth_token_file() {
+    #[cfg(not(test))]
+    {
+        let p = auth_token_file_path();
+        let _ = std::fs::remove_file(&p);
+    }
+}
+
 /// Returns the active loopback Bearer token required for `POST /mcp`
 /// (generated in memory on `start_server()`). Never written to logs.
 pub fn active_auth_token() -> Option<String> {
@@ -1055,9 +1079,11 @@ pub fn start_server() -> Result<u16, String> {
         .map_err(|e| format!("set_nonblocking: {e}"))?;
     let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
 
-    // Generate a fresh per-run loopback auth token in memory.
+    // Generate a fresh per-run loopback auth token in memory and write it to
+    // `<settings_dir>/mcp-auth-token` for local MCP clients (never logged).
     let auth_tok = generate_local_auth_token();
     redact::register_secret(&auth_tok);
+    write_auth_token_file(&auth_tok);
     if let Ok(mut g) = auth_token_slot().lock() {
         *g = Some(auth_tok);
     }
@@ -1095,6 +1121,7 @@ pub fn stop_server() {
     if let Ok(mut g) = auth_token_slot().lock() {
         *g = None;
     }
+    remove_auth_token_file();
     if let Ok(mut s) = mcp_state().lock() {
         s.config.enabled = false;
         s.push_audit("server_stopped", json!({"actor": "operator"}));

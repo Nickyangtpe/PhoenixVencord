@@ -8,6 +8,9 @@
 
 ## 目前進行中（MCP UI / 設定整合與嵌入式 AccessKit Beta）
 
+- **Phase 2 — MCP auth token 落檔供本機 client 讀取（2026-12-22，Build #63）**：
+  - `crates/pv-loader/src/embedded/mcp.rs`：`start_server()` 在產生 per-run token 後同步寫入 `<settings_dir>/mcp-auth-token`（`#[cfg(not(test))]`，絕不寫入 log / audit）；`stop_server()` 自動移除該檔。
+  - 已驗證：`cargo test -p pv-loader --offline -- --test-threads=1`（**90 passed, 0 failed**）、`cargo build --release -p pv-loader --offline`（Build #63），已同步覆蓋至 `local/PhoenixVencord-Beta/pv_loader.dll` 與 `local/iso-bundle/pv_loader.dll`（4,238,336 bytes）。
 - **Phase 1 收尾 + Phase 2 實作 `debug_tools.rs` 完成（2026-12-22，Build #61）**：
   - `embedded/pages/themes.rs` 已拆出（`pages/mod.rs` 再減少 ~220 行）。
   - 新增 `crates/pv-loader/src/embedded/mcp/debug_tools.rs`（唯讀行程內除錯 MCP 工具），並接入 `mcp.rs` 的 `tools/list`（自動排序）與 `tools/call`（221 + 3 = 224 預設啟用工具）：
