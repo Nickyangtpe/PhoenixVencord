@@ -247,6 +247,14 @@ in `local/notes/decompiled_context_menu_cpp.c`:
 - **Build #86 Synthesis Strategy**: Zero-initialize the entire `MenuItem` buffer (`write_bytes(dest, 0, item_size)` — zero borrowed pointers), then write `tag = 2`, `slot_kind = 0`, `RcBox`, CFG-enabled 6-slot vtable, all exact `None` sentinels above, static `SharedString` (`+0xb0`), inline `element_id` (`+0xc8`), and `variant` (`+0x20e`).
 - Verified `cargo test -p pv-loader --offline -- --test-threads=1` (**93 passed, 0 failed**) and `cargo build --release -p pv-loader --offline` (`4,279,808` bytes), synced to `local/PhoenixVencord-Beta/pv_loader.dll` and `local/iso-bundle/pv_loader.dll`.
 
+### Build #87 icon sentinel fix (`item + 0x1f8..+0x200 = 0xFFFF`)
+- In Build #86, injected menu items rendered a placeholder `'A'` glyph on both the left and right edges because `item + 0x1f8..+0x200` (`props + 472..480`) were zeroed to `0`.
+- Headless `idat.exe` decompilation of `sub_14A9FBAE0` (`local/notes/decompiled_a9fbae0.c`, called by `sub_148D4D1DC`) showed:
+  - `item + 0x1f8` (`u16`, `WORD1(v45)` -> `v17` -> `HIWORD(v85)` -> `v130`), `item + 0x1fa` (`u32`, `HIDWORD(v45)` -> `HIDWORD(v130)`), and `item + 0x1fe` (`u16`, `LOWORD(v46)` -> `v79`) default to `-1` (`0xFFFF` / `0xFFFF_FFFF`).
+  - `0` is a valid `Icon` index (rendered as `'A'`), whereas `0xFFFF` means `None`.
+- **Fix (Build #87)**: Set `*(dest.add(0x1f8) as *mut u64) = u64::MAX;` (`0xFFFF` for all icon slots in `+0x1f8..+0x200`) and asserted it in `synthesized_menu_action_item_layout_valid`.
+- **Verified**: `cargo test -p pv-loader --offline -- --test-threads=1` (**93 passed, 0 failed**), `cargo build --release -p pv-loader --offline` (`4,279,808` bytes), synced to `local/PhoenixVencord-Beta/pv_loader.dll` and `local/iso-bundle/pv_loader.dll`, and confirmed in the isolated client screenshot that both `'A'` glyphs are gone with 0 `[crash-veh]` entries.
+
 ### Resolution Plan
 1. Configure `.cargo/config.toml` to enforce `-C control-flow-guard=y` on Windows targets.
 2. In `crates/pv-loader/src/embedded/context_menu.rs`:

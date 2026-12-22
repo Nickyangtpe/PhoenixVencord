@@ -431,6 +431,7 @@ pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
         //    - `+0xa8`  (props+136): 0xff  (None; skips unk_1400770F0)
         //    - `+0xe0`, `+0xf8`, `+0x110`, `+0x128`, `+0x140`, `+0x158`: 0xff (None::<SharedString>)
         //    - `+0x178` (props+344): 0xff  (None<SubStruct>; skips sub_1401E00FB & +0x1a8 read)
+        //    - `+0x1f8..+0x200` (props+472..480): 0xffff (None<Icon> for left/right icons; 0 = 'A' glyph!)
         *(dest.add(0x20) as *mut i64) = -2;
         *(dest.add(0x88) as *mut u8) = 2;
         *(dest.add(0xa8) as *mut u8) = 0xff;
@@ -438,6 +439,9 @@ pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
             if off < item_size {
                 *(dest.add(off) as *mut u8) = 0xff;
             }
+        }
+        if 0x1f8 + 8 <= item_size {
+            *(dest.add(0x1f8) as *mut u64) = u64::MAX;
         }
 
         // 6. Set label SharedString at +0xb0 (static form: tag 0x18, ptr, len)
@@ -732,6 +736,9 @@ mod tests {
                 }
                 if 0x1f0 + 8 <= item_size {
                     assert_eq!(*(item.add(0x1f0) as *const u64), 0, "item+0x1f0 must be 0");
+                }
+                if 0x1f8 + 8 <= item_size {
+                    assert_eq!(*(item.add(0x1f8) as *const u64), u64::MAX, "item+0x1f8..0x200 must be 0xffff (None icons)");
                 }
             }
         }

@@ -26,7 +26,8 @@
   - [~] **`MessageLogger` 1:1 原版還原**（依使用者 7 張截圖回饋深挖修復）：
     - [~] **保留並修復右鍵項目（Build #86，核心閃退已修復，剩樣式微調與點擊實測）**：
       - [x] Build #86 已通過實機右鍵驗證（`local/iso-bundle/pv-loader.log`：`[ctx] menu labels=12 kind=Message injected=3`，0 `[crash-veh]`，畫面完整顯示 3 個項目）。
-      - [ ] 依 `local/notes/decompiled_render_props.c` 排查注入項目左右 `"A"` 佔位符號並優化樣式，實測點擊各項目的實際功能。
+      - [x] Build #87 已移除注入項目左右 `"A"` 佔位符號（`item + 0x1f8..+0x200 = u64::MAX`），實機截圖確認乾淨顯示。
+      - [ ] （選做）對齊原版 Vencord 為三個項目填入原生左側圖示索引（eye / history）並實測點擊各項目的實際功能。
     - [x] 觀察上游 `../Vencord/src/plugins/messageLogger/` UI 與互動。
     - [x] `ml-remove-history` / `vc-ml-clear-channel` / `clear_all` 移除多餘 `MessageBox` 並同步 `drain_host_ui_signals`。
     - [x] **修復 #1~#4 實作與離線測試**：已完成 `context_menu.rs`（`last_hovered_message_id`、`buttonsToRemove`、項目過濾）、`message_logger_ui.rs`（`message_content_detour`、`message_inner_layout_detour`、`hover_bar_detour`、點擊 `(已編輯)` 開啟 `HistoryModal`）、`keys.rs`、`pages/mod.rs`、`build.rs` 與 `docs/technical/message-logger-native-ui-2.0.101989.md`；`pv-loader` 92 tests + `pv-plugins` 8 tests + release build (`4,273,664` bytes) 已同步 `local/PhoenixVencord-Beta/`。

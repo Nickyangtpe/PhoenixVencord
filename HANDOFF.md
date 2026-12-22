@@ -12,7 +12,10 @@
   - **實機驗證通過（Build #86，2026-12-23）**：
     - 隔離複本 `local/phoenix-iso-test/Discord.exe`（`2.0.101989`）手動實機右鍵訊息成功開啟選單，畫面完整顯示 `Toggle Deleted Highlight`、`View Edit History`、`Clear Message History`。
     - `local/iso-bundle/pv-loader.log` 連續多次 `[ctx] menu labels=12 kind=Message injected=3`，**0 筆 `[crash-veh]` / `[crash-panic]`**。
-    - **待優化外觀細節**：注入項目左右兩側目前有預留字元 `"A"`（推測來自 `sub_148D4D1DC` 對 `item + 0x20` 或快捷鍵/圖示欄位的預設解讀），後續再依 `decompiled_render_props.c` 微調移除。
+    - **Build #87 已移除左右 `"A"` 佔位符號（2026-12-23，實機截圖驗證通過）**：
+      - 反編譯 `sub_14A9FBAE0`（`local/notes/decompiled_a9fbae0.c`）確認 `item + 0x1f8..+0x200`（`props + 472..480`）為 `Option<Icon>`（`u16` / `u32`），預設值為 `-1`（`0xFFFF` = `None`）；清零成 `0` 會被當成 `Icon(0)`（`'A'` 字形）。
+      - 已於 `crates/pv-loader/src/embedded/context_menu.rs` 設定 `*(dest.add(0x1f8) as *mut u64) = u64::MAX;`（並補單元測試斷言），`cargo test -p pv-loader --offline -- --test-threads=1` **93 passed**、`cargo build --release` `4,279,808` bytes 已同步至 `local/PhoenixVencord-Beta/` 與 `local/iso-bundle/`；實機截圖確認左右 `'A'` 皆已消失且日誌 0 `[crash-veh]`。
+    - **待選做對齊原版 Vencord**：為 `Toggle Deleted Highlight`（眼/隱藏）與 `Clear Message History`（歷史箭頭）對應填入原生左側 `Icon` 索引並對齊文字縮排，以及實測點擊三項目的實際功能。
   - **根因與修復摘要（詳見 `docs/technical/message-logger-native-ui-2.0.101989.md`）**：
     - 透過 `.cargo/config.toml` 加入 `-C control-flow-guard=y`（`DllCharacteristics = 0x4160`，`GuardCFFunctionCount = 923`），解決原生 `call __guard_dispatch_icall_fptr` 呼叫 `pv_loader.dll` callback 時的 CFG 違規。
     - 以無 `.i64` headless `idat.exe`（`Discord-original.exe` SHA-256 `12419bc30b7ed74ed5d02dbbf6da0a9ae6df7266c8d2153a9c93f461b2737085`）反編譯 `open_context_menu`、`transform_items_633772a`、`sub_148BCEDAC`（`drop_props`）與 `sub_148D4D1DC`（`render_props`），產出於 `local/notes/decompiled_context_menu_cpp.c`、`local/notes/decompiled_crash_344e.c`、`local/notes/decompiled_render_props.c`。
