@@ -7,7 +7,7 @@
 use super::memory::read_word;
 use super::style::{self, Style};
 use crate::build;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -73,7 +73,23 @@ impl SharedString {
         }
     }
 
+    /// Interns the text so repeated renders (hover bar / inline edits / settings pages
+    /// rebuild text on every frame) do not leak one boxed string per rebuild.
+    /// Bounded to `MAX_INTERN_STRINGS` unique strings, then falls back to leaking.
     pub fn from_owned(text: String) -> Self {
+        const MAX_INTERN_STRINGS: usize = 8192;
+        static INTERN: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+        let set = INTERN.get_or_init(|| Mutex::new(HashSet::new()));
+        if let Ok(mut guard) = set.try_lock() {
+            if let Some(&existing) = guard.get(text.as_str()) {
+                return Self::of(existing);
+            }
+            if guard.len() < MAX_INTERN_STRINGS {
+                let leaked: &'static str = Box::leak(text.into_boxed_str());
+                guard.insert(leaked);
+                return Self::of(leaked);
+            }
+        }
         let leaked: &'static str = Box::leak(text.into_boxed_str());
         Self::of(leaked)
     }

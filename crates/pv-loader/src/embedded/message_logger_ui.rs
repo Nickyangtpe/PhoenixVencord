@@ -45,6 +45,14 @@ const PRIMARY_COLOR_OFFSETS: &[usize] = &[
 /// Secondary/accent color offsets paired with primary colors in `0x147f7ca2e..0x147f7ca57`.
 const ACCENT_COLOR_OFFSETS: &[usize] = &[0x0c, 0x18, 0x24, 0x30];
 
+/// `DivInner.children` small-vec layout (observed in `vec_push_any` `0x0ae2_e1a0`):
+/// element storage starts at `div_inner + 0xb0`, `len` lives at `+0xb8` and is only
+/// meaningful when `cap >= 2`, and `cap` lives at `+0xd0`. When `cap < 2` the single
+/// element is stored inline at `+0xb0..+0xd0` and is **not** dropped by writing `+0xb8`.
+const CHILDREN_VEC_OFFSET: usize = 0xb0;
+const CHILDREN_LEN_OFFSET: usize = 0xb8;
+const CHILDREN_CAP_OFFSET: usize = 0xd0;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EditEntry {
     pub content: String,
@@ -573,11 +581,31 @@ unsafe extern "C" fn message_inner_layout_detour(sret_div: usize, args_ptr: usiz
         return ret;
     }
 
-    let orig_len = std::ptr::read_unaligned((div_inner + 0xb8) as *const usize);
-    vec_push_any(div_inner + 0xb0, &edits_slot as *const AnySlot);
-    let new_ptr = std::ptr::read_unaligned((div_inner + 0xb0) as *const usize);
-    let new_len = std::ptr::read_unaligned((div_inner + 0xb8) as *const usize);
-    if new_len == orig_len + 1 && orig_len >= 1 && new_ptr > 0x10000 && is_writable(new_ptr, new_len * 32) {
+    // Inline children vec: `cap` at `+0xd0` decides whether `+0xb8` is a length.
+    let orig_cap = std::ptr::read_unaligned((div_inner + CHILDREN_CAP_OFFSET) as *const usize);
+    let orig_len = if orig_cap >= 2 {
+        std::ptr::read_unaligned((div_inner + CHILDREN_LEN_OFFSET) as *const usize)
+    } else {
+        // cap < 2: the element is stored inline and `+0xb8` is element data; push appends it
+        // as the last child, which is already the right order (before nothing).
+        0
+    };
+    // `vec_push_any` takes the `DivInner*` base (not `&children`), so pass `div_inner`, not `div_inner + 0xb0`.
+    vec_push_any(div_inner, &edits_slot as *const AnySlot);
+    let new_cap = std::ptr::read_unaligned((div_inner + CHILDREN_CAP_OFFSET) as *const usize);
+    let new_ptr = std::ptr::read_unaligned((div_inner + CHILDREN_VEC_OFFSET) as *const usize);
+    let new_len = if new_cap >= 2 {
+        std::ptr::read_unaligned((div_inner + CHILDREN_LEN_OFFSET) as *const usize)
+    } else {
+        0
+    };
+    if orig_cap >= 2
+        && new_cap >= 2
+        && new_len == orig_len + 1
+        && orig_len >= 1
+        && new_ptr > 0x10000
+        && is_writable(new_ptr, new_len * 32)
+    {
         // Place inline edits immediately before the final child (`content`), i.e. below `header`.
         let insert_idx = orig_len - 1;
         let last_ptr = (new_ptr + orig_len * 32) as *const AnySlot;
@@ -590,6 +618,26 @@ unsafe extern "C" fn message_inner_layout_detour(sret_div: usize, args_ptr: usiz
         if n <= 10 {
             crate::abi_log(format!(
                 "[ml-ui] inserted inline edits msg_id={msg_id} versions={} insert_idx={insert_idx}/{new_len} (#{n})",
+                mark.edit_history.len()
+            ));
+        }
+    } else if orig_cap < 2
+        && new_cap >= 2
+        && new_len == 2
+        && new_ptr > 0x10000
+        && is_writable(new_ptr, new_len * 32)
+    {
+        // Grew from a single inline child (`[child]` -> `[child, edits]`): put edits first.
+        let first_ptr = new_ptr as *mut AnySlot;
+        let last_ptr = (new_ptr + 32) as *mut AnySlot;
+        let child_slot = std::ptr::read_unaligned(first_ptr);
+        let edits_slot_copy = std::ptr::read_unaligned(last_ptr);
+        std::ptr::write_unaligned(first_ptr, edits_slot_copy);
+        std::ptr::write_unaligned(last_ptr, child_slot);
+        let n = EDITED_ROW_PAINTS.fetch_add(1, Ordering::Relaxed) + 1;
+        if n <= 10 {
+            crate::abi_log(format!(
+                "[ml-ui] inserted inline edits msg_id={msg_id} versions={} insert_idx=0/{new_len} (#{n})",
                 mark.edit_history.len()
             ));
         }
@@ -638,16 +686,31 @@ unsafe extern "C" fn hover_bar_detour(sret_div: usize, args_ptr: usize) -> usize
     let div_mut: DivMutFn = std::mem::transmute(base + prof.rva_div_mut);
     let vec_push_any: VecPushAnyFn = std::mem::transmute(base + prof.rva_vec_push_any);
     let div_inner = div_mut(sret_div);
-    if div_inner < 0x10000 || !is_writable(div_inner + 0xb0, 0x28) {
+    if div_inner < 0x10000 || !is_writable(div_inner + CHILDREN_VEC_OFFSET, 0x28) {
         return ret;
     }
-    let orig_len = std::ptr::read_unaligned((div_inner + 0xb8) as *const usize);
-    if orig_len > 0 {
-        // Hide native reaction/reply/forward/edit/more buttons on deleted messages, keeping only Clear history.
-        std::ptr::write_unaligned((div_inner + 0xb8) as *mut usize, 0);
-        let b = Builders::from_base(base);
+    // Never write `+0xb8` when `cap < 2`: there the field is part of the inline element
+    // (zeroing it corrupted the `AnyElement` and crashed later in CFG dispatch).
+    let cap = std::ptr::read_unaligned((div_inner + CHILDREN_CAP_OFFSET) as *const usize);
+    let b = Builders::from_base(base);
+    if cap >= 2 {
+        let orig_len = std::ptr::read_unaligned((div_inner + CHILDREN_LEN_OFFSET) as *const usize);
+        if orig_len > 0 {
+            // Hide native reaction/reply/forward/edit/more buttons on deleted messages, keeping only Clear history.
+            std::ptr::write_unaligned((div_inner + CHILDREN_LEN_OFFSET) as *mut usize, 0);
+        }
         let clear_btn = build_hover_clear_button(&b, msg_id);
-        vec_push_any(div_inner + 0xb0, &clear_btn as *const AnySlot);
+        // `vec_push_any` expects `DivInner*` base, not `div_inner + 0xb0`.
+        vec_push_any(div_inner, &clear_btn as *const AnySlot);
+    } else if cap == 1 {
+        // Single inline child (`cap == 1`): overwrite the inline slot in place; `len` is `cap`.
+        let clear_btn = build_hover_clear_button(&b, msg_id);
+        std::ptr::write_unaligned((div_inner + CHILDREN_VEC_OFFSET) as *mut AnySlot, clear_btn);
+    } else {
+        // No native children (`cap == 0`): push stores the button inline and sets `cap = 1`.
+        let clear_btn = build_hover_clear_button(&b, msg_id);
+        // `vec_push_any` expects `DivInner*` base, not `div_inner + 0xb0`.
+        vec_push_any(div_inner, &clear_btn as *const AnySlot);
     }
 
     ret

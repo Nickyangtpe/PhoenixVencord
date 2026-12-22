@@ -104,6 +104,42 @@ extern "system" {
 }
 
 #[repr(C)]
+struct ProcessMemoryCounters {
+    cb: u32,
+    page_fault_count: u32,
+    peak_working_set_size: usize,
+    working_set_size: usize,
+    quota_peak_paged_pool_usage: usize,
+    quota_paged_pool_usage: usize,
+    quota_peak_non_paged_pool_usage: usize,
+    quota_non_paged_pool_usage: usize,
+    pagefile_usage: usize,
+    peak_pagefile_usage: usize,
+    private_usage: usize,
+}
+
+/// Returns `(working_set_bytes, private_bytes)` for the current process.
+fn process_memory_bytes() -> Option<(usize, usize)> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn K32GetProcessMemoryInfo(
+            h_process: Handle,
+            ppsmem_counters: *mut ProcessMemoryCounters,
+            cb: u32,
+        ) -> i32;
+        fn GetCurrentProcess() -> Handle;
+    }
+    let mut pmc: ProcessMemoryCounters = unsafe { std::mem::zeroed() };
+    pmc.cb = std::mem::size_of::<ProcessMemoryCounters>() as u32;
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb) };
+    if ok == 0 {
+        None
+    } else {
+        Some((pmc.working_set_size, pmc.private_usage))
+    }
+}
+
+#[repr(C)]
 struct ExceptionRecord {
     exception_code: u32,
     exception_flags: u32,
@@ -200,6 +236,7 @@ unsafe extern "system" fn veh_crash_logger(info: *mut ExceptionPointers) -> i32 
         }
     }
     let mut reg_info = String::new();
+    let mut obj_info = String::new();
     let mut stk_info = String::new();
     let ctx = (*info).context_record as usize;
     if memory_range_accessible(ctx, 0x100, false) {
@@ -209,9 +246,37 @@ unsafe extern "system" fn veh_crash_logger(info: *mut ExceptionPointers) -> i32 
         let rbx = std::ptr::read_unaligned((ctx + 0x90) as *const usize);
         let rsp = std::ptr::read_unaligned((ctx + 0x98) as *const usize);
         let rbp = std::ptr::read_unaligned((ctx + 0xa0) as *const usize);
+        let rsi = std::ptr::read_unaligned((ctx + 0xa8) as *const usize);
+        let rdi = std::ptr::read_unaligned((ctx + 0xb0) as *const usize);
+        let r8 = std::ptr::read_unaligned((ctx + 0xb8) as *const usize);
+        let r9 = std::ptr::read_unaligned((ctx + 0xc0) as *const usize);
+        let r10 = std::ptr::read_unaligned((ctx + 0xc8) as *const usize);
+        let r11 = std::ptr::read_unaligned((ctx + 0xd0) as *const usize);
+        let r12 = std::ptr::read_unaligned((ctx + 0xd8) as *const usize);
+        let r13 = std::ptr::read_unaligned((ctx + 0xe0) as *const usize);
+        let r14 = std::ptr::read_unaligned((ctx + 0xe8) as *const usize);
+        let r15 = std::ptr::read_unaligned((ctx + 0xf0) as *const usize);
         reg_info = format!(
-            " regs=[rax={rax:#x} rcx={rcx:#x} rdx={rdx:#x} rbx={rbx:#x} rsp={rsp:#x} rbp={rbp:#x}]"
+            " regs=[rax={rax:#x} rcx={rcx:#x} rdx={rdx:#x} rbx={rbx:#x} rsp={rsp:#x} rbp={rbp:#x} rsi={rsi:#x} rdi={rdi:#x} r8={r8:#x} r9={r9:#x} r10={r10:#x} r11={r11:#x} r12={r12:#x} r13={r13:#x} r14={r14:#x} r15={r15:#x}]"
         );
+        // Dump the first two words of candidate object pointers (`rdi`/`rdx`) and the
+        // first 8 qwords behind their second word (candidate vtable / fat pointer).
+        for (name, ptr) in [("rdi", rdi), ("rdx", rdx)] {
+            if !memory_range_accessible(ptr, 16, false) {
+                continue;
+            }
+            let w0 = std::ptr::read_unaligned(ptr as *const usize);
+            let w1 = std::ptr::read_unaligned((ptr + 8) as *const usize);
+            obj_info.push_str(&format!(" {name}=[w0={w0:#x} w1={w1:#x}]"));
+            if memory_range_accessible(w1, 0x40, false) {
+                let mut vt = String::new();
+                for i in 0..8usize {
+                    let val = std::ptr::read_unaligned((w1 + i * 8) as *const usize);
+                    vt.push_str(&format!("{val:#x} "));
+                }
+                obj_info.push_str(&format!(" {name}_w1=[{}]", vt.trim_end()));
+            }
+        }
         if memory_range_accessible(rsp, 0x140, false) {
             let mut stk_parts = Vec::new();
             for off in (0..0x140usize).step_by(8) {
@@ -269,7 +334,7 @@ unsafe extern "system" fn veh_crash_logger(info: *mut ExceptionPointers) -> i32 
         }
     }
     append_crash_line(&format!(
-        "[crash-veh] pid={} tid={} code={code:#010x} mod={mod_name} rva={rva:#x} addr={addr:#x}{access_info}{mem_info}{reg_info}{stk_info} bt=[{}]",
+        "[crash-veh] pid={} tid={} code={code:#010x} mod={mod_name} rva={rva:#x} addr={addr:#x}{access_info}{mem_info}{reg_info}{obj_info}{stk_info} bt=[{}]",
         std::process::id(),
         GetCurrentThreadId(),
         bt_parts.join(" <- ")
@@ -415,6 +480,8 @@ extern "system" fn worker(_param: *mut c_void) -> u32 {
             let mut last_gw_send = 0u64;
             let mut last_gw_inflate = 0u64;
             let mut last_alloc = 0u64;
+            let mut last_mem_priv = 0usize;
+            let mut last_mem_tick = 0u64;
             for tick in 0u64.. {
                 std::thread::sleep(Duration::from_millis(200));
                 if abi_probe_mode || net_active_mode {
@@ -461,6 +528,27 @@ extern "system" fn worker(_param: *mut c_void) -> u32 {
                         let _ = writeln!(f, "rust_alloc hits: {hits}");
                         let _ = f.flush();
                         last_alloc = hits;
+                    }
+                }
+                if net_active_mode {
+                    if let Some((ws, priv_bytes)) = process_memory_bytes() {
+                        let grew = priv_bytes >= last_mem_priv.saturating_add(256 * 1024 * 1024);
+                        let first_baseline = last_mem_tick == 0 && tick >= 25;
+                        let due = tick.saturating_sub(last_mem_tick) >= 1500;
+                        if priv_bytes > 0 && (first_baseline || grew || due) {
+                            let (row_hits, body_hits, del_rows, del_colors, edited_rows) =
+                                crate::embedded::message_logger_ui::get_stats();
+                            let _ = writeln!(
+                                f,
+                                "[mem] pid={} tick={tick} ws={}MB private={}MB mlui=[rows={row_hits} body={body_hits} del_rows={del_rows} del_colors={del_colors} edited_rows={edited_rows}]",
+                                std::process::id(),
+                                ws / 1_048_576,
+                                priv_bytes / 1_048_576
+                            );
+                            let _ = f.flush();
+                            last_mem_priv = priv_bytes;
+                            last_mem_tick = tick;
+                        }
                     }
                 }
             }

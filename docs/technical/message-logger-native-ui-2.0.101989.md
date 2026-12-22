@@ -70,13 +70,74 @@ with native GPUI rendering hooks matching upstream Vencord (`../Vencord/src/plug
   - `+0x08`: `msg_data` (`[msg_data + 0x568]` = `msg_id`)
   - `+0x28`: `content` (`*mut Div`)
   - `+0x38`: `header` (`*mut Div` or `0`)
-- `Div::child` (`0x14a0055ad`) calls `div_mut` (`0x14b01ece0` -> `0x14afbaa30`) to obtain `DivInner*`, then calls `vec_push_any` (`0x14ae2e1a0(div_inner + 0xb0, slot_ptr)`) to push a 32-byte `AnySlot` into `DivInner + 0xb0` (`ptr=+0xb0`, `len=+0xb8`, `cap=+0xd0`).
+- `Div::child` (`0x14a0055ad`) calls `div_mut` (`0x14b01ece0` -> `0x14afbaa30`) to obtain `DivInner*`, then calls `vec_push_any` (`0x14ae2e1a0(div_inner, slot_ptr)`) to push a 32-byte `AnySlot` into `DivInner + 0xb0` (`ptr=+0xb0`, `len=+0xb8`, `cap=+0xd0`; `len` is only valid when `cap >= 2`, and `+0xb8` is inline element data when `cap < 2`).
 - `message_inner_layout_detour` pushes the clickable inline-edit `Div` (using `(已編輯)` label and `KEY_ML_EDIT_HISTORY_BASE` -> `build_history_modal()`) into `DivInner + 0xb0`, then swaps it to `orig_len - 1` so it renders **below `header` (username/avatar) and above `content`**.
 
 ### `hover-bar_2` (`0x147e651b1..0x147e6547e`) & Context Menu Target
 - Called from `message_content` at `0x147dd0a16` (sole caller): `rcx = sret_div`, `rdx = args_ptr` (`[args_ptr + 0x00]` = hover flag `u8*`, `[args_ptr + 0x28]` = `msg_data` with `msg_id` at `+0x568`).
-- `hover_bar_detour` records `LAST_HOVERED_MSG_ID` when hovered (`*flag_ptr == 1`), and for deleted messages clears `DivInner + 0xb8` (`len = 0`) and pushes a single `"Clear history"` button (`KEY_ML_HOVER_CLEAR_BASE` -> `ml-remove-history`).
+- `hover_bar_detour` records `LAST_HOVERED_MSG_ID` when hovered (`*flag_ptr == 1`), and for deleted messages clears `DivInner + 0xb8` (`len = 0`, only when `cap >= 2`) and pushes a single `"Clear history"` button (`KEY_ML_HOVER_CLEAR_BASE` -> `ml-remove-history`).
 - `context_menu.rs` uses `last_hovered_message_id()` to populate `ContextMenuTarget.id`, strips upstream `buttonsToRemove` (Reply/Forward/Edit/Pin/Reaction/Thread/Mark Unread in EN & zh-TW) on deleted messages, and filters `ml-toggle-style` / `ml-view-history` / `ml-remove-history` by `is_deleted` / `has_edits` / `has_history`.
+
+## Right-click crash (Build #83, 2026-12-22)
+
+### Observation
+
+- Installed-client log (`%LOCALAPPDATA%\PhoenixVencord\pv-loader.log`, Build #79-#81) showed
+  `[ctx] menu labels=13 kind=Message injected=3` immediately before
+  `[crash-veh]` at `ntdll!LdrpDispatchUserCallTarget` (`0x7ffb0f27c051`);
+  `rax` contained ASCII slices of injected MessageLogger labels
+  (`0x6948206567617373` = `"ssage Hi"` from `"Clear Message History"`,
+  `0x4820646574656c65` = `"eleted H"` from `"Toggle Deleted Highlight"`).
+- Isolated `2.0.101989` copy (`local/phoenix-iso-test/Discord.exe`) with
+  `MessageLogger` enabled reproduced the crash at `Discord.exe+0x6405314`
+  (`0x640530e: call __guard_dispatch_icall_fptr`, before `0x633bf23`
+  `open_context_menu`), with `mlui` counters all 0 (rendering hooks not reached).
+- User confirmed disabling `MessageLogger` stops the right-click crash.
+
+### Fix (inference based on the above; not a full MenuItem layout proof)
+
+`crates/pv-loader/src/embedded/context_menu.rs` previously appended custom
+`MenuItem`s by byte-cloning native item 0 and overwriting the closure fields
+(`+0x10`, `+0x18`) and label (`+0xb0`) with a fake vtable / `SharedString`.
+This is now disabled with:
+
+```rust
+const NATIVE_CONTEXT_MENU_INJECTION_ENABLED: bool = false;
+```
+
+`inject_custom_items()` still reads labels, classifies the menu, logs
+`[ctx] ... injected=0 (native injection disabled)`, and filters deleted-message
+buttons via `remove_deleted_message_buttons()`, but no longer mutates the native
+`MenuVec` with custom items. MessageLogger rendering features (deleted colors,
+inline edit history, `(已編輯)` -> HistoryModal, hover `Clear history`) remain
+enabled. Side effect: MessageLogger's three right-click items (`Clear Message
+Log`, `Toggle Deleted Highlight`, `Clear Message History`) and other plugins'
+custom context-menu items are temporarily unavailable until a verified native
+`MenuItem` constructor path is implemented.
+
+### Verification (Build #83)
+
+- `cargo test -p pv-loader --offline -- --test-threads=1`: **92 passed, 0 failed**.
+- `cargo build --release -p pv-loader --offline`: **ok**, `target/release/pv_loader.dll`
+  size `4,249,600` bytes, mtime `2026-12-22 22:33:51`, SHA-256
+  `FE5AF6218C8F6F18FD43F1BB6A89277AD731A17E41DCD005A5FB10C7173D9409`;
+  copied to `local/PhoenixVencord-Beta/pv_loader.dll` and
+  `local/iso-bundle/pv_loader.dll`.
+- Isolated live test (`local/phoenix-iso-test/Discord.exe`, `2.0.101989`,
+  `MessageLogger` enabled in `local/iso-bundle/config.toml`): opened DM and
+  right-clicked messages with real foreground mouse input; `local/iso-bundle/pv-loader.log`
+  recorded **50 `[ctx]` entries** including `kind=Message labels=11/12`,
+  all `injected=0 (native injection disabled)`, context menu rendered normally
+  (`local/iso-bundle/window-build83-dm4.png`), **0 `[crash-veh]` / `[crash-panic]`**,
+  process remained alive; test processes stopped by path filter under `local/`
+  and `local/iso-bundle/mcp-auth-token` removed.
+
+### Unknown / next
+
+- Exact corrupted field inside the native `MenuItem` clone (owned fields other
+  than closure/label vs. fake `Rc` vtable layout) is not proven.
+- Restore custom right-click items only after locating a safe native
+  `MenuItem` construction/clone API (or a GPUI-drawn custom menu).
 
 ## Implementation Files
 

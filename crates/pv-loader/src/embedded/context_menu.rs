@@ -269,6 +269,13 @@ unsafe fn remove_deleted_message_buttons(vec: &mut MenuVec, item_size: usize) {
     }
 }
 
+/// Native `MenuVec` item injection is disabled: appending items built from a
+/// byte-cloned native `MenuItem` template corrupted the context-menu builder and
+/// crashed right-click (`LdrpDispatchUserCallTarget` with label bytes in `RAX`).
+/// Keep the label scan / deleted-message button filtering, but do not mutate the
+/// native `MenuItem` array with custom items until a verified native constructor is used.
+const NATIVE_CONTEXT_MENU_INJECTION_ENABLED: bool = false;
+
 /// Injects custom items into `vec` using `vec[0]` as template.
 pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
     let prof = build::current();
@@ -304,6 +311,14 @@ pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
     {
         remove_deleted_message_buttons(vec, item_size);
     }
+    let target_kind_log = format!("{:?}", target.kind);
+    if !NATIVE_CONTEXT_MENU_INJECTION_ENABLED {
+        crate::abi_log(format!(
+            "[ctx] menu labels={} kind={target_kind_log} injected=0 (native injection disabled)",
+            labels.len()
+        ));
+        return;
+    }
     let mut custom_items: Vec<(Option<&'static str>, ContextMenuItem)> =
         collect_context_menu_items(&target)
             .into_iter()
@@ -311,7 +326,6 @@ pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
             .collect();
 
     // Also collect context menu items from enabled plugins (single lock check)
-    let target_kind_log = format!("{:?}", target.kind);
     let enabled_flags: Vec<bool> = {
         let plugins = crate::plugin_chain().plugins();
         match crate::host_state().try_lock() {
@@ -418,7 +432,7 @@ unsafe extern "C" fn open_context_menu_detour(
     rdx: usize,
     r8: usize,
     r9: usize,
-) {
+) -> usize {
     let menu_vec_addr = match build::current().menu_vec_arg {
         MenuVecArg::Arg5Stack => {
             let sp: usize;
@@ -438,10 +452,12 @@ unsafe extern "C" fn open_context_menu_detour(
     }
 
     if let Some(&tramp_addr) = TRAMPOLINE.get() {
-        let orig_fn: unsafe extern "C" fn(usize, usize, usize, usize) =
+        // `0x0633_bf23` writes `[rcx]` and returns the sret pointer in `rax`; pass it through.
+        let orig_fn: unsafe extern "C" fn(usize, usize, usize, usize) -> usize =
             std::mem::transmute(tramp_addr);
-        orig_fn(rcx, rdx, r8, r9);
+        return orig_fn(rcx, rdx, r8, r9);
     }
+    0
 }
 
 #[link(name = "kernel32")]

@@ -24,6 +24,8 @@
         - [x] Build #81 已於 `veh_crash_logger()` 加入 `regs=[...]` 與 `stk=[...]`（`[rsp..rsp+0x140]` 模組返回位址掃描），並同步 `local/PhoenixVencord-Beta/pv_loader.dll`（`4,282,368` bytes）。
         - [ ] 更新本機安裝版為 Build #81 後重開觸發一次，依新 log 的 `regs` / `stk` 鎖定呼叫 CFG 檢查的實際函式並修復。
   - [~] **`MessageLogger` 1:1 原版還原**（依使用者 7 張截圖回饋深挖修復）：
+    - [x] **右鍵訊息閃退修復（Build #83 已驗證）**：`context_menu.rs` 以 `NATIVE_CONTEXT_MENU_INJECTION_ENABLED = false` 停用原生 `MenuVec` 自訂項目注入，保留刪除訊息按鈕過濾與渲染功能；`pv-loader` 92 tests passed、release build `4,249,600` bytes 已同步 `local/PhoenixVencord-Beta/`，隔離複本啟用 `MessageLogger` 實測 50 次 `[ctx]` / 0 crash，技術文件已更新 `docs/technical/message-logger-native-ui-2.0.101989.md`。
+    - [ ] 待有可驗證的原生 `MenuItem` 建構/clone API（或 GPUI 自繪選單）後，恢復 `MessageLogger` 的 `Clear Message Log` / `Toggle Deleted Highlight` / `Clear Message History` 右鍵項目（目前以設定頁與 hover `Clear history` 替代；通用注入亦暫停）。
     - [x] 觀察上游 `../Vencord/src/plugins/messageLogger/` UI 與互動。
     - [x] `ml-remove-history` / `vc-ml-clear-channel` / `clear_all` 移除多餘 `MessageBox` 並同步 `drain_host_ui_signals`。
     - [x] **修復 #1~#4 實作與離線測試**：已完成 `context_menu.rs`（`last_hovered_message_id`、`buttonsToRemove`、項目過濾）、`message_logger_ui.rs`（`message_content_detour`、`message_inner_layout_detour`、`hover_bar_detour`、點擊 `(已編輯)` 開啟 `HistoryModal`）、`keys.rs`、`pages/mod.rs`、`build.rs` 與 `docs/technical/message-logger-native-ui-2.0.101989.md`；`pv-loader` 92 tests + `pv-plugins` 8 tests + release build (`4,273,664` bytes) 已同步 `local/PhoenixVencord-Beta/`。
