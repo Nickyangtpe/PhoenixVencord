@@ -3,9 +3,9 @@
 > 把 Vencord 的外掛能力與原生設定體驗帶到 **Discord Phoenix**（Rust + GPUI）的獨立移植專案。
 > 目標：用 Rust 從零重現實用的 Vencord 外掛、原生 UI 修改（右鍵選單、Modal/MessageBox、嵌入式設定頁），並提供可安裝在既有 Discord Phoenix 上的啟動器與安裝器。
 
-目前版本：**v0.1.0-beta.2 開發中**（44 個內建外掛、跨版本 access-gate bypass（含 2.0.101989 元件 mapper patch）、嵌入式 GPUI 設定 7 頁、原生右鍵選單 Hook、原生 Modal/MessageBox、Launcher（GUI 單一 `Install` 安裝／更新 Installed 版）、沒有既有 Phoenix 時自動下載並安裝官方 Phoenix、Installed 版正常開啟 Discord 自動注入 `pv-shim`）。
+目前版本：**v0.1.0-beta.2 開發中**（44 個內建外掛、跨版本 access-gate bypass（含 2.0.101989 元件 mapper patch）、嵌入式 GPUI 設定 7 頁、Windows CFG-enabled 原生右鍵選單 Hook（Build #87）、原生 `MessageLogger` UI、行程內 MCP Server（`ApiRequest` 與 `UiInteraction` 雙模式）、原生 Modal/MessageBox、Launcher（GUI 單一 `Install` 安裝／更新 Installed 版）、沒有既有 Phoenix 時自動下載並安裝官方 Phoenix、Installed 版正常開啟 Discord 自動注入 `pv-shim`）。
 
-本文件最後更新：**2026-12-20**。文件中「觀察」代表實際唯讀檢查或執行過的結果；尚未動態驗證的項目會明確標示。
+本文件最後更新：**2026-12-23**。文件中「觀察」代表實際唯讀檢查或執行過的結果；尚未動態驗證的項目會明確標示。完整技術報告索引見 [`docs/technical/README.md`](docs/technical/README.md)。
 
 ---
 
@@ -34,7 +34,8 @@ PhoenixVencord 以兩條路線重現 Vencord：
   - 透過 `crates/pv-loader/src/build.rs` 依 PE `TimeDateStamp` + `SizeOfImage` 自動分派並 fail-closed 驗證，同時支援 Discord Phoenix **`2.0.101652`** 與 **`2.0.101989`**（詳見 [`docs/technical/embedded-gpui-settings-2.0.101989.md`](docs/technical/embedded-gpui-settings-2.0.101989.md)）。
   - Hook `DeveloperPage::render`（`101652`: `RVA 0x0e07_0dcd`；`101989`: optional `None`）、`settings_section`（`101652`: `0x0012_8bb8`；`101989`: `0x0014_0dcd`）、`settings_title`（`101652`: `0x08ea_3206`；`101989`: `0x0a0a_0d46`）與 `settings_sidebar` list call（`101652`: `0x157393`；`101989`: `0x176225` arg4 `r9`）。
   - 支援點擊即時重繪、外掛開關與設定（布林／整數／選項／文字）、本地 `.theme.css` 掃描、QuickCSS 檔案、JSON Backup & Restore。
-- **原生右鍵選單 Hook**：攔截 `open_context_menu`（`101652`: `RVA 0x0549_781d` arg5 stack；`101989`: `RVA 0x0633_bf23` arg2 `rdx`），以 `MenuItem` 模板複製與 `Vec<MenuItem>::grow_one`（`101652`: `0x07c5_5c1b`；`101989`: `0x08a3_3990`）追加外掛項目；已整合 `CopyUserURLs`、`ViewRaw`、`ViewIcons`、`MessageLogger`。
+- **原生右鍵選單 Hook（Windows CFG 兼容，Build #87）**：攔截 `open_context_menu`（`101652`: `RVA 0x0549_781d` arg5 stack；`101989`: `RVA 0x0633_bf23` arg2 `rdx`），透過 `.cargo/config.toml` 啟用 `-C control-flow-guard=y` 並以 canonical `MenuItem::Action` 零借用指標合成（含完整 `None` 與 `0xFFFF` 圖示 sentinel）＋ `Vec<MenuItem>::grow_one`（`101652`: `0x07c5_5c1b`；`101989`: `0x08a3_3990`）追加外掛項目；已整合 `CopyUserURLs`、`ViewRaw`、`ViewIcons`、`MessageLogger`。詳見 [`docs/technical/message-logger-native-ui-2.0.101989.md`](docs/technical/message-logger-native-ui-2.0.101989.md)。
+- **行程內 MCP Server（`ApiRequest` / `UiInteraction` 雙模式）**：Loopback JSON-RPC 2.0、per-run token 認證、approval gate、審計日誌、嵌入式 AccessKit UI 讀寫與 `pv_debug_*` 診斷工具；詳見 [`docs/technical/mcp-api-mode-2.0.101989.md`](docs/technical/mcp-api-mode-2.0.101989.md) 與 [`docs/technical/mcp-ui-mode-2.0.101989.md`](docs/technical/mcp-ui-mode-2.0.101989.md)。
 - **原生 Modal / MessageBox 引擎**：在 GPUI 畫面根層級渲染 scrim 遮罩與 Discord 風格對話框，支援 Primary / Secondary / Critical 按鈕、核取方塊、Escape／遮罩關閉；另提供系統剪貼簿 API 與跨執行緒 Win32 `MessageBoxW` fallback。
 - **主題／網路層**：in-process REST / Gateway / HTTP hook（`http_send`、`gateway_send_text`、`gateway_inflate`、`gateway_frame`）、ManaTheme 原生調色盤覆寫，以及可選的本地 MITM proxy crate。
 

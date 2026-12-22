@@ -202,21 +202,30 @@ in `local/notes/decompiled_context_menu_cpp.c`:
    - Rc/Arc fields at `+408`, `+424`, `+440`, `+456`, `+464` check `if (ptr != nullptr) (*ptr)--;`, safely skipping if null.
    - Therefore, zeroing all bytes in `MenuItemProps` except `label` (`+0xb0`), inline `element_id` (`+0xc8`), and `variant` (`+0x20e`) completely prevents memory corruption or double-free crashes when the menu closes.
 
-### Canonical `MenuItem::Action` Record Layout (544 bytes, `0x220`)
+### Canonical `MenuItem::Action` Record Layout (544 bytes, `0x220`, Build #87)
 ```
 +0x00: u64      = 2                    (Tag: MenuItem::Action)
-+0x08: u64      = 0                    (Slot index)
++0x08: u64      = 0                    (Slot kind)
 +0x10: usize    = *const MenuItemRcBox (Leaked RcBox: strong=1<<60, weak=1, key)
-+0x18: usize    = *const [usize; 6]    (6-slot vtable: [noop_drop, 16, 8, click, click, click])
-+0x20..+0xb0:   = [0u8; 0x90]          (Zeroed props fields)
++0x18: usize    = *const [usize; 6]    (6-slot CFG vtable: [noop_drop, 16, 8, click, click, click])
++0x20: i64      = -2                   (props+0: None enum tag; skips sub_148BD7C08)
++0x88: u8       = 2                    (props+104: None)
++0xa8: u8       = 0xff                 (props+136: None; skips unk_1400770F0)
 +0xb0: u8       = 0x18                 (SharedString static form tag)
 +0xb8: *const u8= label text pointer   (Static UTF-8 bytes)
 +0xc0: usize    = label length         (Length in bytes)
 +0xc8: [u8; 16] = inline element ID    (byte 0: len, bytes 1..=len: ASCII id)
-+0xd8..+0x20e:  = [0u8; 0x136]         (Zeroed remaining props fields)
++0xe0: u8       = 0xff                 (props+192: None::<SharedString>)
++0xf8: u8       = 0xff                 (props+216: None::<SharedString>)
++0x110: u8      = 0xff                 (props+240: None::<SharedString>)
++0x128: u8      = 0xff                 (props+264: None::<SharedString>)
++0x140: u8      = 0xff                 (props+288: None::<SharedString>)
++0x158: u8      = 0xff                 (props+312: None::<SharedString>)
++0x178: u8      = 0xff                 (props+344: None<SubStruct>; skips sub_1401E00FB & +0x1a8 read)
++0x1f8: u64     = 0xffff_ffff_ffff_ffff (props+472..480: None<Icon> for left/right icons; 0 renders 'A')
 +0x20e: u8      = 0 or 2               (Variant: 2 for danger, 0 for default)
-+0x20f..+0x220: = [0u8; 0x11]          (Zeroed padding to 544 bytes)
 ```
+All other bytes are zero-initialized via `std::ptr::write_bytes(dest, 0, item_size)` (zero uncounted borrowed pointers).
 
 ### Build #84 live test finding (`0x8d4c100` null-pointer crash when zeroing full `MenuItem`)
 - First Build #84 test (`local/iso-bundle/pv-loader.log`, `pid=7280`) showed `[ctx] menu labels=12 kind=Message injected=3` followed immediately by:
@@ -255,29 +264,28 @@ in `local/notes/decompiled_context_menu_cpp.c`:
 - **Fix (Build #87)**: Set `*(dest.add(0x1f8) as *mut u64) = u64::MAX;` (`0xFFFF` for all icon slots in `+0x1f8..+0x200`) and asserted it in `synthesized_menu_action_item_layout_valid`.
 - **Verified**: `cargo test -p pv-loader --offline -- --test-threads=1` (**93 passed, 0 failed**), `cargo build --release -p pv-loader --offline` (`4,279,808` bytes), synced to `local/PhoenixVencord-Beta/pv_loader.dll` and `local/iso-bundle/pv_loader.dll`, and confirmed in the isolated client screenshot that both `'A'` glyphs are gone with 0 `[crash-veh]` entries.
 
-### Resolution Plan
-1. Configure `.cargo/config.toml` to enforce `-C control-flow-guard=y` on Windows targets.
-2. In `crates/pv-loader/src/embedded/context_menu.rs`:
+### Resolution Plan (Completed — Builds #84–#87)
+1. [x] Configure `.cargo/config.toml` to enforce `-C control-flow-guard=y` on Windows targets (`DllCharacteristics = 0x4160`, `GuardCFFunctionCount = 923`).
+2. [x] In `crates/pv-loader/src/embedded/context_menu.rs`:
    - Re-enable `NATIVE_CONTEXT_MENU_INJECTION_ENABLED = true`.
    - Update `menu_item_vtable()` to `[noop_drop, 16, 8, on_click, on_click, on_click]`.
-   - Construct synthesized `MenuItem::Action` items matching the exact canonical byte layout above.
-   - Ensure all non-essential props fields are strictly zeroed.
-3. Run offline unit tests (`cargo test -p pv-loader --offline`, `cargo test -p pv-plugins --offline`).
-4. Build release DLL with CFG enabled and immediately synchronize to `local/PhoenixVencord-Beta/` and `local/iso-bundle/`.
-5. Execute live verification in isolated client (`local/phoenix-iso-test/Discord.exe`), right-click messages, click MessageLogger items, and verify 0 crashes.
+   - Zero-initialize the `MenuItem` buffer and write all verified `None` sentinels (`+0x20 = -2i64`, `+0x88 = 2`, `+0xa8/+0xe0/+0xf8/+0x110/+0x128/+0x140/+0x158/+0x178 = 0xff`, `+0x1f8..+0x200 = u64::MAX`).
+3. [x] Run offline unit tests (`cargo test -p pv-loader --offline -- --test-threads=1`: **93 passed, 0 failed**) and release build (`4,279,808` bytes), synced to `local/PhoenixVencord-Beta/` and `local/iso-bundle/`.
+4. [x] Live verification in isolated client (`local/phoenix-iso-test/Discord.exe` `2.0.101989`): `[ctx] menu labels=12 kind=Message injected=3`, 0 `[crash-veh]`, placeholder `'A'` glyphs removed in Build #87.
 
 ## Implementation Files
 
+- `.cargo/config.toml`: enables `-C control-flow-guard=y` on Windows targets.
 - `crates/pv-loader/src/build.rs`: `BuildProfile` fields for `2.0.101989` (disabled/0 on `2.0.101652`).
+- `crates/pv-loader/src/embedded/context_menu.rs`: canonical `MenuItem::Action` synthesis, CFG vtable, `None` & `0xFFFF` icon sentinels, and layout unit test.
 - `crates/pv-loader/src/embedded/message_logger_ui.rs`: shared mark/config registry and native detours.
 - `crates/pv-loader/src/embedded.rs`: installs `message_logger_ui::install(base)` fail-closed.
-- `crates/pv-loader/src/embedded/pages.rs`: syncs `message_logger_ui` config live on toggle/choice changes.
+- `crates/pv-loader/src/embedded/pages/`: syncs `message_logger_ui` config live on toggle/choice changes.
 - `crates/pv-loader/src/lib.rs`: passes `_pv_native_ui` flag to `messageLogger` and records deleted/edited marks when `native_ui` is active.
 - `crates/pv-plugins/src/message_logger.rs`: drops `MESSAGE_DELETE` cleanly (no fake embed) and leaves edited content clean when `_pv_native_ui` is `true`.
 
 ## Limitations / Remaining Unverified Items
 
-- Static disassembly + unit tests + prologue verification on `Discord-original.exe` completed.
-- Full live visual verification inside an isolated Phoenix `2.0.101989` client instance (no
-  `local/phoenix-iso-test/` copy was present in this workspace) still needs to be run to confirm
-  exact GPUI rendering appearance and `row_colors` slot coverage on embeds/links/compact mode.
+- Isolated client right-click menu rendering verified in Builds #86–#87 with **0 crashes** and clean layout (no `'A'` glyphs).
+- Optional parity polish: map native left-side `Icon` indices (`item + 0x1f8`) for `Toggle Deleted Highlight` (eye/hide) and `Clear Message History` (history arrow) to match upstream Vencord, and confirm click actions for all 3 items.
+- Full live visual verification of `row_colors` slot coverage on embeds/links/compact mode and `HistoryModal` click interaction.
