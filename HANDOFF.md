@@ -13,8 +13,17 @@
     1. **兩次於 `pv_loader.dll` RVA `0x230a9f`**（`pid=3236`、`pid=11260`，`0xc0000005 op=0 target=0x20000000002`）：
        - **觀察（根因已確認）**：反組譯 `pv_loader.dll` 確認 `0x230a40..0x230c49` 為 `std::str::from_utf8`（`0x230a9f: movzx ebx, byte ptr [rdx + rcx]`）。`crates/pv-loader/src/lib.rs` 中 `try_read_rust_string()`、`try_read_bytes_slice()` 僅檢查 `looks_like_user_ptr(ptr)`（`0x10000..=0x7FFF_FFFF_FFFF`），**未先呼叫 `memory_range_accessible(ptr, len, false)`**，導致非指標數值 `0x20000000002` 通過檢查後在 `from_utf8` 崩潰。
        - **已修復（Build #80）**：`try_read_rust_string()`、`try_read_bytes_slice()`、`observe_http_send()`（`req_ptr + 0x78` / `0xf8`）與 `observe_gateway_inflate()` 已補齊 `memory_range_accessible(..., false)` 檢查。
-    2. **三次於 `mod=unknown addr=0x7ffb0f27c051`**（`pid=4624`、`pid=22040`、`pid=12448`，`0xc0000005`）：
-       - **已強化診斷（Build #80）**：`veh_crash_logger()`（`crates/pv-loader/src/lib.rs`）已新增 `tid`、`VirtualQuery` 記憶體區域資訊（`mem=[base=... alloc=... size=... state=... prot=... type=...]`）與 12 層 `RtlCaptureStackBackTrace` 呼叫堆疊（`bt=[mod+rva <- ...]`），若本機再次觸發即可直接定位所屬模組與呼叫鏈。
+    2. **四次於 `mod=unknown addr=0x7ffb0f27c051`**（`pid=4624`、`pid=22040`、`pid=12448`、`pid=25604`）：
+       - **觀察（關鍵突破，2026-12-22）**：
+         - Build #80 成功消除了 `pv_loader.dll+0x230a9f` 閃退，並透過 `mem=[base=0x7ffb0f27c000 alloc=0x7ffb0f010000 size=0x1000 prot=0x20 type=0x1000000]` 與 `K32GetMappedFileNameW` + 跨行程讀取 CFG-enabled `cmd.exe` 的 `ntdll+0x26c040` **確認 `0x7ffb0f27c040..0x7ffb0f27c087` 就是 Windows CFG（`ntdll!LdrpDispatchUserCallTarget`）**：
+           - `0x7ffb0f27c040: movabs r11, 0x7df56e010000`（CFG bitmap base）
+           - `0x7ffb0f27c04a: mov r10, rax` / `shr r10, 9`
+           - `0x7ffb0f27c051: mov r11, qword ptr [r11 + r10*8]`（崩潰點）
+         - 意即某處間接呼叫（`call __guard_dispatch_icall_fptr`）傳入了無效的函式指標 `RAX`：`RAX == 0` 時讀取 `[0x7df56e010000]` 崩潰（`pid=12448`）；`RAX` 為垃圾/已釋放/負值指標時讀取越界位址觸發 #GP `target=0xffffffffffffffff`（`pid=4624/22040/25604`）。
+         - 因 `LdrpDispatchUserCallTarget` 位於 `ntdll` `.pdata` 之外，Windows `RtlCaptureStackBackTrace` 在 `0x7ffb0f27c051` 處無法往下展開，必須直接讀取 `CONTEXT->Rsp`（`[rsp]` 為間接呼叫者返回位址）與 `CONTEXT->Rax`。
+       - **已實作診斷強化（Build #81，產物 `4,282,368` bytes，SHA-256 `4EC5C18BA0EE889B76A16E96A951DFDC381753385EFB2CDBB62F509B95591992`）**：`veh_crash_logger()`（`crates/pv-loader/src/lib.rs`）已新增 `regs=[rax=... rcx=... rdx=... rbx=... rsp=... rbp=...]` 與 `stk=[+0x..:mod+rva ...]` 堆疊掃描（掃描 `[rsp..rsp+0x140]` 中屬於已載入模組的返回位址），可在下一次觸發時直接精準抓出呼叫 `LdrpDispatchUserCallTarget` 的函式與無效 `RAX` 值。
+       - **已驗證（Build #81）**：`cargo test -p pv-loader --offline -- --test-threads=1`（92/92 passed）、`cargo build --release -p pv-loader --offline`（`4,282,368` bytes，已同步至 `local/PhoenixVencord-Beta/pv_loader.dll` 與 `local/iso-bundle/pv_loader.dll`）、隔離複本 `local/phoenix-iso-test/Discord.exe` 注入測試通過（0 crash）。
+       - **下一步**：更新本機安裝版為 Build #81 後重開觸發一次，查看 `%LOCALAPPDATA%\PhoenixVencord\pv-loader.log` 新紀錄的 `regs=[...]` 與 `stk=[...]`，即可直接鎖定間接呼叫來源並修復。
   - **已驗證（Build #80）**：
     - `cargo test -p pv-loader --offline -- --test-threads=1`：**92 passed, 0 failed**。
     - `cargo build --release -p pv-loader --offline`：**成功**，已同步覆蓋 `local/PhoenixVencord-Beta/pv_loader.dll` 與 `local/iso-bundle/pv_loader.dll`（`4,278,784` bytes）。

@@ -199,6 +199,50 @@ unsafe extern "system" fn veh_crash_logger(info: *mut ExceptionPointers) -> i32 
             );
         }
     }
+    let mut reg_info = String::new();
+    let mut stk_info = String::new();
+    let ctx = (*info).context_record as usize;
+    if memory_range_accessible(ctx, 0x100, false) {
+        let rax = std::ptr::read_unaligned((ctx + 0x78) as *const usize);
+        let rcx = std::ptr::read_unaligned((ctx + 0x80) as *const usize);
+        let rdx = std::ptr::read_unaligned((ctx + 0x88) as *const usize);
+        let rbx = std::ptr::read_unaligned((ctx + 0x90) as *const usize);
+        let rsp = std::ptr::read_unaligned((ctx + 0x98) as *const usize);
+        let rbp = std::ptr::read_unaligned((ctx + 0xa0) as *const usize);
+        reg_info = format!(
+            " regs=[rax={rax:#x} rcx={rcx:#x} rdx={rdx:#x} rbx={rbx:#x} rsp={rsp:#x} rbp={rbp:#x}]"
+        );
+        if memory_range_accessible(rsp, 0x140, false) {
+            let mut stk_parts = Vec::new();
+            for off in (0..0x140usize).step_by(8) {
+                let val = std::ptr::read_unaligned((rsp + off) as *const usize);
+                if val < 0x10000 {
+                    continue;
+                }
+                let mut sm: Handle = std::ptr::null_mut();
+                if GetModuleHandleExW(
+                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                        | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                    val as *const u16,
+                    &mut sm,
+                ) != 0
+                    && !sm.is_null()
+                {
+                    let mut buf = [0u16; 260];
+                    let n = GetModuleFileNameW(sm, buf.as_mut_ptr(), buf.len() as u32) as usize;
+                    let full = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
+                    let short = full.rsplit(['\\', '/']).next().unwrap_or("?").to_string();
+                    stk_parts.push(format!("+{off:#x}:{short}+{:#x}", val.saturating_sub(sm as usize)));
+                    if stk_parts.len() >= 10 {
+                        break;
+                    }
+                }
+            }
+            if !stk_parts.is_empty() {
+                stk_info = format!(" stk=[{}]", stk_parts.join(" "));
+            }
+        }
+    }
     let mut frames = [std::ptr::null_mut::<c_void>(); 12];
     let n_frames = RtlCaptureStackBackTrace(0, frames.len() as u32, frames.as_mut_ptr(), std::ptr::null_mut()) as usize;
     let mut bt_parts = Vec::with_capacity(n_frames);
@@ -225,7 +269,7 @@ unsafe extern "system" fn veh_crash_logger(info: *mut ExceptionPointers) -> i32 
         }
     }
     append_crash_line(&format!(
-        "[crash-veh] pid={} tid={} code={code:#010x} mod={mod_name} rva={rva:#x} addr={addr:#x}{access_info}{mem_info} bt=[{}]",
+        "[crash-veh] pid={} tid={} code={code:#010x} mod={mod_name} rva={rva:#x} addr={addr:#x}{access_info}{mem_info}{reg_info}{stk_info} bt=[{}]",
         std::process::id(),
         GetCurrentThreadId(),
         bt_parts.join(" <- ")

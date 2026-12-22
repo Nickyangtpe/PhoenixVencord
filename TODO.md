@@ -20,7 +20,9 @@
     - [x] `context_menu.rs` `inject_custom_items` 改用單次 `host_state().try_lock()` 並完成 `pages/mod.rs` 鎖稽核。
     - [~] **本機安裝版閃退日誌（Build #79 → Build #80，`%LOCALAPPDATA%\PhoenixVencord\pv-loader.log`）**：
       - [x] 修復 `pv_loader.dll+0x230a9f`（`std::str::from_utf8` `target=0x20000000002`）：`lib.rs` 中 `try_read_rust_string` / `try_read_bytes_slice` / `observe_http_send` / `observe_gateway_inflate` 補齊 `memory_range_accessible(..., false)`，並為 `veh_crash_logger` 加上 `VirtualQuery` 區域與 `RtlCaptureStackBackTrace` 堆疊記錄。
-      - [ ] 依 Build #80 新 log 確認 `mod=unknown addr=0x7ffb0f27c051`（`pid=4624/22040/12448`）的 `mem=[...]` / `bt=[...]` 來源（若仍復現），並確認 `message_content_detour` 實際命中與紅字效果。
+      - [~] **定位 `mod=unknown addr=0x7ffb0f27c051`（已確認為 Windows CFG `ntdll!LdrpDispatchUserCallTarget` 檢查無效 `RAX` 函式指標）**：
+        - [x] Build #81 已於 `veh_crash_logger()` 加入 `regs=[...]` 與 `stk=[...]`（`[rsp..rsp+0x140]` 模組返回位址掃描），並同步 `local/PhoenixVencord-Beta/pv_loader.dll`（`4,282,368` bytes）。
+        - [ ] 更新本機安裝版為 Build #81 後重開觸發一次，依新 log 的 `regs` / `stk` 鎖定呼叫 CFG 檢查的實際函式並修復。
   - [~] **`MessageLogger` 1:1 原版還原**（依使用者 7 張截圖回饋深挖修復）：
     - [x] 觀察上游 `../Vencord/src/plugins/messageLogger/` UI 與互動。
     - [x] `ml-remove-history` / `vc-ml-clear-channel` / `clear_all` 移除多餘 `MessageBox` 並同步 `drain_host_ui_signals`。
