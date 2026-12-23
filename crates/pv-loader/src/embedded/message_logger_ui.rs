@@ -1370,6 +1370,16 @@ unsafe fn build_arc_inline_edits_column(
     col_div
 }
 
+#[link(name = "kernel32")]
+extern "system" {
+    fn RtlCaptureStackBackTrace(
+        frames_to_skip: u32,
+        frames_to_capture: u32,
+        backtrace: *mut *mut std::ffi::c_void,
+        backtrace_hash: *mut u32,
+    ) -> u16;
+}
+
 /// Cozy-mode body builder (`0x07eb_e770` on 2.0.101989).
 /// `args_ptr + 0x00` holds `*const Message` (`msg_id` at `prof.cozy_append_body_msg_id_offset`),
 /// and `col_div_ptr` (`rdx`) is `*mut ArcInner<DivInner>` which already contains the Cozy
@@ -1388,20 +1398,53 @@ unsafe extern "C" fn cozy_append_body_detour(args_ptr: usize, col_div_ptr: usize
     } else {
         0
     };
-    let has_header = is_readable(args_ptr + 0x68, 8)
-        && std::ptr::read_unaligned((args_ptr + 0x68) as *const usize) != 0;
+
+    let mut caller: *mut std::ffi::c_void = std::ptr::null_mut();
+    let captured = RtlCaptureStackBackTrace(1, 1, &mut caller, std::ptr::null_mut());
+    let caller_addr = if captured > 0 { caller as usize } else { 0 };
+    let caller_rva = if base != 0 && caller_addr >= base {
+        caller_addr - base
+    } else {
+        0
+    };
+
+    // Header presence determination:
+    // 1. If caller return RVA matches the known first-message-in-group call site (0x07f7_f7d8 on 101989),
+    //    it is guaranteed to have the Cozy header child.
+    // 2. If caller return RVA matches the continuation-message call site (0x07f7_f8b2 on 101989),
+    //    it has no header.
+    // 3. Fallback: check whether col_div_ptr already has children (header pushed) before orig.
+    let col_div_initial_children_len =
+        if col_div_ptr >= 0x10000 && is_readable(col_div_ptr + 0xc8, 8) {
+            std::ptr::read_unaligned((col_div_ptr + 0xc8) as *const usize)
+        } else {
+            0
+        };
+
+    let has_header = if prof.rva_cozy_append_body_hdr_ret != 0 {
+        if caller_rva == prof.rva_cozy_append_body_hdr_ret {
+            true
+        } else if caller_rva == 0x07f7_f8b2 {
+            false
+        } else {
+            col_div_initial_children_len > 0
+        }
+    } else {
+        col_div_initial_children_len > 0
+    };
+
     let msg_id = read_msg_id_at(msg_ptr, prof.cozy_append_body_msg_id_offset);
     let hit = COZY_APPEND_BODY_HITS.fetch_add(1, Ordering::Relaxed) + 1;
     if hit <= 8 {
         crate::abi_log(format!(
-            "[ml-ui] cozy_append_body #{hit} args={args_ptr:#x} col_div={col_div_ptr:#x} msg_ptr={msg_ptr:#x} msg_id={msg_id} hdr={has_header}"
+            "[ml-ui] cozy_append_body #{hit} args={args_ptr:#x} col_div={col_div_ptr:#x} msg_ptr={msg_ptr:#x} msg_id={msg_id} caller_rva={caller_rva:#x} init_len={col_div_initial_children_len} hdr={has_header}"
         ));
     }
     pv_log!(
         LogCategory::MessageLogger,
         LogLevel::Trace,
         "pv-loader/message_logger_ui",
-        "cozy_append_body #{hit} args={args_ptr:#x} col_div={col_div_ptr:#x} msg_ptr={msg_ptr:#x} msg_id={msg_id} hdr={has_header}"
+        "cozy_append_body #{hit} args={args_ptr:#x} col_div={col_div_ptr:#x} msg_ptr={msg_ptr:#x} msg_id={msg_id} caller_rva={caller_rva:#x} init_len={col_div_initial_children_len} hdr={has_header}"
     );
 
     let mut ret = orig(args_ptr, col_div_ptr);

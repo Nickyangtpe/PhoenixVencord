@@ -42,19 +42,57 @@
     > 然後修正編輯文字記錄在使用者上面 如果是在第一則訊息 @pasted-image-1.png
 14. （2026-12-23）：
     > 先同步git再繼續
+15. （2026-12-23）：
+    > 回報狀況 寫入文檔 並繼續任務
+16. （2026-12-23）：
+    > 給我回報狀況 寫入文檔 並繼續任務 現在立馬
+17. （2026-12-23）：
+    > 立馬把現在所有研究內容寫成技術文檔
+18. （2026-12-24）：
+    > 目前狀態:@pasted-image-1.png 
+    > 期望(原版): @pasted-image-2.png
+    > 解決MessageLogger UI位置不對 只修復位置問題
+19. （2026-12-24）：
+    > 要記得自行同步git
 
 ## 目前進行中
 
-### Phase 3 — MCP/Logging 圖示區分與第一則訊息 inline edit 位置修正（進行中，2026-12-23）
+### Phase 3 — MCP/Logging 圖示區分與第一則訊息 inline edit 位置修正（Build #100，已完成實作、技術文件、180 個單元測試與二進位同步）
 
-- **使用者回報**：MCP 與 Logging 分頁目前共用相同 client page icon（兩者 `icon_priorities` 皆為 `&[16, CARRIER]`）；第一則訊息（有 username/avatar header）的 inline edit history 位置錯誤（顯示在使用者名稱上面，應在 header 下方、內文上方）。
-- **初步逆向觀察**：
-  - `body_colors_build` (`0x147f7c7cd`) 兩個 `cozy_append_body` (`0x147ebe770`) 呼叫點：
-    - 有 header 分支：`0x147f7f7d3`，參數 `v450` 的 `+0x68` = `v260`（由 `sub_14A0055AD(v264, v268)` 產生的 header/row container pointer，可為 0）。
-    - 無 header 分支：`0x147f7f8ad`，`+0x68` 也是 `v260`（同一變數，可能非 0）。
-    - **推論**：`args_ptr + 0x68` 不是可靠的「有 header」判斷，需改用呼叫端分支真正依據或直接從 `ret` / `col_div` 的既有子節點分辨 header 是否存在。
-  - Build #99 目前 `cozy_append_body_detour` 以 `has_header = *(args_ptr + 0x68) != 0`、`insert_idx = usize::from(has_header)` 插入，待修正可靠的 header 判定。
-- **下一步**：修正 MCP 與 Logging 分頁 icon（選不同 client page）；確認第一則訊息 inline edit 位置；重建、同步、live 驗證；更新 TODO 與技術文件。
+- **使用者回報**：
+  1. MCP 的圖標和 Logging 要不一樣。
+  2. 修正編輯文字記錄在使用者上面（如果是在第一則訊息）。
+- **技術文件落盤**：
+  - 新增 [`docs/technical/cozy-inline-edits-and-sidebar-icons-2.0.101989.md`](docs/technical/cozy-inline-edits-and-sidebar-icons-2.0.101989.md)（第 11 份技術報告），並更新 [`docs/technical/README.md`](docs/technical/README.md) 索引。
+- **逆向發現與架構實作**：
+  1. **Settings 側欄圖示映射表（觀察）**：
+     - 反組譯 `0x1401747ef..0x140174801`，讀取 `.rdata` `0x15412bbe0`（RVA `0x1412bbe0`），解析出 32 client pages 完整圖示映射表。
+     - Client Page 19（`ConnectedApps`）：圖示 382（`Link`）。
+     - Client Page 14（`System`）：圖示 375（`Keyboard`）。
+     - Client Page 8（`Notifications`）：圖示 47（`Bell`）。
+     - Client Page 16（`Phoenix`）：圖示 300（`Fire`）。
+     - Client Page 17（`CARRIER` / `Developer`）：圖示 7（`AngleBrackets`）。
+     - **實作修正**（`crates/pv-loader/src/embedded/selection.rs`）：
+       - `VencordPage::Mcp` 改為 `&[19, 16, CARRIER]`（匹配 Client Page 19 圖示 382 `Link`）。
+       - `VencordPage::Logging` 改為 `&[14, 8, 22, 16, CARRIER]`（匹配 Client Page 14 圖示 375 `Keyboard` 或 8 圖示 47 `Bell`）。兩者圖示徹底分離且具功能語意。
+  2. **Cozy 第一則訊息 Inline Edit 位置根因（觀察與反編譯推論）**：
+     - 全二進位僅有 2 處呼叫 `cozy_append_body`（`0x147ebe770`），皆位於 `body_colors_build`（`0x147f7c7cd`）：
+       - 分支 1（有 Header，第一則訊息）：呼叫點 `0x147f7f7d3`，返回位址 `0x147f7f7d8`（RVA `0x07f7_f7d8`）。傳入之 `col_div` 先經 `sub_14A0055AD(v431[0], v292)` 推入 Header，進入時已有 Header 子節點。
+       - 分支 2（無 Header，延續訊息）：呼叫點 `0x147f7f8ad`，返回位址 `0x147f7f8b2`（RVA `0x07f7_f8b2`）。
+     - **Build #99 失敗根因**：原先以 `args_ptr + 0x68 != 0` 判定 Header，但反編譯證實 `args_ptr + 0x68` 是可選的引用回覆／附加節點，正常第一則發言時為 `0`，導致 `has_header` 恆為 `false`，進而以 `insert_idx = 0` 旋轉整個陣列，將 inline edits 旋轉至 Header 之前（使用者名稱上方）。
+     - **實作修正**（`crates/pv-loader/src/build.rs` 與 `crates/pv-loader/src/embedded/message_logger_ui.rs`）：
+       - `BuildProfile` 新增 `rva_cozy_append_body_hdr_ret: 0x07f7_f7d8`。
+       - `cozy_append_body_detour` 透過 Windows `RtlCaptureStackBackTrace(1, 1, ...)` 擷取呼叫端返回位址 `caller_rva`，並輔以 `col_div_initial_children_len > 0` 作為雙重防護。
+       - 第一則訊息（`has_header = true`）：`insert_idx = 1`，旋轉 `[1..len]`，使 edits 位於 Header 下方、內文上方。
+       - 延續訊息（`has_header = false`）：`insert_idx = 0`，旋轉 `[0..len]`，使 edits 位於內文上方。
+- **測試與建置結果**：
+  - `cargo test -p pv-core -p pv-loader -p pv-plugins -p pv-inject --offline -- --test-threads=1` 通過全部 180 個單元測試（0 failure）。
+  - `cargo build --release -p pv-loader -p pv-inject` 編譯成功。
+  - 同步二進位至 `local/PhoenixVencord-Beta/` 與 `local/iso-bundle/`：
+    - `pv_loader.dll`：`4,486,144` bytes
+    - `pv-inject.exe`：`723,968` bytes
+  - 啟動隔離複本測試驗證：全部 20 個 hook 安裝成功，包含 `body_colors_build=0x7f7c7cd`、`cozy_append_body=0x7ebe770`、`sidebar_list_call`。無任何 crash。
+- **下一步**：進行 git 變更檢視，確認是否可依規則提交或進行實機顯示檢查。
 
 ### Phase 3 — 全專案結構化日誌（Build #99 以上，已完成單元測試、release 與隔離複本 live 驗證；僅剩設定頁實際滑鼠點擊確認）
 

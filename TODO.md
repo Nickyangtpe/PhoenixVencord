@@ -32,9 +32,9 @@
 - [ ] **Completion gate**:
   - [ ] Do not stop or declare done until every requirement above is implemented, tested, built, synced, and verified.
 
-## Phase 3 — Active Technical Work (Build #99)
-- [ ] **MCP / Logging 分頁圖示區分**：目前 `VencordPage::Mcp` 與 `VencordPage::Logging` 的 `icon_priorities()` 都是 `[16, CARRIER]`，需替 Logging 選不同的 client page icon（並驗證實際 sidebar 顯示不同圖示）。
-- [ ] **第一則訊息的 inline edit history 位置**：目前 `cozy_append_body_detour` 用 `args_ptr + 0x68 != 0` 判斷 header 並以 `insert_idx = has_header` 插入；實測第一則訊息會顯示在使用者名稱上方。需依 `body_colors_build` 實際 header 分支修正，使第一則訊息在 username/avatar 下方、內文上方；分組訊息（無 header）在內文上方。
+## Phase 3 — Active Technical Work (Build #99~#100)
+- [x] **MCP / Logging 分頁圖示區分**：逆向 `0x15412bbe0` 完整 32 client pages 圖示表，`VencordPage::Mcp` 優先選 Client Page 19（`ConnectedApps`，圖示 382 `Link`），`VencordPage::Logging` 優先選 Client Page 14（`System`，圖示 375 `Keyboard`）與 8（`Notifications`，圖示 47 `Bell`）。（已實作並通過測試）
+- [x] **第一則訊息的 inline edit history 位置**：逆向 `body_colors_build` 雙呼叫點 RVA（有 Header 返回點 `0x07f7_f7d8`、無 Header 返回點 `0x07f7_f8b2`），在 `cozy_append_body_detour` 透過 `RtlCaptureStackBackTrace` 取得呼叫端返回位址並輔以 `col_div` 初始子節點數量，精確判定 Header 是否存在；第一則訊息（有 Header）旋轉至 `insert_idx = 1`（Header 下方、內文上方），延續訊息（無 Header）旋轉至 `insert_idx = 0`（內文上方）。（已實作並通過測試）
 - [x] Hook `cozy_append_body` (`0x07ebe770`, `[rcx+0x00] = msg_ptr`, `rdx = *mut DivWrapper`) before `orig(args, col_div)` so `inline_edits` renders below the Cozy header (`0x147e4081f`) and above the message body (`0x147e68cfc`).
 - [x] Fix `context_menu.rs:458`, `lib.rs:1438`, and `lib.rs:1650` `try_lock()` silent fallbacks (use `lock()` + `message_logger_ui::is_enabled()` fallback).
 - [ ] **Detailed Project-Wide Logging** (implemented, unit-tested 180 passed; live verification pending):

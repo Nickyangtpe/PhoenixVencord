@@ -99,8 +99,8 @@ impl VencordPage {
         match self {
             VencordPage::Vencord => &[CARRIER, 16],
             VencordPage::Plugins => &[23, 21],
-            VencordPage::Mcp => &[16, CARRIER],
-            VencordPage::Logging => &[16, CARRIER],
+            VencordPage::Mcp => &[19, 16, CARRIER],
+            VencordPage::Logging => &[14, 8, 22, 16, CARRIER],
             VencordPage::Themes => &[11],
             VencordPage::Updater => &[1],
             VencordPage::Cloud => &[3],

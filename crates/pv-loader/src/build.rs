@@ -136,6 +136,7 @@ pub struct BuildProfile {
     pub body_colors_msg_id_offset: usize,
     pub body_colors_row_colors_offset: usize,
     pub rva_cozy_append_body: usize,
+    pub rva_cozy_append_body_hdr_ret: usize,
     pub cozy_append_body_prologue: &'static [u8],
     pub cozy_append_body_sig: Option<&'static str>,
     pub cozy_append_body_msg_id_offset: usize,
@@ -330,6 +331,7 @@ pub static PROFILE_101652: BuildProfile = BuildProfile {
     body_colors_msg_id_offset: 0,
     body_colors_row_colors_offset: 0,
     rva_cozy_append_body: 0,
+    rva_cozy_append_body_hdr_ret: 0,
     cozy_append_body_prologue: &[],
     cozy_append_body_sig: None,
     cozy_append_body_msg_id_offset: 0,
@@ -503,6 +505,7 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
     body_colors_msg_id_offset: 0x1f8,
     body_colors_row_colors_offset: 0x170,
     rva_cozy_append_body: 0x07eb_e770,
+    rva_cozy_append_body_hdr_ret: 0x07f7_f7d8,
     cozy_append_body_prologue: &[
         0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec,
         0xe8, 0x00, 0x00, 0x00,
