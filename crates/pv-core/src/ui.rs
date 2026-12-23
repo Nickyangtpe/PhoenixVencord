@@ -4,6 +4,7 @@
 //! - Context menu entries (message, user, channel, server, etc.)
 //! - Custom modals and message boxes (title, content, action buttons, checkboxes)
 
+use crate::{pv_log, LogCategory, LogLevel};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -103,6 +104,13 @@ fn modal_stack() -> &'static Mutex<Vec<ActiveModal>> {
 pub fn register_context_menu_provider(provider: Box<dyn ContextMenuProvider>) {
     let mut guard = providers().lock().unwrap_or_else(|e| e.into_inner());
     guard.push(provider);
+    pv_log!(
+        LogCategory::ContextMenu,
+        LogLevel::Debug,
+        "pv-core/ui",
+        "registered context menu provider total={}",
+        guard.len()
+    );
 }
 
 /// Collects all items for the given menu target from registered providers.
@@ -112,6 +120,18 @@ pub fn collect_context_menu_items(target: &ContextMenuTarget) -> Vec<ContextMenu
     for p in guard.iter() {
         out.extend(p.menu_items(target));
     }
+    let ids: Vec<&str> = out.iter().map(|i| i.id).collect();
+    pv_log!(
+        LogCategory::ContextMenu,
+        LogLevel::Trace,
+        "pv-core/ui",
+        "collected context menu items kind={:?} id={:?} secondary={:?} providers={} count={} ids={ids:?}",
+        target.kind,
+        target.id,
+        target.secondary_id,
+        guard.len(),
+        out.len()
+    );
     out
 }
 
@@ -122,9 +142,26 @@ pub fn open_modal(
 ) {
     let mut guard = modal_stack().lock().unwrap_or_else(|e| e.into_inner());
     // If an existing modal with the same ID exists, replace it
-    if let Some(pos) = guard.iter().position(|m| m.def.id == def.id) {
+    let replaced = if let Some(pos) = guard.iter().position(|m| m.def.id == def.id) {
         guard.remove(pos);
-    }
+        true
+    } else {
+        false
+    };
+    pv_log!(
+        LogCategory::Modal,
+        LogLevel::Debug,
+        "pv-core/ui",
+        "open_modal id={} title_len={} content_len={} actions={} tabs={} checkbox={} has_callback={} replaced={replaced} stack_depth={}",
+        def.id,
+        def.title.len(),
+        def.content.len(),
+        def.actions.len(),
+        def.tabs.len(),
+        def.checkbox_label.is_some(),
+        on_result.is_some(),
+        guard.len() + 1
+    );
     guard.push(ActiveModal { def, on_result });
 }
 
@@ -191,6 +228,15 @@ pub fn close_modal(id: &str) -> bool {
     let mut guard = modal_stack().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(pos) = guard.iter().position(|m| m.def.id == id) {
         let removed = guard.remove(pos);
+        pv_log!(
+            LogCategory::Modal,
+            LogLevel::Debug,
+            "pv-core/ui",
+            "close_modal id={} depth_after={} has_callback={}",
+            removed.def.id,
+            guard.len(),
+            removed.on_result.is_some()
+        );
         if let Some(cb) = removed.on_result {
             cb(ModalResult {
                 modal_id: removed.def.id,
@@ -200,6 +246,13 @@ pub fn close_modal(id: &str) -> bool {
         }
         true
     } else {
+        pv_log!(
+            LogCategory::Modal,
+            LogLevel::Trace,
+            "pv-core/ui",
+            "close_modal id={id} not_found stack_depth={}",
+            guard.len()
+        );
         false
     }
 }
@@ -208,6 +261,16 @@ pub fn close_modal(id: &str) -> bool {
 pub fn dismiss_top_modal(action_id: Option<String>, checkbox_checked: bool) -> bool {
     let mut guard = modal_stack().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(top) = guard.pop() {
+        pv_log!(
+            LogCategory::Modal,
+            LogLevel::Debug,
+            "pv-core/ui",
+            "dismiss_top_modal id={} action={:?} checkbox_checked={} depth_after={}",
+            top.def.id,
+            action_id,
+            checkbox_checked,
+            guard.len()
+        );
         if let Some(cb) = top.on_result {
             cb(ModalResult {
                 modal_id: top.def.id,
@@ -217,6 +280,12 @@ pub fn dismiss_top_modal(action_id: Option<String>, checkbox_checked: bool) -> b
         }
         true
     } else {
+        pv_log!(
+            LogCategory::Modal,
+            LogLevel::Trace,
+            "pv-core/ui",
+            "dismiss_top_modal action={action_id:?} ignored: stack empty"
+        );
         false
     }
 }
@@ -243,27 +312,50 @@ pub fn copy_to_clipboard(text: &str) -> bool {
 
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let bytes = wide.len() * 2;
-    unsafe {
+    let ok = unsafe {
         if OpenClipboard(std::ptr::null_mut()) == 0 {
-            return false;
-        }
-        EmptyClipboard();
-        let h_mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-        if !h_mem.is_null() {
-            let dest = GlobalLock(h_mem);
-            if !dest.is_null() {
-                std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, dest as *mut u8, bytes);
-                GlobalUnlock(h_mem);
-                SetClipboardData(CF_UNICODETEXT, h_mem);
+            false
+        } else {
+            EmptyClipboard();
+            let h_mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+            let mut wrote = false;
+            if !h_mem.is_null() {
+                let dest = GlobalLock(h_mem);
+                if !dest.is_null() {
+                    std::ptr::copy_nonoverlapping(
+                        wide.as_ptr() as *const u8,
+                        dest as *mut u8,
+                        bytes,
+                    );
+                    GlobalUnlock(h_mem);
+                    SetClipboardData(CF_UNICODETEXT, h_mem);
+                    wrote = true;
+                }
             }
+            CloseClipboard();
+            wrote
         }
-        CloseClipboard();
-    }
-    true
+    };
+    pv_log!(
+        LogCategory::Core,
+        LogLevel::Debug,
+        "pv-core/ui",
+        "copy_to_clipboard chars={} bytes={} ok={ok}",
+        text.chars().count(),
+        bytes
+    );
+    ok
 }
 
 #[cfg(not(target_os = "windows"))]
 pub fn copy_to_clipboard(_text: &str) -> bool {
+    pv_log!(
+        LogCategory::Core,
+        LogLevel::Trace,
+        "pv-core/ui",
+        "copy_to_clipboard unsupported on this platform chars={}",
+        _text.chars().count()
+    );
     false
 }
 

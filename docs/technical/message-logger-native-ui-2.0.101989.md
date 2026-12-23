@@ -350,6 +350,108 @@ All other bytes are zero-initialized via `std::ptr::write_bytes(dest, 0, item_si
 3. [x] Run offline unit tests (`cargo test -p pv-loader --offline -- --test-threads=1`: **93 passed, 0 failed**) and release build (`4,279,808` bytes), synced to `local/PhoenixVencord-Beta/` and `local/iso-bundle/`.
 4. [x] Live verification in isolated client (`local/phoenix-iso-test/Discord.exe` `2.0.101989`): `[ctx] menu labels=12 kind=Message injected=3`, 0 `[crash-veh]`, placeholder `'A'` glyphs removed in Build #87.
 
+## Build #92–#94 逆向驗證與修復（2026-12-23）
+
+### 目標與背景
+本輪針對以下 live 觀察到的問題進行靜態逆向（`IDA/Discord-original.exe`，`2.0.101989`，`569,340,856` bytes，SHA-256 `12419bc30b7ed74ed5d02dbbf6da0a9ae6df7266c8d2153a9c93f461b2737085`）與程式碼修正：
+1. `View Edit History` 全視窗嵌入式 modal 必須開啟設定頁面才會出現。
+2. Cozy 模式下 `inline_edits` 仍顯示在訊息下方，且 `(已編輯)` 需獨立可點擊。
+3. 刪除訊息右鍵選單仍殘留「轉發」與快速表情／子選單 widget，且非本地動作過濾必須只套用於刪除訊息（與編輯訊息分開）。
+4. 刪除訊息文字要求細體、紅字（`#f04747`）／灰字（`#80848e`）。
+5. 驗證 Cozy 訊息列呼叫鏈、`MESSAGE_EDITED` 與 `open_context_menu` 呼叫點。
+
+### 觀察（靜態逆向與 live log 證據）
+
+#### 1. `window_chrome_render` (`0x08da_49ed`) 取代 `layer_host_render` (`0x08ad_54a7`)
+- **Live log 證據**：`layer_host_render`（`0x08ad_54a7`）在聊天視窗點擊 `ml-view-history` 時未觸發；`[overlay] layer_host_render #1` 僅在開啟 Settings 後才出現。
+- **靜態驗證（`IDA/Discord-original.exe`）**：
+  - `.pdata` 函式邊界：`0x08da49ed..0x08da55a1`。
+  - 64-byte 簽章在 `.text` **唯一命中** `['0x8da49ed']`：
+    `55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec a8 04 00 00 48 8d ac 24 80 00 00 00 48 c7 85 20 04 00 00 fe ff ff ff 4c 89 ce 4c 89 c3 49 89 d5 48 89 cf 48 81 c2 d8 02 00 00 4c 8d bd f0 01 00 00`
+  - 唯一直接呼叫點：`0x068d4fbd`（位於 `0x068d4f30..0x068d5031`）。
+  - 唯一 `ret`：`0x148da5502`（`mov rax, rdi; ... ret`）。
+  - 呼叫端緊接著呼叫 `0x143865ae0`（兩條 `movups` 複製 `0x20` bytes），確認 `sret` 回傳契約為 `0x20`-byte `AnyElement`（`rcx = sret`, `rdx = self`, `r8 = window`, `r9 = cx`）。
+
+#### 2. `hover_bar_container_2` (`0x07dd_6d1f`) 按鈕顯示 flag（`local/notes/decompiled_hover_btns.c`）
+- 以 headless `idat.exe` + `local/ida/discord-2.0.101989.i64` 反編譯 10 個 helper：
+  - `a1 + 49`：快速表情列（`0` 隱藏，Build #92 前漏清）。
+  - `a1 + 100` (`0x147E659AA`)：Add Reaction（`== 1` 顯示）。
+  - `a1 + 101` (`0x147E65ADD`)：Edit（`== 1` 顯示）。
+  - `a1 + 102` (`0x147E65C02`)：Reply（`== 1` 顯示）。
+  - `a1 + 105` (`0x147E65D42`)：Forward（`== 1` 顯示）。
+  - `a1 + 50`  (`0x147E65E82`)：Create Thread（`== 1` 顯示）。
+  - `a1 + 51`  (`0x147E65FA8`)：View Thread（`== 1` 顯示）。
+  - `a1 + 129` (`0x147E660CE`)：Mark/Unmark as Official（`== 1` 顯示）。
+  - `a1 + 137` (`0x147E7532C`)：Publish/Published（**`!= 2` 顯示**；必須寫入 `2` 才能隱藏，原先誤設 `0`）。
+  - `a1 + 52`  (`0x147E662A0`)：Delete（icon `648` Trash，`== 1` 顯示）。
+  - `a1 + 53`  (`0x147E663C5`)：More（icon `423`，`== 1` 顯示）。
+
+#### 3. Cozy 訊息列呼叫鏈、`MESSAGE_EDITED` 與 `font_weight` 掃描
+- **Live log 證據**：Cozy 模式下 `message_content #`: `0`、`inner_layout #`: `0`，但 `body_colors #`: `35`、`row_render #`: `35`、`hover_bar_container #`: `70`、`rendered inline edit history`: `70`。
+- **`body_colors_build` (`0x07f7_c7cd..0x07f8_0921`)**：
+  - 唯一直接呼叫點：`0x07ddb8b2`（wrapper `0x07ddb84a` → `0x07f88a96`，上層呼叫點為 `0x0645dc6a` 與轉傳 thunk `0x064bf2af`）；`.rdata` 中無直接 qword 指標引用。
+  - 內部於 `0x147f8064b` 呼叫 `hover_bar_wrapper`（`0x07ddb7d8` → `0x07dd6d1f` `hover_bar_container`），並於 `0x147f7f62d` 呼叫 `author-avatar`（`0x147e6de7c`）。
+- **`MESSAGE_EDITED`（`0x1571551ca`）**：
+  - 唯一 RIP xref 在 `0x07f3633e`（函式 `0x07f35c6d..0x07f36679`）。
+  - 呼叫鏈：`0x07f35c6d` ← `0x07f30510` / `0x07f30b96`（`useMessageConversation`）← `0x07f350ce` / `0x064593f5` ← `0x05f9112c`（`0x0656ec40` 無直接 `call rel32`）。
+- **`font_weight` 浮點常數掃描**：
+  - 在 `body_colors_build`（`0x07f7_c7cd..0x07f8_0921`）與 `0x07f30b96..0x07f33575` 內，皆**未**出現寫死的 `300.0` (`0x43960000`)、`400.0` (`0x43c80000`)、`500.0` (`0x43fa0000`)、`600.0` (`0x44160000`)、`700.0` (`0x442f0000`) 常數。
+- **字串交叉參照限制**：
+  - `.rdata` 中的 `"message-content"`（`0x15495f3ae`）、`"message-header"`（`0x15490c47e`）、`"selectable-text"`（`0x15478ec61`）、`"message-edited"`（`0x157156ea0`）在 `.text` 皆無單一 `lea reg, [rip + disp32]` xref（推測透過 Rust `ptr+len` 常數表或內聯資料結構存取）。
+
+#### 4. `open_context_menu` (`0x0633_bf23`) 呼叫點與刪除選單實測
+- `.text` 共有 3 個直接 `call rel32` 呼叫點：`0x0600bbd6`、`0x06405329`、`0x0643aaea`（後兩者為閉包 trampoline，經 indirect call 解出 `MenuVec` 後轉呼叫 `0x14633bf23`）。
+- 刪除訊息過濾後 live 診斷輸出：
+  `[ctx] deleted menu pre=19 kept=["#0:t1:", "#1:t4:", "#2:t2:轉發", "#3:t4:", "#4:t2:複製文字", "#5:t1:", "#6:t1:", "#7:t2:複製訊息連結", "#8:t2:分享連結", "#9:t2:語音訊息", "#10:t4:", "#11:t4:", "#12:t2:複製訊息 ID"]`
+  - 發現 `context_menu.rs` 原本僅比對 `\u{8f49}\u{5bc4}`（「轉寄」），漏掉 Discord 實際字串 `\u{8f49}\u{767c}`（「轉發」）。
+  - `#0:t1:`、`#5:t1:`、`#6:t1:` 為無 `+0xb0` label 的 tag-1 widget（快速表情列／自訂子選單）。
+
+### 已實作修改（Builds #92–#94）
+1. `crates/pv-loader/src/build.rs`、`crates/pv-loader/src/embedded/overlay_host.rs`：改 hook `window_chrome_render` (`0x08da_49ed`) 作為全視窗 modal overlay 掛載點。
+2. `crates/pv-loader/src/embedded/context_menu.rs`：
+   - 非本地按鈕過濾僅套用於 `is_deleted`（編輯過的訊息保留正常右鍵動作）。
+   - 補齊 `"\u{8f49}\u{767c}"`（「轉發」）至 `classify_menu` 與 `is_non_local_message_button`。
+   - `remove_non_local_message_buttons` 一併移除 `tag == 1` 項目，並收斂首尾與連續的 `tag == 4` separator。
+3. `crates/pv-loader/src/embedded/style.rs`、`crates/pv-loader/src/embedded/message_logger_ui.rs`：
+   - `HOVER_BAR_HIDE_FLAGS` 補上 `49 -> 0`、修正 `137 -> 2`。
+   - 新增 `WEIGHT_LIGHT = 300.0`，於刪除訊息（text/gray 模式）的 `wrap_row_element` 與 `build_inline_edits_column` 套用 `font_weight = Some(style::WEIGHT_LIGHT)`，並讓 `needs_wrap` 涵蓋所有 `mark.deleted`。
+   - 將 `inline_edits` 移至 `orig_elem` 上方，並將 `KEY_ML_EDIT_HISTORY_BASE` 點擊區域獨立掛在 `(已編輯)` 標籤 div 上。
+
+### 驗證狀態與未知項目
+- **已驗證**：
+  - `cargo test -p pv-loader --offline -- --test-threads=1`：`94 passed; 0 failed`。
+  - `cargo build --release --offline -p pv-loader -p pv-inject`：成功（僅既有 `switch_row_len` dead_code warning），已同步 `local/PhoenixVencord-Beta/` 與 `local/iso-bundle/`（`pv_loader.dll` `4,309,504` bytes、`pv-inject.exe` `364,032` bytes）。
+- **未知／待 live 驗證**：
+  - Build #94 中 `window_chrome_render` 在聊天視窗直接點擊 `View Edit History` 是否無需開 Settings 即彈出全視窗 modal。
+  - 外層 `Div` 的 `StyleRefinement::FONT_WEIGHT`（`0x30`）是否穿透至 Discord 原生文字子節點（若未穿透需再找原生文字樣式建構點）。
+  - Cozy 模式下原生可選取文字元件（「選白」）的精確建構與 `Selectable` 機制。
+  - `open_context_menu` 第一次右鍵缺選項與啟動時需手動切換開關（日誌已有 `synced startup config (messageLogger enabled=true)`）。
+
+### 可重現工具與指令
+- 有界靜態分析：Python `mmap` + `capstone` 掃描 `IDA/Discord-original.exe`（禁止線性反組譯整段 `.text`）。
+- 函式反編譯：`%APPDATA%\Hex-Rays\IDA Pro\idat.exe -A -S<script.py> local/ida/discord-2.0.101989.i64`（結果輸出至 `local/notes/`）。
+
+## Build #95 調色盤修正與 `cozy_append_body` 逆向（2026-12-23）
+
+### 觀察（靜態逆向與程式碼狀態）
+1. **刪除文字調色盤（Build #95）**：
+   - `crates/pv-loader/src/embedded/message_logger_ui.rs` 將刪除文字顏色自 `#f04747` / `#be3535` 調整為更深且帶灰調的 `#b55656`（`DELETED_TEXT_RGB`）與 `#944343`（`DELETED_ACCENT_RGB`）。
+2. **`cozy_append_body` (`0x07ebe770..0x07ebea32`, size `0x2c2`)**：
+   - `.pdata` 邊界 `0x07ebe770..0x07ebea32`，64-byte prologue 簽章 `.text` 唯一命中 `['0x7ebe770']`：
+     `55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec e8 00 00 00 48 8d ac 24 80 00 00 00 48 c7 45 60 fe ...`
+   - 呼叫端為 `body_colors_build` (`0x07f7_c7cd`) 內的 `0x147f7f7d3`（Cozy 首則訊息：先透過 `0x147e4081f` 建立 Cozy header、以 `0x14a0055ad` `Div::child` 放入 `[rbp+0x150]` 的 `Div`，再將該 `*mut DivWrapper` 傳入 `rdx`）與 `0x147f7f8ad`（Cozy 群組無頭訊息）。
+   - 參數契約：`rcx = *const CozyAppendArgs`（`[rcx + 0x00] = msg_ptr`，來自 `body_colors_build` 的 `r13`），`rdx = *mut DivWrapper`（此時已含 Cozy header 子節點）。
+   - 函式內部依序呼叫 `0x14e6f0152`（`[rcx+0x68]`）、`0x147e68c83`、`0x147e698ae`、`0x147e68cfc`（訊息主體）、`0x14e6f0152`（embeds）、`0x148182a0d` / `0x14e6f0152`，回傳 `col_div`。
+3. **`open_context_menu` 呼叫端與 `try_lock()` 風險**：
+   - 3 個直接呼叫點（`0x14600bbd6`、`0x146405329`、`0x14643aaea`）皆傳入 `rdx = *mut MenuVec` 與 `r8/r9` 閉包（後兩者取自 `[rdx+0x10]` / `[rdx+0x18]`）。
+   - `crates/pv-loader/src/embedded/context_menu.rs:458` 與 `crates/pv-loader/src/lib.rs:1438, 1650` 使用 `host_state().try_lock()`，在鎖競爭時分別會 fallback 為 `p.meta().required`（`messageLogger` 為 `false`）、略過 `PendingDelete` 抑制或略過 Gateway 訊息記錄。
+4. **`SelectableText` / `InteractiveText` 與 `font_weight`**：
+   - `.rdata` 定位 `SelectableText`（`0x157546534`，vtable `0x157e5e228` / `0x157e5e230`，`drop_in_place` `0x14b25d9e0`）與 `InteractiveText`（`0x157547f4d`），但 `.text` 無直接 `lea [rip+disp32]` 引用該 vtable（透過 `ViewElement<SelectableText>` 封裝建構）；`0x147e68cfc` 內無寫死 `+0x30` `font_weight`。
+
+### 推論與下一步
+- **推論**：Hook `cozy_append_body` (`0x07ebe770`) 並在呼叫 `orig` **之前**透過 `div_mut(col_div)` + `vec_push_any` 插入 `inline_edits`，可精準將編輯歷史置於 Cozy header 下方、訊息主體上方。
+- **待驗證**：消除 `context_menu.rs:458` 與 `lib.rs:1438, 1650` 的 `try_lock()` 靜默降級、解決未先 hover 時的第一次右鍵 `msg_id` 解析、追蹤 `ViewElement<SelectableText>` 建構點與刪除文字細體繼承。
+
 ## Implementation Files
 
 - `.cargo/config.toml`（已於 Build #89 移除）: 原本在 Build #86 啟用 `-C control-flow-guard=y`，造成 pv_loader 對 Discord 內部非 GFIDS 函式的間接呼叫 fastfail；已刪除。

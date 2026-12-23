@@ -8,7 +8,7 @@
 // ---------------------------------------------------------------------------
 // Top-level navigation & general controls (100..=239)
 // ---------------------------------------------------------------------------
-pub const KEY_TAB_BASE: u64 = 100; // + 1..=8
+pub const KEY_TAB_BASE: u64 = 100; // + 1..=9
 pub const KEY_QUICK_LOG: u64 = 200;
 pub const KEY_QUICK_WIN32_UI: u64 = 201;
 pub const KEY_QUICK_ANALYTICS: u64 = 202;
@@ -79,6 +79,17 @@ pub const KEY_MCP_API_GROUP_EXPAND: u64 = 271;
 pub const KEY_MCP_TOOLS_RESET_DEFAULTS: u64 = 272;
 
 // ---------------------------------------------------------------------------
+// Logging page single controls (273..=279)
+// ---------------------------------------------------------------------------
+pub const KEY_LOG_OPEN_FOLDER: u64 = 273;
+pub const KEY_LOG_SHOW_PATH: u64 = 274;
+pub const KEY_LOG_RESET: u64 = 275;
+pub const KEY_LOG_TOGGLE_ENABLED: u64 = 276;
+pub const KEY_LOG_PAYLOADS: u64 = 277;
+pub const KEY_LOG_LEVEL_PREV: u64 = 278;
+pub const KEY_LOG_LEVEL_NEXT: u64 = 279;
+
+// ---------------------------------------------------------------------------
 // Indexed ranges (disjoint; modal.rs reserves 500..=582)
 // ---------------------------------------------------------------------------
 pub const KEY_THEME_PRESET_BASE: u64 = 300; // + idx (4 presets)
@@ -103,6 +114,8 @@ pub const KEY_MCP_UI_SUBCAT_EXPAND_BASE: u64 = 5820; // + idx (max 16)
 pub const KEY_MCP_UI_SUBCAT_TOGGLE_BASE: u64 = 5840; // + idx (max 16)
 pub const KEY_ML_EDIT_HISTORY_BASE: u64 = 5900; // + slot (max 64)
 pub const KEY_ML_HOVER_CLEAR_BASE: u64 = 5964; // + slot (max 36)
+pub const KEY_LOG_CATEGORY_BASE: u64 = 6400; // + category idx (max 32)
+pub const KEY_LOG_PLUGIN_BASE: u64 = 6500; // + plugin idx (max 64)
 
 #[cfg(test)]
 mod tests {
@@ -111,9 +124,10 @@ mod tests {
     #[test]
     fn key_ranges_do_not_overlap() {
         let ranges: &[(&str, u64, u64)] = &[
-            ("tab", KEY_TAB_BASE, KEY_TAB_BASE + 8),
+            ("tab", KEY_TAB_BASE, KEY_TAB_BASE + 9),
             ("general", KEY_QUICK_LOG, 239),
-            ("mcp_single", KEY_MCP_TOGGLE_SERVER, 299),
+            ("mcp_single", KEY_MCP_TOGGLE_SERVER, 272),
+            ("logging_single", KEY_LOG_OPEN_FOLDER, 279),
             ("theme_preset", KEY_THEME_PRESET_BASE, 399),
             ("modal_reserved", 500, 582),
             ("theme_file", KEY_THEME_FILE_BASE, 699),
@@ -137,6 +151,8 @@ mod tests {
             ("mcp_ui_subcat_toggle", KEY_MCP_UI_SUBCAT_TOGGLE_BASE, 5855),
             ("ml_edit_history", KEY_ML_EDIT_HISTORY_BASE, 5963),
             ("ml_hover_clear", KEY_ML_HOVER_CLEAR_BASE, 5999),
+            ("log_category", KEY_LOG_CATEGORY_BASE, 6431),
+            ("log_plugin", KEY_LOG_PLUGIN_BASE, 6563),
         ];
         for i in 0..ranges.len() {
             for j in (i + 1)..ranges.len() {

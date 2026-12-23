@@ -83,7 +83,9 @@ pub const ALIGN_CENTER: u8 = 4;
 pub const JUSTIFY_CENTER: u8 = 4;
 pub const JUSTIFY_SPACE_BETWEEN: u8 = 6;
 pub const JUSTIFY_END: u8 = 2;
-/// `FontWeight` values (`FontWeight(pub f32)` in GPUI).
+/// Thin/light font weight (`FontWeight::THIN` = 100.0 / `FontWeight::LIGHT` = 300.0 in GPUI).
+/// Requested for deleted message text styling (2026-12-23).
+pub const WEIGHT_LIGHT: f32 = 300.0;
 pub const WEIGHT_MEDIUM: f32 = 500.0;
 pub const WEIGHT_SEMIBOLD: f32 = 600.0;
 pub const WEIGHT_BOLD: f32 = 700.0;

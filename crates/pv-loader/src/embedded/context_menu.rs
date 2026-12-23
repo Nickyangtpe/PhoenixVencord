@@ -8,7 +8,10 @@ use crate::build::{self, MenuVecArg};
 use crate::detour::{apply_patch, encode_abs_jmp_rax, encode_trampoline};
 use crate::embedded::gpui::SharedString;
 use crate::embedded::memory::{is_readable, is_writable};
-use pv_core::{collect_context_menu_items, ContextMenuItem, ContextMenuKind, ContextMenuTarget};
+use pv_core::{
+    collect_context_menu_items, pv_log, ContextMenuItem, ContextMenuKind, ContextMenuTarget,
+    LogCategory, LogLevel,
+};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -74,32 +77,89 @@ unsafe extern "C-unwind" fn on_menu_item_click(
             return;
         }
         let key = unsafe { (*closure_data).key };
+        pv_log!(
+            LogCategory::ContextMenu,
+            LogLevel::Debug,
+            "pv-loader/context_menu",
+            "menu item click key={key}"
+        );
         let entry = {
             let mut guard = action_registry().lock().unwrap_or_else(|e| e.into_inner());
             guard.remove(&key)
         };
-        if let Some((plugin_id, item, target)) = entry {
-            let handled = if let Some(pid) = plugin_id {
-                crate::host_state()
-                    .lock()
-                    .map(|mut hs| {
-                        let ok = crate::plugin_chain().dispatch_context_menu_action(
-                            &mut hs,
-                            pid,
-                            item.id,
-                            &target,
-                        );
-                        if pid == "messageLogger" {
-                            crate::embedded::message_logger_ui::drain_host_ui_signals(&mut hs);
+        match entry {
+            Some((plugin_id, item, target)) => {
+                crate::abi_log(format!(
+                    "[ctx] click key={key} plugin={plugin_id:?} item={} target_kind={:?} target_id={:?}",
+                    item.id, target.kind, target.id
+                ));
+                pv_log!(
+                    LogCategory::ContextMenu,
+                    LogLevel::Info,
+                    "pv-loader/context_menu",
+                    "click key={key} plugin={plugin_id:?} item={} target_kind={:?} target_id={:?}",
+                    item.id,
+                    target.kind,
+                    target.id
+                );
+                let handled = if let Some(pid) = plugin_id {
+                    match crate::host_state().lock() {
+                        Ok(mut hs) => {
+                            let ok = crate::plugin_chain().dispatch_context_menu_action(
+                                &mut hs,
+                                pid,
+                                item.id,
+                                &target,
+                            );
+                            if pid == "messageLogger" {
+                                crate::embedded::message_logger_ui::drain_host_ui_signals(&mut hs);
+                            }
+                            ok
                         }
-                        ok
-                    })
-                    .unwrap_or(false)
-            } else {
-                false
-            };
-            if !handled {
-                (item.on_click)(target);
+                        Err(e) => {
+                            crate::abi_log(format!("[ctx] click host_state lock error: {e}"));
+                            pv_log!(
+                                LogCategory::ContextMenu,
+                                LogLevel::Error,
+                                "pv-loader/context_menu",
+                                "click host_state lock error key={key} error={e}"
+                            );
+                            false
+                        }
+                    }
+                } else {
+                    false
+                };
+                crate::abi_log(format!(
+                    "[ctx] click done key={key} item={} handled={handled}",
+                    item.id
+                ));
+                pv_log!(
+                    LogCategory::ContextMenu,
+                    LogLevel::Info,
+                    "pv-loader/context_menu",
+                    "click done key={key} item={} plugin={plugin_id:?} handled={handled}",
+                    item.id
+                );
+                if !handled {
+                    pv_log!(
+                        LogCategory::ContextMenu,
+                        LogLevel::Debug,
+                        "pv-loader/context_menu",
+                        "fallback local on_click key={key} item={}",
+                        item.id
+                    );
+                    (item.on_click)(target);
+                }
+            }
+            None => {
+                crate::abi_log(format!("[ctx] click key={key} missing from ACTION_REGISTRY"));
+                pv_log!(
+                    LogCategory::ContextMenu,
+                    LogLevel::Warn,
+                    "pv-loader/context_menu",
+                    "click key={key} missing from ACTION_REGISTRY"
+                );
             }
         }
     });
@@ -147,7 +207,7 @@ pub unsafe fn read_item_label(item_ptr: *const u8) -> Option<String> {
 
 /// Classifies context menu based on item labels present (English & Traditional Chinese).
 /// Checks User/DM and Channel indicators before generic Message indicators so DM menus
-/// containing "釘選" / "Pin" are not misclassified as Message menus.
+/// containing "\u{91d8}\u{9078}" / "Pin" are not misclassified as Message menus.
 pub fn classify_menu(labels: &[String]) -> ContextMenuTarget {
     let has_any = |keys: &[&str]| {
         labels.iter().any(|l| {
@@ -156,16 +216,16 @@ pub fn classify_menu(labels: &[String]) -> ContextMenuTarget {
         })
     };
     let kind = if has_any(&[
-        "關閉私人訊息",
-        "移除好友",
-        "開始通話",
-        "加入備註",
+        "\u{95dc}\u{9589}\u{79c1}\u{4eba}\u{8a0a}\u{606f}",
+        "\u{79fb}\u{9664}\u{597d}\u{53cb}",
+        "\u{958b}\u{59cb}\u{901a}\u{8a71}",
+        "\u{52a0}\u{5165}\u{5099}\u{8a3b}",
         "close dm",
         "remove friend",
         "start call",
         "add note",
         "add friend nickname",
-        "新增好友暱稱",
+        "\u{65b0}\u{589e}\u{597d}\u{53cb}\u{66b1}\u{7a31}",
     ]) {
         ContextMenuKind::User
     } else if has_any(&[
@@ -176,49 +236,54 @@ pub fn classify_menu(labels: &[String]) -> ContextMenuTarget {
         "add reaction",
         "create thread",
         "copy message link",
-        "回覆",
-        "轉寄",
-        "複製文字",
-        "檢舉訊息",
-        "加入表情符號",
-        "建立討論串",
-        "複製訊息連結",
-        "語音訊息",
+        "\u{56de}\u{8986}",
+        "\u{8f49}\u{5bc4}",
+        "\u{8f49}\u{767c}",
+        "\u{8907}\u{88fd}\u{6587}\u{5b57}",
+        "\u{6aa2}\u{8209}\u{8a0a}\u{606f}",
+        "\u{52a0}\u{5165}\u{8868}\u{60c5}\u{7b26}\u{865f}",
+        "\u{5efa}\u{7acb}\u{8a0e}\u{8ad6}\u{4e32}",
+        "\u{8907}\u{88fd}\u{8a0a}\u{606f}\u{9023}\u{7d50}",
+        "\u{8a9e}\u{97f3}\u{8a0a}\u{606f}",
     ]) {
         ContextMenuKind::Message
     } else if has_any(&[
         "user",
         "profile",
         "mention",
-        "使用者",
-        "個人資料",
-        "提及",
-        "傳送訊息",
+        "\u{4f7f}\u{7528}\u{8005}",
+        "\u{500b}\u{4eba}\u{8cc7}\u{6599}",
+        "\u{63d0}\u{53ca}",
+        "\u{50b3}\u{9001}\u{8a0a}\u{606f}",
     ]) {
         ContextMenuKind::User
     } else if has_any(&[
         "channel",
         "mark as read",
         "mute channel",
-        "頻道",
-        "標示為已讀",
-        "靜音頻道",
-        "編輯頻道",
-        "刪除頻道",
-        "討論串",
+        "join voice",
+        "voice",
+        "\u{983b}\u{9053}",
+        "\u{8a9e}\u{97f3}",
+        "\u{6a19}\u{793a}\u{70ba}\u{5df2}\u{8b80}",
+        "\u{975c}\u{97f3}\u{983b}\u{9053}",
+        "\u{7de8}\u{8f2f}\u{983b}\u{9053}",
+        "\u{522a}\u{9664}\u{983b}\u{9053}",
+        "\u{8a0e}\u{8ad6}\u{4e32}",
+        "\u{52a0}\u{5165}\u{8a9e}\u{97f3}",
     ]) {
         ContextMenuKind::Channel
     } else if has_any(&[
         "server",
         "guild",
-        "伺服器",
-        "邀請至伺服器",
-        "離開伺服器",
+        "\u{4f3a}\u{670d}\u{5668}",
+        "\u{9080}\u{8acb}\u{81f3}\u{4f3a}\u{670d}\u{5668}",
+        "\u{96e2}\u{958b}\u{4f3a}\u{670d}\u{5668}",
     ]) {
         ContextMenuKind::Guild
-    } else if has_any(&["message", "pin", "訊息", "釘選"]) {
+    } else if has_any(&["message", "pin", "\u{8a0a}\u{606f}", "\u{91d8}\u{9078}"]) {
         ContextMenuKind::Message
-    } else if has_any(&["link", "連結"]) {
+    } else if has_any(&["link", "\u{9023}\u{7d50}"]) {
         ContextMenuKind::Attachment
     } else {
         ContextMenuKind::Unknown("generic".into())
@@ -230,45 +295,101 @@ pub fn classify_menu(labels: &[String]) -> ContextMenuTarget {
     }
 }
 
-fn is_deleted_message_removed_button(label: &str) -> bool {
+fn is_non_local_message_button(label: &str) -> bool {
     let low = label.trim().to_lowercase();
-    matches!(
-        low.as_str(),
-        "reply"
-            | "forward"
-            | "edit"
-            | "edit message"
-            | "pin message"
-            | "unpin message"
-            | "add reaction"
-            | "add super reaction"
-            | "create thread"
-            | "mark unread"
-            | "回覆"
-            | "轉寄"
-            | "編輯訊息"
-            | "釘選訊息"
-            | "取消釘選訊息"
-            | "加入表情符號"
-            | "加入超級反應"
-            | "建立討論串"
-            | "標示為未讀"
-    )
+    const SUBSTRINGS: &[&str] = &[
+        "reply",
+        "forward",
+        "thread",
+        "mark-unread",
+        "edit message",
+        "delete message",
+        "pin message",
+        "unpin message",
+        "add reaction",
+        "add super reaction",
+        "view reactions",
+        "reaction",
+        "emoji",
+        "create thread",
+        "mark unread",
+        "report message",
+        "publish",
+        "apps",
+        "bookmark",
+        "reminder",
+        "remind me",
+        "create reminder",
+        "\u{56de}\u{8986}",
+        "\u{8f49}\u{5bc4}",
+        "\u{8f49}\u{767c}",
+        "\u{7de8}\u{8f2f}\u{8a0a}\u{606f}",
+        "\u{522a}\u{9664}\u{8a0a}\u{606f}",
+        "\u{91d8}\u{9078}\u{8a0a}\u{606f}",
+        "\u{53d6}\u{6d88}\u{91d8}\u{9078}\u{8a0a}\u{606f}",
+        "\u{65b0}\u{589e}\u{53cd}\u{61c9}",
+        "\u{5c07}\u{8a0a}\u{606f}\u{65b0}\u{589e}\u{70ba}\u{53cd}\u{61c9}",
+        "\u{6aa2}\u{8996}\u{53cd}\u{61c9}",
+        "\u{53cd}\u{61c9}",
+        "\u{8868}\u{60c5}",
+        "\u{52a0}\u{5165}\u{8868}\u{60c5}\u{7b26}\u{865f}",
+        "\u{52a0}\u{5165}\u{8d85}\u{7d1a}\u{53cd}\u{61c9}",
+        "\u{5efa}\u{7acb}\u{8a0e}\u{8ad6}\u{4e32}",
+        "\u{6a19}\u{793a}\u{70ba}\u{672a}\u{8b80}",
+        "\u{6aa2}\u{8209}\u{8a0a}\u{606f}",
+        "\u{767c}\u{4f48}",
+        "\u{61c9}\u{7528}\u{7a0b}\u{5f0f}",
+        "\u{66f8}\u{7c64}",
+        "\u{63d0}\u{9192}",
+    ];
+    low == "edit" || low == "delete" || low == "pin" || low == "unpin" || SUBSTRINGS.iter().any(|k| low.contains(k))
 }
 
-unsafe fn remove_deleted_message_buttons(vec: &mut MenuVec, item_size: usize) {
+/// Checks if an item at `item_ptr` is a `MenuItem::Separator` (tag 4).
+unsafe fn is_separator_item(item_ptr: *const u8) -> bool {
+    is_readable(item_ptr as usize, 8) && *(item_ptr.add(OFFSET_TAG) as *const u64) == 4
+}
+
+unsafe fn remove_non_local_message_buttons(vec: &mut MenuVec, item_size: usize) {
     let mut i = 0usize;
     while i < vec.len {
         let item_ptr = vec.ptr.add(i * item_size);
-        let should_remove = read_item_label(item_ptr)
-            .as_deref()
-            .is_some_and(is_deleted_message_removed_button);
+        let tag = if is_readable(item_ptr as usize, 8) {
+            *(item_ptr.add(OFFSET_TAG) as *const u64)
+        } else {
+            u64::MAX
+        };
+        let label = read_item_label(item_ptr);
+        // Strip non-local Action items (by label) AND tag-1 quick-reaction/submenu widgets
+        // on deleted messages (live 2.0.101989 logs showed `#0:t1:`, `#5:t1:`, `#6:t1:`
+        // remain with empty `+0xb0` label after label-only filtering).
+        let should_remove = tag == 1 || label.as_deref().is_some_and(is_non_local_message_button);
         if should_remove {
             let remaining = vec.len - i - 1;
             if remaining > 0 {
                 std::ptr::copy(
                     vec.ptr.add((i + 1) * item_size),
                     item_ptr,
+                    remaining * item_size,
+                );
+            }
+            vec.len -= 1;
+        } else {
+            i += 1;
+        }
+    }
+    // Collapse leading, trailing, and consecutive separators left behind by filtering.
+    let mut i = 0usize;
+    while i < vec.len {
+        let is_sep = is_separator_item(vec.ptr.add(i * item_size));
+        let prev_is_sep = i > 0 && is_separator_item(vec.ptr.add((i - 1) * item_size));
+        let is_edge = i == 0 || i + 1 == vec.len;
+        if is_sep && (is_edge || prev_is_sep) {
+            let remaining = vec.len - i - 1;
+            if remaining > 0 {
+                std::ptr::copy(
+                    vec.ptr.add((i + 1) * item_size),
+                    vec.ptr.add(i * item_size),
                     remaining * item_size,
                 );
             }
@@ -326,13 +447,57 @@ pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
     } else {
         0
     };
+    pv_log!(
+        LogCategory::ContextMenu,
+        LogLevel::Debug,
+        "pv-loader/context_menu",
+        "classified kind={:?} id={:?} labels={} hovered={hovered_msg_id}",
+        target.kind,
+        target.id,
+        labels.len()
+    );
 
+    // Match upstream Vencord (`index.tsx:187`): strip non-local action buttons ONLY on
+    // deleted messages. Edited messages are still live messages on Discord and must keep
+    // their normal reply/react/edit/pin/forward/delete actions.
     if target.kind == ContextMenuKind::Message
         && hovered_msg_id != 0
         && crate::embedded::message_logger_ui::is_deleted(hovered_msg_id)
     {
-        remove_deleted_message_buttons(vec, item_size);
+        let before = vec.len;
+        remove_non_local_message_buttons(vec, item_size);
+        let removed = before.saturating_sub(vec.len);
+        if removed > 0 {
+            crate::abi_log(format!(
+                "[ctx] filtered {removed} non-local item(s) for deleted msg_id={hovered_msg_id} (before={before} after={})",
+                vec.len
+            ));
+            pv_log!(
+                LogCategory::ContextMenu,
+                LogLevel::Debug,
+                "pv-loader/context_menu",
+                "filtered {removed} non-local item(s) for deleted msg_id={hovered_msg_id} before={before} after={}",
+                vec.len
+            );
+            let kept_summary: Vec<String> = (0..vec.len)
+                .map(|i| {
+                    let p = vec.ptr.add(i * item_size);
+                    let tag = if is_readable(p as usize, 8) {
+                        *(p.add(OFFSET_TAG) as *const u64)
+                    } else {
+                        u64::MAX
+                    };
+                    let lbl = read_item_label(p).unwrap_or_default();
+                    format!("#{i}:t{tag}:{lbl}")
+                })
+                .collect();
+            crate::abi_log(format!(
+                "[ctx] deleted menu pre={before} kept={kept_summary:?}"
+            ));
+        }
     }
+    // Log the actual labels when `labels` are present on a menu that was classified as
+    // `Unknown("generic")` and has 4+ items so we can catch channel/DM/voice menus.
     let target_kind_log = format!("{:?}", target.kind);
     if !NATIVE_CONTEXT_MENU_INJECTION_ENABLED {
         crate::abi_log(format!(
@@ -347,10 +512,12 @@ pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
             .map(|item| (None, item))
             .collect();
 
-    // Also collect context menu items from enabled plugins (single lock check)
+    // Also collect context menu items from enabled plugins.
+    // Avoid `try_lock()` silently falling back to `meta.required` (`false` for
+    // `messageLogger`) when another thread briefly holds `host_state()`.
     let enabled_flags: Vec<bool> = {
         let plugins = crate::plugin_chain().plugins();
-        match crate::host_state().try_lock() {
+        match crate::host_state().lock() {
             Ok(h) => plugins
                 .iter()
                 .map(|p| {
@@ -358,30 +525,46 @@ pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
                     h.config.is_enabled(meta.id, meta.required)
                 })
                 .collect(),
-            Err(_) => plugins.iter().map(|p| p.meta().required).collect(),
+            Err(_) => plugins
+                .iter()
+                .map(|p| {
+                    let meta = p.meta();
+                    if meta.id == "messageLogger" {
+                        crate::embedded::message_logger_ui::is_enabled()
+                    } else {
+                        meta.required
+                    }
+                })
+                .collect(),
         }
     };
     for (plugin, enabled) in crate::plugin_chain().plugins().iter().zip(enabled_flags) {
         if enabled {
             let meta = plugin.meta();
             for item in plugin.context_menu_items(&target) {
-                if meta.id == "messageLogger"
-                    && target.kind == ContextMenuKind::Message
-                    && hovered_msg_id != 0
-                {
-                    let keep = match item.id {
-                        "ml-toggle-style" => {
-                            crate::embedded::message_logger_ui::is_deleted(hovered_msg_id)
+                if meta.id == "messageLogger" {
+                    if target.kind == ContextMenuKind::Message && hovered_msg_id != 0 {
+                        let keep = match item.id {
+                            "ml-toggle-style" => {
+                                crate::embedded::message_logger_ui::is_deleted(hovered_msg_id)
+                            }
+                            "ml-view-history" => {
+                                crate::embedded::message_logger_ui::has_edits(hovered_msg_id)
+                            }
+                            "ml-remove-history" => {
+                                crate::embedded::message_logger_ui::has_history(hovered_msg_id)
+                            }
+                            _ => true,
+                        };
+                        if !keep {
+                            continue;
                         }
-                        "ml-view-history" => {
-                            crate::embedded::message_logger_ui::has_edits(hovered_msg_id)
-                        }
-                        "ml-remove-history" => {
-                            crate::embedded::message_logger_ui::has_history(hovered_msg_id)
-                        }
-                        _ => true,
-                    };
-                    if !keep {
+                    } else if matches!(
+                        target.kind,
+                        ContextMenuKind::Channel | ContextMenuKind::User
+                    ) && item.id == "vc-ml-clear-channel"
+                        && !crate::embedded::message_logger_ui::has_any_marks()
+                    {
                         continue;
                     }
                 }
@@ -390,12 +573,28 @@ pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
         }
     }
     crate::abi_log(format!(
-        "[ctx] menu labels={} kind={target_kind_log} injected={}",
+        "[ctx] menu labels={} kind={target_kind_log} hovered={hovered_msg_id} injected={}",
         labels.len(),
         custom_items.len()
     ));
+    pv_log!(
+        LogCategory::ContextMenu,
+        LogLevel::Debug,
+        "pv-loader/context_menu",
+        "menu labels={} kind={target_kind_log} hovered={hovered_msg_id} injected={}",
+        labels.len(),
+        custom_items.len()
+    );
     if custom_items.is_empty() && !labels.is_empty() {
-        crate::abi_log(format!("[ctx] sample_labels={:?}", &labels[..labels.len().min(6)]));
+        let max_show = if labels.len() >= 4 { labels.len().min(16) } else { labels.len().min(6) };
+        crate::abi_log(format!("[ctx] sample_labels={:?}", &labels[..max_show]));
+        pv_log!(
+            LogCategory::ContextMenu,
+            LogLevel::Trace,
+            "pv-loader/context_menu",
+            "sample_labels={:?}",
+            &labels[..max_show]
+        );
     }
 
     if custom_items.is_empty() {
@@ -507,17 +706,52 @@ unsafe extern "C" fn open_context_menu_detour(
         }
         MenuVecArg::Arg2Rdx => rdx,
     };
+    pv_log!(
+        LogCategory::ContextMenu,
+        LogLevel::Trace,
+        "pv-loader/context_menu",
+        "open_context_menu detour rcx={rcx:#x} rdx={rdx:#x} r8={r8:#x} r9={r9:#x} vec_addr={menu_vec_addr:#x}"
+    );
     if menu_vec_addr != 0 && is_writable(menu_vec_addr, std::mem::size_of::<MenuVec>()) {
         let vec = &mut *(menu_vec_addr as *mut MenuVec);
+        pv_log!(
+            LogCategory::ContextMenu,
+            LogLevel::Trace,
+            "pv-loader/context_menu",
+            "menu vec ptr={:?} len={} cap={}",
+            vec.ptr,
+            vec.len,
+            vec.cap
+        );
         inject_custom_items(vec);
+    } else {
+        pv_log!(
+            LogCategory::ContextMenu,
+            LogLevel::Warn,
+            "pv-loader/context_menu",
+            "open_context_menu detour could not access menu vec addr={menu_vec_addr:#x}"
+        );
     }
 
     if let Some(&tramp_addr) = TRAMPOLINE.get() {
         // `0x0633_bf23` writes `[rcx]` and returns the sret pointer in `rax`; pass it through.
         let orig_fn: unsafe extern "C" fn(usize, usize, usize, usize) -> usize =
             std::mem::transmute(tramp_addr);
-        return orig_fn(rcx, rdx, r8, r9);
+        let ret = orig_fn(rcx, rdx, r8, r9);
+        pv_log!(
+            LogCategory::ContextMenu,
+            LogLevel::Trace,
+            "pv-loader/context_menu",
+            "open_context_menu orig returned {ret:#x}"
+        );
+        return ret;
     }
+    pv_log!(
+        LogCategory::ContextMenu,
+        LogLevel::Error,
+        "pv-loader/context_menu",
+        "open_context_menu detour missing trampoline"
+    );
     0
 }
 
@@ -571,6 +805,13 @@ pub fn install(base: usize) -> Result<(), String> {
                 &e,
             );
             INSTALLED.store(false, Ordering::Release);
+            pv_log!(
+                LogCategory::Hook,
+                LogLevel::Error,
+                "pv-loader/context_menu",
+                "open_context_menu resolve failed rva={:#x} error={e}",
+                prof.rva_open_context_menu
+            );
             return Err(format!("open_context_menu: {e}"));
         }
     };
@@ -611,6 +852,13 @@ pub fn install(base: usize) -> Result<(), String> {
     let patch = encode_abs_jmp_rax(open_context_menu_detour as *const () as usize as u64);
     apply_patch(target, &patch)?;
 
+    pv_log!(
+        LogCategory::Hook,
+        LogLevel::Info,
+        "pv-loader/context_menu",
+        "open_context_menu hook installed target={target:#x} rva={:#x} grow_fn={grow_target:#x} page={page_addr:#x}",
+        target.saturating_sub(base)
+    );
     Ok(())
 }
 
@@ -632,29 +880,67 @@ mod tests {
     #[test]
     fn classifies_zh_tw_menus_correctly() {
         let dm = vec![
-            "標示為已讀".to_string(),
-            "釘選".to_string(),
-            "個人資料".to_string(),
-            "關閉私人訊息".to_string(),
+            "\u{6a19}\u{793a}\u{70ba}\u{5df2}\u{8b80}".to_string(),
+            "\u{91d8}\u{9078}".to_string(),
+            "\u{500b}\u{4eba}\u{8cc7}\u{6599}".to_string(),
+            "\u{95dc}\u{9589}\u{79c1}\u{4eba}\u{8a0a}\u{606f}".to_string(),
         ];
-        // Note: "釘選" is also on Message menus, so verify a pure DM/user menu:
+        // Note: "\u{91d8}\u{9078}" is also on Message menus, so verify a pure DM/user menu:
         let user_dm = vec![
-            "個人資料".to_string(),
-            "開始通話".to_string(),
-            "關閉私人訊息".to_string(),
+            "\u{500b}\u{4eba}\u{8cc7}\u{6599}".to_string(),
+            "\u{958b}\u{59cb}\u{901a}\u{8a71}".to_string(),
+            "\u{95dc}\u{9589}\u{79c1}\u{4eba}\u{8a0a}\u{606f}".to_string(),
         ];
         assert_eq!(classify_menu(&user_dm).kind, ContextMenuKind::User);
         assert_eq!(classify_menu(&dm).kind, ContextMenuKind::User);
 
         let msg = vec![
-            "回覆".to_string(),
-            "複製文字".to_string(),
-            "檢舉訊息".to_string(),
+            "\u{56de}\u{8986}".to_string(),
+            "\u{8907}\u{88fd}\u{6587}\u{5b57}".to_string(),
+            "\u{6aa2}\u{8209}\u{8a0a}\u{606f}".to_string(),
         ];
         assert_eq!(classify_menu(&msg).kind, ContextMenuKind::Message);
 
-        let ch = vec!["標示為已讀".to_string(), "靜音頻道".to_string()];
+        let ch = vec!["\u{6a19}\u{793a}\u{70ba}\u{5df2}\u{8b80}".to_string(), "\u{975c}\u{97f3}\u{983b}\u{9053}".to_string()];
         assert_eq!(classify_menu(&ch).kind, ContextMenuKind::Channel);
+    }
+
+    #[test]
+    fn non_local_message_button_filter_strips_reactions_and_keeps_local() {
+        const SAMPLES: &[&str] = &[
+            "Edit Message",
+            "Reply",
+            "Forward",
+            "Copy Text",
+            "Pin Message",
+            "Add Reaction",
+            "View Reactions",
+            "Add Emoji",
+            "Create Thread",
+            "Mark Unread",
+            "Report Message",
+            "Publish",
+            "Apps",
+            "Bookmark",
+            "Create Reminder",
+            "Delete Message",
+            "Copy Message ID",
+        ];
+        assert!(is_non_local_message_button("View Reactions"));
+        assert!(is_non_local_message_button("Add Reaction"));
+        assert!(is_non_local_message_button("Add Emoji"));
+        assert!(is_non_local_message_button("\u{65b0}\u{589e}\u{53cd}\u{61c9}"));
+        assert!(is_non_local_message_button("\u{6aa2}\u{8996}\u{53cd}\u{61c9}"));
+        assert!(is_non_local_message_button("\u{52a0}\u{5165}\u{8868}\u{60c5}\u{7b26}\u{865f}"));
+        assert!(is_non_local_message_button("\u{66f8}\u{7c64}"));
+        assert!(is_non_local_message_button("\u{63d0}\u{9192}"));
+        assert!(is_non_local_message_button("\u{8f49}\u{767c}"));
+        assert!(!is_non_local_message_button("Copy Text"));
+        assert!(!is_non_local_message_button("Copy Message ID"));
+        assert!(!is_non_local_message_button("\u{8907}\u{88fd}\u{6587}\u{5b57}"));
+        assert!(!is_non_local_message_button("\u{8907}\u{88fd}\u{8a0a}\u{606f} ID"));
+        let kept: Vec<&&str> = SAMPLES.iter().filter(|s| !is_non_local_message_button(s)).collect();
+        assert_eq!(kept, vec![&"Copy Text", &"Copy Message ID"]);
     }
 
     #[test]
@@ -693,6 +979,16 @@ mod tests {
         let item_size = build::current().menu_item_size;
         let mut buf = vec![0xccu8; item_size * 6];
 
+        // `inject_custom_items` reads plugin enable flags from `host_state()`, which
+        // loads `PV_CONFIG`/the user's local config. Keep this unit test deterministic
+        // regardless of the machine's config.toml by enabling messageLogger for the test.
+        let prev_enabled = {
+            let mut hs = crate::host_state().lock().unwrap();
+            let prev = hs.config.is_enabled("messageLogger", false);
+            hs.config.set_enabled("messageLogger", true);
+            prev
+        };
+
         unsafe {
             let mut vec = MenuVec {
                 cap: 6,
@@ -707,6 +1003,10 @@ mod tests {
             *(existing_item.add(OFFSET_LABEL) as *mut SharedString) = sample_lbl;
 
             inject_custom_items(&mut vec);
+
+            if let Ok(mut hs) = crate::host_state().lock() {
+                hs.config.set_enabled("messageLogger", prev_enabled);
+            }
 
             // Verify injected items
             assert!(vec.len > 1, "custom items should be injected into message menu");

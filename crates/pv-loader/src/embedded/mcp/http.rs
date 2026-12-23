@@ -13,6 +13,7 @@
 use super::catalog::percent_encode;
 use super::redact;
 use super::token;
+use pv_core::{pv_log, LogCategory, LogLevel};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -569,6 +570,31 @@ pub fn raw_http(
         target.push(if target.contains('?') { '&' } else { '?' });
         target.push_str(&encode_query(query));
     }
+    pv_log!(
+        LogCategory::Rest,
+        LogLevel::Debug,
+        "pv-loader/mcp/http",
+        "raw_http {method} host={} port={} https={} path={} query_params={} body_bytes={} audit_reason={}",
+        parsed.host,
+        parsed.port,
+        parsed.https,
+        parsed.path,
+        query.len(),
+        body.map(|b| b.len()).unwrap_or(0),
+        audit_reason.is_some()
+    );
+    if pv_core::logging::payloads_enabled() {
+        if let Some(b) = body {
+            let preview: String = String::from_utf8_lossy(b).chars().take(512).collect();
+            pv_log!(
+                LogCategory::Rest,
+                LogLevel::Trace,
+                "pv-loader/mcp/http",
+                "raw_http payload preview={}",
+                redact::redact(&preview)
+            );
+        }
+    }
 
     let mut headers = String::new();
     headers.push_str(&format!("Authorization: {auth_token}\r\n"));
@@ -999,6 +1025,7 @@ pub fn send_discord(req: DiscordRequest<'_>) -> Result<Value, ApiError> {
         ));
     };
     let method = req.method.to_uppercase();
+    let path = req.path;
     let key = route_key(&method, req.path);
     let idempotent = req.idempotent.unwrap_or(matches!(
         method.as_str(),
@@ -1020,6 +1047,12 @@ pub fn send_discord(req: DiscordRequest<'_>) -> Result<Value, ApiError> {
     let mut attempts_retry = 0u32;
     loop {
         limiter.acquire(&key);
+        pv_log!(
+            LogCategory::Rest,
+            LogLevel::Debug,
+            "pv-loader/mcp/http",
+            "send_discord {method} {path} attempt429={attempts_429} attempt_retry={attempts_retry} idempotent={idempotent}"
+        );
         let result = raw_http(
             &method,
             req.path,
@@ -1032,6 +1065,12 @@ pub fn send_discord(req: DiscordRequest<'_>) -> Result<Value, ApiError> {
         let response = match result {
             Ok(r) => r,
             Err(transport_message) => {
+                pv_log!(
+                    LogCategory::Rest,
+                    LogLevel::Warn,
+                    "pv-loader/mcp/http",
+                    "send_discord {method} {path} transport error attempt={attempts_retry}: {transport_message}"
+                );
                 if idempotent && attempts_retry < MAX_RETRIES {
                     let delay = backoff_delay(attempts_retry);
                     attempts_retry += 1;
@@ -1058,6 +1097,12 @@ pub fn send_discord(req: DiscordRequest<'_>) -> Result<Value, ApiError> {
                 .headers
                 .get("x-ratelimit-global")
                 .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+            pv_log!(
+                LogCategory::Rest,
+                LogLevel::Warn,
+                "pv-loader/mcp/http",
+                "send_discord {method} {path} rate-limited 429 retry_after={retry_after:.3}s global={global} attempt={attempts_429}"
+            );
             if global {
                 limiter.block_global(retry_after);
             } else {
@@ -1071,14 +1116,52 @@ pub fn send_discord(req: DiscordRequest<'_>) -> Result<Value, ApiError> {
             return Err(error_from_response(&response, &method, req.path));
         }
         if matches!(response.status, 500 | 502 | 503 | 504) && attempts_retry < MAX_RETRIES {
+            pv_log!(
+                LogCategory::Rest,
+                LogLevel::Warn,
+                "pv-loader/mcp/http",
+                "send_discord {method} {path} server error status={} retrying attempt={attempts_retry}",
+                response.status
+            );
             let delay = backoff_delay(attempts_retry);
             attempts_retry += 1;
             sleep_secs(delay);
             continue;
         }
         if (200..300).contains(&response.status) {
-            return Ok(parse_success(&response));
+            let data = parse_success(&response);
+            pv_log!(
+                LogCategory::Rest,
+                LogLevel::Debug,
+                "pv-loader/mcp/http",
+                "send_discord {method} {path} status={} body_bytes={} ok=true",
+                response.status,
+                response.body.len()
+            );
+            if pv_core::logging::payloads_enabled() {
+                let preview: String = serde_json::to_string(&data)
+                    .unwrap_or_default()
+                    .chars()
+                    .take(512)
+                    .collect();
+                pv_log!(
+                    LogCategory::Rest,
+                    LogLevel::Trace,
+                    "pv-loader/mcp/http",
+                    "send_discord response preview path={path} body={}",
+                    redact::redact(&preview)
+                );
+            }
+            return Ok(data);
         }
+        pv_log!(
+            LogCategory::Rest,
+            LogLevel::Warn,
+            "pv-loader/mcp/http",
+            "send_discord {method} {path} failed status={} body_bytes={}",
+            response.status,
+            response.body.len()
+        );
         return Err(error_from_response(&response, &method, req.path));
     }
 }

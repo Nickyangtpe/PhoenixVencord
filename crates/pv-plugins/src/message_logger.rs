@@ -12,9 +12,10 @@
 //! and `../Vencord/src/plugins/messageLogger/HistoryModal.tsx`.
 
 use pv_core::{
-    open_modal, show_confirm_dialog, show_message_box, ContextMenuItem, ContextMenuKind,
-    ContextMenuTarget, Event, EventKind, Host, ModalAction, ModalActionVariant, ModalDef,
-    ModalTab, Plugin, PluginAction, PluginMeta, SettingDef, SettingValue, Verdict,
+    open_modal, pv_plugin_log, show_confirm_dialog, show_message_box, ContextMenuItem,
+    ContextMenuKind, ContextMenuTarget, Event, EventKind, Host, LogLevel, ModalAction,
+    ModalActionVariant, ModalDef, ModalTab, Plugin, PluginAction, PluginMeta, SettingDef,
+    SettingValue, Verdict,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -281,7 +282,17 @@ fn record_message(host: &mut dyn Host, d: &Value) {
         })
         .unwrap_or_default();
 
-    if host.kv_get(&key).is_none() {
+    if let Some(m) = host.kv_get(&key) {
+        if m.get("deleted").and_then(Value::as_bool).unwrap_or(false) {
+            pv_plugin_log!(
+                "messageLogger",
+                LogLevel::Trace,
+                "pv-plugins/message_logger",
+                "record_message skip deleted msg_id={message_id} channel_id={channel_id}"
+            );
+            return;
+        }
+    } else {
         order.push(key.clone());
         while order.len() > MAX_CACHED_MESSAGES {
             let evicted = order.remove(0);
@@ -307,6 +318,14 @@ fn record_message(host: &mut dyn Host, d: &Value) {
             "editHistory": [],
             "deleted": false,
         }),
+    );
+    pv_plugin_log!(
+        "messageLogger",
+        LogLevel::Trace,
+        "pv-plugins/message_logger",
+        "record_message cached msg_id={message_id} channel_id={channel_id} content_len={} attachments={}",
+        content.len(),
+        d.get("attachments").and_then(Value::as_array).map_or(0, Vec::len)
     );
 }
 
@@ -478,6 +497,14 @@ pub fn build_history_modal(msg: &Value) -> ModalDef {
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
+    pv_plugin_log!(
+        "messageLogger",
+        LogLevel::Debug,
+        "pv-plugins/message_logger",
+        "build_history_modal msg_id={msg_id} versions={} deleted={}",
+        history.len(),
+        msg.get("deleted").and_then(Value::as_bool).unwrap_or(false)
+    );
 
     let mut tabs = Vec::new();
     if !orig_ts.is_empty() && orig_ts != first_edit_ts {
@@ -587,6 +614,12 @@ fn clear_all_logs(host: &mut dyn Host) -> usize {
     }
     host.kv_remove("_order");
     host.kv_remove("_nonces");
+    pv_plugin_log!(
+        "messageLogger",
+        LogLevel::Info,
+        "pv-plugins/message_logger",
+        "clear_all_logs cleared={count}"
+    );
     count
 }
 
@@ -634,6 +667,12 @@ impl Plugin for MessageLogger {
     }
 
     fn on_plugin_action(&self, host: &mut dyn Host, action_id: &str) {
+        pv_plugin_log!(
+            "messageLogger",
+            LogLevel::Info,
+            "pv-plugins/message_logger",
+            "on_plugin_action action_id={action_id}"
+        );
         match action_id {
             "view_log" => {
                 let logged = collect_logged_messages(host);
@@ -771,6 +810,14 @@ impl Plugin for MessageLogger {
 
         match event_name {
             "MESSAGE_CREATE" => {
+                pv_plugin_log!(
+                    "messageLogger",
+                    LogLevel::Trace,
+                    "pv-plugins/message_logger",
+                    "MESSAGE_CREATE msg_id={} channel_id={}",
+                    d.get("id").and_then(Value::as_str).unwrap_or("-"),
+                    d.get("channel_id").and_then(Value::as_str).unwrap_or("-")
+                );
                 let nonce_changed = normalize_nonce(host, d);
                 // Always record the message author/metadata so toggling ignoreSelf,
                 // ignoreBots, ignoreUsers, or ignoreChannels takes effect accurately
@@ -828,7 +875,17 @@ impl Plugin for MessageLogger {
                     .to_owned();
 
                 if let Some(new_c) = new_content {
-                    if new_c != prev_content {
+                    // Match upstream Vencord (`index.tsx:508`): only log an edit when
+                    // `edited_timestamp` is present AND content actually changed.
+                    if !edited_ts.is_empty() && new_c != prev_content {
+                        pv_plugin_log!(
+                            "messageLogger",
+                            LogLevel::Debug,
+                            "pv-plugins/message_logger",
+                            "MESSAGE_UPDATE edit msg_id={message_id} channel_id={channel_id} prev_len={} new_len={}",
+                            prev_content.len(),
+                            new_c.len()
+                        );
                         let mut history = cached
                             .get("editHistory")
                             .and_then(Value::as_array)
@@ -877,6 +934,12 @@ impl Plugin for MessageLogger {
                 }
 
                 host.kv_set(key, cached);
+                pv_plugin_log!(
+                    "messageLogger",
+                    LogLevel::Debug,
+                    "pv-plugins/message_logger",
+                    "MESSAGE_UPDATE msg_id={message_id} channel_id={channel_id} changed={changed}"
+                );
                 if changed {
                     Verdict::Changed
                 } else {
@@ -943,6 +1006,12 @@ impl Plugin for MessageLogger {
                     .kv_get("_pv_native_ui")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                pv_plugin_log!(
+                    "messageLogger",
+                    LogLevel::Info,
+                    "pv-plugins/message_logger",
+                    "MESSAGE_DELETE msg_id={message_id} channel_id={channel_id} cached={was_cached} native_ui={native_ui}"
+                );
                 if native_ui {
                     // With native Phoenix row/body hooks installed, drop MESSAGE_DELETE
                     // completely so the original message stays untouched in the store and
@@ -1033,6 +1102,15 @@ impl Plugin for MessageLogger {
                         if !should_ignore_message(host, d, Some(&cached), false) {
                             if let Some(obj) = cached.as_object_mut() {
                                 obj.insert("deleted".to_string(), Value::Bool(true));
+                                if let Some(atts) =
+                                    obj.get_mut("attachments").and_then(Value::as_array_mut)
+                                {
+                                    for a in atts {
+                                        if let Some(a_obj) = a.as_object_mut() {
+                                            a_obj.insert("deleted".to_string(), Value::Bool(true));
+                                        }
+                                    }
+                                }
                             }
                             host.kv_set(key, cached);
                             preserved += 1;
@@ -1056,6 +1134,13 @@ impl Plugin for MessageLogger {
                     }
                 }
                 if preserved > 0 {
+                    pv_plugin_log!(
+                        "messageLogger",
+                        LogLevel::Info,
+                        "pv-plugins/message_logger",
+                        "MESSAGE_DELETE_BULK channel_id={channel_id} ids={} preserved={preserved}",
+                        ids.len()
+                    );
                     host.log(
                         "info",
                         &format!(
@@ -1071,6 +1156,14 @@ impl Plugin for MessageLogger {
     }
 
     fn context_menu_items(&self, target: &ContextMenuTarget) -> Vec<ContextMenuItem> {
+        pv_plugin_log!(
+            "messageLogger",
+            LogLevel::Debug,
+            "pv-plugins/message_logger",
+            "context_menu_items kind={:?} id={:?}",
+            target.kind,
+            target.id
+        );
         match target.kind {
             ContextMenuKind::Message => {
                 let msg_id = target.id.unwrap_or(0);
@@ -1158,6 +1251,14 @@ impl Plugin for MessageLogger {
         action_id: &str,
         target: &ContextMenuTarget,
     ) -> bool {
+        pv_plugin_log!(
+            "messageLogger",
+            LogLevel::Info,
+            "pv-plugins/message_logger",
+            "on_context_menu_action action_id={action_id} kind={:?} id={:?}",
+            target.kind,
+            target.id
+        );
         let msg_id_str = target.id.map(|id| id.to_string());
         let logged = collect_logged_messages(host);
         let find_target_msg = || -> Option<Value> {
@@ -1184,16 +1285,48 @@ impl Plugin for MessageLogger {
         match action_id {
             "ml-view-history" => {
                 if let Some(msg) = find_target_msg() {
-                    open_modal(build_history_modal(&msg), None);
+                    pv_plugin_log!(
+                        "messageLogger",
+                        LogLevel::Debug,
+                        "pv-plugins/message_logger",
+                        "ml-view-history target msg_id={}",
+                        msg.get("id").and_then(Value::as_str).unwrap_or("-")
+                    );
+                    let modal = build_history_modal(&msg);
+                    let title = modal.title.clone();
+                    let body = if !modal.tabs.is_empty() {
+                        modal
+                            .tabs
+                            .iter()
+                            .map(|t| format!("=== {} ===\n{}", t.label, t.content))
+                            .collect::<Vec<_>>()
+                            .join("\n\n")
+                    } else {
+                        modal.content.clone()
+                    };
+                    open_modal(modal, None);
+                    host.kv_set(
+                        "_pv_ml_history_fallback".to_string(),
+                        json!({ "title": title, "body": body }),
+                    );
                 } else {
-                    show_message_box(
-                        "MessageLogger",
-                        "No edited or deleted messages have been logged in this session yet.",
+                    pv_plugin_log!(
+                        "messageLogger",
+                        LogLevel::Warn,
+                        "pv-plugins/message_logger",
+                        "ml-view-history no logged message found"
+                    );
+                    let msg = "No edited or deleted messages have been logged in this session yet.";
+                    show_message_box("MessageLogger", msg);
+                    host.kv_set(
+                        "_pv_ml_history_fallback".to_string(),
+                        json!({ "title": "MessageLogger", "body": msg }),
                     );
                 }
                 true
             }
             "ml-remove-history" => {
+                let mut cleared_any = false;
                 if let Some(msg) = find_target_msg() {
                     let ch = msg.get("channel_id").and_then(Value::as_str).unwrap_or("");
                     let mid = msg.get("id").and_then(Value::as_str).unwrap_or("");
@@ -1225,11 +1358,23 @@ impl Plugin for MessageLogger {
                                     "_pv_ml_clear_ids".to_string(),
                                     json!([parsed_id]),
                                 );
+                                cleared_any = true;
                             }
                         }
-                        return true;
                     }
                 }
+                if !cleared_any {
+                    if let Some(id) = target.id.filter(|&id| id != 0) {
+                        host.kv_set("_pv_ml_clear_ids".to_string(), json!([id]));
+                    }
+                }
+                pv_plugin_log!(
+                    "messageLogger",
+                    LogLevel::Info,
+                    "pv-plugins/message_logger",
+                    "ml-remove-history cleared_any={cleared_any} target_id={:?}",
+                    target.id
+                );
                 true
             }
             "vc-ml-clear-channel" => {
@@ -1257,18 +1402,33 @@ impl Plugin for MessageLogger {
                 if !cleared_ids.is_empty() {
                     host.kv_set("_pv_ml_clear_ids".to_string(), json!(cleared_ids));
                 }
+                pv_plugin_log!(
+                    "messageLogger",
+                    LogLevel::Info,
+                    "pv-plugins/message_logger",
+                    "vc-ml-clear-channel filter_channel={:?} cleared_ids={}",
+                    ch_filter,
+                    cleared_ids.len()
+                );
                 true
             }
             "ml-toggle-style" => {
-                if let Some(msg) = find_target_msg() {
-                    if let Some(mid) = msg
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .and_then(|s| s.parse::<u64>().ok())
-                    {
-                        host.kv_set("_pv_ml_toggle_id".to_string(), json!(mid));
-                    }
+                let target_id = target.id.filter(|&id| id != 0).or_else(|| {
+                    find_target_msg().and_then(|msg| {
+                        msg.get("id")
+                            .and_then(Value::as_str)
+                            .and_then(|s| s.parse::<u64>().ok())
+                    })
+                });
+                if let Some(mid) = target_id {
+                    host.kv_set("_pv_ml_toggle_id".to_string(), json!(mid));
                 }
+                pv_plugin_log!(
+                    "messageLogger",
+                    LogLevel::Info,
+                    "pv-plugins/message_logger",
+                    "ml-toggle-style target_id={target_id:?}"
+                );
                 true
             }
             _ => false,

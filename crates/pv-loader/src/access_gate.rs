@@ -28,6 +28,7 @@
 use crate::detour::apply_patch;
 use crate::embedded::memory::is_readable;
 use crate::Image;
+use pv_core::{pv_log, LogCategory, LogLevel};
 use std::collections::HashSet;
 
 /// Accessed from the host in the same order as the official patcher.
@@ -366,11 +367,26 @@ pub(crate) fn locate_experiment_evaluators(image: &Image) -> Result<ExperimentGa
     }
 
     if experiments.is_empty() {
+        pv_log!(
+            LogCategory::AccessGate,
+            LogLevel::Warn,
+            "pv-loader/access_gate",
+            "no Phoenix host experiment present ({})",
+            EXPERIMENTS.join(" or ")
+        );
         return Err(format!(
             "no Phoenix host experiment present ({})",
             EXPERIMENTS.join(" or ")
         ));
     }
+    pv_log!(
+        LogCategory::AccessGate,
+        LogLevel::Debug,
+        "pv-loader/access_gate",
+        "found {} experiment(s) and {} slot(s)",
+        experiments.len(),
+        union_slots.len()
+    );
 
     let text = image.bytes(image.text.va as u32, image.text.size);
     let text_address = image.base as u64 + image.text.va as u64;
@@ -411,11 +427,31 @@ pub(crate) fn locate_experiment_evaluators(image: &Image) -> Result<ExperimentGa
     evaluators.sort_unstable();
 
     if evaluators.is_empty() {
+        pv_log!(
+            LogCategory::AccessGate,
+            LogLevel::Warn,
+            "pv-loader/access_gate",
+            "no evaluator references found for experiments={}",
+            experiments.join(",")
+        );
         return Err(format!(
             "no Phoenix host function references {}",
             experiments.join(" or ")
         ));
     }
+    pv_log!(
+        LogCategory::AccessGate,
+        LogLevel::Info,
+        "pv-loader/access_gate",
+        "located {} evaluator(s) for experiments={}: {}",
+        evaluators.len(),
+        experiments.join(","),
+        evaluators
+            .iter()
+            .map(|r| format!("{r:#x}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
     Ok(ExperimentGate {
         experiments,
         evaluators,
@@ -427,16 +463,31 @@ pub(crate) fn apply_experiment_bypass(
     image: &Image,
 ) -> Result<ExperimentGate, String> {
     let gate = locate_experiment_evaluators(image)?;
+    let mut patched = 0usize;
+    let mut already = 0usize;
     for rva in &gate.evaluators {
         let target = image.base + *rva as usize;
         if !is_readable(target, RETURN_TRUE.len()) {
+            pv_log!(
+                LogCategory::AccessGate,
+                LogLevel::Error,
+                "pv-loader/access_gate",
+                "evaluator {rva:#x} is not readable"
+            );
             return Err(format!("evaluator {rva:#x} is not readable"));
         }
         let current = unsafe { std::slice::from_raw_parts(target as *const u8, RETURN_TRUE.len()) };
         if current == RETURN_TRUE {
+            already += 1;
             continue;
         }
         if matches!(current[0], 0x00 | 0xCC) {
+            pv_log!(
+                LogCategory::AccessGate,
+                LogLevel::Error,
+                "pv-loader/access_gate",
+                "refusing suspicious evaluator prologue at {rva:#x}"
+            );
             return Err(format!(
                 "refusing to patch suspicious evaluator prologue at {rva:#x}: {}",
                 current
@@ -447,7 +498,21 @@ pub(crate) fn apply_experiment_bypass(
             ));
         }
         apply_patch(target, &RETURN_TRUE)?;
+        patched += 1;
+        pv_log!(
+            LogCategory::AccessGate,
+            LogLevel::Debug,
+            "pv-loader/access_gate",
+            "patched evaluator {rva:#x} -> return Some(true)"
+        );
     }
+    pv_log!(
+        LogCategory::AccessGate,
+        LogLevel::Info,
+        "pv-loader/access_gate",
+        "experiment bypass complete patched={patched} already={already} total={}",
+        gate.evaluators.len()
+    );
     Ok(gate)
 }
 
@@ -456,6 +521,13 @@ pub(crate) fn apply_experiment_bypass(
 pub(crate) fn locate_gate_mapper(image: &Image) -> Result<u32, String> {
     let text = image.bytes(image.text.va as u32, image.text.size);
     let hits = find_all_offsets(text, &GATE_MAPPER_PATTERN);
+    pv_log!(
+        LogCategory::AccessGate,
+        LogLevel::Debug,
+        "pv-loader/access_gate",
+        "gate mapper signature hits={}",
+        hits.len()
+    );
     match hits.as_slice() {
         [] => Err("access-gate mapper signature not found in .text".into()),
         [only] => Ok(image.text.va as u32 + *only as u32),
@@ -482,6 +554,12 @@ pub(crate) fn apply_gate_mapper_bypass(image: &Image) -> Result<u32, String> {
         std::slice::from_raw_parts(target as *const u8, GATE_MAPPER_PATTERN.len())
     };
     if current != GATE_MAPPER_PATTERN {
+        pv_log!(
+            LogCategory::AccessGate,
+            LogLevel::Error,
+            "pv-loader/access_gate",
+            "refusing to patch mapper at {rva:#x}: unexpected bytes"
+        );
         return Err(format!(
             "refusing to patch access-gate mapper at {rva:#x}: unexpected bytes {}",
             current
@@ -492,6 +570,12 @@ pub(crate) fn apply_gate_mapper_bypass(image: &Image) -> Result<u32, String> {
         ));
     }
     apply_patch(target, &RETURN_NO_GATE)?;
+    pv_log!(
+        LogCategory::AccessGate,
+        LogLevel::Info,
+        "pv-loader/access_gate",
+        "patched gate mapper {rva:#x} -> mov eax,2; ret"
+    );
     Ok(rva)
 }
 

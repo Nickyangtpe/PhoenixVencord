@@ -18,6 +18,7 @@ pub mod mcp;
 pub mod memory;
 pub mod message_logger_ui;
 pub mod modal;
+pub mod overlay_host;
 pub mod pages;
 pub mod section;
 pub mod selection;
@@ -28,6 +29,7 @@ pub mod context_menu;
 pub mod ui_accesskit;
 pub mod widgets;
 
+use pv_core::{pv_log, LogCategory, LogLevel};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -36,24 +38,121 @@ static INSTALLED: AtomicBool = AtomicBool::new(false);
 /// on any prologue or byte mismatch).
 pub fn install(base: usize) -> Result<(), String> {
     if INSTALLED.swap(true, Ordering::AcqRel) {
+        pv_log!(
+            LogCategory::Hook,
+            LogLevel::Debug,
+            "pv-loader/embedded",
+            "install skipped: already installed base={base:#x}"
+        );
         return Ok(());
     }
+    pv_log!(
+        LogCategory::Hook,
+        LogLevel::Info,
+        "pv-loader/embedded",
+        "installing embedded hooks base={base:#x}"
+    );
     if let Err(e) = sidebar::install(base) {
         INSTALLED.store(false, Ordering::Release);
+        pv_log!(
+            LogCategory::Hook,
+            LogLevel::Error,
+            "pv-loader/embedded",
+            "sidebar install failed: {e}"
+        );
         return Err(e);
     }
+    pv_log!(
+        LogCategory::Hook,
+        LogLevel::Info,
+        "pv-loader/embedded",
+        "sidebar hook installed"
+    );
     if let Err(e) = section::install(base) {
         // Sidebar hook is already installed; log section failure clearly.
+        pv_log!(
+            LogCategory::Hook,
+            LogLevel::Error,
+            "pv-loader/embedded",
+            "section install failed: {e}"
+        );
         return Err(e);
     }
+    pv_log!(
+        LogCategory::Hook,
+        LogLevel::Info,
+        "pv-loader/embedded",
+        "section hook installed"
+    );
     if let Err(e) = context_menu::install(base) {
         crate::early_log(format!("context_menu hook install note: {e}"));
+        pv_log!(
+            LogCategory::Hook,
+            LogLevel::Warn,
+            "pv-loader/embedded",
+            "context_menu hook install note: {e}"
+        );
+    } else {
+        pv_log!(
+            LogCategory::Hook,
+            LogLevel::Info,
+            "pv-loader/embedded",
+            "context_menu hook installed"
+        );
     }
     if let Err(e) = message_logger_ui::install(base) {
         crate::early_log(format!("message_logger_ui hook install note: {e}"));
+        pv_log!(
+            LogCategory::Hook,
+            LogLevel::Warn,
+            "pv-loader/embedded",
+            "message_logger_ui hook install note: {e}"
+        );
+    } else {
+        pv_log!(
+            LogCategory::Hook,
+            LogLevel::Info,
+            "pv-loader/embedded",
+            "message_logger_ui hooks installed"
+        );
+    }
+    if let Err(e) = overlay_host::install(base) {
+        crate::early_log(format!("overlay_host hook install note: {e}"));
+        pv_log!(
+            LogCategory::Hook,
+            LogLevel::Warn,
+            "pv-loader/embedded",
+            "overlay_host hook install note: {e}"
+        );
+    } else {
+        pv_log!(
+            LogCategory::Hook,
+            LogLevel::Info,
+            "pv-loader/embedded",
+            "overlay_host hook installed"
+        );
     }
     if let Err(e) = ui_accesskit::install(base) {
         crate::early_log(format!("ui_accesskit hook install note: {e}"));
+        pv_log!(
+            LogCategory::Hook,
+            LogLevel::Warn,
+            "pv-loader/embedded",
+            "ui_accesskit hook install note: {e}"
+        );
+    } else {
+        pv_log!(
+            LogCategory::Hook,
+            LogLevel::Info,
+            "pv-loader/embedded",
+            "ui_accesskit hook installed"
+        );
     }
+    pv_log!(
+        LogCategory::Hook,
+        LogLevel::Info,
+        "pv-loader/embedded",
+        "embedded hook installation complete"
+    );
     Ok(())
 }

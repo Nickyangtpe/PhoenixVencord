@@ -10,6 +10,9 @@
 //! isolated `local/` test copy) by injecting the loader DLL. Both the portable
 //! and installed PhoenixVencord editions use this launcher.
 
+mod crash_dialog;
+
+use pv_core::{pv_log, LogCategory, LogLevel};
 use std::env;
 use std::ffi::{c_void, OsStr};
 use std::io::{self, Write};
@@ -325,6 +328,33 @@ fn log_watch_line(path: &Option<PathBuf>, line: &str) {
             let _ = file.flush();
         }
     }
+}
+
+/// Installs the shared `pv_core` logging sink for the injector/crash watcher
+/// using the current `[logging]` section from `config.toml` and `PV_LOG`.
+fn init_inject_logging(watcher: bool) {
+    let cfg_path = pv_core::logging::default_config_file();
+    let applied = pv_core::logging::apply_from_config_file(&cfg_path);
+    let log_path = if watcher {
+        env::var_os("PV_LOG")
+            .map(PathBuf::from)
+            .unwrap_or_else(pv_core::logging::default_log_file)
+    } else {
+        pv_core::logging::default_log_file()
+    };
+    pv_core::logging::install_file_sink(&log_path);
+    pv_log!(
+        LogCategory::Inject,
+        LogLevel::Info,
+        "pv-inject/main",
+        "injector logging initialized watcher={watcher} pid={} config={} applied_level={:?} enabled={:?} payloads={:?} log={}",
+        std::process::id(),
+        cfg_path.display(),
+        applied.as_ref().map(|c| c.level.clone()),
+        applied.as_ref().map(|c| c.enabled),
+        applied.as_ref().map(|c| c.log_payloads),
+        log_path.display()
+    );
 }
 
 fn is_fatal_exception(code: u32) -> bool {
@@ -672,6 +702,127 @@ fn capture_exception_snapshot(
     out
 }
 
+fn copy_to_clipboard(text: &str) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn OpenClipboard(hwnd: Handle) -> Bool;
+        fn CloseClipboard() -> Bool;
+        fn EmptyClipboard() -> Bool;
+        fn SetClipboardData(format: u32, h_mem: Handle) -> Handle;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalAlloc(flags: u32, bytes: usize) -> Handle;
+        fn GlobalLock(h_mem: Handle) -> *mut c_void;
+        fn GlobalUnlock(h_mem: Handle) -> Bool;
+    }
+    const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+    let wide_text: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let byte_len = wide_text.len() * std::mem::size_of::<u16>();
+    unsafe {
+        if OpenClipboard(null_mut()) == 0 {
+            return;
+        }
+        let _ = EmptyClipboard();
+        let h_mem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
+        if !h_mem.is_null() {
+            let ptr = GlobalLock(h_mem) as *mut u16;
+            if !ptr.is_null() {
+                std::ptr::copy_nonoverlapping(wide_text.as_ptr(), ptr, wide_text.len());
+                GlobalUnlock(h_mem);
+                let _ = SetClipboardData(CF_UNICODETEXT, h_mem);
+            }
+        }
+        CloseClipboard();
+    }
+}
+
+fn find_restart_launcher(log_path: &Option<PathBuf>) -> Option<PathBuf> {
+    if let Some(lp) = log_path {
+        if let Some(dir) = lp.parent() {
+            for name in ["Launch-PhoenixVencord.cmd", "pv-launcher.exe", "PhoenixVencord.exe"] {
+                let p = dir.join(name);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for name in ["Launch-PhoenixVencord.cmd", "pv-launcher.exe", "PhoenixVencord.exe"] {
+                let p = dir.join(name);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn show_crash_dialog(state: &WatcherState, snapshot: &str, code: u32) {
+    if env::var_os("PV_NO_CRASH_DIALOG").is_some() {
+        return;
+    }
+
+    let log_display = state
+        .log_path
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "(none)".to_string());
+
+    let log_tail = state
+        .log_path
+        .as_ref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|s| {
+            let lines: Vec<&str> = s.lines().collect();
+            let start = lines.len().saturating_sub(25);
+            lines[start..].join("\r\n")
+        })
+        .unwrap_or_default();
+
+    let report = format!(
+        "Discord Phoenix crashed unexpectedly (0x{code:08X})\r\n\
+         PID: {}\r\n\
+         Log: {log_display}\r\n\r\n\
+         === Crash Summary ===\r\n\
+         {snapshot}\r\n\r\n\
+         === Recent Log ===\r\n\
+         {log_tail}",
+        state.pid,
+    );
+
+    let subtitle = format!(
+        "Discord Phoenix crashed unexpectedly (0x{code:08X}).\r\nFull report saved to: {log_display}"
+    );
+
+    match crash_dialog::show(&subtitle, &report, copy_to_clipboard) {
+        crash_dialog::DialogAction::Restart => {
+            if let Some(launcher) = find_restart_launcher(&state.log_path) {
+                let mut cmd = if launcher
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+                {
+                    let mut c = Command::new("cmd.exe");
+                    c.arg("/C").arg(&launcher);
+                    c
+                } else {
+                    Command::new(&launcher)
+                };
+                cmd.stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                let _ = cmd.spawn();
+            }
+        }
+        crash_dialog::DialogAction::Close => {}
+    }
+}
+
 fn write_minidump(state: &WatcherState, h_process: Handle, tid: u32, code: u32) {
     let Some(log_path) = &state.log_path else {
         return;
@@ -816,6 +967,7 @@ fn run_crash_watcher(pid: u32, log_path: Option<PathBuf>) -> i32 {
                     if dump_enabled {
                         write_minidump(&state, h_process, event.thread_id, code);
                     }
+                    show_crash_dialog(&state, &line, code);
                 }
             }
             CREATE_PROCESS_DEBUG_EVENT => {
@@ -873,6 +1025,12 @@ fn run_crash_watcher(pid: u32, log_path: Option<PathBuf>) -> i32 {
 
 fn spawn_crash_watcher(pid: u32) {
     if env::var_os("PV_NO_CRASH_WATCH").is_some() {
+        pv_log!(
+            LogCategory::Inject,
+            LogLevel::Debug,
+            "pv-inject/main",
+            "crash watcher disabled via PV_NO_CRASH_WATCH for pid={pid}"
+        );
         return;
     }
     let Ok(exe) = env::current_exe() else {
@@ -891,12 +1049,37 @@ fn spawn_crash_watcher(pid: u32) {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-    let _ = cmd.spawn();
+    match cmd.spawn() {
+        Ok(child) => pv_log!(
+            LogCategory::Crash,
+            LogLevel::Debug,
+            "pv-inject/main",
+            "spawned crash watcher pid={} for target pid={pid} log={}",
+            child.id(),
+            log_path.display()
+        ),
+        Err(e) => pv_log!(
+            LogCategory::Crash,
+            LogLevel::Warn,
+            "pv-inject/main",
+            "failed to spawn crash watcher for target pid={pid}: {e}"
+        ),
+    }
 }
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("--crash-watch") {
+    let is_watcher = args.first().map(String::as_str) == Some("--crash-watch");
+    init_inject_logging(is_watcher);
+    pv_log!(
+        LogCategory::Inject,
+        LogLevel::Info,
+        "pv-inject/main",
+        "started watcher={is_watcher} args={} pid={}",
+        args.len(),
+        std::process::id()
+    );
+    if is_watcher {
         let pid = args
             .get(1)
             .and_then(|s| s.parse::<u32>().ok())
@@ -909,6 +1092,13 @@ fn main() {
     }
     if args.len() < 2 {
         eprintln!("usage: pv-inject <exe> <dll> [-- arguments...]");
+        pv_log!(
+            LogCategory::Inject,
+            LogLevel::Error,
+            "pv-inject/main",
+            "invalid arguments count={} expected <exe> <dll>",
+            args.len()
+        );
         std::process::exit(2);
     }
     let exe = &args[0];
@@ -917,16 +1107,35 @@ fn main() {
         eprintln!(
             "refusing to inject unsupported executable: {exe}\nExpected an existing %LOCALAPPDATA%\\Discord\\phoenix-*\\Discord.exe (or Discord-original.exe) install or an isolated PhoenixVencord\\local\\ copy."
         );
+        pv_log!(
+            LogCategory::Inject,
+            LogLevel::Error,
+            "pv-inject/main",
+            "refused unsupported executable path={exe}"
+        );
         std::process::exit(1);
     }
     if !std::path::Path::new(dll).is_file() {
         eprintln!("loader DLL not found: {dll}");
+        pv_log!(
+            LogCategory::Inject,
+            LogLevel::Error,
+            "pv-inject/main",
+            "loader DLL not found path={dll}"
+        );
         std::process::exit(1);
     }
     let child_args: Vec<String> = match args.iter().position(|a| a == "--") {
         Some(i) => args[i + 1..].to_vec(),
         None => Vec::new(),
     };
+    pv_log!(
+        LogCategory::Inject,
+        LogLevel::Info,
+        "pv-inject/main",
+        "launching exe={exe} dll={dll} child_args={}",
+        child_args.len()
+    );
 
     let exe_wide = wide(OsStr::new(exe));
     let dll_wide = wide(OsStr::new(dll));
@@ -965,8 +1174,23 @@ fn main() {
     };
     if ok == 0 {
         eprintln!("CreateProcessW failed: {}", last_error("CreateProcessW"));
+        pv_log!(
+            LogCategory::Inject,
+            LogLevel::Error,
+            "pv-inject/main",
+            "CreateProcessW failed error={}",
+            last_error("CreateProcessW")
+        );
         std::process::exit(1);
     }
+    pv_log!(
+        LogCategory::Inject,
+        LogLevel::Info,
+        "pv-inject/main",
+        "created suspended process pid={} tid={} exe={exe}",
+        pi.dw_process_id,
+        pi.dw_thread_id
+    );
 
     let dll_bytes = dll_wide.len() * std::mem::size_of::<u16>();
     let remote = unsafe {
@@ -980,9 +1204,22 @@ fn main() {
     };
     if remote.is_null() {
         eprintln!("VirtualAllocEx failed: {}", last_error("VirtualAllocEx"));
+        pv_log!(
+            LogCategory::Inject,
+            LogLevel::Error,
+            "pv-inject/main",
+            "VirtualAllocEx failed bytes={dll_bytes} error={}",
+            last_error("VirtualAllocEx")
+        );
         cleanup(&pi, false);
         std::process::exit(1);
     }
+    pv_log!(
+        LogCategory::Inject,
+        LogLevel::Debug,
+        "pv-inject/main",
+        "allocated remote dll path buffer remote={remote:p} bytes={dll_bytes}"
+    );
 
     let mut written = 0usize;
     let ok = unsafe {
@@ -996,6 +1233,13 @@ fn main() {
     };
     if ok == 0 || written != dll_bytes {
         eprintln!("WriteProcessMemory failed: {}", last_error("WriteProcessMemory"));
+        pv_log!(
+            LogCategory::Inject,
+            LogLevel::Error,
+            "pv-inject/main",
+            "WriteProcessMemory failed ok={ok} written={written} expected={dll_bytes} error={}",
+            last_error("WriteProcessMemory")
+        );
         cleanup(&pi, true);
         std::process::exit(1);
     }
@@ -1004,6 +1248,13 @@ fn main() {
     let load_library_w = unsafe { GetProcAddress(kernel32, b"LoadLibraryW\0".as_ptr()) };
     if load_library_w.is_null() {
         eprintln!("GetProcAddress(LoadLibraryW) failed: {}", last_error("GetProcAddress"));
+        pv_log!(
+            LogCategory::Inject,
+            LogLevel::Error,
+            "pv-inject/main",
+            "GetProcAddress(LoadLibraryW) failed error={}",
+            last_error("GetProcAddress")
+        );
         cleanup(&pi, true);
         std::process::exit(1);
     }
@@ -1012,22 +1263,57 @@ fn main() {
     let queued = unsafe { QueueUserAPC(apc, pi.h_thread, remote as usize) };
     if queued == 0 {
         eprintln!("QueueUserAPC failed: {}", last_error("QueueUserAPC"));
+        pv_log!(
+            LogCategory::Inject,
+            LogLevel::Error,
+            "pv-inject/main",
+            "QueueUserAPC failed error={}",
+            last_error("QueueUserAPC")
+        );
         cleanup(&pi, true);
         std::process::exit(1);
     }
+    pv_log!(
+        LogCategory::Inject,
+        LogLevel::Debug,
+        "pv-inject/main",
+        "queued LoadLibraryW APC tid={} remote={remote:p}",
+        pi.dw_thread_id
+    );
 
     if unsafe { ResumeThread(pi.h_thread) } == u32::MAX {
         eprintln!("ResumeThread failed: {}", last_error("ResumeThread"));
+        pv_log!(
+            LogCategory::Inject,
+            LogLevel::Error,
+            "pv-inject/main",
+            "ResumeThread failed error={}",
+            last_error("ResumeThread")
+        );
         cleanup(&pi, true);
         std::process::exit(1);
     }
 
     println!("pid={}", pi.dw_process_id);
+    pv_log!(
+        LogCategory::Inject,
+        LogLevel::Info,
+        "pv-inject/main",
+        "resumed target pid={} injection queued",
+        pi.dw_process_id
+    );
     spawn_crash_watcher(pi.dw_process_id);
     unsafe {
         CloseHandle(pi.h_thread);
         CloseHandle(pi.h_process);
     }
+    pv_log!(
+        LogCategory::Inject,
+        LogLevel::Info,
+        "pv-inject/main",
+        "launcher finished pid={}",
+        pi.dw_process_id
+    );
 }
 
 fn cleanup(pi: &ProcessInformation, terminate: bool) {

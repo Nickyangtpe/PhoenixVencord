@@ -23,9 +23,10 @@ mod sigscan;
 mod ui;
 
 use detour::{apply_patch, install_counting_detour, install_observer_detour, HookTarget};
+use pv_core::pv_log;
 use pv_core::{
-    normalize_route, parse_css_color_vars, parse_hex_rgba, split_query, Chain, ChainOutcome,
-    Config, HostState, HttpMethod,
+    logging as pvlog, normalize_route, parse_css_color_vars, parse_hex_rgba, split_query, Chain,
+    ChainOutcome, Config, HostState, HttpMethod, LogCategory, LogLevel, LoggingConfig,
 };
 use pv_plugins::builtin_plugins;
 use std::collections::BTreeMap;
@@ -44,6 +45,9 @@ const DLL_PROCESS_ATTACH: u32 = 1;
 
 static EARLY_LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static ABI_LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static ABI_LINES_DROPPED: AtomicU64 = AtomicU64::new(0);
+static ABI_LINES_TOTAL: AtomicU64 = AtomicU64::new(0);
+const ABI_LINES_CAP: usize = 65_536;
 static HOOK_HITS: AtomicU64 = AtomicU64::new(0);
 static HTTP_SEND_HITS: AtomicU64 = AtomicU64::new(0);
 static HTTP_POLL_HITS: AtomicU64 = AtomicU64::new(0);
@@ -389,10 +393,32 @@ fn early_log(msg: impl Into<String>) {
     }
 }
 
+fn install_logging_sink() {
+    pvlog::set_sink(Box::new(|ev| {
+        abi_log(pvlog::format_event(ev));
+    }));
+}
+
+pub(crate) fn apply_logging_runtime(cfg: &LoggingConfig) {
+    pvlog::apply_config(cfg);
+}
+
 #[no_mangle]
 pub extern "system" fn DllMain(_hmodule: Handle, reason: u32, _reserved: *mut c_void) -> Bool {
     if reason == DLL_PROCESS_ATTACH {
+        install_logging_sink();
+        // Apply `[logging]` as early as possible so the master switch and
+        // per-category overrides also govern startup/hook-install logs.
+        let _ = pvlog::apply_from_config_file(&config_file_path());
         let mode = std::env::var("PV_MODE").unwrap_or_else(|_| "probe".into());
+        pv_log!(
+            LogCategory::Startup,
+            LogLevel::Info,
+            "pv-loader/dllmain",
+            "DLL_PROCESS_ATTACH pid={} mode={}",
+            std::process::id(),
+            mode
+        );
         if let Ok(mut guard) = HOOK_MODE.lock() {
             *guard = mode == "hook";
         }
@@ -411,10 +437,33 @@ pub extern "system" fn DllMain(_hmodule: Handle, reason: u32, _reserved: *mut c_
         let started = Instant::now();
         match std::panic::catch_unwind(|| early_install(&mode)) {
             Ok(Ok(())) => {}
-            Ok(Err(e)) => early_log(format!("early_install failed: {e}")),
-            Err(_) => early_log("early_install panicked"),
+            Ok(Err(e)) => {
+                early_log(format!("early_install failed: {e}"));
+                pv_log!(
+                    LogCategory::Startup,
+                    LogLevel::Error,
+                    "pv-loader/dllmain",
+                    "early_install failed: {e}"
+                );
+            }
+            Err(_) => {
+                early_log("early_install panicked");
+                pv_log!(
+                    LogCategory::Startup,
+                    LogLevel::Error,
+                    "pv-loader/dllmain",
+                    "early_install panicked"
+                );
+            }
         }
-        early_log(format!("early_install took {} ms", started.elapsed().as_millis()));
+        let elapsed = started.elapsed().as_millis();
+        early_log(format!("early_install took {} ms", elapsed));
+        pv_log!(
+            LogCategory::Startup,
+            LogLevel::Info,
+            "pv-loader/dllmain",
+            "early_install finished in {elapsed} ms"
+        );
         unsafe {
             let mut tid = 0u32;
             let h = CreateThread(
@@ -435,6 +484,14 @@ pub extern "system" fn DllMain(_hmodule: Handle, reason: u32, _reserved: *mut c_
 
 extern "system" fn worker(_param: *mut c_void) -> u32 {
     install_crash_diagnostics();
+    pv_log!(
+        LogCategory::Core,
+        LogLevel::Info,
+        "pv-loader/worker",
+        "worker thread started pid={} log={:?}",
+        std::process::id(),
+        std::env::var_os("PV_LOG")
+    );
     let net_active_mode = NET_ACTIVE_MODE.lock().map(|g| *g).unwrap_or(false);
     if net_active_mode && std::env::var_os("PV_NO_UI").is_none() {
         ui::spawn_settings_ui_thread();
@@ -445,7 +502,27 @@ extern "system" fn worker(_param: *mut c_void) -> u32 {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        file = OpenOptions::new().create(true).append(true).open(&path).ok();
+        match OpenOptions::new().create(true).append(true).open(&path) {
+            Ok(f) => {
+                file = Some(f);
+                pv_log!(
+                    LogCategory::Config,
+                    LogLevel::Info,
+                    "pv-loader/worker",
+                    "log file opened path={}",
+                    path.display()
+                );
+            }
+            Err(e) => {
+                pv_log!(
+                    LogCategory::Config,
+                    LogLevel::Error,
+                    "pv-loader/worker",
+                    "log file open failed path={} error={e}",
+                    path.display()
+                );
+            }
+        }
     }
     if net_active_mode && crate::embedded::mcp::load_mcp_config().enabled {
         match crate::embedded::mcp::start_server() {
@@ -485,13 +562,37 @@ extern "system" fn worker(_param: *mut c_void) -> u32 {
             for tick in 0u64.. {
                 std::thread::sleep(Duration::from_millis(200));
                 if abi_probe_mode || net_active_mode {
-                    if let Ok(mut guard) = ABI_LINES.lock() {
-                        if !guard.is_empty() {
-                            for line in guard.drain(..) {
-                                let _ = writeln!(f, "{line}");
+                    let lines: Vec<String> = match ABI_LINES.lock() {
+                        Ok(mut guard) => {
+                            if guard.is_empty() {
+                                Vec::new()
+                            } else {
+                                guard.drain(..).collect()
                             }
-                            let _ = f.flush();
                         }
+                        Err(e) => e.into_inner().drain(..).collect(),
+                    };
+                    if !lines.is_empty() {
+                        for line in lines {
+                            let _ = writeln!(f, "{line}");
+                        }
+                        let _ = f.flush();
+                    }
+                    if tick % 1500 == 0 {
+                        let total = ABI_LINES_TOTAL.load(Ordering::Relaxed);
+                        let dropped = ABI_LINES_DROPPED.load(Ordering::Relaxed);
+                        pv_log!(
+                            LogCategory::Core,
+                            LogLevel::Debug,
+                            "pv-loader/worker",
+                            "log drain heartbeat tick={tick} total_lines={total} dropped_lines={dropped}"
+                        );
+                        let _ = writeln!(
+                            f,
+                            "[mem] pid={} tick={tick} log_total={total} log_dropped={dropped}",
+                            std::process::id()
+                        );
+                        let _ = f.flush();
                     }
                 }
                 if tick >= 150 && !net_active_mode {
@@ -546,6 +647,15 @@ extern "system" fn worker(_param: *mut c_void) -> u32 {
                                 priv_bytes / 1_048_576
                             );
                             let _ = f.flush();
+                            pv_log!(
+                                LogCategory::Memory,
+                                LogLevel::Debug,
+                                "pv-loader/memory",
+                                "pid={} tick={tick} ws={}MB private={}MB rows={row_hits} body={body_hits} del_rows={del_rows} del_colors={del_colors} edited_rows={edited_rows}",
+                                std::process::id(),
+                                ws / 1_048_576,
+                                priv_bytes / 1_048_576
+                            );
                             last_mem_priv = priv_bytes;
                             last_mem_tick = tick;
                         }
@@ -559,14 +669,29 @@ extern "system" fn worker(_param: *mut c_void) -> u32 {
         }
         let _ = writeln!(f, "worker done");
         let _ = f.flush();
+        pv_log!(
+            LogCategory::Core,
+            LogLevel::Info,
+            "pv-loader/worker",
+            "worker thread exiting pid={}",
+            std::process::id()
+        );
     }
     0
 }
 
 fn abi_log(msg: String) {
+    ABI_LINES_TOTAL.fetch_add(1, Ordering::Relaxed);
     if let Ok(mut guard) = ABI_LINES.try_lock() {
-        if guard.len() < 512 {
+        if guard.len() < ABI_LINES_CAP {
             guard.push(msg);
+        } else {
+            let dropped = ABI_LINES_DROPPED.fetch_add(1, Ordering::Relaxed) + 1;
+            if dropped.is_power_of_two() {
+                guard.push(format!(
+                    "[log] queue full (cap={ABI_LINES_CAP}), dropped {dropped} line(s) total; increase drain rate or level thresholds"
+                ));
+            }
         }
     }
 }
@@ -625,7 +750,20 @@ fn load_config_from_env() -> Config {
 }
 
 fn host_state() -> &'static Mutex<HostState> {
-    HOST_STATE.get_or_init(|| Mutex::new(HostState::new(load_config_from_env())))
+    HOST_STATE.get_or_init(|| {
+        let cfg = load_config_from_env();
+        pvlog::apply_config(&cfg.logging);
+        pv_log!(
+            LogCategory::Config,
+            LogLevel::Info,
+            "pv-loader/config",
+            "host_state initialized config={} logging.enabled={} logging.level={}",
+            config_file_path().display(),
+            cfg.logging.enabled,
+            cfg.logging.level
+        );
+        Mutex::new(HostState::new(cfg))
+    })
 }
 
 pub(crate) fn save_config_to_env() {
@@ -633,10 +771,38 @@ pub(crate) fn save_config_to_env() {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
+    let mut log_summary: Option<(bool, String, usize, usize)> = None;
     if let Ok(hs) = host_state().lock() {
         if let Ok(toml_str) = hs.config.to_toml() {
-            let _ = std::fs::write(&path, toml_str);
+            match std::fs::write(&path, toml_str) {
+                Ok(()) => {}
+                Err(e) => {
+                    pv_log!(
+                        LogCategory::Config,
+                        LogLevel::Warn,
+                        "pv-loader/config",
+                        "config save failed path={} error={e}",
+                        path.display()
+                    );
+                }
+            }
         }
+        pvlog::apply_config(&hs.config.logging);
+        log_summary = Some((
+            hs.config.logging.enabled,
+            hs.config.logging.level.clone(),
+            hs.config.logging.categories.len(),
+            hs.config.logging.plugins.len(),
+        ));
+    }
+    if let Some((enabled, level, cats, plugins)) = log_summary {
+        pv_log!(
+            LogCategory::Config,
+            LogLevel::Debug,
+            "pv-loader/config",
+            "config saved path={} logging.enabled={enabled} logging.level={level} category_overrides={cats} plugin_overrides={plugins}",
+            path.display()
+        );
     }
 }
 
@@ -1293,10 +1459,33 @@ extern "C" fn observe_http_send(_self_ptr: usize, req_ptr: usize, _r8: usize, _r
                 None
             };
             let has_json = body_json.is_some();
-            let outcome = if let Ok(mut hs) = host_state().try_lock() {
-                plugin_chain().run_rest_request(&mut hs, method, &route, split_query(&raw), &mut body_json)
+            let payload_preview = if pvlog::payloads_enabled() {
+                body_json.as_ref().map(|b| {
+                    let raw = b.to_string();
+                    let clipped: String = raw.chars().take(512).collect();
+                    crate::embedded::mcp::redact_secrets(&clipped)
+                })
             } else {
-                ChainOutcome::Pass
+                None
+            };
+            let outcome = match host_state().try_lock() {
+                Ok(mut hs) => plugin_chain().run_rest_request(
+                    &mut hs,
+                    method,
+                    &route,
+                    split_query(&raw),
+                    &mut body_json,
+                ),
+                Err(_) => {
+                    pv_log!(
+                        LogCategory::Rest,
+                        LogLevel::Warn,
+                        "pv-loader/http_send",
+                        "host_state busy; request passed through method={} route={safe_route}",
+                        method.as_str()
+                    );
+                    ChainOutcome::Pass
+                }
             };
             let active = NET_ACTIVE_MODE.lock().map(|g| *g).unwrap_or(false);
             let mut acted = "";
@@ -1334,6 +1523,22 @@ extern "C" fn observe_http_send(_self_ptr: usize, req_ptr: usize, _r8: usize, _r
                     method.as_str()
                 ));
             }
+            pv_log!(
+                LogCategory::Rest,
+                LogLevel::Debug,
+                "pv-loader/http_send",
+                "request #{n} method={} route={safe_route} body_disc={body_disc} json={has_json} query={:?} outcome={tag}{acted}",
+                method.as_str(),
+                split_query(&raw)
+            );
+            if let Some(preview) = payload_preview {
+                pv_log!(
+                    LogCategory::Rest,
+                    LogLevel::Trace,
+                    "pv-loader/http_send",
+                    "request #{n} route={safe_route} payload_preview={preview}"
+                );
+            }
         }
     }
 }
@@ -1343,10 +1548,17 @@ extern "C" fn observe_gateway_send_text(_sret: usize, _self_ptr: usize, str_ptr:
     if let Some((ptr_idx, len, raw)) = unsafe { try_read_rust_string(str_ptr) } {
         if let Ok(mut json_val) = serde_json::from_str::<serde_json::Value>(&raw) {
             let op = json_val.get("op").and_then(|o| o.as_u64()).unwrap_or(255) as u8;
-            let outcome = if let Ok(mut hs) = host_state().try_lock() {
-                plugin_chain().run_send(&mut hs, op, &mut json_val)
-            } else {
-                ChainOutcome::Pass
+            let outcome = match host_state().try_lock() {
+                Ok(mut hs) => plugin_chain().run_send(&mut hs, op, &mut json_val),
+                Err(_) => {
+                    pv_log!(
+                        LogCategory::Gateway,
+                        LogLevel::Warn,
+                        "pv-loader/gateway_send",
+                        "host_state busy; gateway send passed through op={op}"
+                    );
+                    ChainOutcome::Pass
+                }
             };
             let active = NET_ACTIVE_MODE.lock().map(|g| *g).unwrap_or(false);
             let mut acted = "";
@@ -1367,6 +1579,27 @@ extern "C" fn observe_gateway_send_text(_sret: usize, _self_ptr: usize, str_ptr:
                 abi_log(format!(
                     "[abi] gateway_send_text #{n}: ptr_idx={ptr_idx} len={len} op={op} chain={tag}{acted}"
                 ));
+            }
+            pv_log!(
+                LogCategory::Gateway,
+                LogLevel::Debug,
+                "pv-loader/gateway_send",
+                "send #{n} ptr_idx={ptr_idx} len={len} op={op} outcome={tag}{acted}"
+            );
+            if pvlog::payloads_enabled() {
+                let preview = crate::embedded::mcp::redact_secrets(
+                    &serde_json::to_string(&json_val)
+                        .unwrap_or_default()
+                        .chars()
+                        .take(512)
+                        .collect::<String>(),
+                );
+                pv_log!(
+                    LogCategory::Gateway,
+                    LogLevel::Trace,
+                    "pv-loader/gateway_send",
+                    "send #{n} op={op} payload_preview={preview}"
+                );
             }
         } else if n < 25 {
             abi_log(format!(
@@ -1435,7 +1668,7 @@ extern "C" fn should_suppress_pending_delete(
     if tag != u64::MAX {
         return 0;
     }
-    let suppress = if let Ok(hs) = host_state().try_lock() {
+    let suppress = if let Ok(hs) = host_state().lock() {
         let cfg = &hs.config;
         let ml = cfg.plugins.get("messageLogger");
         let enabled = ml.is_some_and(|p| p.enabled);
@@ -1456,6 +1689,12 @@ extern "C" fn should_suppress_pending_delete(
         abi_log(format!(
             "[ml] suppressed optimistic PendingDelete::record #{n} (own message)"
         ));
+        pv_log!(
+            LogCategory::MessageLogger,
+            LogLevel::Debug,
+            "pv-loader/pending_delete",
+            "suppressed optimistic PendingDelete::record #{n} (own message)"
+        );
         1
     } else {
         0
@@ -1647,7 +1886,7 @@ extern "C" fn observe_gateway_frame(_sret: usize, _state: usize, payload_ptr: us
                 .unwrap_or("")
                 .to_string();
 
-            if let Ok(mut hs) = host_state().try_lock() {
+            if let Ok(mut hs) = host_state().lock() {
                 embedded::message_logger_ui::sync_config_from_host(&hs.config);
                 hs.kv
                     .entry("messageLogger".to_string())
@@ -1660,42 +1899,92 @@ extern "C" fn observe_gateway_frame(_sret: usize, _state: usize, payload_ptr: us
                 if native_ui {
                     match pre_ev.as_str() {
                         "MESSAGE_DELETE" if matches!(outcome, ChainOutcome::Drop) && pre_msg_id != 0 => {
+                            pv_log!(
+                                LogCategory::MessageLogger,
+                                LogLevel::Debug,
+                                "pv-loader/gateway_bridge",
+                                "MESSAGE_DELETE dropped id={pre_msg_id} -> mark_deleted"
+                            );
                             embedded::message_logger_ui::mark_deleted(pre_msg_id);
                         }
                         "MESSAGE_DELETE_BULK" if matches!(outcome, ChainOutcome::Drop) => {
+                            pv_log!(
+                                LogCategory::MessageLogger,
+                                LogLevel::Debug,
+                                "pv-loader/gateway_bridge",
+                                "MESSAGE_DELETE_BULK dropped ids={} -> mark_deleted",
+                                pre_bulk_ids.len()
+                            );
                             for id in pre_bulk_ids {
                                 embedded::message_logger_ui::mark_deleted(id);
                             }
                         }
                         "MESSAGE_UPDATE" if pre_msg_id != 0 && !pre_ch_id.is_empty() => {
                             let key = format!("msg:{pre_ch_id}:{pre_msg_id}");
-                            if let Some(edits) = hs
+                            if let Some(msg_entry) = hs
                                 .kv
                                 .get("messageLogger")
                                 .and_then(|m| m.get(&key))
-                                .and_then(|m| m.get("editHistory"))
-                                .and_then(|a| a.as_array())
                             {
-                                if !edits.is_empty() {
-                                    let entries = edits
-                                        .iter()
-                                        .map(|e| embedded::message_logger_ui::EditEntry {
-                                            content: e
-                                                .get("content")
-                                                .and_then(|x| x.as_str())
-                                                .unwrap_or("")
-                                                .to_string(),
-                                            timestamp: e
-                                                .get("timestamp")
-                                                .and_then(|x| x.as_str())
-                                                .unwrap_or("")
-                                                .to_string(),
+                                if msg_entry
+                                    .get("attachments")
+                                    .and_then(|a| a.as_array())
+                                    .is_some_and(|arr| {
+                                        arr.iter().any(|x| {
+                                            x.get("deleted")
+                                                .and_then(|d| d.as_bool())
+                                                .unwrap_or(false)
                                         })
-                                        .collect();
-                                    embedded::message_logger_ui::set_edit_history(
-                                        pre_msg_id, entries,
+                                    })
+                                {
+                                    pv_log!(
+                                        LogCategory::MessageLogger,
+                                        LogLevel::Debug,
+                                        "pv-loader/gateway_bridge",
+                                        "MESSAGE_UPDATE id={pre_msg_id} deleted attachment(s) -> mark_deleted_attachments"
+                                    );
+                                    embedded::message_logger_ui::mark_deleted_attachments(
+                                        pre_msg_id,
                                     );
                                 }
+                                if let Some(edits) =
+                                    msg_entry.get("editHistory").and_then(|a| a.as_array())
+                                {
+                                    if !edits.is_empty() {
+                                        let entries = edits
+                                            .iter()
+                                            .map(|e| embedded::message_logger_ui::EditEntry {
+                                                content: e
+                                                    .get("content")
+                                                    .and_then(|x| x.as_str())
+                                                    .unwrap_or("")
+                                                    .to_string(),
+                                                timestamp: e
+                                                    .get("timestamp")
+                                                    .and_then(|x| x.as_str())
+                                                    .unwrap_or("")
+                                                    .to_string(),
+                                            })
+                                            .collect::<Vec<_>>();
+                                        pv_log!(
+                                            LogCategory::MessageLogger,
+                                            LogLevel::Debug,
+                                            "pv-loader/gateway_bridge",
+                                            "MESSAGE_UPDATE id={pre_msg_id} editHistory entries={} -> set_edit_history",
+                                            entries.len()
+                                        );
+                                        embedded::message_logger_ui::set_edit_history(
+                                            pre_msg_id, entries,
+                                        );
+                                    }
+                                }
+                            } else {
+                                pv_log!(
+                                    LogCategory::MessageLogger,
+                                    LogLevel::Debug,
+                                    "pv-loader/gateway_bridge",
+                                    "MESSAGE_UPDATE id={pre_msg_id} no messageLogger cache entry for key={key}"
+                                );
                             }
                         }
                         _ => {}
@@ -1704,6 +1993,13 @@ extern "C" fn observe_gateway_frame(_sret: usize, _state: usize, payload_ptr: us
                 if !hs.logs.is_empty() {
                     plugin_logs.append(&mut hs.logs);
                 }
+            } else {
+                pv_log!(
+                    LogCategory::Gateway,
+                    LogLevel::Error,
+                    "pv-loader/gateway_bridge",
+                    "host_state lock poisoned during dispatch event={ev_name}"
+                );
             }
             if matches!(outcome, ChainOutcome::Changed) {
                 rewrite_t = d_val
@@ -1780,6 +2076,25 @@ extern "C" fn observe_gateway_frame(_sret: usize, _state: usize, payload_ptr: us
             "[abi] gateway_frame #{n}: JSON len={len} op={op:?} t={t_disp} chain={outcome:?}{acted}"
         ));
     }
+    pv_log!(
+        LogCategory::Gateway,
+        LogLevel::Debug,
+        "pv-loader/gateway_frame",
+        "frame #{n} len={len} op={op:?} event={} outcome={outcome:?}{acted}",
+        t_owned.as_deref().unwrap_or("-")
+    );
+    if pvlog::payloads_enabled() && op == Some(0) {
+        let preview = crate::embedded::mcp::redact_secrets(
+            &v.to_string().chars().take(512).collect::<String>(),
+        );
+        pv_log!(
+            LogCategory::Gateway,
+            LogLevel::Trace,
+            "pv-loader/gateway_frame",
+            "dispatch event={} payload_preview={preview}",
+            t_owned.as_deref().unwrap_or("-")
+        );
+    }
 }
 
 fn apply_theme_to_ptr(theme_ptr: usize) -> String {
@@ -1833,6 +2148,12 @@ extern "C" fn observe_mana_set_global(cx: usize, theme_ptr: usize, _r8: usize, _
         abi_log(format!(
             "[ui] mana_set_global #{n}: cx={cx:#x} theme={theme_ptr:#x} base_theme={base_theme} grad_tag={grad_tag} colors_arc={colors_arc:#x}{applied}"
         ));
+        pv_log!(
+            LogCategory::Theme,
+            LogLevel::Debug,
+            "pv-loader/theme",
+            "mana_set_global #{n} cx={cx:#x} theme={theme_ptr:#x} base_theme={base_theme} grad_tag={grad_tag}{applied}"
+        );
     }
 }
 
@@ -1853,6 +2174,12 @@ extern "C" fn observe_mana_theme_sync(cx: usize, _r2: usize, _r3: usize, _r4: us
     }
     if n < 10 || !applied.is_empty() {
         abi_log(format!("[ui] mana_theme_sync #{n}: cx={cx:#x}{applied}"));
+        pv_log!(
+            LogCategory::Theme,
+            LogLevel::Debug,
+            "pv-loader/theme",
+            "mana_theme_sync #{n} cx={cx:#x}{applied}"
+        );
     }
 }
 
@@ -1863,11 +2190,23 @@ extern "C" fn observe_overlay_render(sret: usize, cx: usize, r8: usize, r9: usiz
             "[ui] overlay_render #{n}: sret={sret:#x} cx={cx:#x} r8={r8:#x} r9={r9:#x}"
         ));
     }
+    pv_log!(
+        LogCategory::Ui,
+        LogLevel::Trace,
+        "pv-loader/ui",
+        "overlay_render #{n} sret={sret:#x} cx={cx:#x} r8={r8:#x} r9={r9:#x}"
+    );
 }
 
 #[no_mangle]
 pub extern "system" fn pv_access_gate_hook() -> u32 {
-    HOOK_HITS.fetch_add(1, Ordering::Relaxed);
+    let n = HOOK_HITS.fetch_add(1, Ordering::Relaxed) + 1;
+    pv_log!(
+        LogCategory::AccessGate,
+        LogLevel::Debug,
+        "pv-loader/access_gate",
+        "pv_access_gate_hook invoked #{n} -> 2 (no gate)"
+    );
     2
 }
 
@@ -1881,11 +2220,30 @@ fn log_sections(image: &Image) {
         image.pdata.va,
         image.pdata.size
     ));
+    pv_log!(
+        LogCategory::Startup,
+        LogLevel::Debug,
+        "pv-loader/pe",
+        "sections text={:#x}+{:#x} rdata={:#x}+{:#x} pdata={:#x}+{:#x}",
+        image.text.va,
+        image.text.size,
+        image.rdata.va,
+        image.rdata.size,
+        image.pdata.va,
+        image.pdata.size
+    );
 }
 
 /// Applies the access-gate bypass for either the legacy 2.0.101652 anchor or
 /// newer experiment-evaluator builds. Fails closed when nothing usable exists.
 fn install_gate_bypass(image: &Image, mode: &str) -> Result<(), String> {
+    pv_log!(
+        LogCategory::AccessGate,
+        LogLevel::Info,
+        "pv-loader/access_gate",
+        "install_gate_bypass mode={mode} base={:#x}",
+        image.base
+    );
     match locate_access_gate(image) {
         Ok(reader_rva) => {
             let base = image.base;
@@ -1893,11 +2251,24 @@ fn install_gate_bypass(image: &Image, mode: &str) -> Result<(), String> {
             early_log(format!("access_gate reader rva = {reader_rva:#x} va = {target:#x}"));
             let bytes = unsafe { std::slice::from_raw_parts(target as *const u8, 16) };
             early_log(format!("reader prologue: {}", hex(bytes)));
+            pv_log!(
+                LogCategory::AccessGate,
+                LogLevel::Info,
+                "pv-loader/access_gate",
+                "legacy reader anchor found rva={reader_rva:#x} va={target:#x} prologue={}",
+                hex(bytes)
+            );
 
             match mode {
                 "patch" | "net-active" => {
                     apply_patch(target, &[0xB0, 0x02, 0xC3])?;
                     early_log("patched entry to B0 02 C3 (mov al,2; ret)");
+                    pv_log!(
+                        LogCategory::AccessGate,
+                        LogLevel::Info,
+                        "pv-loader/access_gate",
+                        "patched legacy reader entry to mov al,2; ret"
+                    );
                 }
                 "hook" => {
                     let hook_addr = pv_access_gate_hook as *const () as usize;
@@ -1906,17 +2277,42 @@ fn install_gate_bypass(image: &Image, mode: &str) -> Result<(), String> {
                     patch.extend_from_slice(&(hook_addr as u64).to_le_bytes());
                     apply_patch(target, &patch)?;
                     early_log(format!("installed absolute jmp hook -> {hook_addr:#x}"));
+                    pv_log!(
+                        LogCategory::AccessGate,
+                        LogLevel::Info,
+                        "pv-loader/access_gate",
+                        "installed absolute jmp hook -> {hook_addr:#x}"
+                    );
                 }
                 _ => {
                     early_log("probe mode: no patch written");
+                    pv_log!(
+                        LogCategory::AccessGate,
+                        LogLevel::Debug,
+                        "pv-loader/access_gate",
+                        "probe mode: legacy reader found but no patch written"
+                    );
                 }
             }
             let after = unsafe { std::slice::from_raw_parts(target as *const u8, 16) };
             early_log(format!("after: {}", hex(after)));
+            pv_log!(
+                LogCategory::AccessGate,
+                LogLevel::Debug,
+                "pv-loader/access_gate",
+                "reader bytes after patch: {}",
+                hex(after)
+            );
             Ok(())
         }
         Err(legacy_err) => {
             early_log(format!("legacy access-gate anchor not usable: {legacy_err}"));
+            pv_log!(
+                LogCategory::AccessGate,
+                LogLevel::Info,
+                "pv-loader/access_gate",
+                "legacy anchor not usable: {legacy_err}"
+            );
             if mode == "probe" {
                 let mut located_any = false;
                 let mut errors = Vec::new();
@@ -1960,26 +2356,60 @@ fn install_gate_bypass(image: &Image, mode: &str) -> Result<(), String> {
             let mapper_result = access_gate::apply_gate_mapper_bypass(image);
             let mut errors = Vec::new();
             match &evaluator_result {
-                Ok(gate) => early_log(format!(
-                    "access-gate experiments present: {}; patched evaluators {} -> B0 01 C3 (return Some(true))",
-                    gate.experiments.join(", "),
-                    gate.evaluators
-                        .iter()
-                        .map(|rva| format!("{rva:#x}"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )),
+                Ok(gate) => {
+                    early_log(format!(
+                        "access-gate experiments present: {}; patched evaluators {} -> B0 01 C3 (return Some(true))",
+                        gate.experiments.join(", "),
+                        gate.evaluators
+                            .iter()
+                            .map(|rva| format!("{rva:#x}"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                    pv_log!(
+                        LogCategory::AccessGate,
+                        LogLevel::Info,
+                        "pv-loader/access_gate",
+                        "evaluator bypass ok experiments={} evaluators={}",
+                        gate.experiments.join(","),
+                        gate.evaluators
+                            .iter()
+                            .map(|rva| format!("{rva:#x}"))
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    );
+                }
                 Err(e) => {
                     early_log(format!("access-gate evaluator bypass failed: {e}"));
+                    pv_log!(
+                        LogCategory::AccessGate,
+                        LogLevel::Error,
+                        "pv-loader/access_gate",
+                        "evaluator bypass failed: {e}"
+                    );
                     errors.push(format!("evaluators: {e}"));
                 }
             }
             match &mapper_result {
-                Ok(rva) => early_log(format!(
-                    "patched access-gate mapper {rva:#x} -> B8 02 00 00 00 C3 (mov eax,2; ret; normal route page)"
-                )),
+                Ok(rva) => {
+                    early_log(format!(
+                        "patched access-gate mapper {rva:#x} -> B8 02 00 00 00 C3 (mov eax,2; ret; normal route page)"
+                    ));
+                    pv_log!(
+                        LogCategory::AccessGate,
+                        LogLevel::Info,
+                        "pv-loader/access_gate",
+                        "mapper bypass ok rva={rva:#x}"
+                    );
+                }
                 Err(e) => {
                     early_log(format!("access-gate mapper bypass failed: {e}"));
+                    pv_log!(
+                        LogCategory::AccessGate,
+                        LogLevel::Error,
+                        "pv-loader/access_gate",
+                        "mapper bypass failed: {e}"
+                    );
                     errors.push(format!("mapper: {e}"));
                 }
             }
@@ -2010,6 +2440,13 @@ fn early_install(mode: &str) -> Result<(), String> {
     early_log(format!("image base = {base:#x}"));
     let prof = build::detect_and_latch(base)?;
     early_log(format!("detected Phoenix build {}", prof.build.as_str()));
+    pv_log!(
+        LogCategory::Startup,
+        LogLevel::Info,
+        "pv-loader/early_install",
+        "image base={base:#x} mode={mode} build={}",
+        prof.build.as_str()
+    );
 
     if mode == "net-hook" {
         for (spec, counter) in [
@@ -2062,11 +2499,30 @@ fn early_install(mode: &str) -> Result<(), String> {
                     log_sections(&image);
                     if let Err(e) = install_gate_bypass(&image, "net-active") {
                         early_log(format!("access-gate bypass failed (fail-closed): {e}"));
+                        pv_log!(
+                            LogCategory::AccessGate,
+                            LogLevel::Error,
+                            "pv-loader/early_install",
+                            "bypass failed (fail-closed): {e}"
+                        );
                         gate_result = Err(format!("access-gate bypass failed: {e}"));
+                    } else {
+                        pv_log!(
+                            LogCategory::AccessGate,
+                            LogLevel::Info,
+                            "pv-loader/early_install",
+                            "access-gate bypass installed"
+                        );
                     }
                 }
                 Err(e) => {
                     early_log(format!("access-gate PE parse failed (fail-closed): {e}"));
+                    pv_log!(
+                        LogCategory::AccessGate,
+                        LogLevel::Error,
+                        "pv-loader/early_install",
+                        "PE parse failed (fail-closed): {e}"
+                    );
                     gate_result = Err(format!("access-gate PE parse failed: {e}"));
                 }
             }
@@ -2101,31 +2557,101 @@ fn early_install(mode: &str) -> Result<(), String> {
         ] {
             let target = hook_target(spec);
             match install_observer_detour(base, &target, obs) {
-                Ok((page, tramp)) => early_log(format!(
-                    "installed {name} observer rva={:#x} page={page:#x} trampoline={tramp:#x}",
-                    spec.rva
-                )),
+                Ok((page, tramp)) => {
+                    early_log(format!(
+                        "installed {name} observer rva={:#x} page={page:#x} trampoline={tramp:#x}",
+                        spec.rva
+                    ));
+                    pv_log!(
+                        LogCategory::Hook,
+                        LogLevel::Info,
+                        "pv-loader/early_install",
+                        "installed {name} observer rva={:#x} page={page:#x} trampoline={tramp:#x}",
+                        spec.rva
+                    );
+                }
                 Err(e) if mode == "net-active" => {
                     early_log(format!("skipped {name} observer (fail-closed): {e}"));
+                    pv_log!(
+                        LogCategory::Hook,
+                        LogLevel::Warn,
+                        "pv-loader/early_install",
+                        "skipped {name} observer (fail-closed): {e}"
+                    );
                 }
                 Err(e) => return Err(e),
             }
         }
         if mode == "net-active" {
             match install_pending_delete_hook(base, prof) {
-                Ok((page, tramp)) => early_log(format!(
-                    "installed pending_delete_record detour rva={:#x} page={page:#x} trampoline={tramp:#x}",
-                    prof.rva_pending_delete_record
-                )),
+                Ok((page, tramp)) => {
+                    early_log(format!(
+                        "installed pending_delete_record detour rva={:#x} page={page:#x} trampoline={tramp:#x}",
+                        prof.rva_pending_delete_record
+                    ));
+                    pv_log!(
+                        LogCategory::Hook,
+                        LogLevel::Info,
+                        "pv-loader/early_install",
+                        "installed pending_delete_record detour rva={:#x} page={page:#x}",
+                        prof.rva_pending_delete_record
+                    );
+                }
                 Err(e) => {
                     early_log(format!("skipped pending_delete_record detour (fail-closed): {e}"));
+                    pv_log!(
+                        LogCategory::Hook,
+                        LogLevel::Warn,
+                        "pv-loader/early_install",
+                        "skipped pending_delete_record detour (fail-closed): {e}"
+                    );
                 }
             }
         }
         if mode == "net-active" && std::env::var_os("PV_NO_EMBEDDED_UI").is_none() {
             match embedded::install(base) {
-                Ok(()) => early_log("embedded GPUI settings hooks installed"),
-                Err(e) => early_log(format!("embedded GPUI settings skipped (fail-closed): {e}")),
+                Ok(()) => {
+                    early_log("embedded GPUI settings hooks installed");
+                    pv_log!(
+                        LogCategory::Hook,
+                        LogLevel::Info,
+                        "pv-loader/early_install",
+                        "embedded GPUI settings hooks installed"
+                    );
+                }
+                Err(e) => {
+                    early_log(format!("embedded GPUI settings skipped (fail-closed): {e}"));
+                    pv_log!(
+                        LogCategory::Hook,
+                        LogLevel::Error,
+                        "pv-loader/early_install",
+                        "embedded GPUI settings skipped (fail-closed): {e}"
+                    );
+                }
+            }
+            // Eagerly register UI click/switch handlers and sync MessageLogger config from
+            // `config.toml` at startup so plugins work immediately without opening Settings
+            // or toggling them off and back on.
+            embedded::pages::ensure_handlers_registered();
+            if let Ok(hs) = host_state().lock() {
+                embedded::message_logger_ui::sync_config_from_host(&hs.config);
+                pvlog::apply_config(&hs.config.logging);
+                let ml_enabled = hs
+                    .config
+                    .plugins
+                    .get("messageLogger")
+                    .is_some_and(|p| p.enabled);
+                early_log(format!(
+                    "synced startup config (messageLogger enabled={ml_enabled})"
+                ));
+                pv_log!(
+                    LogCategory::Config,
+                    LogLevel::Info,
+                    "pv-loader/early_install",
+                    "synced startup config messageLogger_enabled={ml_enabled} logging_enabled={} logging_level={}",
+                    hs.config.logging.enabled,
+                    hs.config.logging.level
+                );
             }
         }
         return gate_result;

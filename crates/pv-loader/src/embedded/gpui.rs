@@ -7,6 +7,7 @@
 use super::memory::read_word;
 use super::style::{self, Style};
 use crate::build;
+use pv_core::{pv_log, LogCategory, LogLevel};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -521,8 +522,21 @@ unsafe extern "C-unwind" fn on_click_trampoline(
             return;
         }
         let key = *data;
+        pv_log!(
+            LogCategory::Ui,
+            LogLevel::Trace,
+            "pv-loader/gpui",
+            "click trampoline key={key}"
+        );
         if let Some(handler) = CLICK_HANDLER.get() {
             handler(key);
+        } else {
+            pv_log!(
+                LogCategory::Ui,
+                LogLevel::Warn,
+                "pv-loader/gpui",
+                "click trampoline key={key} has no registered handler"
+            );
         }
     });
 }
@@ -539,8 +553,21 @@ unsafe extern "C-unwind" fn on_switch_trampoline(
         }
         let key = *data;
         let on = (value & 0xff) != 0;
+        pv_log!(
+            LogCategory::Ui,
+            LogLevel::Trace,
+            "pv-loader/gpui",
+            "switch trampoline key={key} on={on} raw_value={value:#x}"
+        );
         if let Some(handler) = SWITCH_HANDLER.get() {
             handler(key, on);
+        } else {
+            pv_log!(
+                LogCategory::Ui,
+                LogLevel::Warn,
+                "pv-loader/gpui",
+                "switch trampoline key={key} has no registered handler"
+            );
         }
     });
 }
@@ -660,15 +687,33 @@ pub fn record_redraw_context(base: usize, cx: usize) {
     }
 }
 
+pub fn has_redraw_context() -> bool {
+    NOTIFY_BASE.load(Ordering::Acquire) != 0
+        && LAST_APP.load(Ordering::Acquire) != 0
+        && (LAST_ENTITY.load(Ordering::Acquire) >> 32) != 0
+}
+
 pub fn notify_redraw() {
     let base = NOTIFY_BASE.load(Ordering::Acquire);
     let app = LAST_APP.load(Ordering::Acquire);
     let entity = LAST_ENTITY.load(Ordering::Acquire);
     if base == 0 || app == 0 || (entity >> 32) == 0 {
+        pv_log!(
+            LogCategory::Ui,
+            LogLevel::Trace,
+            "pv-loader/gpui",
+            "notify_redraw skipped (no redraw context) base={base:#x} app={app:#x} entity={entity:#x}"
+        );
         return;
     }
     let idx = entity as u32;
     let ver = (entity >> 32) as u32;
+    pv_log!(
+        LogCategory::Ui,
+        LogLevel::Trace,
+        "pv-loader/gpui",
+        "notify_redraw app={app:#x} entity_idx={idx} entity_ver={ver}"
+    );
     unsafe {
         let f: AppNotifyFn = std::mem::transmute(base + build::current().rva_app_notify);
         f(app, idx, ver);

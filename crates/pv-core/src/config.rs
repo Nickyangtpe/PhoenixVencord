@@ -1,5 +1,6 @@
 //! TOML configuration for PhoenixVencord plugins.
 
+use crate::logging::LoggingConfig;
 use crate::plugin::SettingValue;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -79,6 +80,8 @@ pub struct Config {
     pub plugins: BTreeMap<String, PluginConfig>,
     #[serde(default)]
     pub theme: ThemeConfig,
+    #[serde(default)]
+    pub logging: LoggingConfig,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -173,6 +176,33 @@ mod tests {
         assert_eq!(parse_hex_rgba("#5865f2"), Some(0x5865_f2ff));
         assert_eq!(parse_hex_rgba("1e1f22cc"), Some(0x1e1f_22cc));
         assert_eq!(parse_hex_rgba("bad"), None);
+    }
+
+    #[test]
+    fn roundtrips_logging_config() {
+        let mut cfg = Config::default();
+        cfg.logging.level = "debug".into();
+        cfg.logging.log_payloads = true;
+        cfg.logging
+            .categories
+            .insert("gateway".into(), "trace".into());
+        cfg.logging.plugins.insert("messageLogger".into(), "debug".into());
+        let s = cfg.to_toml().unwrap();
+        let parsed = Config::from_toml(&s).unwrap();
+        assert_eq!(parsed.logging.level, "debug");
+        assert!(parsed.logging.log_payloads);
+        assert_eq!(
+            parsed.logging.categories.get("gateway").map(String::as_str),
+            Some("trace")
+        );
+        assert_eq!(
+            parsed.logging.plugins.get("messageLogger").map(String::as_str),
+            Some("debug")
+        );
+        // Old configs without [logging] fall back to defaults.
+        let legacy = Config::from_toml("[plugins.x]\nenabled = true\n").unwrap();
+        assert!(legacy.logging.enabled);
+        assert_eq!(legacy.logging.level, "info");
     }
 
     #[test]

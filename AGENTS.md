@@ -1,7 +1,7 @@
 # AGENTS.md — PhoenixVencord 工作規則
 
 > **最高優先級鐵律（開工必讀、全程遵守）**：
-> 1. **自己即時更新 `HANDOFF.md` 與 `TODO.md`**：每取得一個關鍵發現、完成一個子步驟、變更設計或跑完一次測試，**當下就必須主動、即時寫進 `HANDOFF.md`（`## 目前進行中`）並同步更新 `TODO.md`**，絕對不能等到階段結束或等使用者提醒才補寫，更不能只留在對話裡。
+> 1. **自己即時更新 `HANDOFF.md` 與 `TODO.md`**：每取得一個關鍵發現、完成一個子步驟、變更設計或跑完一次測試，**當下就必須主動、即時寫進 `HANDOFF.md`（`## 目前進行中`）並同步更新 `TODO.md`**，絕對不能等到階段結束或等使用者提醒才補寫，更不能只留在對話裡。**同時必須把使用者的完整提示詞（verbatim，逐字）與所有研究進度、過程、結果一併寫入 `HANDOFF.md`**，避免上下文過長或壓縮後遺失使用者需求與研究細節。
 > 2. **開工先對焦 `HANDOFF.md` 與 `TODO.md`**：每次開始或接續工作前先讀這兩份文件，沿著已記錄的進度與結論繼續，避免失焦或重複研究。
 > 3. **每次 release build 完成後，必須立刻更新 `local/PhoenixVencord-Beta/`**：只要執行了 `cargo build --release` 建置 `pv_loader.dll`、`pv-shim.exe`、`pv-launcher.exe`（同步複製為 `PhoenixVencord.exe`）、`pv-inject.exe` 或 `pv-proxy.exe`，**當下就必須把對應的新產物複製覆蓋到 `local/PhoenixVencord-Beta/`** 並回報檔案大小與修改時間，絕不可漏更新。
 > 4. **嵌入式 GPUI 介面不限於 Discord 原生元件**：實作插件／MCP／設定介面時，**不要受限於 Discord 原本既有的 UI 元素**；若原生元件樣式、互動（例如需要真正的勾選框 Checkbox、多欄排版、自訂控制項）或行為不敷使用，應直接以 GPUI primitives 自行繪製／新增自訂元件。
@@ -51,23 +51,26 @@
   - 明確的下一步（含尚未驗證的假設）。
   - 完成前確認報告內容與實際執行的測試一致，且不含憑證或個資；`HANDOFF.md` 內不寫入含使用者名稱的絕對路徑（用 `%APPDATA%`、`%LOCALAPPDATA%`、`local/...` 表示）。
 
-- **逆向工具（使用者確認，2026-12-19）**：可以使用 **IDA Pro 9.4** 與 **x64dbg** 進行分析（不要忘記它們可用）。
+- **逆向工具（使用者確認，2026-12-19；2026-12-23 補充 `idat` 偽 C++ 規則）**：可以使用 **IDA Pro 9.4** 與 **x64dbg** 進行分析（不要忘記它們可用）。
   - IDA Pro 9.4 位於 `%APPDATA%\Hex-Rays\IDA Pro\`：`ida.exe`（GUI）、`idat.exe`（headless，`idat.exe -A -S<script.py> <input.exe>`）；已分析的資料庫為 `local/ida/phoenix-2.0.101652.i64`。MCP plugin 位於 `%APPDATA%\Hex-Rays\IDA Pro\plugins\mcp-plugin.py`，可透過 `local/tools/ida_mcp_raw.py` 呼叫。
+  - **逆向函式優先用 `idat.exe` + Hex-Rays 生成偽 C++（pseudocode）**：面對不確定的呼叫契約、結構 layout、enum sentinel、vtable 或 UI 繪製/事件邏輯時，不要只靠猜測或硬讀大量組合語言；直接以 `%APPDATA%\Hex-Rays\IDA Pro\idat.exe -A -a -c -o<local/ida/discord-2.0.101989.i64> -S<script.py> ..\IDA\Discord-original.exe`（若 `.i64` 已存在則直接省略 `-c` 並指向該 `.i64` 重複利用；腳本內先呼叫 `ida_auto.plan_and_wait(ea_start, ea_end)`，再用 `ida_hexrays.decompile(ea)` 輸出到 `local/notes/*.c`）生成偽 C++ 確認精確邏輯，**`.i64` 保留在 `local/ida/` 可重複利用，不需刪除**。
   - x64dbg 位於 `%USERPROFILE%\Downloads\snapshot_2026-05-27_12-11\release\x64\x64dbg.exe`（`x96dbg.exe` 在上一層 `release\`）；x64dbg MCP Server plugins 在 `%USERPROFILE%\Downloads\x64dbg-MCP-Server-v1.9.zip`。
   - 使用時仍**嚴格遵守上述安全規則**：IDA 僅做靜態分析；x64dbg 僅可用於 `local/` 下的隔離複本或自己建立的測試檔，絕不可 attach／debug 正式安裝或正在運行的 Discord／Phoenix，也不可記錄 token／Authorization／Cookie 等憑證。
 - **待辦清單**：工作主線與步驟記在 `TODO.md`，每完成一項就勾選並更新；新發現的工作立即加入，避免長對話後失焦。
+- **技術文件索引**：`docs/technical/README.md`（10 份技術報告）與經驗總結 [`docs/lessons-learned.md`](docs/lessons-learned.md)（每次開工與遇到 crash/ABI/UI 問題時優先對照）。
+- **程式碼語言規則**：`crates/` 內所有程式碼與註解統一使用英文（ASCII）；比對非英文的執行期 UI 字串（如繁體中文選單標籤）時改用 `\u{...}` 跳脫序列。Markdown 文件不在此限。
 
 ## 階段性交接與文件維護（使用者要求，2026-12-21；**最高優先級、反覆強調**）
 
 > **核心鐵律（強調！強調！強調！）**：只要是**目前正在進行的研究、目標、逆向發現或實作進度**，**當下就要立刻寫進 `HANDOFF.md`（`## 目前進行中`）**！絕對不要等整個階段結束、也不要只留在對話裡或零散腳本輸出中。目的只有兩個：**避免失焦**、**避免對話變長或換 session 後重新研究**。
 
 - **進行中就要寫進 `HANDOFF.md`**：
-  - **目標**要寫清楚（目前要解決什麼、明確的方向變更／使用者指令、為什麼放棄舊方向）。
-  - **研究紀錄**要即時寫進去（已確認的 RVA、prologue bytes、結構 offset / size / tag、函式簽章、呼叫點、已測試結果、已排除的方向）。
+  - **目標與使用者完整提示詞**要寫清楚：每次收到新的使用者指令時，將**使用者的完整提示詞（verbatim）**記錄到 `HANDOFF.md`（`## 目前使用者提示詞（完整原文）`），避免上下文過長壓縮後遺失細節或誤解需求。
+  - **研究紀錄（進度、過程、結果）**要即時寫進去（已確認的 RVA、prologue bytes、結構 offset / size / tag、函式簽章、呼叫點、已測試結果、已排除的方向）。
   - **每拿到一批關鍵發現或完成一個小步驟就立即更新 `HANDOFF.md`**（不要等「做完再一起寫」）：例如查完一個 ABI/結構、加完一個 hook RVA、寫完一個模組、跑完一次測試、完成一次 live 驗證。
 - **開工先對焦 `HANDOFF.md`**：每次接續、壓縮後或開始新一輪研究前，先讀 `HANDOFF.md` 的 `## 目前進行中` 與 `## 下一步`，沿著已記錄的 offset / RVA / 結論繼續往下做，**嚴禁無視紀錄從頭重做同樣的逆向或掃描**。
-- **`HANDOFF.md` 只保留現況與仍需要的資源**：已完成且已被後續工作取代的長篇歷史，先複製到 `local/notes/handoff-archive-<date>.md`（`local/` 被 git 忽略），再從 `HANDOFF.md` 刪除，避免檔案膨脹到難以閱讀。
-- **`TODO.md` 只留未完成與新發現的工作**：完成的項目直接刪除（歷史在 git commit 與 `local/notes/` 歸檔），不要把整份已完成清單一直留著。
+- **`HANDOFF.md` 只保留現況與仍需要的資源，避免文件太大**：已完成太久的內容或已被後續工作取代的長篇歷史直接刪除（或必要時先歸檔至 `local/notes/handoff-archive-<date>.md` 再刪除），避免檔案膨脹。
+- **`TODO.md` 只留未完成與新發現的工作，避免文件太大**：已完成太久的項目直接刪除（歷史留在 git commit），不要把整份已完成清單一直留著。
 - 每次更新 `HANDOFF.md` 時同步更新 `TODO.md` 的下一步；若事實與文件矛盾，先停止並回報，不要默默改寫歷史。
 - 文件內不寫 token、Cookie、Authorization、session 內容、帳號 ID、含使用者名稱的絕對路徑；用 `%LOCALAPPDATA%`、`%APPDATA%`、`local/...`。
 

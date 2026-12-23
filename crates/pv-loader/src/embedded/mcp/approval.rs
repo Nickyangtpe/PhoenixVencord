@@ -16,6 +16,7 @@ use super::exec;
 use super::redact;
 use super::sha256;
 use super::{mcp_state, now_secs, ApprovalStatus};
+use pv_core::{pv_log, LogCategory, LogLevel};
 use serde_json::{json, Value};
 
 const MAX_RESULT_BYTES: usize = 256 * 1024;
@@ -23,6 +24,12 @@ const MAX_AUDIT_RESULT_BYTES: usize = 16 * 1024;
 
 /// Spawns the background execution worker for an already-approved request.
 pub fn spawn_execution(id: String) {
+    pv_log!(
+        LogCategory::Mcp,
+        LogLevel::Debug,
+        "pv-loader/mcp/approval",
+        "spawn_execution id={id}"
+    );
     let _ = std::thread::Builder::new()
         .name("pv-mcp-exec".to_string())
         .spawn(move || run_execution(&id));
@@ -55,6 +62,12 @@ fn audit_result_value(result: &Value) -> Value {
 /// Runs an approved request to completion. Public so tests can drive it
 /// synchronously instead of racing a background thread.
 pub fn run_execution(id: &str) {
+    pv_log!(
+        LogCategory::Mcp,
+        LogLevel::Debug,
+        "pv-loader/mcp/approval",
+        "run_execution start id={id}"
+    );
     let (tool, args, endpoint, risk) = {
         let mut state = match mcp_state().lock() {
             Ok(s) => s,
@@ -80,6 +93,13 @@ pub fn run_execution(id: &str) {
                 "approval_expired",
                 json!({"approval_id": id, "tool": req.tool}),
             );
+            pv_log!(
+                LogCategory::Mcp,
+                LogLevel::Warn,
+                "pv-loader/mcp/approval",
+                "approval expired before execution id={id} tool={}",
+                req.tool
+            );
             return;
         }
         if sha256::args_digest(&req.arguments) != req.args_hash {
@@ -95,6 +115,13 @@ pub fn run_execution(id: &str) {
                 "approval_tampered",
                 json!({"approval_id": id, "tool": req.tool}),
             );
+            pv_log!(
+                LogCategory::Mcp,
+                LogLevel::Error,
+                "pv-loader/mcp/approval",
+                "approval arguments digest mismatch id={id} tool={}",
+                req.tool
+            );
             return;
         }
         let claimed = match state.approvals.get_mut(id) {
@@ -108,6 +135,14 @@ pub fn run_execution(id: &str) {
         if !claimed {
             return;
         }
+        pv_log!(
+            LogCategory::Mcp,
+            LogLevel::Info,
+            "pv-loader/mcp/approval",
+            "approval executing id={id} tool={} risk={}",
+            req.tool,
+            req.risk.as_str()
+        );
         (
             req.tool,
             req.arguments,
@@ -124,6 +159,12 @@ pub fn run_execution(id: &str) {
     match outcome {
         Ok(data) => {
             let result = finalize_result(data);
+            pv_log!(
+                LogCategory::Mcp,
+                LogLevel::Info,
+                "pv-loader/mcp/approval",
+                "approval execution completed id={id} tool={tool} risk={risk}"
+            );
             if let Some(req) = state.approvals.get_mut(id) {
                 req.status = ApprovalStatus::Completed;
                 req.result = Some(result.clone());
@@ -143,6 +184,13 @@ pub fn run_execution(id: &str) {
         }
         Err(err) => {
             let payload = redact::redact_value(&err.to_json());
+            pv_log!(
+                LogCategory::Mcp,
+                LogLevel::Warn,
+                "pv-loader/mcp/approval",
+                "approval execution failed id={id} tool={tool} risk={risk} code={}",
+                err.code
+            );
             if let Some(req) = state.approvals.get_mut(id) {
                 req.status = ApprovalStatus::Failed;
                 req.error = Some(payload.clone());

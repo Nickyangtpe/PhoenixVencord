@@ -10,6 +10,7 @@ use super::style::{Hsla, Length, Style, ALIGN_CENTER, JUSTIFY_CENTER, JUSTIFY_EN
 use pv_core::{
     dismiss_top_modal, get_top_modal, ModalActionVariant, ModalDef,
 };
+use pv_core::{pv_log, LogCategory, LogLevel};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -79,6 +80,15 @@ unsafe fn owned_text(b: &Builders, text: String, size: f32, color: Hsla) -> AnyS
 /// Builds the GPUI modal overlay element if a modal is currently queued.
 pub unsafe fn build_modal_layer(b: &Builders) -> Option<AnySlot> {
     let modal = get_top_modal()?;
+    pv_log!(
+        LogCategory::Modal,
+        LogLevel::Debug,
+        "pv-loader/modal",
+        "build_modal_layer title={:?} tabs={} actions={}",
+        modal.title,
+        modal.tabs.len(),
+        modal.actions.len()
+    );
     Some(render_modal_dialog(b, &modal))
 }
 
@@ -217,8 +227,6 @@ unsafe fn render_modal_dialog(b: &Builders, modal: &ModalDef) -> AnySlot {
     let mut backdrop_st = Style::default();
     backdrop_st.inset = Some([Some(0.0); 4]);
     backdrop_st.background = Some(COLOR_SCRIM);
-    backdrop_st.width = Some(Length::Fraction(1.0));
-    backdrop_st.height = Some(Length::Fraction(1.0));
     backdrop_st.pointer = true;
     let backdrop = b.div_box(
         None,
@@ -231,8 +239,6 @@ unsafe fn render_modal_dialog(b: &Builders, modal: &ModalDef) -> AnySlot {
     overlay_st.inset = Some([Some(0.0); 4]);
     overlay_st.align = Some(ALIGN_CENTER);
     overlay_st.justify = Some(JUSTIFY_CENTER);
-    overlay_st.width = Some(Length::Fraction(1.0));
-    overlay_st.height = Some(Length::Fraction(1.0));
 
     b.div_box(Some(true), Some(&overlay_st), None, vec![backdrop, card])
 }
@@ -244,9 +250,23 @@ pub fn reset_checkbox_state() {
 
 /// Handles click keys routed from the modal overlay.
 pub fn handle_modal_click(key: u64) -> bool {
+    pv_log!(
+        LogCategory::Modal,
+        LogLevel::Debug,
+        "pv-loader/modal",
+        "handle_modal_click key={key}"
+    );
     if key == KEY_MODAL_BACKDROP {
         let checked = MODAL_CHECKBOX_STATE.load(Ordering::Acquire);
+        let title = get_top_modal().map(|m| m.title);
         dismiss_top_modal(None, checked);
+        pv_log!(
+            LogCategory::Modal,
+            LogLevel::Debug,
+            "pv-loader/modal",
+            "backdrop dismissed modal={:?} checkbox={checked}",
+            title
+        );
         MODAL_CHECKBOX_STATE.store(false, Ordering::Release);
         notify_redraw();
         return true;
@@ -255,6 +275,13 @@ pub fn handle_modal_click(key: u64) -> bool {
     if key == KEY_MODAL_CHECKBOX {
         let prev = MODAL_CHECKBOX_STATE.load(Ordering::Acquire);
         MODAL_CHECKBOX_STATE.store(!prev, Ordering::Release);
+        pv_log!(
+            LogCategory::Modal,
+            LogLevel::Trace,
+            "pv-loader/modal",
+            "modal checkbox toggled {prev} -> {}",
+            !prev
+        );
         notify_redraw();
         return true;
     }
@@ -262,9 +289,25 @@ pub fn handle_modal_click(key: u64) -> bool {
     if (KEY_MODAL_TAB_BASE..KEY_MODAL_TAB_BASE + 32).contains(&key) {
         let tab_idx = (key - KEY_MODAL_TAB_BASE) as usize;
         if let Some(top) = get_top_modal() {
-            if top.tabs.get(tab_idx).is_some_and(|t| !t.disabled) {
+            let enabled = top.tabs.get(tab_idx).is_some_and(|t| !t.disabled);
+            if enabled {
                 MODAL_ACTIVE_TAB.store(tab_idx, Ordering::Release);
+                pv_log!(
+                    LogCategory::Modal,
+                    LogLevel::Debug,
+                    "pv-loader/modal",
+                    "modal tab selected index={tab_idx} title={:?}",
+                    top.title
+                );
                 notify_redraw();
+            } else {
+                pv_log!(
+                    LogCategory::Modal,
+                    LogLevel::Debug,
+                    "pv-loader/modal",
+                    "modal tab click ignored index={tab_idx} disabled_or_missing title={:?}",
+                    top.title
+                );
             }
         }
         return true;
@@ -275,6 +318,14 @@ pub fn handle_modal_click(key: u64) -> bool {
         let checked = MODAL_CHECKBOX_STATE.load(Ordering::Acquire);
         if let Some(top) = get_top_modal() {
             let action_id = top.actions.get(action_idx).map(|a| a.id.clone());
+            pv_log!(
+                LogCategory::Modal,
+                LogLevel::Info,
+                "pv-loader/modal",
+                "modal action clicked index={action_idx} id={:?} checkbox={checked} title={:?}",
+                action_id,
+                top.title
+            );
             dismiss_top_modal(action_id, checked);
         }
         MODAL_CHECKBOX_STATE.store(false, Ordering::Release);
@@ -309,15 +360,29 @@ pub const IDNO: i32 = 7;
 
 /// Native Win32 `MessageBoxW` fallback. Safe to call anywhere on Windows.
 pub fn show_native_win32_messagebox(title: &str, message: &str, flags: u32) -> i32 {
+    pv_log!(
+        LogCategory::Modal,
+        LogLevel::Debug,
+        "pv-loader/modal",
+        "show_native_win32_messagebox title={title:?} len={} flags={flags:#x}",
+        message.len()
+    );
     let wide_title: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
     let wide_msg: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
-        MessageBoxW(
+        let rc = MessageBoxW(
             std::ptr::null_mut(),
             wide_msg.as_ptr(),
             wide_title.as_ptr(),
             flags,
-        )
+        );
+        pv_log!(
+            LogCategory::Modal,
+            LogLevel::Debug,
+            "pv-loader/modal",
+            "show_native_win32_messagebox returned {rc}"
+        );
+        rc
     }
 }
 

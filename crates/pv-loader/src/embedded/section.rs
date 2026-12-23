@@ -15,6 +15,7 @@ use super::stub::{
 };
 use crate::build;
 use crate::detour::apply_patch;
+use pv_core::{pv_log, LogCategory, LogLevel};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -335,6 +336,14 @@ pub fn install(base: usize) -> Result<(), String> {
         prof.build.as_str(),
         prof.rva_settings_section
     ));
+    pv_log!(
+        LogCategory::Ui,
+        LogLevel::Info,
+        "pv-loader/section",
+        "settings_section hook installed build={} rva={:#x} target={target:#x} stub={page_addr:#x}",
+        prof.build.as_str(),
+        prof.rva_settings_section
+    );
     if let Some(dev_rva) = prof.rva_developer_render {
         install_developer_render(base, dev_rva)?;
     }

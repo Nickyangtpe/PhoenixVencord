@@ -18,6 +18,7 @@ use super::stub::{
 };
 use crate::build::{self, ListCallMode};
 use crate::detour::apply_patch;
+use pv_core::{pv_log, LogCategory, LogLevel};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 // Observed 2.0.101652 RVAs & expected bytes.
@@ -71,7 +72,8 @@ static LOGGED_ONCE: AtomicBool = AtomicBool::new(false);
 /// Cached `(best_priority_idx, icon_id)` per `VencordPage` (indexed by `page.number() - 1`).
 /// Prevents 1-frame icon flicker when Settings temporarily rebuilds a partial/reordered
 /// sidebar list where a preferred client row or the first `donor` row differs.
-static CACHED_ICONS: [std::sync::atomic::AtomicU32; 8] = [
+static CACHED_ICONS: [std::sync::atomic::AtomicU32; 9] = [
+    std::sync::atomic::AtomicU32::new(0),
     std::sync::atomic::AtomicU32::new(0),
     std::sync::atomic::AtomicU32::new(0),
     std::sync::atomic::AtomicU32::new(0),
@@ -146,7 +148,7 @@ pub fn install(base: usize) -> Result<(), String> {
 
     let client_vt = read_and_validate_row_vtable(base + prof.rva_row_vtable)
         .ok_or_else(|| "sidebar client row vtable validation failed".to_string())?;
-    for page in 0..=8u8 {
+    for page in 0..=9u8 {
         if wrapper_vtable(client_vt, page).is_none() {
             return Err(format!("failed to build wrapper vtable {page}"));
         }
@@ -180,6 +182,14 @@ pub fn install(base: usize) -> Result<(), String> {
         prof.build.as_str(),
         prof.rva_list_call
     ));
+    pv_log!(
+        LogCategory::Ui,
+        LogLevel::Info,
+        "pv-loader/sidebar",
+        "sidebar hook installed build={} rva={:#x} call_va={call_va:#x} stub={stub_addr:#x}",
+        prof.build.as_str(),
+        prof.rva_list_call
+    );
     Ok(())
 }
 
@@ -247,6 +257,12 @@ fn extend_sidebar_list(list_ptr: usize) {
             crate::abi_log(format!(
                 "[emb] sidebar list rejected: cap={cap} ptr={items_ptr:#x} len={len}"
             ));
+            pv_log!(
+                LogCategory::Ui,
+                LogLevel::Warn,
+                "pv-loader/sidebar",
+                "sidebar list rejected cap={cap} ptr={items_ptr:#x} len={len}"
+            );
         }
         return;
     }
@@ -255,6 +271,13 @@ fn extend_sidebar_list(list_ptr: usize) {
             "[emb] sidebar items unreadable: ptr={items_ptr:#x} bytes={}",
             len * ITEM_LEN
         ));
+        pv_log!(
+            LogCategory::Ui,
+            LogLevel::Warn,
+            "pv-loader/sidebar",
+            "sidebar items unreadable ptr={items_ptr:#x} len={len} bytes={}",
+            len * ITEM_LEN
+        );
         return;
     }
 
@@ -376,6 +399,14 @@ fn extend_sidebar_list(list_ptr: usize) {
             donor.icon,
             read_word(list_ptr + 16)
         ));
+        pv_log!(
+            LogCategory::Ui,
+            LogLevel::Info,
+            "pv-loader/sidebar",
+            "sidebar extended client_rows={row_count} skipped_vt={skipped_vt} skipped_cap={skipped_cap} donor_icon={} new_len={:?}",
+            donor.icon,
+            read_word(list_ptr + 16)
+        );
     }
 }
 

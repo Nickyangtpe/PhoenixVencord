@@ -253,6 +253,7 @@ dependencies = [
 name = "pv-inject"
 version = "0.1.0"
 dependencies = [
+ "pv-core",
  "windows-sys 0.59.0",
 ]
 

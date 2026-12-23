@@ -10,6 +10,7 @@
 
 use super::http::ApiError;
 use crate::embedded::ui_accesskit::{self, ActionKind, CachedNode};
+use pv_core::{pv_log, LogCategory, LogLevel};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -110,6 +111,43 @@ pub fn execute_ui_tool(tool_name: &str, args: &Value) -> Result<Value, ApiError>
 }
 
 pub fn execute_ui_tool_with(
+    driver: &dyn UiDriver,
+    tool_name: &str,
+    args: &Value,
+    scope_cfg: Option<&super::McpConfig>,
+) -> Result<Value, ApiError> {
+    pv_log!(
+        LogCategory::Mcp,
+        LogLevel::Debug,
+        "pv-loader/mcp/ui_backend",
+        "execute_ui_tool entry tool={tool_name} scope_cfg={} arg_keys={}",
+        scope_cfg.is_some(),
+        args.as_object().map(|m| m.len()).unwrap_or(0)
+    );
+    let started = std::time::Instant::now();
+    let result = execute_ui_tool_inner(driver, tool_name, args, scope_cfg);
+    let duration_ms = started.elapsed().as_millis() as u64;
+    match &result {
+        Ok(_) => pv_log!(
+            LogCategory::Mcp,
+            LogLevel::Info,
+            "pv-loader/mcp/ui_backend",
+            "execute_ui_tool ok tool={tool_name} duration_ms={duration_ms}"
+        ),
+        Err(e) => pv_log!(
+            LogCategory::Mcp,
+            LogLevel::Warn,
+            "pv-loader/mcp/ui_backend",
+            "execute_ui_tool failed tool={tool_name} code={} retryable={} duration_ms={duration_ms} message={}",
+            e.code,
+            e.retryable,
+            e.message
+        ),
+    }
+    result
+}
+
+fn execute_ui_tool_inner(
     driver: &dyn UiDriver,
     tool_name: &str,
     args: &Value,
@@ -423,11 +461,11 @@ pub fn parse_message_content_auto_id(auto_id: &str) -> Option<&str> {
 }
 
 fn infer_channel_kind(name: &str) -> &'static str {
-    if name.contains("語音頻道") || name.to_ascii_lowercase().contains("voice") {
+    if name.contains("\u{8a9e}\u{97f3}\u{983b}\u{9053}") || name.to_ascii_lowercase().contains("voice") {
         "voice"
-    } else if name.contains("公告頻道") || name.to_ascii_lowercase().contains("announcement") {
+    } else if name.contains("\u{516c}\u{544a}\u{983b}\u{9053}") || name.to_ascii_lowercase().contains("announcement") {
         "announcement"
-    } else if name.contains("論壇頻道") || name.to_ascii_lowercase().contains("forum") {
+    } else if name.contains("\u{8ad6}\u{58c7}\u{983b}\u{9053}") || name.to_ascii_lowercase().contains("forum") {
         "forum"
     } else {
         "text"
@@ -466,7 +504,7 @@ pub fn snapshot_from_nodes(nodes: &[CachedNode]) -> UiSnapshot {
         } else if let Some(ch_id) = parse_channel_actions_auto_id(aid) {
             if seen_channels.insert(ch_id.to_string()) {
                 let raw_name = last_sidebar_label.take().unwrap_or_else(|| n.name.clone());
-                let unread = raw_name.contains("未讀") || raw_name.to_ascii_lowercase().contains("unread");
+                let unread = raw_name.contains("\u{672a}\u{8b80}") || raw_name.to_ascii_lowercase().contains("unread");
                 snap.channels.push(UiChannelInfo {
                     id: ch_id.to_string(),
                     kind: infer_channel_kind(&raw_name).to_string(),
@@ -681,7 +719,7 @@ impl UiDriver for EmbeddedAccessKitDriver {
                         || n.author_id.contains("modal")
                         || !n.placeholder.is_empty()
                         || n.name.contains("Quick")
-                        || n.name.contains("切換")
+                        || n.name.contains("\u{5207}\u{63db}")
                 }) {
                     crate::abi_log(format!(
                         "[ak-qs] id={:#x} role={:#x} actions={:#x} aid={:?} name={:?} ph={:?} val={:?}",

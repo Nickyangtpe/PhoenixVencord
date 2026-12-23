@@ -40,6 +40,7 @@ pub mod ui_backend;
 pub use http::{DEFAULT_RESPONSE_BYTES, HARD_RESPONSE_BYTES};
 pub use token::{looks_like_discord_token, remember_auth_token};
 
+use pv_core::{pv_log, LogCategory, LogLevel};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
@@ -1073,7 +1074,15 @@ pub fn start_server() -> Result<u16, String> {
         .map(|s| s.config.bind_port)
         .unwrap_or(DEFAULT_MCP_PORT);
     let listener = TcpListener::bind(("127.0.0.1", port))
-        .map_err(|e| format!("bind 127.0.0.1:{port}: {e}"))?;
+        .map_err(|e| {
+            pv_log!(
+                LogCategory::Mcp,
+                LogLevel::Error,
+                "pv-loader/mcp",
+                "start_server bind failed 127.0.0.1:{port} error={e}"
+            );
+            format!("bind 127.0.0.1:{port}: {e}")
+        })?;
     listener
         .set_nonblocking(true)
         .map_err(|e| format!("set_nonblocking: {e}"))?;
@@ -1108,13 +1117,32 @@ pub fn start_server() -> Result<u16, String> {
         .spawn(move || serve_loop(listener))
         .map_err(|e| {
             SERVER_RUNNING.store(false, Ordering::Release);
+            pv_log!(
+                LogCategory::Mcp,
+                LogLevel::Error,
+                "pv-loader/mcp",
+                "start_server thread spawn failed: {e}"
+            );
             format!("spawn mcp thread: {e}")
         })?;
 
+    pv_log!(
+        LogCategory::Mcp,
+        LogLevel::Info,
+        "pv-loader/mcp",
+        "server started on 127.0.0.1:{actual_port} path=/mcp version={SERVER_VERSION}"
+    );
     Ok(actual_port)
 }
 
 pub fn stop_server() {
+    pv_log!(
+        LogCategory::Mcp,
+        LogLevel::Info,
+        "pv-loader/mcp",
+        "server stopping port={}",
+        bound_port()
+    );
     SERVER_STOP.store(true, Ordering::Release);
     SERVER_RUNNING.store(false, Ordering::Release);
     SERVER_BOUND_PORT.store(0, Ordering::Release);
@@ -1148,6 +1176,12 @@ fn serve_loop(listener: TcpListener) {
                 if let Ok(mut s) = mcp_state().lock() {
                     s.last_error = Some(format!("accept error: {e}"));
                 }
+                pv_log!(
+                    LogCategory::Mcp,
+                    LogLevel::Warn,
+                    "pv-loader/mcp",
+                    "serve_loop accept error: {e}"
+                );
                 thread::sleep(Duration::from_millis(100));
             }
         }
@@ -1208,10 +1242,22 @@ fn handle_http_conn(stream: &mut TcpStream) {
         }
     }
     let body = &buf[header_end..(header_end + content_len).min(buf.len())];
+    pv_log!(
+        LogCategory::Mcp,
+        LogLevel::Debug,
+        "pv-loader/mcp",
+        "http request method={method} path={path} content_len={content_len} authorized_probe=false"
+    );
 
     if method == "GET" && path == "/health" {
         let running = is_server_running();
         let port = bound_port();
+        pv_log!(
+            LogCategory::Mcp,
+            LogLevel::Debug,
+            "pv-loader/mcp",
+            "http GET /health running={running} port={port}"
+        );
         write_http_json(
             stream,
             200,
@@ -1220,6 +1266,12 @@ fn handle_http_conn(stream: &mut TcpStream) {
         return;
     }
     if method != "POST" || path != "/mcp" {
+        pv_log!(
+            LogCategory::Mcp,
+            LogLevel::Debug,
+            "pv-loader/mcp",
+            "http 404 method={method} path={path}"
+        );
         write_http_json(
             stream,
             404,
@@ -1228,6 +1280,12 @@ fn handle_http_conn(stream: &mut TcpStream) {
         return;
     }
     if !is_request_authorized(&header_text) {
+        pv_log!(
+            LogCategory::Mcp,
+            LogLevel::Warn,
+            "pv-loader/mcp",
+            "http 401 unauthorized POST /mcp"
+        );
         write_http_json(
             stream,
             401,
@@ -1236,6 +1294,13 @@ fn handle_http_conn(stream: &mut TcpStream) {
         return;
     }
     let Ok(req) = serde_json::from_slice::<Value>(body) else {
+        pv_log!(
+            LogCategory::Mcp,
+            LogLevel::Warn,
+            "pv-loader/mcp",
+            "http 400 invalid JSON body len={}",
+            body.len()
+        );
         write_http_json(
             stream,
             400,
@@ -1275,6 +1340,12 @@ pub fn handle_jsonrpc(state: &mut McpState, req: &Value, now: u64) -> Value {
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
     let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+    pv_log!(
+        LogCategory::Mcp,
+        LogLevel::Debug,
+        "pv-loader/mcp",
+        "jsonrpc method={method} id={id}"
+    );
 
     match method {
         "initialize" => json!({
@@ -1341,11 +1412,33 @@ pub fn handle_jsonrpc(state: &mut McpState, req: &Value, now: u64) -> Value {
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
+            pv_log!(
+                LogCategory::Mcp,
+                LogLevel::Info,
+                "pv-loader/mcp",
+                "jsonrpc tools/call tool={tool_name} arg_keys={}",
+                args.as_object().map(|m| m.len()).unwrap_or(0)
+            );
             let tool_res = if let Some(dbg_res) = debug_tools::try_dispatch(state, tool_name, &args) {
                 dbg_res
             } else {
                 exec::dispatch_tool(state, tool_name, args, now)
             };
+            let is_error = tool_res.get("error").is_some()
+                || tool_res
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s == "error" || s == "approval_required" || s == "pending_approval");
+            pv_log!(
+                LogCategory::Mcp,
+                LogLevel::Info,
+                "pv-loader/mcp",
+                "jsonrpc tools/call tool={tool_name} status={} error={is_error}",
+                tool_res
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or(if is_error { "error" } else { "ok" })
+            );
             json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -1357,14 +1450,22 @@ pub fn handle_jsonrpc(state: &mut McpState, req: &Value, now: u64) -> Value {
                 }
             })
         }
-        _ => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": {
-                "code": -32601,
-                "message": format!("Method not found: {method}")
-            }
-        }),
+        _ => {
+            pv_log!(
+                LogCategory::Mcp,
+                LogLevel::Warn,
+                "pv-loader/mcp",
+                "jsonrpc method not found: {method}"
+            );
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {
+                    "code": -32601,
+                    "message": format!("Method not found: {method}")
+                }
+            })
+        }
     }
 }
 

@@ -1,31 +1,65 @@
-# TODO.md — PhoenixVencord 待辦清單
+# TODO.md — PhoenixVencord Backlog
 
-> 只保留**未完成**與新發現的工作；完成項目直接刪除（歷史在 git commit 與 `local/notes/handoff-archive-2026-12-23.md`）。
+> Keep only **unfinished** and newly discovered items. Completed items are deleted (history lives in git commits and `local/notes/handoff-archive-2026-12-23.md`).
 
-## Phase 3 — 開啟設定閃退診斷（Build #89 已修復）
-- [x] 實作 `pv-inject --crash-watch <pid>` 外部 crash handler（DebugActiveProcess 監看 fastfail、記錄 `[crash-watch]`、可選 MiniDump），由 `pv-inject` 注入後自動以 detached 方式啟動（`PV_NO_CRASH_WATCH=1` 停用）。
-- [x] 用 `local/tmp/cfgtest/bad_delay.exe` 與隔離 Discord 驗證 watcher；已捕捉開啟設定時的 `0xC0000409` (`FAST_FAIL_GUARD_ICALL_CHECK_FAILURE`, params=[0xa])，exit code `0xc0000409`。
-- [x] 在 watcher 加入 dbghelp `StackWalk64` 完整 unwind backtrace（含符號），定位 CFG 失敗的確切呼叫端與無效間接呼叫目標：確認是 `sidebar::extend_sidebar_list` (`0xd300b` 的 `__guard_dispatch_icall_fptr`) 間接呼叫 `Discord.exe+0xb8f97a0`（`rva_clone_weak`），目標不在 Discord CFG table。
-- [x] 移除 `.cargo/config.toml` 的全域 `-C control-flow-guard=y` 回歸來源並重建；已驗證右鍵 native menu 回呼仍可通過非 CFG 模組預設有效規則（`Toggle Deleted Highlight` 點擊成功、無崩潰）。
-- [x] 隔離複本重現（`local/tools/launch_iso.ps1`，Build #89）：開啟設定不閃退（`[emb] on_list_call`、`[emb] sidebar extended` 正常記錄），右鍵 menu 注入=3、三個項目圖示正常且可點擊。
-- [ ] 補強診斷（選做）：在 `abi_log` 對 `[emb]` 改同步 append+flush `PV_LOG`，並於 settings hooks 入口加入日誌（輔助未來 fastfail 前最後到達點）。
+## User Requirements (Must Stay Here Until Verified Complete)
+- [ ] **Deleted messages**:
+  - [x] Shift deleted text color to darker muted red with subtle gray (`#b55656` primary / `#944343` accent) instead of bright `#f04747`, NOT red background. (Build #95 built & synced; awaiting live visual check.)
+  - [ ] When deleted highlight is toggled off (`Toggle Deleted Highlight`), render gray text (`#80848e`).
+  - [ ] Must NOT crash when rendering or hovering deleted messages.
+  - [ ] Clicking `Clear Message History` must remove/hide the deleted message row (not just its context menu item).
+  - [ ] Filter out non-local actions on deleted message hover action bar and include a `Clear message` button.
+- [ ] **Edited messages**:
+  - [ ] Display inline edit history **below the username/avatar and above the message body** (Cozy mode).
+  - [ ] Inline edit history must be **interactive / clickable** (opens edit history view).
+  - [ ] `(edited)` label must match Discord's original size/native element.
+- [ ] **View Edit History**:
+  - [ ] Clicking `View Edit History` in message context menu must open a visible dialog even when Settings is closed (fix `has_redraw_context()` always returning true after Settings was opened once).
+- [ ] **Context menus**:
+  - [ ] Channel, DM, and voice channel right-click menus must include `Clear Message Log` **only** when logged records exist.
+  - [ ] Both deleted and edited message right-click menus must filter out non-local actions (Reply, Emoji/Reaction, Forward, Edit, Delete, Pin, Thread, Mark Unread, Report, Publish, etc.).
+  - [ ] Retain native left-side menu icons (`ml-toggle-style=287`, `ml-view-history=449`, `ml-remove-history=138`, `vc-ml-clear-channel=648`).
+- [ ] **Startup reliability**:
+  - [ ] MessageLogger must work immediately on Discord launch when enabled in `config.toml`, without needing to toggle it off and on again.
+- [ ] **Crash reporter dialog**:
+  - [ ] Out-of-process crash warning window showing full report with 3 explicit options: **Restart**, **Copy**, **OK**, styled like Discord's native crash window.
+- [ ] **Code language policy**:
+  - [ ] All source code in `crates/` must be English-only (ASCII-safe; Markdown docs excluded). Runtime non-ASCII matchers (e.g. zh-TW Discord UI labels) must use `\u{...}` escapes.
+- [ ] **Documentation & workflow**:
+  - [ ] Write a new lessons-learned markdown document in `docs/` summarizing Phoenix reverse engineering, GPUI ABI, debugging, and crash lessons, and link it from `AGENTS.md`.
+- [ ] **Refactor (only after MessageLogger fixes are verified)**:
+  - [ ] Extract reusable UI modification and interaction helpers into a shared module for plugins.
+- [ ] **Completion gate**:
+  - [ ] Do not stop or declare done until every requirement above is implemented, tested, built, synced, and verified.
 
-## Phase 3 — 穩定化與 `MessageLogger` 還原
-- [ ] **對齊原版 Vencord 右鍵項目點擊功能實測（Build #88/#89）**：
-  - [x] `Toggle Deleted Highlight`：Build #89 隔離實測點擊成功（選單關閉、訊息列樣式切換、行程存活）。
-  - [ ] 實測 `View Edit History` 與 `Clear Message History` 的功能觸發與狀態更新。
-- [ ] **實機互動與視覺確認**：於真實頻道/DM 驗證刪除染色、編輯歷史、`row_colors`（embed / link / compact）與點擊 `(已編輯)` 開啟 `HistoryModal`。
-- [ ] **ABI 安全收尾**：
-  - [ ] 修正 `hover_bar_detour` 依 `cap` 判斷（`cap < 2` 不得寫 `[div_inner+0xb8]` 內聯 `AnyElement`）。
-  - [ ] 確認 `open_context_menu_detour` 的 sret 回傳值與原生 `mov rax, rsi` 契約一致。
-- [ ] **記憶體與偶發 CFG 崩潰追蹤**：
-  - [ ] 若本機安裝版再觸發 `ntdll!LdrpDispatchUserCallTarget`（`0x7ffb0f27c051`），依 Build #81+ 的 `regs` / `stk` 紀錄定位呼叫點並修復。
-  - [ ] 視需要加入週期性記憶體 telemetry（`K32GetProcessMemoryInfo`）確認長期執行記憶體用量。
-- [ ] （選做）以聚焦視窗驗證 `nav::QuickSwitcher` 與 `dispatch_gpui_composer_send_text`（`POST /messages`）。
+## Phase 3 — Active Technical Work (Build #99)
+- [ ] **MCP / Logging 分頁圖示區分**：目前 `VencordPage::Mcp` 與 `VencordPage::Logging` 的 `icon_priorities()` 都是 `[16, CARRIER]`，需替 Logging 選不同的 client page icon（並驗證實際 sidebar 顯示不同圖示）。
+- [ ] **第一則訊息的 inline edit history 位置**：目前 `cozy_append_body_detour` 用 `args_ptr + 0x68 != 0` 判斷 header 並以 `insert_idx = has_header` 插入；實測第一則訊息會顯示在使用者名稱上方。需依 `body_colors_build` 實際 header 分支修正，使第一則訊息在 username/avatar 下方、內文上方；分組訊息（無 header）在內文上方。
+- [x] Hook `cozy_append_body` (`0x07ebe770`, `[rcx+0x00] = msg_ptr`, `rdx = *mut DivWrapper`) before `orig(args, col_div)` so `inline_edits` renders below the Cozy header (`0x147e4081f`) and above the message body (`0x147e68cfc`).
+- [x] Fix `context_menu.rs:458`, `lib.rs:1438`, and `lib.rs:1650` `try_lock()` silent fallbacks (use `lock()` + `message_logger_ui::is_enabled()` fallback).
+- [ ] **Detailed Project-Wide Logging** (implemented, unit-tested 180 passed; live verification pending):
+  - [x] `pv-core::logging`: `LogLevel` (Off/Error/Warn/Info/Debug/Trace), 18 `LogCategory` variants, `LoggingConfig` (`enabled`, `level`, `categories`, `plugins`, `log_payloads`), atomic filters, `pv_log!`/`pv_plugin_log!`, single-line UTC formatter, file sink, TOML `[logging]` in `config.toml`, tests.
+  - [x] Instrument `pv-core` (`chain.rs`, `ui.rs`), `pv-loader` (lifecycle/worker/config/REST/Gateway/hook/UI/settings/sidebar/section/selection/gpui/MCP/context-menu/modal/overlay-host/MessageLogger UI/theme/memory/access-gate), `pv-plugins` (`message_logger.rs`, `view_raw.rs`), `pv-inject` (`main.rs`, `crash_dialog.rs`).
+  - [x] Settings page 9th tab `Logging`: master switch, redacted payload previews switch, global level prev/next, reset/open folder/show paths, 18 category cycle buttons, per-plugin cycle buttons; persists to `[logging]` and applies immediately.
+  - [x] `docs/technical/logging-architecture.md` written and linked from `docs/technical/README.md`.
+  - [x] Release build + sync binaries to `local/PhoenixVencord-Beta/`, `local/iso-bundle/` (`pv_loader.dll` 4,486,144 bytes, `pv-inject.exe` 723,968 bytes; `%LOCALAPPDATA%\PhoenixVencord\` copy skipped because an existing process locks the old binaries).
+  - [x] Live-verify structured log lines in `PV_LOG` (default info run: 46 structured lines, 17/17 hooks ok; override debug/trace run: gateway TRACE/rest DEBUG present, `memory = off` suppressed, 0 token markers with payload previews on; `enabled = false` run: 0 structured lines after early-apply fix), and fixed two live-found defects (category `off` sentinel collision; `[logging]` applied too late in DllMain).
+  - [ ] Live click-check the Logging settings tab with a mouse/UI (MCP `api_request` mode has no UI click tool); verify persisted `[logging]` after clicking switches/category buttons.
 
-## 長期項目
-- [ ] 驗證官方 Phoenix 安裝器是否辨識既有 `phoenix-<version>` 目錄（隔離乾淨環境）。
-- [ ] GUI 實作點擊完整下載／安裝流程（CLI 端到端已完成）。
-- [ ] 使用者正常關閉 Discord 後清理 repo 殘留的 `pv_loader.dll`（不可自行終止正式程序）。
-- [ ] `2.0.101989` blocked 帳號的 access-gate bypass 動態實測（需隔離 Windows 帳戶/VM）。
-- [ ] 觀察並記錄新版 root `Discord.exe` / `Discord.exe.pv-backup` 官方更新行為。
+- [x] Fix Build #97 `0xC000041D` / `0xC0000005` crash at `0x0ac9_d104`: `cozy_append_body_detour` pushed `AnySlot` (`AnyElement`, `[+0x00]=rc_ptr`) into `DivInner + 0xb0` via `vec_push_any`, which expects a `0x20`-byte `DivChild` enum (`[+0x00]=u32 tag`, where Tag `1` = `AnyElement` 24B `[w0, w1, w2]` at `+0x08..+0x20`, per `0x0a00_54d0` / `0x0ac9_ef0d`). Fixed in Build #98 by wrapping `edits_slot` in `AnySlot([1, w0, w1, w2])`.
+- [ ] Live-verify Build #98: `overlay_host` (`Root` `0x0894_7000`) full-window centered `View Edit History` modal without Settings, `cozy_append_body` inline edit placement after `set_edit_history`, `#b55656`/`#944343` deleted text, startup activation, and channel/DM/voice `Clear Message Log` `sample_labels`.
+- [ ] Resolve target `msg_id` on first right-click even before `hover_bar_container` fires (if live test still shows `hovered=0` on first right-click).
+- [ ] Trace `ViewElement<SelectableText>` (`0x157546534`, vtable `0x157e5e250` -> `0x14b25da40` -> `0x14b457490`) / `InteractiveText` (`0x157547f4d`) construction to make inline edit history text selectable/copyable (`"被編輯文字可選白"`).
+- [ ] Verify/fix deleted message thin font weight inheritance (`WEIGHT_LIGHT = 300.0`) on Discord native text nodes.
+- [ ] Add Cozy hover bar `Clear history` button safely.
+
+## Phase 3 — ABI Safety & Long-Term
+- [ ] Fix `hover_bar_detour` to guard `cap < 2` before writing `[div_inner + 0xb8]`.
+- [ ] Verify `open_context_menu_detour` sret return contract matches native `mov rax, rsi`.
+- [ ] Optional: synchronous append+flush for `[emb]` logs in `abi_log`.
+- [ ] Optional: verify `nav::QuickSwitcher` and `dispatch_gpui_composer_send_text` with a focused window.
+- [ ] Verify official Phoenix installer recognizes existing `phoenix-<version>` directory (isolated clean env).
+- [ ] GUI one-click download/install flow (CLI end-to-end is done).
+- [ ] Clean up leftover repo `pv_loader.dll` after user closes Discord normally.
+- [ ] Dynamic test of `2.0.101989` access-gate bypass on a blocked account (isolated Windows account/VM).
+- [ ] Observe official root `Discord.exe` / `Discord.exe.pv-backup` updater behavior.

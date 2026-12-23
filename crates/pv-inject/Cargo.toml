@@ -10,6 +10,7 @@ name = "pv-inject"
 path = "src/main.rs"
 
 [dependencies]
+pv-core = { path = "../pv-core" }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",

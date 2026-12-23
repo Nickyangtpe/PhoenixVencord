@@ -14,6 +14,7 @@ use super::{
     mcp_state, ApprovalStatus, McpMode, McpState, PendingApproval, RiskLevel, APPROVAL_PHRASE,
     DEFAULT_RESPONSE_BYTES, HARD_RESPONSE_BYTES, SERVER_VERSION,
 };
+use pv_core::{pv_log, LogCategory, LogLevel};
 use serde_json::{json, Map, Value};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1068,6 +1069,19 @@ fn post_process(tool: &ToolDef, built: &BuiltRequest, data: Value) -> Value {
 /// redaction.
 pub fn execute_rest_tool(tool: &ToolDef, args: &Value) -> Result<Value, ApiError> {
     let built = build_request(tool, args)?;
+    pv_log!(
+        LogCategory::Rest,
+        LogLevel::Debug,
+        "pv-loader/mcp/exec",
+        "rest tool={} method={} path={} query_params={} has_body={} audit_reason={} redact_response={}",
+        tool.name,
+        built.method,
+        built.path,
+        built.query.len(),
+        built.body.is_some(),
+        built.audit_reason.is_some(),
+        built.redact_response
+    );
     let mut data = http::send_discord(DiscordRequest {
         method: &built.method,
         path: &built.path,
@@ -1075,6 +1089,21 @@ pub fn execute_rest_tool(tool: &ToolDef, args: &Value) -> Result<Value, ApiError
         body: built.body.clone(),
         audit_reason: built.audit_reason.clone(),
         idempotent: None,
+    })
+    .map_err(|e| {
+        pv_log!(
+            LogCategory::Rest,
+            LogLevel::Warn,
+            "pv-loader/mcp/exec",
+            "rest tool={} method={} path={} failed code={} retryable={} message={}",
+            tool.name,
+            built.method,
+            built.path,
+            e.code,
+            e.retryable,
+            e.message
+        );
+        e
     })?;
     data = post_process(tool, &built, data);
     if built.method == "GET" && built.path == "/users/@me" {
@@ -1083,11 +1112,26 @@ pub fn execute_rest_tool(tool: &ToolDef, args: &Value) -> Result<Value, ApiError
     if built.redact_response {
         data = redact::redact_value(&data);
     }
+    pv_log!(
+        LogCategory::Rest,
+        LogLevel::Debug,
+        "pv-loader/mcp/exec",
+        "rest tool={} method={} path={} ok",
+        tool.name,
+        built.method,
+        built.path
+    );
     Ok(data)
 }
 
 /// Executes a tool by name with already validated arguments (approval worker).
 pub fn execute_approved_tool(tool_name: &str, args: &Value) -> Result<Value, ApiError> {
+    pv_log!(
+        LogCategory::Mcp,
+        LogLevel::Info,
+        "pv-loader/mcp/exec",
+        "execute_approved_tool entry tool={tool_name}"
+    );
     let Some(tool) = catalog::catalog().tool(tool_name) else {
         return Err(ApiError::validation(format!(
             "Unknown tool '{tool_name}' in approval record"
@@ -1563,6 +1607,14 @@ pub fn dispatch_tool(state: &mut McpState, name: &str, raw_args: Value, now: u64
             state.config.mode.as_str()
         ));
     }
+    pv_log!(
+        LogCategory::Mcp,
+        LogLevel::Info,
+        "pv-loader/mcp/exec",
+        "tool dispatch tool={name} mode={} outcome={outcome} code={} duration_ms={duration_ms}",
+        state.config.mode.as_str(),
+        error_code.as_deref().unwrap_or("-")
+    );
     limit_response(result, maximum, requested_echo, HARD_RESPONSE_BYTES)
 }
 
@@ -1596,6 +1648,15 @@ fn dispatch_inner(state: &mut McpState, tool: &ToolDef, raw_args: Value, now: u6
         let channel_id = arg_str(&args, "channel_id");
         let guild_id = arg_str(&args, "guild_id");
         let user_id = arg_str(&args, "user_id");
+        pv_log!(
+            LogCategory::Mcp,
+            LogLevel::Warn,
+            "pv-loader/mcp/exec",
+            "scope_denied tool={name} channel_id={} guild_id={} user_id={}",
+            channel_id.unwrap_or("-"),
+            guild_id.unwrap_or("-"),
+            user_id.unwrap_or("-")
+        );
         state.push_audit(
             "scope_denied",
             json!({"tool": name, "channel_id": channel_id, "guild_id": guild_id, "user_id": user_id}),
@@ -1629,6 +1690,14 @@ fn dispatch_inner(state: &mut McpState, tool: &ToolDef, raw_args: Value, now: u6
     }
 
     if dry_run {
+        pv_log!(
+            LogCategory::Mcp,
+            LogLevel::Info,
+            "pv-loader/mcp/exec",
+            "dry_run tool={name} method={} path={}",
+            tool.method,
+            display_path(tool, &args)
+        );
         return json!({
             "status": "dry_run",
             "tool": name,
@@ -1644,11 +1713,23 @@ fn dispatch_inner(state: &mut McpState, tool: &ToolDef, raw_args: Value, now: u6
     }
 
     if state.config.read_only {
+        pv_log!(
+            LogCategory::Mcp,
+            LogLevel::Info,
+            "pv-loader/mcp/exec",
+            "blocked by read_only mode tool={name}"
+        );
         state.push_audit("read_only_blocked", json!({"tool": name}));
         return error_envelope(name, &ApiError::read_only());
     }
 
     if state.config.mode == McpMode::UiInteraction && !super::ui_backend::is_supported_ui_tool(name) {
+        pv_log!(
+            LogCategory::Mcp,
+            LogLevel::Warn,
+            "pv-loader/mcp/exec",
+            "tool={name} unsupported in ui_interaction mode"
+        );
         return error_envelope(
             name,
             &ApiError::new(
@@ -1678,6 +1759,15 @@ fn dispatch_inner(state: &mut McpState, tool: &ToolDef, raw_args: Value, now: u6
         );
         let public = req.public_json();
         let approval_id = public["approval_id"].clone();
+        pv_log!(
+            LogCategory::Mcp,
+            LogLevel::Info,
+            "pv-loader/mcp/exec",
+            "approval created tool={name} approval_id={} risk={} requires_typed_confirmation={}",
+            approval_id.as_str().unwrap_or("-"),
+            public["risk"].as_str().unwrap_or("-"),
+            public["requires_typed_confirmation"]
+        );
         return json!({
             "status": "approval_required",
             "tool": name,
@@ -1701,6 +1791,13 @@ fn dispatch_inner(state: &mut McpState, tool: &ToolDef, raw_args: Value, now: u6
     }
 
     // Approval requirement disabled by the operator: execute directly.
+    pv_log!(
+        LogCategory::Mcp,
+        LogLevel::Debug,
+        "pv-loader/mcp/exec",
+        "executing directly (require_approval=false) tool={name} mode={}",
+        state.config.mode.as_str()
+    );
     let outcome = if state.config.mode == McpMode::UiInteraction {
         super::ui_backend::execute_ui_tool_with(
             &super::ui_backend::EmbeddedAccessKitDriver,
@@ -1725,6 +1822,21 @@ pub fn approve_global(id: &str, phrase: Option<&str>) -> Result<PendingApproval,
         .map_err(|_| "approval_state_lock".to_string())?;
     let now = now_secs();
     let result = state.decide_approval_with_phrase(id, true, phrase, now);
+    match &result {
+        Ok(_) => pv_log!(
+            LogCategory::Mcp,
+            LogLevel::Info,
+            "pv-loader/mcp/exec",
+            "approval approved id={id} phrase_supplied={}",
+            phrase.is_some()
+        ),
+        Err(e) => pv_log!(
+            LogCategory::Mcp,
+            LogLevel::Warn,
+            "pv-loader/mcp/exec",
+            "approval approve failed id={id} error={e}"
+        ),
+    }
     if result.is_ok() {
         drop(state);
         super::approval::spawn_execution(id.to_string());

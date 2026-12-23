@@ -8,12 +8,14 @@
 pub mod chain;
 pub mod config;
 pub mod event;
+pub mod logging;
 pub mod plugin;
 pub mod route;
 pub mod ui;
 
 pub use chain::{Chain, ChainOutcome, HostState};
 pub use config::{parse_css_color_vars, parse_hex_rgba, Config, PluginConfig, ThemeConfig};
+pub use logging::{LogCategory, LogEvent, LogLevel, LoggingConfig};
 pub use event::{Event, EventKind, HttpMethod, Verdict};
 pub use plugin::{Host, Plugin, PluginAction, PluginMeta, SettingDef, SettingKind, SettingValue};
 pub use route::{normalize_route, route_matches, split_query};

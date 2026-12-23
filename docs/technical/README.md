@@ -15,7 +15,8 @@
 | [architecture-plan.md](architecture-plan.md) | 整體架構收斂與分階段重構計畫（Phase 1 基礎設施收斂 → Phase 2 核心功能與除錯閉環 → Phase 3 穩定化與插件擴充） | 全版本 |
 | [mcp-api-mode-2.0.101989.md](mcp-api-mode-2.0.101989.md) | 行程內 MCP Server（`ApiRequest` 模式）：Loopback JSON-RPC 2.0、per-run token 認證、approval gate、audit log 與 HTTP 預算／重試策略 | Phoenix 2.0.101989 stable/win |
 | [mcp-ui-mode-2.0.101989.md](mcp-ui-mode-2.0.101989.md) | 行程內嵌入式 AccessKit UI 模式（`UiInteraction`）：`ActionHandler` vtable、Gateway `READY` 被動索引、虛擬化清單捲動 fallback 與 `pv_debug_*` 工具 | Phoenix 2.0.101989 stable/win |
-| [message-logger-native-ui-2.0.101989.md](message-logger-native-ui-2.0.101989.md) | 原生 MessageLogger UI 與右鍵選單修復（Build #84~#87）：刪除染色、行內歷史編輯列、hover 互動條、headless `idat.exe` 反編譯根因分析、Windows CFG（`-C control-flow-guard=y`）、canonical `MenuItem::Action` 完整 `None` sentinel 與 `0xFFFF` 圖示欄位 | Phoenix 2.0.101989 stable/win |
+| [message-logger-native-ui-2.0.101989.md](message-logger-native-ui-2.0.101989.md) | 原生 MessageLogger UI 與右鍵選單修復（Build #84~#94）：刪除染色、行內歷史編輯列、hover 互動條與 byte flag、`window_chrome_render` 全視窗 overlay host、tag-1/separator/轉發過濾、Cozy 呼叫鏈與 `MESSAGE_EDITED` 逆向驗證、headless `idat.exe` 反編譯根因分析、Windows CFG 移除與 canonical `MenuItem::Action` | Phoenix 2.0.101989 stable/win |
+| [logging-architecture.md](logging-architecture.md) | 全專案結構化日誌：等級／18 分類模型、`pv_log!`／`pv_plugin_log!`、`[logging]` 設定、Logging 設定頁（第 9 分頁）開關與覆寫、輸出格式與敏感資料遮罩、覆蓋範圍與驗證結果 | Phoenix 2.0.101989 stable/win（`pv-core`/`pv-loader`/`pv-plugins`/`pv-inject`） |
 
 ## 相關本機資源（不進 repo）
 

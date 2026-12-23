@@ -9,6 +9,7 @@
 //! its rendered element when one of our 7 pages is selected.
 
 use super::memory::read_word;
+use pv_core::{pv_log, LogCategory, LogLevel};
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
@@ -30,13 +31,15 @@ pub enum VencordPage {
     Backup = 6,
     PatchHelper = 7,
     Mcp = 8,
+    Logging = 9,
 }
 
 impl VencordPage {
-    pub const ALL: [VencordPage; 8] = [
+    pub const ALL: [VencordPage; 9] = [
         VencordPage::Vencord,
         VencordPage::Plugins,
         VencordPage::Mcp,
+        VencordPage::Logging,
         VencordPage::Themes,
         VencordPage::Updater,
         VencordPage::Cloud,
@@ -58,6 +61,7 @@ impl VencordPage {
             6 => Some(VencordPage::Backup),
             7 => Some(VencordPage::PatchHelper),
             8 => Some(VencordPage::Mcp),
+            9 => Some(VencordPage::Logging),
             _ => None,
         }
     }
@@ -67,6 +71,7 @@ impl VencordPage {
             VencordPage::Vencord => "Vencord",
             VencordPage::Plugins => "Plugins",
             VencordPage::Mcp => "MCP",
+            VencordPage::Logging => "Logging",
             VencordPage::Themes => "Themes",
             VencordPage::Updater => "Updater",
             VencordPage::Cloud => "Cloud",
@@ -80,6 +85,7 @@ impl VencordPage {
             VencordPage::Vencord => "vencord_settings",
             VencordPage::Plugins => "vencord_plugins",
             VencordPage::Mcp => "vencord_mcp",
+            VencordPage::Logging => "vencord_logging",
             VencordPage::Themes => "vencord_themes",
             VencordPage::Updater => "vencord_updater",
             VencordPage::Cloud => "vencord_cloud",
@@ -94,6 +100,7 @@ impl VencordPage {
             VencordPage::Vencord => &[CARRIER, 16],
             VencordPage::Plugins => &[23, 21],
             VencordPage::Mcp => &[16, CARRIER],
+            VencordPage::Logging => &[16, CARRIER],
             VencordPage::Themes => &[11],
             VencordPage::Updater => &[1],
             VencordPage::Cloud => &[3],
@@ -120,6 +127,14 @@ impl Selection {
         let next = page.map_or(0, VencordPage::number);
         let prev = self.page.swap(next, Ordering::AcqRel);
         self.owner.store(0, Ordering::Release);
+        pv_log!(
+            LogCategory::Ui,
+            LogLevel::Debug,
+            "pv-loader/selection",
+            "select page prev={prev} next={next} ({:?} -> {:?})",
+            VencordPage::of_number(prev),
+            page
+        );
         if prev != next && next != VencordPage::Mcp.number() {
             // Dismiss transient risk-warning modal whenever navigating away from MCP.
             let _ = pv_core::close_modal("mcp_enable_risk_warning");
@@ -137,6 +152,12 @@ impl Selection {
     pub fn shown(&self, view: usize, client_page: u8) -> Option<VencordPage> {
         let page = self.current()?;
         if client_page != CARRIER || view == 0 {
+            pv_log!(
+                LogCategory::Ui,
+                LogLevel::Debug,
+                "pv-loader/selection",
+                "shown drop view={view:#x} client_page={client_page} current={page:?} reason=non-carrier-or-null-view"
+            );
             self.select(None);
             return None;
         }
@@ -150,8 +171,20 @@ impl Selection {
                 .compare_exchange(0, view, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
         {
+            pv_log!(
+                LogCategory::Ui,
+                LogLevel::Debug,
+                "pv-loader/selection",
+                "shown bind owner view={view:#x} page={page:?}"
+            );
             return Some(page);
         }
+        pv_log!(
+            LogCategory::Ui,
+            LogLevel::Warn,
+            "pv-loader/selection",
+            "shown owner mismatch view={view:#x} owner={cur_owner:#x} page={page:?}; clearing selection"
+        );
         self.select(None);
         None
     }
@@ -170,7 +203,7 @@ pub struct RowVtable {
 
 static CLIENT_CALLS: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
 static CLIENT_VTABLE_LOCK: OnceLock<RowVtable> = OnceLock::new();
-static WRAPPER_VTABLES: [OnceLock<RowVtable>; 9] = [const { OnceLock::new() }; 9];
+static WRAPPER_VTABLES: [OnceLock<RowVtable>; 10] = [const { OnceLock::new() }; 10];
 
 /// Reads and validates the 6-qword client page-row vtable.
 pub fn read_and_validate_row_vtable(vtable_addr: usize) -> Option<RowVtable> {
@@ -213,6 +246,12 @@ unsafe extern "C-unwind" fn forward<const PAGE: u8, const SLOT: usize>(
         if page.is_some() {
             crate::abi_log(format!("[emb] sidebar row clicked: page={page:?} slot={SLOT}"));
         }
+        pv_log!(
+            LogCategory::Ui,
+            LogLevel::Info,
+            "pv-loader/selection",
+            "sidebar row clicked page={PAGE} slot={SLOT} resolved={page:?} data={data:#x}"
+        );
         SELECTION.select(page);
     });
     let target = CLIENT_CALLS[SLOT].load(Ordering::Acquire);
@@ -270,14 +309,26 @@ fn forward_slots(page: u8) -> [usize; 3] {
             forward::<8, 1> as *const () as usize,
             forward::<8, 2> as *const () as usize,
         ],
+        9 => [
+            forward::<9, 0> as *const () as usize,
+            forward::<9, 1> as *const () as usize,
+            forward::<9, 2> as *const () as usize,
+        ],
         _ => forward_slots(0),
     }
 }
 
-/// Initializes the 9 wrapper vtables (0 = client clear, 1..=8 = Vencord pages)
+/// Initializes the 10 wrapper vtables (0 = client clear, 1..=9 = Vencord pages)
 /// from the validated client row vtable, and returns a `'static` pointer to `wrapper[page]`.
 pub fn wrapper_vtable(client_vt: RowVtable, page: u8) -> Option<&'static RowVtable> {
-    if !validate_row_vtable(&client_vt) || page > 8 {
+    if !validate_row_vtable(&client_vt) || page > 9 {
+        pv_log!(
+            LogCategory::Ui,
+            LogLevel::Warn,
+            "pv-loader/selection",
+            "wrapper_vtable rejected page={page} vt_valid={}",
+            validate_row_vtable(&client_vt)
+        );
         return None;
     }
     let stored = CLIENT_VTABLE_LOCK.get_or_init(|| {
@@ -334,11 +385,13 @@ mod tests {
         let w0 = wrapper_vtable(valid, 0).unwrap();
         let w2 = wrapper_vtable(valid, 2).unwrap();
         let w8 = wrapper_vtable(valid, 8).unwrap();
+        let w9 = wrapper_vtable(valid, 9).unwrap();
         assert_eq!(w0.drop, valid.drop);
         assert_eq!(w0.size, 0x60);
         assert_eq!(w0.align, 8);
         assert_ne!(w0.calls[0], w2.calls[0]);
         assert_ne!(w0.calls[0], w8.calls[0]);
-        assert!(wrapper_vtable(valid, 9).is_none());
+        assert_ne!(w8.calls[0], w9.calls[0]);
+        assert!(wrapper_vtable(valid, 10).is_none());
     }
 }

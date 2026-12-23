@@ -5,6 +5,7 @@
 //! `pv-core` and `pv-plugins` (`host_state()`, `plugin_chain()`,
 //! `save_config_to_env()`, `mark_theme_dirty()`).
 
+mod logging;
 mod mcp;
 mod misc;
 mod plugins;
@@ -22,8 +23,10 @@ use crate::{
     list_local_themes, mark_theme_dirty, open_path_in_shell, plugin_chain,
     refresh_theme_overlay_from_host, reload_quickcss, save_config_to_env, settings_dir, themes_dir,
 };
+use pv_core::pv_log;
 use pv_core::{
-    show_confirm_dialog, show_message_box, ModalActionVariant, SettingValue,
+    show_confirm_dialog, show_message_box, LogCategory, LogLevel, LoggingConfig,
+    ModalActionVariant, SettingValue,
 };
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -529,7 +532,38 @@ fn open_mcp_risk_warning_modal() {
     );
 }
 
+fn update_logging_config<F: FnOnce(&mut LoggingConfig)>(msg: String, mutate: F) {
+    if let Ok(mut hs) = host_state().lock() {
+        mutate(&mut hs.config.logging);
+        crate::apply_logging_runtime(&hs.config.logging);
+        pv_log!(
+            LogCategory::Config,
+            LogLevel::Debug,
+            "pv-loader/logging_page",
+            "logging config updated: {}",
+            logging::logging_summary(&hs.config.logging)
+        );
+    }
+    save_config_to_env();
+    set_status(msg.clone());
+    pv_log!(
+        LogCategory::Settings,
+        LogLevel::Info,
+        "pv-loader/logging_page",
+        "{msg}"
+    );
+    notify_redraw();
+}
+
 fn handle_click(key: u64) {
+    if key != KEY_PLUGIN_SEARCH_FOCUS && key != KEY_PLUGIN_SEARCH_CLEAR {
+        pv_log!(
+            LogCategory::Settings,
+            LogLevel::Debug,
+            "pv-loader/settings",
+            "handle_click key={key}"
+        );
+    }
     if super::modal::handle_modal_click(key) {
         return;
     }
@@ -556,11 +590,117 @@ fn handle_click(key: u64) {
             PLUGIN_SEARCH_FOCUSED.store(true, Ordering::Release);
             notify_redraw();
         }
-        k if (KEY_TAB_BASE + 1..=KEY_TAB_BASE + 8).contains(&k) => {
+        k if (KEY_TAB_BASE + 1..=KEY_TAB_BASE + 9).contains(&k) => {
             if let Some(page) = VencordPage::of_number((k - KEY_TAB_BASE) as u8) {
                 FILTER_DROPDOWN_OPEN.store(false, Ordering::Release);
                 SELECTION.select(Some(page));
+                pv_log!(
+                    LogCategory::Settings,
+                    LogLevel::Debug,
+                    "pv-loader/settings",
+                    "tab selected page={page:?} number={}",
+                    page.number()
+                );
                 notify_redraw();
+            }
+        }
+        KEY_LOG_OPEN_FOLDER => {
+            let dir = settings_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            open_path_in_shell(&dir);
+            set_status(format!("Opened settings/log folder: {}", dir.display()));
+            notify_redraw();
+        }
+        KEY_LOG_SHOW_PATH => {
+            let log_path = pv_core::logging::default_log_file();
+            let cfg_path = crate::config_file_path();
+            let body = format!(
+                "Loader log file:\n{}\n\nConfig file:\n{}\n\nInjector/crash watcher use PV_LOG when set; otherwise the loader log path above.\n\nEdit [logging] in config.toml or use this Logging tab to change the master switch, global level, categories, and per-plugin levels.",
+                log_path.display(),
+                cfg_path.display()
+            );
+            show_message_box("Logging Paths", &body);
+            notify_redraw();
+        }
+        KEY_LOG_RESET => {
+            update_logging_config(
+                "Logging configuration reset to defaults.".to_string(),
+                |cfg| *cfg = LoggingConfig::default(),
+            );
+        }
+        KEY_LOG_LEVEL_PREV => {
+            let cur = host_state()
+                .lock()
+                .map(|h| h.config.logging.level_enum())
+                .unwrap_or(LogLevel::Info);
+            let levels = LogLevel::SELECTABLE;
+            let idx = levels.iter().position(|&l| l == cur).unwrap_or(2);
+            let next = levels[(idx + levels.len() - 1) % levels.len()];
+            update_logging_config(
+                format!("Global log level: {}", next.as_str()),
+                |cfg| cfg.level = next.as_str().to_string(),
+            );
+        }
+        KEY_LOG_LEVEL_NEXT => {
+            let cur = host_state()
+                .lock()
+                .map(|h| h.config.logging.level_enum())
+                .unwrap_or(LogLevel::Info);
+            let levels = LogLevel::SELECTABLE;
+            let idx = levels.iter().position(|&l| l == cur).unwrap_or(2);
+            let next = levels[(idx + 1) % levels.len()];
+            update_logging_config(
+                format!("Global log level: {}", next.as_str()),
+                |cfg| cfg.level = next.as_str().to_string(),
+            );
+        }
+        k if (KEY_LOG_CATEGORY_BASE..KEY_LOG_CATEGORY_BASE + 32).contains(&k) => {
+            let idx = (k - KEY_LOG_CATEGORY_BASE) as usize;
+            if let Some(&cat) = LogCategory::ALL.get(idx) {
+                let current = host_state()
+                    .lock()
+                    .ok()
+                    .and_then(|h| h.config.logging.categories.get(cat.as_str()).cloned());
+                let next = logging::cycle_level_override(current.as_deref());
+                let msg = match next {
+                    Some(level) => format!("Category {} log level: {level}", cat.as_str()),
+                    None => format!("Category {} log level: inherit global", cat.as_str()),
+                };
+                update_logging_config(msg, move |cfg| match next {
+                    Some(level) => {
+                        cfg.categories
+                            .insert(cat.as_str().to_string(), level.to_string());
+                    }
+                    None => {
+                        cfg.categories.remove(cat.as_str());
+                    }
+                });
+            }
+        }
+        k if (KEY_LOG_PLUGIN_BASE..KEY_LOG_PLUGIN_BASE + 64).contains(&k) => {
+            let idx = (k - KEY_LOG_PLUGIN_BASE) as usize;
+            let plugin_id = plugin_chain()
+                .plugins()
+                .get(idx)
+                .map(|p| p.meta().id.to_string());
+            if let Some(plugin_id) = plugin_id {
+                let current = host_state()
+                    .lock()
+                    .ok()
+                    .and_then(|h| h.config.logging.plugins.get(&plugin_id).cloned());
+                let next = logging::cycle_level_override(current.as_deref());
+                let msg = match next {
+                    Some(level) => format!("Plugin {plugin_id} log level: {level}"),
+                    None => format!("Plugin {plugin_id} log level: inherit global"),
+                };
+                update_logging_config(msg, move |cfg| match next {
+                    Some(level) => {
+                        cfg.plugins.insert(plugin_id, level.to_string());
+                    }
+                    None => {
+                        cfg.plugins.remove(&plugin_id);
+                    }
+                });
             }
         }
         KEY_MCP_TOGGLE_SERVER => {
@@ -1598,6 +1738,14 @@ fn handle_click(key: u64) {
                 let plugins = plugin_chain().plugins();
                 if let Some(plugin) = plugins.get(p_idx) {
                     if let Some(action) = plugin.plugin_actions().get(a_idx) {
+                        pv_log!(
+                            LogCategory::Plugin,
+                            LogLevel::Debug,
+                            "pv-loader/pages",
+                            "settings plugin action button plugin={} action_id={}",
+                            plugin.meta().id,
+                            action.id
+                        );
                         if let Ok(mut host) = host_state().lock() {
                             host.run_plugin_action(plugin.as_ref(), action.id);
                             if plugin.meta().id == "messageLogger" {
@@ -1615,6 +1763,29 @@ fn handle_click(key: u64) {
 }
 
 fn handle_switch(key: u64, on: bool) {
+    pv_log!(
+        LogCategory::Settings,
+        LogLevel::Debug,
+        "pv-loader/settings",
+        "handle_switch key={key} on={on}"
+    );
+    if key == KEY_LOG_TOGGLE_ENABLED {
+        update_logging_config(
+            format!("File logging {}", if on { "enabled" } else { "disabled" }),
+            |cfg| cfg.enabled = on,
+        );
+        return;
+    }
+    if key == KEY_LOG_PAYLOADS {
+        update_logging_config(
+            format!(
+                "Log payload previews {}",
+                if on { "enabled (redacted)" } else { "disabled" }
+            ),
+            |cfg| cfg.log_payloads = on,
+        );
+        return;
+    }
     if key == KEY_ENABLE_CSS {
         if on {
             let p = ensure_quickcss_file();
@@ -1968,12 +2139,21 @@ pub(crate) const TEXT_FAVORITE: Hsla = Hsla { h: 0.12, s: 0.90, l: 0.58, a: 1.0 
 
 pub unsafe fn build_page(b: &Builders, page: VencordPage) -> AnySlot {
     ensure_handlers_registered();
+    pv_log!(
+        LogCategory::Settings,
+        LogLevel::Debug,
+        "pv-loader/pages",
+        "build_page page={page:?} number={} overlay_installed={}",
+        page.number(),
+        super::overlay_host::is_installed()
+    );
 
     let mut children = Vec::new();
     match page {
         VencordPage::Vencord => children.push(build_vencord_tab(b)),
         VencordPage::Plugins => children.push(build_plugins_tab(b)),
         VencordPage::Mcp => children.push(build_mcp_tab(b)),
+        VencordPage::Logging => children.push(build_logging_tab(b)),
         VencordPage::Themes => children.push(build_themes_tab(b)),
         VencordPage::Updater => children.push(build_updater_tab(b)),
         VencordPage::Cloud => children.push(build_cloud_tab(b)),
@@ -1992,13 +2172,23 @@ pub unsafe fn build_page(b: &Builders, page: VencordPage) -> AnySlot {
     root_st.clip = true;
     let page_content = b.div_scroll_box("pv_settings_page_scroll", &root_st, children);
 
-    let overlay = super::modal::build_modal_layer(b).or_else(|| {
+    let overlay = if super::overlay_host::is_installed() {
+        // Global `layer_host_render` renders `modal::build_modal_layer` on top of the
+        // entire Discord window, so avoid double-mounting it inside Settings.
         if page == VencordPage::Plugins {
             build_plugin_modal_layer(b)
         } else {
             None
         }
-    });
+    } else {
+        super::modal::build_modal_layer(b).or_else(|| {
+            if page == VencordPage::Plugins {
+                build_plugin_modal_layer(b)
+            } else {
+                None
+            }
+        })
+    };
 
     if let Some(modal_overlay) = overlay {
         let mut stack_st = Style::column();
@@ -2050,6 +2240,10 @@ unsafe fn build_backup_tab(b: &Builders) -> AnySlot {
 
 unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
     mcp::build_mcp_tab(b)
+}
+
+unsafe fn build_logging_tab(b: &Builders) -> AnySlot {
+    logging::build_logging_tab(b)
 }
 
 pub(crate) unsafe fn build_card(
