@@ -18,6 +18,8 @@
 | [message-logger-native-ui-2.0.101989.md](message-logger-native-ui-2.0.101989.md) | 原生 MessageLogger UI 與右鍵選單修復（Build #84~#94）：刪除染色、行內歷史編輯列、hover 互動條與 byte flag、`window_chrome_render` 全視窗 overlay host、tag-1/separator/轉發過濾、Cozy 呼叫鏈與 `MESSAGE_EDITED` 逆向驗證、headless `idat.exe` 反編譯根因分析、Windows CFG 移除與 canonical `MenuItem::Action` | Phoenix 2.0.101989 stable/win |
 | [logging-architecture.md](logging-architecture.md) | 全專案結構化日誌：等級／18 分類模型、`pv_log!`／`pv_plugin_log!`、`[logging]` 設定、Logging 設定頁（第 9 分頁）開關與覆寫、輸出格式與敏感資料遮罩、覆蓋範圍與驗證結果 | Phoenix 2.0.101989 stable/win（`pv-core`/`pv-loader`/`pv-plugins`/`pv-inject`） |
 | [cozy-inline-edits-and-sidebar-icons-2.0.101989.md](cozy-inline-edits-and-sidebar-icons-2.0.101989.md) | Cozy Inline Edit History 位置校準與 Settings 側欄圖示映射逆向分析：Settings 32 client pages 完整圖示映射表、MCP/Logging 語意圖示選取、`body_colors_build` 雙呼叫點 RVA（`0x07f7_f7d8` / `0x07f7_f8b2`）與 Header 判定根因分析 | Phoenix 2.0.101989 stable/win |
+| [cozy-layout-modal-interaction-and-continuation-fix.md](cozy-layout-modal-interaction-and-continuation-fix.md) | Cozy Layout、Modal 互動與訊息延續群組修復技術分析：`body_colors_build` 首則訊息 else 分支、清除被刪除訊息後 author continuation 遺失與 `MESSAGE_DELETE` Gateway store purge 逆向對照、Modal 命中測試與 Settings 遮擋分析 | Phoenix 2.0.101989 stable/win |
+
 
 ## 相關本機資源（不進 repo）
 

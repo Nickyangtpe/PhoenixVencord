@@ -32,9 +32,13 @@
 - [ ] **Completion gate**:
   - [ ] Do not stop or declare done until every requirement above is implemented, tested, built, synced, and verified.
 
-## Phase 3 — Active Technical Work (Build #99~#100)
+## Phase 3 — Active Technical Work (Build #99~#101)
+- [ ] **Cozy Layout 首則訊息 Inline Edit 排版修復**：修正 `cozy_append_body_detour` 對 `0x07f7_f8b2`（分支 2 常規訊息）的 Header 誤判，定位 Header 與 Body 邊界，確保 inline edits 嚴格置於使用者名稱/頭像下方、內文上方。
+- [ ] **Clear Message History 重新分組（Re-grouping）修復**：向 Phoenix 訊息核心管線分發合成 `MESSAGE_DELETE`（或清除 store 快取），使刪除紀錄被清除後，隨後發送的新訊息能正常獲得使用者頭像與名稱。
+- [ ] **Modal 彈窗互動與 Settings 遮擋修復**：
+  - [ ] 修復 Modal 按鈕點擊事件分發與 hit testing（分離 Backdrop 與 Card 區域，避免事件被吞）。
+  - [ ] 確保 Modal Layer 掛載於全視窗絕對最頂層，開啟 Settings 時不被遮擋。
 - [x] **MCP / Logging 分頁圖示區分**：逆向 `0x15412bbe0` 完整 32 client pages 圖示表，`VencordPage::Mcp` 優先選 Client Page 19（`ConnectedApps`，圖示 382 `Link`），`VencordPage::Logging` 優先選 Client Page 14（`System`，圖示 375 `Keyboard`）與 8（`Notifications`，圖示 47 `Bell`）。（已實作並通過測試）
-- [x] **第一則訊息的 inline edit history 位置**：逆向 `body_colors_build` 雙呼叫點 RVA（有 Header 返回點 `0x07f7_f7d8`、無 Header 返回點 `0x07f7_f8b2`），在 `cozy_append_body_detour` 透過 `RtlCaptureStackBackTrace` 取得呼叫端返回位址並輔以 `col_div` 初始子節點數量，精確判定 Header 是否存在；第一則訊息（有 Header）旋轉至 `insert_idx = 1`（Header 下方、內文上方），延續訊息（無 Header）旋轉至 `insert_idx = 0`（內文上方）。（已實作並通過測試）
 - [x] Hook `cozy_append_body` (`0x07ebe770`, `[rcx+0x00] = msg_ptr`, `rdx = *mut DivWrapper`) before `orig(args, col_div)` so `inline_edits` renders below the Cozy header (`0x147e4081f`) and above the message body (`0x147e68cfc`).
 - [x] Fix `context_menu.rs:458`, `lib.rs:1438`, and `lib.rs:1650` `try_lock()` silent fallbacks (use `lock()` + `message_logger_ui::is_enabled()` fallback).
 - [ ] **Detailed Project-Wide Logging** (implemented, unit-tested 180 passed; live verification pending):
