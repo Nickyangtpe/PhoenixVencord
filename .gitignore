@@ -1,4 +1,5 @@
 local/
+HANDOFF.md
 target/
 *.exe
 *.dll
