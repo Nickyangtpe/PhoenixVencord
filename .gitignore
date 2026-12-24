@@ -9,3 +9,6 @@ target/
 *.log
 *.har
 *.ico
+
+AGENTS.md
+TODO.md
