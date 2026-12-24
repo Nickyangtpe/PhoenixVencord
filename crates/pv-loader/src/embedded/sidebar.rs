@@ -399,6 +399,10 @@ fn extend_sidebar_list(list_ptr: usize) {
     }
 
     // Build and append divider, heading, and Vencord page rows.
+    // Requested layout:
+    // - Vencord and Plugins stay top-level (always visible, not collapsed).
+    // - Collapsible native-style tree groups (`Other` containing MCP, Logging, etc.)
+    //   will follow once `KIND_OPEN_ROW = 5` / `0x25623b` rendering is verified.
     let divider = make_divider();
     push_item(base, list_ptr, &divider);
 

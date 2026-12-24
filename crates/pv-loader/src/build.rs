@@ -616,7 +616,16 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
     rva_accesskit_update: 0x0f0a_3d80,
     rva_accesskit_adapter_new: 0x0da5_3da9,
 
-    rva_deferred_vt: 0x1759_cc80,
+    // Verified `ElementObject` vtable for `Drawable<Deferred>` (size = 0x60, align = 8):
+    //   +0x00: drop_in_place (0x0b14_7b40)
+    //   +0x08: size          (0x60)
+    //   +0x10: align         (0x8)
+    //   +0x18: as_any        (0x0b4f_fdc0 -> lea rax, [rcx + 0x38])
+    //   +0x20: request_layout (0x0b4f_fde0 -> jmp 0x0b33_6d90)
+    //   +0x28: prepaint      (0x0b4f_fe00 -> jmp 0x0b33_7160 -> defer_draw)
+    //   +0x30: paint         (0x0b4f_fdf0 -> jmp 0x0b33_6fc0)
+    //   +0x38: layout_as_root (0x0b4f_fdd0 -> jmp 0x0b33_6890)
+    rva_deferred_vt: 0x1759_cc68,
 
     ..PROFILE_101989
 };

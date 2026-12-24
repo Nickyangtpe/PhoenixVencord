@@ -50,15 +50,25 @@ fn format_any_slot(slot: &AnySlot) -> String {
 /// Fake `Rc`/`Arena` header used when wrapping an `AnySlot` into a `Deferred`
 /// element outside Discord's arena allocator.
 ///
-/// Verified against `2.0.102170`:
-/// - `AnyElement::request_layout` (`0x0cff_98a0`) checks `arena_ref != 0` and
-///   `*(u8*)(arena_ref + 0x10) != 0`.
-/// - `Deferred::drop` (`0x0b14_7c10`) decrements `*(u64*)arena_ref` (`STRONG_FOREVER`).
-/// - `gpui::elements::deferred::Deferred` vtable `0x1759_cc80` has:
-///   - `fn0` (`+0x00`): `lea rax, [rcx + 0x38]` (child `AnyElement` / `Deferred` payload)
-///   - `fn1` (`+0x08`): `request_layout` (`0x0b33_6d90`)
-///   - `fn2` (`+0x10`): `prepaint` (`0x0b33_7160`) -> `0x0cff_9900` -> reads `[rcx+0x20]`
-///     (`child_start + 0x20` = `self + 0x58` priority) -> calls `defer_draw` (`0x0b94_1280`).
+/// Verified against `2.0.102170` (`Drawable<Deferred>` `ElementObject` vtable
+/// `0x1759_cc68`, size `0x60`, align `0x8`):
+/// - `+0x00`: `drop_in_place` (`0x0b14_7b40`) — drops child `arena_ref` at `+0x38`
+///   and `meta` at `+0x50`; if state tag at `+0x00` is `1..=3`, decrements `Arc`
+///   at `+0x10` if non-null.
+/// - `+0x08`: `size` = `0x60`
+/// - `+0x10`: `align` = `0x8`
+/// - `+0x18`: `as_any` (`0x0b4f_fdc0`) -> `lea rax, [rcx + 0x38]`
+/// - `+0x20`: `request_layout` (`0x0b4f_fde0 -> 0x0b33_6d90`) -> calls `0x0cff_98a0`
+///   on `[self + 0x38]` (child `AnyElement`), transitions state tag `0 -> 1`.
+/// - `+0x28`: `prepaint` (`0x0b4f_fe00 -> 0x0b33_7160`) -> calls `0x0cff_9900`
+///   which reads child `AnyElement` (`+0x38..+0x58`) and `priority: u64` (`+0x58`)
+///   and passes them to `defer_draw` (`0x0b94_1280`), transitions state tag -> `3`.
+/// - `+0x30`: `paint` (`0x0b4f_fdf0 -> 0x0b33_6fc0`) -> requires state tag `3`.
+/// - `+0x38`: `layout_as_root` (`0x0b4f_fdd0 -> 0x0b33_6890`).
+///
+/// NOTE: Previous `rva_deferred_vt = 0x1759_cc80` was off by `+0x18`, which made
+/// `request_layout` (`+0x20`) jump to `layout_as_root` (`0x0b33_6890`, 4-arg)
+/// and crash with `0xC0000005` reading `0x309` at `0x0cf9_bcb4`.
 #[repr(C)]
 struct FakeArenaHeader {
     strong: std::sync::atomic::AtomicUsize,
@@ -74,14 +84,11 @@ static FAKE_DEFERRED_ARENA: FakeArenaHeader = FakeArenaHeader {
     _pad: [0; 7],
 };
 
-static mut DEFERRED_DROP_SCRATCH: [u8; 0x80] = [0; 0x80];
-
 /// Wraps an `AnySlot` in Discord's native `gpui::elements::deferred::Deferred`
 /// element with a high draw `priority` so it paints above Settings and other
 /// native `Deferred` layers.
 ///
 /// Returns `None` if `rva_deferred_vt == 0` or the input slot is invalid.
-#[allow(dead_code)]
 unsafe fn wrap_deferred_priority(
     base: usize,
     child: AnySlot,
@@ -93,23 +100,16 @@ unsafe fn wrap_deferred_priority(
     }
     let vt_ptr = base + vt_rva;
     let fake_arena = (&raw const FAKE_DEFERRED_ARENA) as usize;
-    let scratch = (&raw mut DEFERRED_DROP_SCRATCH) as usize;
-    let layout = std::alloc::Layout::from_size_align(0xc0, 16).ok()?;
+    let layout = std::alloc::Layout::from_size_align(0x60, 8).ok()?;
     let ptr = std::alloc::alloc_zeroed(layout);
     if ptr.is_null() {
         return None;
     }
-    // Offset `0x08`: non-null scratch pointer so `0x0b16_8b20` never null-derefs
-    // if the `Deferred` element is dropped while still in state `0`.
-    std::ptr::write_unaligned(ptr.add(0x08) as *mut usize, scratch);
-    // Offset `0x38`: `Deferred` inner payload (`AnyElement` at `+0x00`, `priority` at `+0x20`).
-    let inner = ptr.add(0x38);
-    std::ptr::write_unaligned(inner as *mut AnySlot, child);
-    std::ptr::write_unaligned(inner.add(0x20) as *mut u64, priority);
-    // Offset `0x68`: outer `Rc` pointer read by `0x0b16_8b20` (drop) -> `FAKE_DEFERRED_ARENA`.
-    std::ptr::write_unaligned(ptr.add(0x68) as *mut usize, fake_arena);
-    // Offset `0x98`: inner `Rc` pointer read by `0x0b14_7c10` (drop) -> `FAKE_DEFERRED_ARENA`.
-    std::ptr::write_unaligned(ptr.add(0x98) as *mut usize, fake_arena);
+    // Offset `0x00..0x38`: zeroed `DrawableState` (`tag = 0`, `Arc = null`).
+    // Offset `0x38..0x58`: inner child `AnyElement` (`arena_ref, data, vtable, meta`).
+    std::ptr::write_unaligned(ptr.add(0x38) as *mut AnySlot, child);
+    // Offset `0x58..0x60`: `priority: u64` passed as 5th arg to `defer_draw`.
+    std::ptr::write_unaligned(ptr.add(0x58) as *mut u64, priority);
     // Return outer `AnySlot` using `FAKE_DEFERRED_ARENA` (non-null, `active = 1`).
     Some(AnySlot([fake_arena, ptr as usize, vt_ptr, 0]))
 }
@@ -231,24 +231,25 @@ unsafe extern "C" fn layer_host_render_detour(
         stack_st.min_height = Some(Length::Px(0.0));
         stack_st.grow = Some(1.0);
         stack_st.shrink = Some(1.0);
-        // Temporarily revert to sibling mounting inside `Root` after
-        // `wrap_deferred_priority` (`0x1759_cc80`) caused an AV at
-        // `Discord-original.exe+0xcf9bcb4` (`rax=0x80`, `[rax+0x289]`).
-        // Next step: build a custom 6-slot `ElementObject` vtable calling
-        // `defer_draw` (`0x0b94_1280`) directly instead of faking Discord's
-        // `Deferred` struct layout.
+        // Wrap `modal_overlay` in Discord's native `Drawable<Deferred>` element
+        // (corrected `ElementObject` vtable `0x1759_cc68`, size `0x60`) with a high
+        // priority so `prepaint` calls `defer_draw` (`0x0b94_1280`) and paints AFTER
+        // Settings and other native `Deferred` layers.
+        let modal_layer = wrap_deferred_priority(base, modal_overlay, 1_000_000);
+        let used_deferred = modal_layer.is_some();
+        let top_elem = modal_layer.unwrap_or(modal_overlay);
         let wrapped = b.div_box(
             Some(true),
             Some(&stack_st),
             None,
-            vec![orig_elem, modal_overlay],
+            vec![orig_elem, top_elem],
         );
         if holds_element((&raw const wrapped) as usize) {
             std::ptr::write_unaligned(sret as *mut AnySlot, wrapped);
             let n = MODAL_PAINTS.fetch_add(1, Ordering::Relaxed) + 1;
             if n <= 10 {
                 crate::abi_log(format!(
-                    "[overlay] mounted global modal layer (#{n}) id={modal_id} deferred=false deferred_vt={:#x} orig={} wrapped={}",
+                    "[overlay] mounted global modal layer (#{n}) id={modal_id} deferred={used_deferred} deferred_vt={:#x} orig={} wrapped={}",
                     build::current().rva_deferred_vt,
                     format_any_slot(&orig_elem),
                     format_any_slot(&wrapped),
