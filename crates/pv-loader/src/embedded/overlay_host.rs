@@ -12,8 +12,10 @@
 //! - `r9`  (`cx`) = `*mut Context`
 //! - returns `sret` (`*mut AnySlot`) in `rax`.
 
-use super::gpui::{holds_element, record_root_redraw_context, AnySlot, Builders};
-use super::memory::is_writable;
+use super::gpui::{
+    holds_element, record_root_app_entity, record_root_redraw_context, AnySlot, Builders,
+};
+use super::memory::{is_writable, read_word};
 use super::style::{Length, Style};
 use crate::build;
 use crate::detour;
@@ -61,8 +63,32 @@ unsafe extern "C" fn layer_host_render_detour(
         if base == 0 {
             return;
         }
+    // Register the `Root` render context (called with `r9 = cx: &mut App` and
+    // `a1 = closure` where `*(a1 + 8)` is `&Entity<Root>`).
+    //
+    // `layer_host_render` (`0x0894_7000`) receives `cx` as `&mut gpui::App` directly,
+    // NOT `&mut gpui::Context<Root>`. So `cx + 0` / `cx + 8` do NOT hold `(app, entity)`.
+    // Instead:
+    // - `app` = `cx`
+    // - `entity` = `**(a1 + 8)` (`EntityId` = `(index: u32, version: u32)` at offset 0 of `Entity<Root>`).
         if cx != 0 {
-            record_root_redraw_context(base, cx);
+            let entity_ptr = read_word(a1 + 8).unwrap_or(0);
+            let entity_id = if entity_ptr != 0 {
+                read_word(entity_ptr).unwrap_or(0)
+            } else {
+                0
+            };
+            if hit <= 3 {
+                crate::abi_log(format!(
+                    "[overlay] root_render #{hit} app={cx:#x} a1+8={entity_ptr:#x} entity_id={entity_id:#x} (idx={} ver={})",
+                    entity_id as u32,
+                    (entity_id >> 32) as u32
+                ));
+            }
+            record_root_app_entity(base, cx, entity_id);
+            if (entity_id >> 32) == 0 {
+                record_root_redraw_context(base, cx);
+            }
         }
         if hit <= 3 {
             crate::abi_log(format!(

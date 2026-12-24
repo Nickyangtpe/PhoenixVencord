@@ -692,6 +692,14 @@ pub fn record_redraw_context(base: usize, cx: usize) {
 /// Records the top-level `Root` render context separately so that Settings
 /// (`DeveloperPage`) redraws never overwrite the `Root` entity used to refresh
 /// global modal overlays immediately on click.
+pub fn record_root_app_entity(base: usize, app: usize, entity: usize) {
+    if app != 0 && (entity >> 32) != 0 {
+        NOTIFY_BASE.store(base, Ordering::Release);
+        ROOT_APP.store(app, Ordering::Release);
+        ROOT_ENTITY.store(entity, Ordering::Release);
+    }
+}
+
 pub fn record_root_redraw_context(base: usize, cx: usize) {
     let Some(app) = read_word(cx + CX_APP_OFFSET) else {
         return;
