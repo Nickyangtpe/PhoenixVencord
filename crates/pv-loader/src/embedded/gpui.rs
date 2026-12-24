@@ -511,11 +511,23 @@ fn callback_rc_ptr(key: u64) -> usize {
     ptr
 }
 
+/// Returns the raw `(event, window, app)` arguments of the currently executing
+/// `on_click_trampoline` (if any), cleared when the trampoline returns.
+/// Used by sidebar tree-group child rows so clicking them can switch Discord's
+/// Settings view to `CARRIER` even when currently on a native Discord page.
+pub fn current_click_ctx() -> Option<(usize, usize, usize)> {
+    CLICK_CTX.with(|c| c.get())
+}
+
+thread_local! {
+    static CLICK_CTX: std::cell::Cell<Option<(usize, usize, usize)>> = const { std::cell::Cell::new(None) };
+}
+
 unsafe extern "C-unwind" fn on_click_trampoline(
     data: *const u64,
-    _event: usize,
-    _window: usize,
-    _app: usize,
+    event: usize,
+    window: usize,
+    app: usize,
 ) {
     let _ = std::panic::catch_unwind(|| {
         if data.is_null() {
@@ -529,7 +541,11 @@ unsafe extern "C-unwind" fn on_click_trampoline(
             "click trampoline key={key}"
         );
         if let Some(handler) = CLICK_HANDLER.get() {
-            handler(key);
+            CLICK_CTX.with(|c| {
+                let prev = c.replace(Some((event, window, app)));
+                handler(key);
+                c.set(prev);
+            });
         } else {
             pv_log!(
                 LogCategory::Ui,

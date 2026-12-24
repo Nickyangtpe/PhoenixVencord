@@ -236,44 +236,91 @@ pub fn validate_row_vtable(vt: &RowVtable) -> bool {
 
 type CallFn = unsafe extern "C-unwind" fn(usize, usize, usize, usize) -> usize;
 
-/// Wrapper vtable for the collapsible `Vencord Settings` header row.
-/// Clicking it toggles `sidebar::is_vencord_expanded()` and triggers a redraw.
-pub fn toggle_wrapper_vtable(client_vt: RowVtable) -> Option<&'static RowVtable> {
-    if !validate_row_vtable(&client_vt) {
+/// Invokes Discord's original sidebar row `FnMut` callback (`CLIENT_CALLS[1]`) with
+/// the given cloned `CARRIER` captures buffer and `(window, app)` context so that
+/// clicking a `kind = 4` tree child row switches Settings to `CARRIER` without
+/// dropping the captures buffer (`CLIENT_CALLS[0]` is `FnOnce::call_once` and drops!).
+pub unsafe fn invoke_client_row_click(
+    captures_ptr: usize,
+    window: usize,
+    app: usize,
+) -> bool {
+    let target = CLIENT_CALLS[1].load(Ordering::Acquire);
+    if target == 0 || captures_ptr == 0 || window == 0 || app == 0 {
+        return false;
+    }
+    let f: CallFn = std::mem::transmute(target);
+    let _ = f(captures_ptr, window, app, 0);
+    true
+}
+
+/// Wrapper vtable for a collapsible Settings sidebar category header row.
+/// Clicking it toggles that category's expanded state and triggers a redraw.
+pub fn category_toggle_wrapper_vtable(
+    client_vt: RowVtable,
+    cat: u8,
+) -> Option<&'static RowVtable> {
+    if !validate_row_vtable(&client_vt) || cat >= 2 {
         return None;
     }
     let _ = CLIENT_VTABLE_LOCK.set(client_vt);
     for (slot, &addr) in client_vt.calls.iter().enumerate() {
         let _ = CLIENT_CALLS[slot].compare_exchange(0, addr, Ordering::AcqRel, Ordering::Acquire);
     }
-    static TOGGLE_VT: OnceLock<RowVtable> = OnceLock::new();
-    let vt = TOGGLE_VT.get_or_init(|| RowVtable {
+    static CAT_TOGGLE_VTS: [OnceLock<RowVtable>; 2] = [const { OnceLock::new() }; 2];
+    let vt = CAT_TOGGLE_VTS[cat as usize].get_or_init(|| RowVtable {
         drop: client_vt.drop,
         size: client_vt.size,
         align: client_vt.align,
-        calls: [
-            forward_toggle::<0> as *const () as usize,
-            forward_toggle::<1> as *const () as usize,
-            forward_toggle::<2> as *const () as usize,
-        ],
+        calls: match cat {
+            0 => [
+                forward_cat_toggle::<0, 0> as *const () as usize,
+                forward_cat_toggle::<0, 1> as *const () as usize,
+                forward_cat_toggle::<0, 2> as *const () as usize,
+            ],
+            _ => [
+                forward_cat_toggle::<1, 0> as *const () as usize,
+                forward_cat_toggle::<1, 1> as *const () as usize,
+                forward_cat_toggle::<1, 2> as *const () as usize,
+            ],
+        },
     });
     Some(vt)
 }
 
-unsafe extern "C-unwind" fn forward_toggle<const SLOT: usize>(
+unsafe extern "C-unwind" fn forward_cat_toggle<const CAT: u8, const SLOT: usize>(
     _data: usize,
-    _window: usize,
-    _app: usize,
+    window: usize,
+    app: usize,
     _fourth: usize,
 ) -> usize {
     let _ = std::panic::catch_unwind(|| {
-        let next = super::sidebar::toggle_vencord_expanded();
-        crate::abi_log(format!(
-            "[emb] sidebar toggle clicked: slot={SLOT} expanded={next}"
-        ));
-        super::gpui::notify_redraw();
+        if let Some(cat) = super::sidebar::SidebarCategory::of_number(CAT) {
+            let next = cat.toggle();
+            if next {
+                let pages = cat.pages();
+                let current = SELECTION.current();
+                if !current.is_some_and(|p| pages.contains(&p)) {
+                    if let Some(&first) = pages.first() {
+                        SELECTION.select(Some(first));
+                        super::sidebar::try_switch_to_carrier_with_window_app(window, app);
+                    }
+                }
+            }
+            crate::abi_log(format!(
+                "[emb] sidebar category toggle clicked: cat={cat:?} slot={SLOT} expanded={next}"
+            ));
+            super::gpui::notify_redraw();
+        }
     });
     0
+}
+
+/// Wrapper vtable for the collapsible `Vencord Settings` header row.
+/// Clicking it toggles `sidebar::is_vencord_expanded()` and triggers a redraw.
+#[allow(dead_code)]
+pub fn toggle_wrapper_vtable(client_vt: RowVtable) -> Option<&'static RowVtable> {
+    category_toggle_wrapper_vtable(client_vt, 1)
 }
 
 unsafe extern "C-unwind" fn forward<const PAGE: u8, const SLOT: usize>(
@@ -294,6 +341,14 @@ unsafe extern "C-unwind" fn forward<const PAGE: u8, const SLOT: usize>(
             "sidebar row clicked page={PAGE} slot={SLOT} resolved={page:?} data={data:#x}"
         );
         SELECTION.select(page);
+        if page.is_none()
+            || page.is_some_and(|p| {
+                !super::sidebar::SidebarCategory::Appearance.pages().contains(&p)
+                    && !super::sidebar::SidebarCategory::Other.pages().contains(&p)
+            })
+        {
+            super::sidebar::collapse_all_categories();
+        }
     });
     let target = CLIENT_CALLS[SLOT].load(Ordering::Acquire);
     if target == 0 {

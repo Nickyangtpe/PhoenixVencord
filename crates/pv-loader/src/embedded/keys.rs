@@ -40,6 +40,7 @@ pub const KEY_BACKUP_EXPORT: u64 = 227;
 pub const KEY_BACKUP_IMPORT: u64 = 228;
 pub const KEY_PLUGIN_SEARCH_FOCUS: u64 = 229;
 pub const KEY_PLUGIN_SEARCH_CLEAR: u64 = 230;
+pub const KEY_SIDEBAR_CAT_BASE: u64 = 231; // + 0..=1 (Appearance, Other)
 
 // ---------------------------------------------------------------------------
 // MCP single controls (240..=299)

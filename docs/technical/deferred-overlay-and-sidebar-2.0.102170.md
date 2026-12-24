@@ -125,6 +125,8 @@
   - `*(u64*)(base + 0x840 * idx + 0x40)` 升序排列（`2112 == 0x840`, `+64 == +0x40`）。
   - 數值愈大愈晚繪製（壓在愈上層），因此 `wrap_deferred_priority(base, modal_overlay, 1_000_000)` 確實能將彈窗排在所有低於 `1_000_000` 的延遲層之後繪製。
 - **待實機視覺確認 → 已確認解決（2026-12-25）**：使用者回報「彈窗問題已解決」。
+- **待實機確認 → 已確認解決（2026-12-25）**：使用者回報「訊息刪除也沒問題」。
+  - **已知次要殘留（低優先級，暫緩，見 `pasted-image-3.png`）**：當某日期底下的訊息已全部清空時，畫面仍可能殘留該日期分隔線（例如 `十二月 25, 2026`）。目前不影響主要刪除紀錄功能，先記為待辦稍後處理。
 
 ## 5. 本地客戶端自刪（`pending_delete_record` + `sub_14C831880`）逆向發現（`2.0.102170`）
 
@@ -158,7 +160,17 @@
     - 被 `pending_delete_record` 於 `0x0c83_22fb` 呼叫；非 `tag == 2` 時於 `0x0c83_162f` 呼叫 `sub_14C7B2A30`（`MESSAGE_UPDATE`）或於 `0x0c83_169e` 呼叫 `sub_14C1BAD40` 並接 `sub_14C67EB40(client, {9, channel_id}, 0)`。
 - **結論與驗證（推論 -> 待實機 hook 驗證）**：
   - 使用者的判斷完全正確：抑制 `pending_delete_record` 加上丟棄 Gateway `MESSAGE_DELETE` 之後，本地 UI 訊息仍被移除的關鍵原因正是 **REST 刪除成功後直接呼叫 `sub_14C831880`（進而呼叫 `sub_14C62E750` 移除 store 並派發 `0x1c` 刪除事件與 UI 重繪）**。
-  - **已實作 `local_delete_apply` detour（2026-12-25，待實機驗證）**：
+  - **`idat.exe` 重建與偽 C++ 精確契約確認（2026-12-25，`local/notes/ida_re_102170_del_and_sidebar.c`）**：
+    - 移除損壞的 `local/ida/discord-2.0.102170.i64` 後，以 `idat.exe -A -a -c -o...` 重建成功（`3,435,651,871` bytes），不再出現 error code 4。
+    - `sub_14C831880(client, channel_id, message_id)`（`0x14c831880..0x14c831927`）精確偽 C++：
+      1. `sub_14C1AB1B0(client, &ev1{tag=1, channel_id, +0x18=11}, 1, &channel_id, &message_id, &off_157F45E00)`
+      2. `sub_14C62E750(client, channel_id, message_id)`
+      3. `sub_14C67EB40(client, &ev9{tag=9, channel_id}, 0)`
+      4. `return sub_14C650DD0(client, &{0x800000000000000e})`
+    - `sub_14C62E750(client, channel_id, message_id)`（`0x14c62e750..0x14c62e888`）精確偽 C++：
+      - 鎖住 `*(client) + 35624`（`+0x8b28`），從 `*(client) + 35632`（`+0x8b30`）以 `sub_14EFD9730` 移除訊息；若移除成功（`v8 != nullptr`），配置 `168` bytes 事件（`tag = 28 = 0x1c`, `+8 = channel_id`, `+16 = message_id`）交給 `sub_14C61D0B0(client, &event)`。
+    - `sub_14806CDDB`（`caller_806d0f1`）與 `sub_14A3456EF`（`caller_a3459fd`）在 `v30 == -1`（沒有編輯/替代 payload，即純刪除成功）時皆呼叫 `sub_14C831880(client, channel_id, message_id)`；而 `sub_145FF1959`（`caller_5ff22a9`）與 `sub_146CEB9D0` 在 HTTP 請求成功且 `v80 == -1` / `v129 == -1` 時直接呼叫 `sub_14C831880`。
+  - **已實作 `local_delete_apply` detour（2026-12-25，commit `0097ae4`，待實機驗證）**：
     - `crates/pv-loader/src/build.rs`：新增 `rva_local_delete_apply`、`local_delete_apply_prologue`（19 bytes）、`local_delete_apply_sig`（32 bytes），填入 `PROFILE_102170 = 0x0c83_1880` 與 `PROFILE_101989 = 0x0c82_fb40`。
     - `crates/pv-loader/src/lib.rs`：新增 `should_suppress_local_delete` / `encode_local_delete_apply_detour` / `install_local_delete_apply_hook`；當 `messageLogger` 啟用且 `logDeletes && !ignoreSelf` 時，直接呼叫 `message_logger_ui::mark_deleted(message_id)` 並 `ret` 跳過整個 `sub_14C831880`，保留本地 UI 訊息並立即標紅。
     - 備註：已確認 `0x0c82_ef40` 是 `2.0.101989` 的 **file offset**，轉換成 RVA 後為 **`0x0c82_fb40`**。
@@ -182,4 +194,73 @@
     - `+0x38..+0x50`: `[rbp+0x1cd0..0x1ce8]`（來自 `0x25623b`）
     - `+0x50`: 指向 heap 上 `0xa8` bytes boxed `ListItem`（父列本體）
   - **關鍵發現**：`kind = 4` 與 `kind = 5` **已經是在 `list_call_fn`（`sidebar.rs`）內直接組合好原生 `Div`（垂直導線/縮排）並推入 `ListItem` Vec 的**，而不是在後面由單一 renderer 統一畫出來。
-  - **下一步**：反組譯 `0x175632..0x175732` 與 `0x175480` 前方的樣式呼叫，確認原生垂直導線與展開/收合箭頭是在 `kind = 4` 還是 `kind = 5` 裡掛進 `Div` 的，並找出 `sub_1401754EB` 中 `[vtable + 0x110]` / `[vtable + 0x118]` 的實作函式，以決定用原生 `KIND_OPEN_ROW = 5` 還是複製同樣的 `Div` 樹狀導線來實作「`Vencord`、`Plugins` 獨立 + 原生可折疊分類群組（含 `Other`: `MCP`、`Logging`）」。
+- **`idat.exe` 偽 C++ 確認 `ListItem` drop 與 `kind = 4` 契約（2026-12-25，`local/notes/ida_re_102170_listitem_drop.c`、`ida_re_102170_del_and_sidebar.c`）**：
+  - `sub_1401F6527`（`0x1401f6527..0x1401f6666`）對 `kind = *(_DWORD *)a1` 的 drop 分派：
+    - `kind = 2` / `3`（`case 0/1`）：drop `+0x08` 處 `SharedString`。
+    - **`kind = 4`（`case 2`）：呼叫 `sub_1401EF876(a1 + 8)` drop 32-byte `AnyElement`（`+0x08..+0x27`）。**
+    - `kind = 5`（`case 3`, `KIND_OPEN_ROW`）：drop `+0x38` `SharedString`、`+0x08`、`+0x50`（boxed `ListItem`）、`+0x20`。
+    - `kind = 0` / `1` / `7`（`case 4`）：drop `+0x08`、`+0x20`、`+0x70`、`+0x38`、`+0x50`。
+  - `0x14017594c..0x140175978` 確認 `kind = 4` 的記憶體佈局：`+0x00 = 4u32`、`+0x08..+0x27 = into_any(Div)`（`AnySlot`, 32 bytes）。
+  - `0x1413_8d78` vs `0x1413_8da8` 區分確認：`PROFILE_102170.rva_row_vtable = 0x1413_8d78`（`size = 0x60, align = 0x8`）才是外層 `ListItem` 的 row vtable；`0x1413_8da8` 是 `size = 0x20` 的內層閉包 vtable。
+  - 確認 `2.0.102170` 內建 SVG 圖示資源存在：`icons/ChevronSmallDown.svg`、`icons/ChevronSmallRight.svg`、`icons/PaintPalette.svg`、`icons/MoreHorizontal.svg`。
+- **已實作第一版原生 `kind = 4` 可折疊分類側欄（2026-12-25，待實機視覺驗證）**：
+  - `crates/pv-loader/src/embedded/keys.rs`：新增 `KEY_SIDEBAR_CAT_BASE = 231`（`+ 0..=1`）。
+  - `crates/pv-loader/src/embedded/pages/mod.rs`：點擊分類標題切換 `SidebarCategory::toggle()` 並呼叫 `notify_redraw()`。
+  - `crates/pv-loader/src/embedded/sidebar.rs`：
+    - `Vencord` 與 `Plugins` 保持獨立不折疊（`build_page_row`）。
+    - `Appearance`（`Themes`）與 `Other`（`MCP`, `Logging`, `Updater`, `Cloud`, `Backup & Restore`, `Patch Helper`）使用 **原生 `kind = 4`（`AnyElement` / `Builders::div_box`）** 分類標題列，搭配 Discord 內建 SVG 圖示與 `ChevronSmallDown`/`ChevronSmallRight`（不使用假 Unicode 箭頭）。
+    - 展開時（或目前選取頁屬於該分類時）子項先使用原生 `build_page_row` 確保從任意原生設定頁點擊皆可安全切換至 `CARRIER = 17`；待進一步實機驗證後再視需求加上左側垂直導線縮排容器（`KIND_OPEN_ROW = 5`）。
+- **實機視覺對照修正方向（2026-12-25，`pasted-image-1.png` vs `pasted-image-2.png`）**：
+  - 使用者回饋第一版外觀與原生仍不同：
+    - **目前版本（`pasted-image-1.png`）**：分類標題右側多了 `Chevron` 箭頭，子項仍帶有圖示且無左側垂直導線與縮排，看起來像平級項目。
+    - **Discord 原生樣式（`pasted-image-2.png`，「帳號」群組）**：
+      1. **父列（分類標題）**：與一般原生側欄列相同（圖示 + 標籤 + 選取/懸停圓角深灰底），**右側無箭頭/chevron**。
+      2. **子列（展開後項目）**：
+         - **純文字（無圖示）**。
+         - **向右縮排**對齊父列文字起點。
+         - **左側垂直導線（約 `2px` 寬）**：未選取子列區段為暗灰色，**目前選取子列區段為亮白色**，文字同步高亮為白色。
+  - **下一步實作方案 → 已實作第二版（2026-12-25，待實機視覺驗證）**：
+    - `crates/pv-loader/src/embedded/gpui.rs`：在 `on_click_trampoline` 期間透過 `thread_local!` `CLICK_CTX` 提供 `current_click_ctx() -> Option<(event, window, app)>`。
+    - `crates/pv-loader/src/embedded/selection.rs`：新增 `invoke_client_row_click(captures_ptr, event, window, app)`，呼叫 `CLIENT_CALLS[0]` 切換至 `CARRIER = 17`。
+    - `crates/pv-loader/src/embedded/pages/mod.rs`：點擊 `KEY_TAB_BASE + page` 時呼叫 `sidebar::try_switch_to_carrier_from_click()`。
+    - `crates/pv-loader/src/embedded/sidebar.rs`：
+      - 快取一份擁有獨立 Arc refcount 的 `CARRIER_CAPTURES`（僅在 `donor.captures` 指標改變時重新 clone，避免每幀增加 refcount）。
+      - 父列（`Appearance`, `Other`）：**移除右側 `Chevron`**，維持原生列外觀（圖示 + 標籤 + 選取時圓角深灰底 `#313338`、`radius=8`、`height=34`）。
+      - 子列（`build_category_child_item`）：`kind = 4`（`AnyElement`）、**純文字（無圖示）**、向左對齊父列文字起點（`padding_left=18, gap=16`）、**左側 `2px` 連續垂直導線（`#3f4147`）**，目前選取子列內嵌居中 `2px × 22px` **亮白指示條（`#f2f3f5`, `radius=1`）**並將文字高亮為 `#f2f3f5`。
+- **第二版實機回報與進一步原生逆向（2026-12-25，尚未寫入程式碼）**：
+  - 使用者明確要求「**我要的完全原生而不是你自己模仿製做**」（第二版未 commit 的 `kind = 4` 仿製 `div_box` 仍留於 working tree：`gpui.rs`、`keys.rs`、`pages/mod.rs`、`selection.rs`、`sidebar.rs`）。
+  - 為此針對 `2.0.102170` 完整反編譯並反組譯原生群組建構鏈（`local/notes/ida_re_102170_17299A_full.c`、`ida_re_102170_open_row.c`、`ida_re_102170_native_rail.c`、`ida_re_102170_subnav_detail.c`、`ida_re_102170_listitem_render.c`），已確認以下精確契約（**觀察**）：
+    1. **`KIND_OPEN_ROW = 5`（`0xa8` bytes，於 `sub_14017299A` lines `1855..1940` 建構）**：
+       - `+0x00`: `u32 = 5`
+       - `+0x08`: 24B `Vec`（由 `sub_1400042F0` drop）
+       - `+0x20`: 24B `Vec<AnyElement>`（由 `sub_140004660` drop）
+       - `+0x38`: 24B `SharedString`（由 `sub_14BA538C0` drop）
+       - `+0x50`: `Box<ListItem>`（**必須以 Discord 原生 allocator `sub_1469901C0(168, 8)` 配置**，因為 `sub_1401E21F4` 會以 `sub_146990220(ptr, 168, 8)` 釋放）
+       - `+0x68` / `+0x88`: 由 `sub_14E56FD8C` → `sub_14DEC700A` 與 `sub_140216B09` 填入的展開狀態/子容器資料。
+    2. **導線與子列建構器 `sub_14964DFCD`（`0x14964dfcd..0x14964ef64`）→ `sub_14E73FEDD` → `sub_14E78FB1B`**：
+       - 透過 `sub_14A0F778A()` 檢查是否有 override vtable（stock binary 為 `null`，走原生預設樣式）。
+       - **Density 查表常數（`sub_14AE6DCD0(&off_1572F1818)` 回傳 `0..3`，乘上 `sub_14D3B64C0(&off_1572EBF78)` scale）**：
+         - `0x1572f8f2c`: `(2.0, 4.0, 6.0, 10.0)` → `+0x198`（`padding_top` via `sub_14A5C6EC0`）
+         - `0x1572f8f38`: `(10.0, 12.0, 14.0, 12.0)` → `+0x1a8`（`padding_bottom` via `sub_14B1E9C70`）
+         - `0x1572f8f44`: `(12.0, 16.0, 20.0, ...)` → `+0x1b8/+0x1c0`（`gap` via `sub_14B1E3FF0`）
+         - `0x1572f904c`: `(15.0, 17.0, 19.0, 6.0)` → `+0x230`（`margin_left` via `sub_14B1E9AC0`）
+       - **導線軌道（`"{}-thumb"` / `"{}-thumb-height"`）**：
+         - 外層軌道：`min_w = 0`（`+0x1f8` via `sub_14B525140`）、`w` / `h`（`+0x1e8` / `+0x1f0` via `sub_14B1E99A0` / `sub_14B1E9750`）、`radii = full`（`+0x130..0x148` via `sub_14B1EA530`）、bg token `[rax + 0xb0]`（`sub_14B525FA0`）。
+         - 內層滑塊（active thumb）：`position: absolute`（`+0x275 = 1` via `sub_14CFFF700`）、`inset_left = 0`（`+0x1e0 = 0` via `sub_14CFFF5C0`）、`inset_top`（`+0x1c8` via `sub_14B1E9EE0`）、`w` / `h`、圓角 `0x1541154b0`（`sub_14B524AD0`）、bg token `[rax + 0x6ac]`（`sub_14B525FA0`）。
+       - **子列容器（`"{}-rows"`）**：`flex_grow = 1.0, flex_shrink = 1.0, flex_basis = auto`（`sub_14B807340`）、`min_w = 0`（`sub_14B5229A0`）、`flex`（`+0x277 = 1` via `sub_14B8072D0`）、`flex_col`（`+0x278 = 1` via `sub_14B522B90`），再由 `sub_14E73FEDD` → `sub_14E78FB1B` 逐一建構純文字子列。
+       - **關鍵顏色與字型 token**：未選取文字取 `[v13 + 2768]`、選取文字取 `[v11 + 1708]`；子列字型大小 `18`（`sub_14B5272E0`）、顏色寫入 `+0x88`（`sub_14B5271E0`）。
+    3. **已實作原生替換（2026-12-25，待實機視覺對照 `pasted-image-2.png`）**：
+       - 已移除 `crates/pv-loader/src/embedded/sidebar.rs` 中未 commit 的 `kind = 4` 仿製 `build_category_header_item` / `build_category_child_item`。
+       - 父列（`Appearance`, `Other`）改為 `build_category_row`：呼叫 `rva_row_builder` 搭配 `category_toggle_wrapper_vtable`（`selection.rs`），完全使用 Discord 原生列建構器與外觀（無右側 chevron）。
+       - 子列群組改為 `build_category_children_item`：單一 `kind = 4` 容器對齊 `sub_14964DFCD` + `sub_14E73FEDD` + `sub_14E78FB1B` 結構（`margin_left = 17`、`padding = [4, 0, 12, 0]`、`gap = 17`；左側 `2px` 導線軌道 + absolute `2px × 20px` 亮白滑塊；右側 `{}-rows` 欄 `gap = 16` 放置 `20px` 純文字子列，`text_size = 14`, `WEIGHT_MEDIUM`）。
+       - **點擊閃退與高光根因修復（2026-12-25）**：
+         - **閃退根因（`0xC0000005` @ `0x14b927de3`）**：反組譯 `row_vtable` (`0x154138d78`) 確認 `calls[0]` (`0x140250f90`) 是 `FnOnce::call_once`（呼叫 `0x140242e50` 後 `jmp 0x14007a380` 釋放 captures），而 **`calls[1]` (`0x140242e50`) 才是 `FnMut::call_mut(captures_ptr, window, app)`**。原本 `invoke_client_row_click` 誤用 `CLIENT_CALLS[0]` 且把 `(event, window, app)` 當作 `(window, app)` 傳入，導致 `sub_140242E50` 把 `event` 當成 `window`（`sub_14B927DA0(event + 0x58, ...)`）讀取無效記憶體閃退，且釋放 `CARRIER_CAPTURES`。已改為呼叫 `CLIENT_CALLS[1](captures_ptr, window, app, 0)`。
+         - **高光與展開行為修正**：`forward_cat_toggle` 展開類別時若目前頁面不屬於該類別，同步選取該類別第一頁並切換至 `CARRIER = 17`；`extend_sidebar_list` 改用 `cat.is_expanded()`（不再因 `contains_active` 強制鎖死展開，允許收合）；`build_category_row` 已將 `selected = contains_active` 傳入原生 `rva_row_builder`。
+       - **原生雙通道展開／收合動畫與 Backup 放回 Other（2026-12-25）**：
+         - **逆向原生動畫參數（`sub_14017299A` + `0x15412af28` / `0x15412af88`）**：
+           - 透過 `sub_14ACF52F0` 兩組 `Transition` 參數結構確認 Discord 原生同時對外層裁切容器驅動兩條獨立動畫：
+             1. **高度（`0x15412af28`）**：`200ms`（`0x0bebc200` ns = `200_000_000` ns）、`ease_in_out`（tag `3`），由 `0.0` 插值至完整高度並搭配 `overflow: clip`。
+             2. **透明度（`0x15412af88`）**：`150ms`（`0x08f0d180` ns = `150_000_000` ns）、`80ms` delay（`0x04c4b400` ns = `80_000_000` ns）、`ease_in_out`（tag `3`），透過 `sub_14A44D502` / `sub_14B5251B0` 寫入 `StyleRefinement +0x100/+0x104`（`OPACITY`）。
+           - 已在 `build_category_children_item` 改為雙層結構（外層 `clip + height + opacity` 包裹完整尺寸內層 `inner`），以 `ease_in_out_cubic`（`200ms` 高度 + `80ms` 延遲 `150ms` 淡入／`120ms` 淡出）精確還原 Discord 原生平滑展開與收合動態。
+         - **分組調整**：`Backup & Restore` 放回 `Other`（`Logging`, `Cloud`, `Backup & Restore`, `Patch Helper`）；獨立頂層列為 `Vencord`、`Plugins`、`MCP`、`Updater`。
+       - 驗證：`cargo test -p pv-loader -- --test-threads=1` 95 passed / 0 failed；`cargo build --release -p pv-loader -p pv-inject` 成功並同步至 `local/PhoenixVencord-Beta/` 與 `local/iso-bundle/`（`pv_loader.dll` `4,540,928` bytes、`pv-inject.exe` `723,968` bytes）。

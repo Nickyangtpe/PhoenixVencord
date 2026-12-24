@@ -590,10 +590,22 @@ fn handle_click(key: u64) {
             PLUGIN_SEARCH_FOCUSED.store(true, Ordering::Release);
             notify_redraw();
         }
+        k if (KEY_SIDEBAR_CAT_BASE..KEY_SIDEBAR_CAT_BASE + 2).contains(&k) => {
+            if let Some(cat) = super::sidebar::SidebarCategory::of_number((k - KEY_SIDEBAR_CAT_BASE) as u8) {
+                let next = cat.toggle();
+                crate::abi_log(format!(
+                    "[emb] sidebar category toggled: cat={cat:?} expanded={next}"
+                ));
+                notify_redraw();
+            }
+        }
         k if (KEY_TAB_BASE + 1..=KEY_TAB_BASE + 9).contains(&k) => {
             if let Some(page) = VencordPage::of_number((k - KEY_TAB_BASE) as u8) {
                 FILTER_DROPDOWN_OPEN.store(false, Ordering::Release);
                 SELECTION.select(Some(page));
+                // If triggered from a sidebar `kind = 4` tree child row while on a
+                // native Discord page, switch Discord's Settings view to `CARRIER`.
+                super::sidebar::try_switch_to_carrier_from_click();
                 pv_log!(
                     LogCategory::Settings,
                     LogLevel::Debug,

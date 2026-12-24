@@ -7,12 +7,15 @@
 //! `docs/technical/embedded-gpui-settings-2.0.101652.md` §1 for differences from
 //! upstream Vencord's `aboveNitro` placement).
 
-use super::gpui::SharedString;
+use super::gpui::{current_click_ctx, AnySlot, Builders, SharedString};
+use super::keys::KEY_TAB_BASE;
 use super::memory::{is_readable, read_u16, read_u32, read_u8, read_word};
 use super::selection::{
-    read_and_validate_row_vtable, wrapper_vtable, RowVtable, VencordPage, CAPTURES_SIZE, CARRIER,
-    CLIENT_PAGES, SELECTION,
+    invoke_client_row_click, read_and_validate_row_vtable, wrapper_vtable, RowVtable, VencordPage,
+    CAPTURES_SIZE, CARRIER, CLIENT_PAGES, SELECTION,
 };
+use super::style::{Hsla, Length, Style, ALIGN_CENTER, WEIGHT_MEDIUM};
+use std::sync::Mutex;
 use super::stub::{
     alloc_near, encode_call_patch, encode_list_call_entry, encode_list_call_entry_direct,
 };
@@ -35,6 +38,7 @@ const MAX_ITEMS: usize = 512;
 const KIND_PAGE_0: u32 = 0;
 const KIND_PAGE_1: u32 = 1;
 const KIND_HEADING: u32 = 2;
+const KIND_ELEMENT: u32 = 4;
 const KIND_OPEN_ROW: u32 = 5;
 const KIND_DIVIDER: u32 = 7;
 
@@ -69,26 +73,260 @@ type CloneWeakFn = unsafe extern "C-unwind" fn(usize, usize) -> usize;
 
 static BASE_ADDR: AtomicUsize = AtomicUsize::new(0);
 static LOGGED_ONCE: AtomicBool = AtomicBool::new(false);
-/// Default collapsed state for future native tree-group (`KIND_OPEN_ROW = 5`) integration.
-#[allow(dead_code)]
-static VENCORD_EXPANDED: AtomicBool = AtomicBool::new(false);
+/// Lifetime-safe owned copy of a `CARRIER` `CapturesBuf` so clicking a `kind = 4`
+/// tree child row can switch Discord's Settings view to `CARRIER = 17` even when
+/// the user is currently viewing a native Discord page.
+/// Only re-cloned when the source `donor.captures` pointer changes to avoid bumping
+/// Arc refcounts on every render frame.
+static CARRIER_CAPTURES: Mutex<Option<(usize, Box<CapturesBuf>)>> = Mutex::new(None);
 
-#[allow(dead_code)]
+fn cache_carrier_captures(base: usize, donor_captures: usize) {
+    let Ok(mut guard) = CARRIER_CAPTURES.lock() else {
+        return;
+    };
+    if guard.as_ref().is_some_and(|(src, _)| *src == donor_captures) {
+        return;
+    }
+    let mut buf = Box::new(CapturesBuf([0u8; CAPTURES_SIZE]));
+    if clone_captures(base, donor_captures, &mut buf) {
+        *guard = Some((donor_captures, buf));
+    }
+}
+
+/// Switches Discord's Settings view to `CARRIER = 17` using an explicit `(window, app)` pair.
+pub fn try_switch_to_carrier_with_window_app(window: usize, app: usize) {
+    if window == 0 || app == 0 {
+        return;
+    }
+    let cap_ptr = CARRIER_CAPTURES
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|(_, b)| (b.as_ref() as *const CapturesBuf) as usize))
+        .unwrap_or(0);
+    if cap_ptr == 0 {
+        return;
+    }
+    unsafe {
+        let _ = invoke_client_row_click(cap_ptr, window, app);
+    }
+}
+
+/// Switches Discord's Settings view to `CARRIER = 17` if called from a `kind = 4`
+/// sidebar tree child row click handler (`current_click_ctx()` is `Some`).
+pub fn try_switch_to_carrier_from_click() {
+    let Some((_event, window, app)) = current_click_ctx() else {
+        return;
+    };
+    try_switch_to_carrier_with_window_app(window, app);
+}
+/// Default collapsed state for each collapsible Settings sidebar category.
+/// Standalone rows (`Vencord`, `Plugins`) are never collapsed.
+static CAT_APPEARANCE_EXPANDED: AtomicBool = AtomicBool::new(false);
+static CAT_OTHER_EXPANDED: AtomicBool = AtomicBool::new(false);
+
 pub fn is_vencord_expanded() -> bool {
-    VENCORD_EXPANDED.load(Ordering::Acquire)
+    CAT_OTHER_EXPANDED.load(Ordering::Acquire)
 }
 
 #[allow(dead_code)]
 pub fn set_vencord_expanded(expanded: bool) {
-    VENCORD_EXPANDED.store(expanded, Ordering::Release);
+    CAT_OTHER_EXPANDED.store(expanded, Ordering::Release);
 }
 
-#[allow(dead_code)]
 pub fn toggle_vencord_expanded() -> bool {
-    let next = !VENCORD_EXPANDED.load(Ordering::Acquire);
-    VENCORD_EXPANDED.store(next, Ordering::Release);
+    let next = !CAT_OTHER_EXPANDED.load(Ordering::Acquire);
+    CAT_OTHER_EXPANDED.store(next, Ordering::Release);
     next
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SidebarCategory {
+    Appearance = 0,
+    Other = 1,
+}
+
+impl SidebarCategory {
+    pub const fn label(self) -> &'static str {
+        match self {
+            SidebarCategory::Appearance => "Appearance",
+            SidebarCategory::Other => "Other",
+        }
+    }
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            SidebarCategory::Appearance => "vencord_cat_appearance",
+            SidebarCategory::Other => "vencord_cat_other",
+        }
+    }
+
+    pub const fn icon_priorities(self) -> &'static [u8] {
+        match self {
+            SidebarCategory::Appearance => &[11, 16, CARRIER],
+            SidebarCategory::Other => &[16, CARRIER],
+        }
+    }
+
+    pub const fn pages(self) -> &'static [VencordPage] {
+        match self {
+            SidebarCategory::Appearance => &[VencordPage::Themes],
+            SidebarCategory::Other => &[
+                VencordPage::Logging,
+                VencordPage::Cloud,
+                VencordPage::Backup,
+                VencordPage::PatchHelper,
+            ],
+        }
+    }
+
+    pub fn is_expanded(self) -> bool {
+        match self {
+            SidebarCategory::Appearance => CAT_APPEARANCE_EXPANDED.load(Ordering::Acquire),
+            SidebarCategory::Other => CAT_OTHER_EXPANDED.load(Ordering::Acquire),
+        }
+    }
+
+    pub fn set_expanded(self, expanded: bool) {
+        match self {
+            SidebarCategory::Appearance => CAT_APPEARANCE_EXPANDED.store(expanded, Ordering::Release),
+            SidebarCategory::Other => CAT_OTHER_EXPANDED.store(expanded, Ordering::Release),
+        }
+    }
+
+    pub fn toggle(self) -> bool {
+        let next = !self.is_expanded();
+        self.set_expanded(next);
+        if next {
+            collapse_other_categories(self);
+        }
+        next
+    }
+
+    pub const fn of_number(n: u8) -> Option<Self> {
+        match n {
+            0 => Some(SidebarCategory::Appearance),
+            1 => Some(SidebarCategory::Other),
+            _ => None,
+        }
+    }
+}
+
+/// Collapses all sidebar categories (used when selecting a standalone/native page).
+pub fn collapse_all_categories() {
+    CAT_APPEARANCE_EXPANDED.store(false, Ordering::Release);
+    CAT_OTHER_EXPANDED.store(false, Ordering::Release);
+}
+
+/// Collapses every category except `keep` (accordion auto-collapse).
+pub fn collapse_other_categories(keep: SidebarCategory) {
+    for cat in SIDEBAR_CATEGORIES {
+        if cat != keep {
+            cat.set_expanded(false);
+        }
+    }
+}
+
+struct AnimState {
+    target: bool,
+    start_ms: u64,
+    from_h: f32,
+    from_o: f32,
+    cur_h: f32,
+    cur_o: f32,
+}
+
+impl AnimState {
+    const fn zero() -> Self {
+        Self {
+            target: false,
+            start_ms: 0,
+            from_h: 0.0,
+            from_o: 0.0,
+            cur_h: 0.0,
+            cur_o: 0.0,
+        }
+    }
+}
+
+static CAT_APPEARANCE_ANIM: Mutex<AnimState> = Mutex::new(AnimState::zero());
+static CAT_OTHER_ANIM: Mutex<AnimState> = Mutex::new(AnimState::zero());
+
+fn now_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
+fn ease_in_out_cubic(t: f32) -> f32 {
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+    }
+}
+
+/// Computes `(height_progress, opacity_progress, still_animating)` matching
+/// Discord's native `sub_14017299A` accordion transition:
+/// - Height: `200ms` cubic ease-in-out (`0x0bebc200` ns at `0x15412af28`)
+/// - Opacity: `150ms` cubic ease-in-out with `80ms` delay on expand
+///   (`0x08f0d180` / `0x04c4b400` ns at `0x15412af88`)
+fn anim_progress_and_step(cat: SidebarCategory, expanded: bool) -> (f32, f32, bool) {
+    let target_f = if expanded { 1.0 } else { 0.0 };
+    let lock = match cat {
+        SidebarCategory::Appearance => &CAT_APPEARANCE_ANIM,
+        SidebarCategory::Other => &CAT_OTHER_ANIM,
+    };
+    let Ok(mut st) = lock.lock() else {
+        return (target_f, target_f, false);
+    };
+    let now = now_ms();
+    if st.target != expanded {
+        st.target = expanded;
+        st.start_ms = now;
+        st.from_h = st.cur_h;
+        st.from_o = st.cur_o;
+    }
+    if st.start_ms == 0 {
+        st.cur_h = target_f;
+        st.cur_o = target_f;
+        return (target_f, target_f, false);
+    }
+    let elapsed = now.saturating_sub(st.start_ms) as f32;
+    let raw_h = (elapsed / 200.0).clamp(0.0, 1.0);
+    let eased_h = ease_in_out_cubic(raw_h);
+    let h = st.from_h + (target_f - st.from_h) * eased_h;
+
+    let raw_o = if expanded {
+        ((elapsed - 80.0) / 150.0).clamp(0.0, 1.0)
+    } else {
+        (elapsed / 120.0).clamp(0.0, 1.0)
+    };
+    let eased_o = ease_in_out_cubic(raw_o);
+    let o = st.from_o + (target_f - st.from_o) * eased_o;
+
+    st.cur_h = h;
+    st.cur_o = o;
+    let total_ms = if expanded { 230.0 } else { 200.0 };
+    let animating = elapsed < total_ms;
+    if !animating {
+        st.start_ms = 0;
+        st.cur_h = target_f;
+        st.cur_o = target_f;
+        return (target_f, target_f, false);
+    }
+    (h, o, true)
+}
+
+/// Standalone top-level Vencord entries (always visible, never collapsed).
+const STANDALONE_PAGES: [VencordPage; 4] = [
+    VencordPage::Vencord,
+    VencordPage::Plugins,
+    VencordPage::Mcp,
+    VencordPage::Updater,
+];
+/// Collapsible category groups rendered under `Vencord Settings`.
+const SIDEBAR_CATEGORIES: [SidebarCategory; 2] =
+    [SidebarCategory::Appearance, SidebarCategory::Other];
 /// Cached `(best_priority_idx, icon_id)` per `VencordPage` (indexed by `page.number() - 1`).
 /// Prevents 1-frame icon flicker when Settings temporarily rebuilds a partial/reordered
 /// sidebar list where a preferred client row or the first `donor` row differs.
@@ -398,23 +636,61 @@ fn extend_sidebar_list(list_ptr: usize) {
         }
     }
 
-    // Build and append divider, heading, and Vencord page rows.
-    // Requested layout:
-    // - Vencord and Plugins stay top-level (always visible, not collapsed).
-    // - Collapsible native-style tree groups (`Other` containing MCP, Logging, etc.)
-    //   will follow once `KIND_OPEN_ROW = 5` / `0x25623b` rendering is verified.
+    // Build and append divider, heading, standalone rows, and native collapsible
+    // tree groups matching Discord's Settings sidebar (`sub_14017299A` +
+    // `sub_14964DFCD` + `sub_14E73FEDD` + `sub_14E78FB1B`):
+    // - `Vencord` and `Plugins` stay top-level (always visible, never collapsed).
+    // - `Appearance` (`Themes`) and `Other` (`MCP`, `Logging`, `Updater`, `Cloud`,
+    //   `Backup & Restore`, `Patch Helper`):
+    //   - Parent row: native `rva_row_builder` `ListItem` (`category_toggle_wrapper_vtable`),
+    //     identical to Discord's native rows (NO right-side chevron arrow).
+    //   - Child block when expanded: a single `kind = 4` `sub_14964DFCD`-matched container
+    //     with left `2px` rail + active thumb and `{}-rows` text-only child rows.
+    super::pages::ensure_handlers_registered();
+    cache_carrier_captures(base, donor.captures);
+
     let divider = make_divider();
     push_item(base, list_ptr, &divider);
 
     let heading = make_heading("Vencord Settings");
     push_item(base, list_ptr, &heading);
 
-    for page in VencordPage::ALL {
+    for page in STANDALONE_PAGES {
         let icon = pick_and_cache_icon(page, &page_icons[..icon_count], donor.icon);
         let selected = active_ours == Some(page);
         if let Some(item) = build_page_row(base, donor.captures, icon, page, selected, &client_vt) {
             push_item(base, list_ptr, &item);
         }
+    }
+
+    let mut need_anim_redraw = false;
+    for cat in SIDEBAR_CATEGORIES {
+        let cat_pages = cat.pages();
+        let contains_active = active_ours.is_some_and(|p| cat_pages.contains(&p));
+        let expanded = cat.is_expanded();
+        let (h_prog, o_prog, animating) = anim_progress_and_step(cat, expanded);
+        if animating {
+            need_anim_redraw = true;
+        }
+        let icon = pick_icon(&page_icons[..icon_count], cat.icon_priorities(), donor.icon);
+        if let Some(header) = build_category_row(
+            base,
+            donor.captures,
+            icon,
+            cat,
+            contains_active,
+            &client_vt,
+        ) {
+            push_item(base, list_ptr, &header);
+        }
+
+        if h_prog > 0.001 {
+            let children = build_category_children_item(base, cat_pages, active_ours, h_prog, o_prog);
+            push_item(base, list_ptr, &children);
+        }
+    }
+    if need_anim_redraw {
+        super::gpui::notify_redraw();
     }
 
     if !LOGGED_ONCE.swap(true, Ordering::AcqRel) {
@@ -461,6 +737,167 @@ fn make_heading(title: &'static str) -> ListItem {
         );
     }
     item
+}
+
+fn make_element(slot: AnySlot) -> ListItem {
+    let mut item = ListItem([0u8; ITEM_LEN]);
+    unsafe {
+        std::ptr::write_unaligned(item.0.as_mut_ptr() as *mut u32, KIND_ELEMENT);
+        std::ptr::write_unaligned(item.0.as_mut_ptr().add(8) as *mut AnySlot, slot);
+    }
+    item
+}
+
+/// Builds a native `ListItem` (`rva_row_builder`) for a collapsible category parent row
+/// (`Appearance`, `Other`), using `category_toggle_wrapper_vtable` so it renders with
+/// Discord's exact native icon, font, padding, hover, and active pill highlight.
+fn build_category_row(
+    base: usize,
+    donor_captures: usize,
+    icon: u16,
+    cat: SidebarCategory,
+    selected: bool,
+    client_vt: &RowVtable,
+) -> Option<ListItem> {
+    let wrap = super::selection::category_toggle_wrapper_vtable(*client_vt, cat as u8)?;
+    let mut cap_copy = CapturesBuf([0u8; CAPTURES_SIZE]);
+    if !clone_captures(base, donor_captures, &mut cap_copy) {
+        return None;
+    }
+
+    let id_str = cat.id();
+    let mut rust_id = RustString {
+        capacity: 0,
+        text: id_str.as_ptr(),
+        len: id_str.len(),
+    };
+    let mut label = SharedString::of(cat.label());
+    let mut out = ListItem([0u8; ITEM_LEN]);
+
+    unsafe {
+        let builder: RowBuilderFn = std::mem::transmute(base + build::current().rva_row_builder);
+        builder(
+            (&raw mut out) as usize,
+            (&raw mut rust_id) as usize,
+            (&raw mut label) as usize,
+            icon,
+            selected as u8,
+            0,
+            (&raw mut cap_copy) as usize,
+        );
+        let wrap_addr = (wrap as *const RowVtable) as usize;
+        std::ptr::write_unaligned(
+            out.0.as_mut_ptr().add(ROW_VTABLE_OFFSET) as *mut usize,
+            wrap_addr,
+        );
+    }
+    Some(out)
+}
+
+/// Builds a single `kind = 4` (`ListItem::Element(AnyElement)`) child block matching
+/// Discord's native `sub_14964DFCD` + `sub_14E73FEDD` + `sub_14E78FB1B` layout:
+/// - Outer row: `margin_left = 17`, `padding = [4, 0, 12, 0]`, `gap = 17`, `min_w = 0`.
+/// - Left rail (`{}-thumb-height`): `2px` wide, `rounded_full` (`1px`), dark gray track,
+///   with an absolute-positioned bright white `2px x 20px` thumb over the active child.
+/// - Right column (`{}-rows`): `flex_1`, `min_w = 0`, `gap = 16`, containing text-only
+///   `20px`-tall child rows (`text_size = 14`, `WEIGHT_MEDIUM`).
+fn build_category_children_item(
+    base: usize,
+    pages: &[VencordPage],
+    active_ours: Option<VencordPage>,
+    h_prog: f32,
+    o_prog: f32,
+) -> ListItem {
+    const ROW_H: f32 = 20.0;
+    const ROW_GAP: f32 = 16.0;
+    const RAIL_MARGIN_LEFT: f32 = 17.0;
+    const RAIL_GAP: f32 = 17.0;
+    const PAD_TOP: f32 = 4.0;
+    const PAD_BOTTOM: f32 = 12.0;
+
+    let n = pages.len();
+    let total_h = if n == 0 {
+        0.0
+    } else {
+        (n as f32) * ROW_H + ((n - 1) as f32) * ROW_GAP
+    };
+    let full_outer_h = PAD_TOP + total_h + PAD_BOTTOM;
+    let active_idx = active_ours.and_then(|ap| pages.iter().position(|&p| p == ap));
+
+    unsafe {
+        let b = Builders::from_base(base);
+
+        let mut rail_st = Style::column();
+        rail_st.width = Some(Length::Px(2.0));
+        rail_st.height = Some(Length::Px(total_h));
+        rail_st.min_width = Some(Length::Px(0.0));
+        rail_st.shrink = Some(0.0);
+        rail_st.radius = Some(1.0);
+        rail_st.background = Some(Hsla::rgb(0x3f4147, 1.0));
+        let rail_children = if let Some(idx) = active_idx {
+            let thumb_top = (idx as f32) * (ROW_H + ROW_GAP);
+            let mut thumb_st = Style::row();
+            thumb_st.inset = Some([Some(thumb_top), None, None, Some(0.0)]);
+            thumb_st.width = Some(Length::Px(2.0));
+            thumb_st.height = Some(Length::Px(ROW_H));
+            thumb_st.radius = Some(1.0);
+            thumb_st.background = Some(Hsla::rgb(0xf2f3f5, 1.0));
+            vec![b.div_box(Some(false), Some(&thumb_st), None, vec![])]
+        } else {
+            vec![]
+        };
+        let rail = b.div_box(Some(false), Some(&rail_st), None, rail_children);
+
+        let mut rows = Vec::with_capacity(n);
+        for &page in pages {
+            let selected = active_ours == Some(page);
+            let text_color = if selected {
+                Hsla::rgb(0xf2f3f5, 1.0)
+            } else {
+                Hsla::rgb(0x949ba4, 1.0)
+            };
+            let lbl_text = b.text(SharedString::of(page.label()));
+            let mut row_st = Style::row();
+            row_st.align = Some(ALIGN_CENTER);
+            row_st.width = Some(Length::Fraction(1.0));
+            row_st.height = Some(Length::Px(ROW_H));
+            row_st.text_color = Some(text_color);
+            row_st.text_size = Some(16.0);
+            row_st.font_weight = Some(WEIGHT_MEDIUM);
+            row_st.pointer = true;
+            rows.push(b.div_box(
+                Some(false),
+                Some(&row_st),
+                Some((KEY_TAB_BASE + page.number() as u64, page.id())),
+                vec![lbl_text],
+            ));
+        }
+
+        let mut rows_col_st = Style::column();
+        rows_col_st.grow = Some(1.0);
+        rows_col_st.shrink = Some(1.0);
+        rows_col_st.min_width = Some(Length::Px(0.0));
+        rows_col_st.gap = Some(ROW_GAP);
+        let rows_col = b.div_box(Some(false), Some(&rows_col_st), None, rows);
+
+        let mut inner_st = Style::row();
+        inner_st.margin = Some([0.0, 0.0, 0.0, RAIL_MARGIN_LEFT]);
+        inner_st.padding = Some([PAD_TOP, 0.0, PAD_BOTTOM, 0.0]);
+        inner_st.min_width = Some(Length::Px(0.0));
+        inner_st.gap = Some(RAIL_GAP);
+        let inner = b.div_box(Some(false), Some(&inner_st), None, vec![rail, rows_col]);
+
+        let mut outer_st = Style::column();
+        outer_st.clip = true;
+        if h_prog < 0.999 {
+            outer_st.height = Some(Length::Px((full_outer_h * h_prog).max(0.0)));
+        }
+        if o_prog < 0.999 {
+            outer_st.opacity = Some(o_prog);
+        }
+        let elem = b.div_box(Some(false), Some(&outer_st), None, vec![inner]);
+        make_element(elem)
+    }
 }
 
 fn clone_captures(base: usize, donor: usize, out: &mut CapturesBuf) -> bool {
