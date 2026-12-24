@@ -22,9 +22,9 @@ use super::memory::{is_readable, is_writable};
 use super::style::{self, Hsla, Style};
 use crate::{build, detour};
 use pv_core::{pv_log, LogCategory, LogLevel};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 
 /// Slightly muted/darker red for deleted message text (red + subtle gray, darker).
 /// Requested by user on 2026-12-23: shifted from bright `#f04747` to `#b55656`.
@@ -523,8 +523,29 @@ pub fn toggle_deleted_expanded(message_id: u64) -> Option<bool> {
     Some(expanded)
 }
 
+static PENDING_PURGE_DELETES: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
+
+fn pending_purge_queue() -> &'static Mutex<VecDeque<String>> {
+    PENDING_PURGE_DELETES.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+/// Queues a synthetic `MESSAGE_DELETE` (`mlDeleted: true`, no sequence number `"s"`)
+/// to be injected on the gateway thread so Discord's `MessageStore` actually removes
+/// a previously intercepted deleted message and re-groups subsequent messages properly.
+pub fn enqueue_purge_delete_json(json: String) {
+    if let Ok(mut q) = pending_purge_queue().lock() {
+        q.push_back(json);
+    }
+}
+
+/// Pops one queued synthetic `MESSAGE_DELETE` JSON frame for injection on the gateway thread.
+pub fn pop_pending_purge_delete_json() -> Option<String> {
+    let mut q = pending_purge_queue().lock().ok()?;
+    q.pop_front()
+}
+
 /// Drains pending MessageLogger UI sync signals emitted by `pv-plugins`
-/// (`_pv_ml_clear_all`, `_pv_ml_clear_ids`, `_pv_ml_toggle_id`, `_pv_ml_history_fallback`)
+/// (`_pv_ml_clear_all`, `_pv_ml_clear_ids`, `_pv_ml_purge_deletes`, `_pv_ml_toggle_id`, `_pv_ml_history_fallback`)
 /// and triggers redraw.
 pub fn drain_host_ui_signals(hs: &mut pv_core::HostState) {
     let mut dirty = false;
@@ -547,6 +568,36 @@ pub fn drain_host_ui_signals(hs: &mut pv_core::HostState) {
                     clear_mark(id);
                     dirty = true;
                 }
+            }
+        }
+        if let Some(items) = ml_kv
+            .remove("_pv_ml_purge_deletes")
+            .and_then(|v| v.as_array().cloned())
+        {
+            for item in items {
+                let ch = item.get("channel_id").and_then(|v| v.as_str()).unwrap_or("");
+                let mid = item.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                if ch.is_empty() || mid.is_empty() {
+                    continue;
+                }
+                let mut d = serde_json::Map::new();
+                d.insert("channel_id".to_string(), serde_json::Value::String(ch.to_string()));
+                d.insert("id".to_string(), serde_json::Value::String(mid.to_string()));
+                if let Some(gid) = item.get("guild_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                    d.insert("guild_id".to_string(), serde_json::Value::String(gid.to_string()));
+                }
+                d.insert("mlDeleted".to_string(), serde_json::Value::Bool(true));
+                let frame = serde_json::json!({
+                    "op": 0,
+                    "t": "MESSAGE_DELETE",
+                    "d": serde_json::Value::Object(d),
+                });
+                let json = frame.to_string();
+                crate::abi_log(format!(
+                    "[ml-ui] queued synthetic MESSAGE_DELETE purge ch={ch} id={mid}"
+                ));
+                enqueue_purge_delete_json(json);
+                dirty = true;
             }
         }
         if let Some(id) = ml_kv.remove("_pv_ml_toggle_id").and_then(|v| v.as_u64()) {
@@ -1370,22 +1421,12 @@ unsafe fn build_arc_inline_edits_column(
     col_div
 }
 
-#[link(name = "kernel32")]
-extern "system" {
-    fn RtlCaptureStackBackTrace(
-        frames_to_skip: u32,
-        frames_to_capture: u32,
-        backtrace: *mut *mut std::ffi::c_void,
-        backtrace_hash: *mut u32,
-    ) -> u16;
-}
-
 /// Cozy-mode body builder (`0x07eb_e770` on 2.0.101989).
 /// `args_ptr + 0x00` holds `*const Message` (`msg_id` at `prof.cozy_append_body_msg_id_offset`),
-/// and `col_div_ptr` (`rdx`) is `*mut ArcInner<DivInner>` which already contains the Cozy
-/// header child (`0x147e4081f`) when called for the first message in a group.
-/// Appending native `Arc<DivInner>` inline edit rows after `orig(args_ptr, col_div_ptr)` and
-/// rotating to `insert_idx = usize::from(has_header)` places them strictly below
+/// and `col_div_ptr` (`rdx`) is `*mut ArcInner<DivInner>` which already contains any Cozy
+/// header child (`0x147e4081f`) pushed before `cozy_append_body`.
+/// Reading the pre-`orig` `DivInner.children` SmallVec count (`pre_len`) and rotating the
+/// appended inline edits column to `insert_idx = pre_len` places it strictly below
 /// username/avatar and above message body/embeds.
 unsafe extern "C" fn cozy_append_body_detour(args_ptr: usize, col_div_ptr: usize) -> usize {
     let tramp = COZY_APPEND_BODY_TRAMP.load(Ordering::Acquire);
@@ -1399,52 +1440,36 @@ unsafe extern "C" fn cozy_append_body_detour(args_ptr: usize, col_div_ptr: usize
         0
     };
 
-    let mut caller: *mut std::ffi::c_void = std::ptr::null_mut();
-    let captured = RtlCaptureStackBackTrace(1, 1, &mut caller, std::ptr::null_mut());
-    let caller_addr = if captured > 0 { caller as usize } else { 0 };
-    let caller_rva = if base != 0 && caller_addr >= base {
-        caller_addr - base
+    // `col_div_ptr` is `*mut ArcInner<DivInner>`, so `DivInner` starts at `col_div_ptr + 0x10`.
+    // `DivInner.children` SmallVec: `cap` at `+0xd0`, `len` at `+0xb8` (only valid when `cap >= 2`;
+    // when `cap < 2`, `len = cap` inline).
+    let pre_len = if col_div_ptr >= 0x10000
+        && is_readable(col_div_ptr + 0x10 + CHILDREN_VEC_OFFSET, 0x28)
+    {
+        let div_inner_pre = col_div_ptr + 0x10;
+        let cap = std::ptr::read_unaligned((div_inner_pre + CHILDREN_CAP_OFFSET) as *const usize);
+        if cap < 2 {
+            cap
+        } else {
+            std::ptr::read_unaligned((div_inner_pre + CHILDREN_LEN_OFFSET) as *const usize)
+        }
     } else {
         0
     };
-
-    // Header presence determination:
-    // 1. If caller return RVA matches the known first-message-in-group call site (0x07f7_f7d8 on 101989),
-    //    it is guaranteed to have the Cozy header child.
-    // 2. If caller return RVA matches the continuation-message call site (0x07f7_f8b2 on 101989),
-    //    it has no header.
-    // 3. Fallback: check whether col_div_ptr already has children (header pushed) before orig.
-    let col_div_initial_children_len =
-        if col_div_ptr >= 0x10000 && is_readable(col_div_ptr + 0xc8, 8) {
-            std::ptr::read_unaligned((col_div_ptr + 0xc8) as *const usize)
-        } else {
-            0
-        };
-
-    let has_header = if prof.rva_cozy_append_body_hdr_ret != 0 {
-        if caller_rva == prof.rva_cozy_append_body_hdr_ret {
-            true
-        } else if caller_rva == 0x07f7_f8b2 {
-            false
-        } else {
-            col_div_initial_children_len > 0
-        }
-    } else {
-        col_div_initial_children_len > 0
-    };
+    let has_header = pre_len > 0;
 
     let msg_id = read_msg_id_at(msg_ptr, prof.cozy_append_body_msg_id_offset);
     let hit = COZY_APPEND_BODY_HITS.fetch_add(1, Ordering::Relaxed) + 1;
     if hit <= 8 {
         crate::abi_log(format!(
-            "[ml-ui] cozy_append_body #{hit} args={args_ptr:#x} col_div={col_div_ptr:#x} msg_ptr={msg_ptr:#x} msg_id={msg_id} caller_rva={caller_rva:#x} init_len={col_div_initial_children_len} hdr={has_header}"
+            "[ml-ui] cozy_append_body #{hit} args={args_ptr:#x} col_div={col_div_ptr:#x} msg_ptr={msg_ptr:#x} msg_id={msg_id} pre_len={pre_len} hdr={has_header}"
         ));
     }
     pv_log!(
         LogCategory::MessageLogger,
         LogLevel::Trace,
         "pv-loader/message_logger_ui",
-        "cozy_append_body #{hit} args={args_ptr:#x} col_div={col_div_ptr:#x} msg_ptr={msg_ptr:#x} msg_id={msg_id} caller_rva={caller_rva:#x} init_len={col_div_initial_children_len} hdr={has_header}"
+        "cozy_append_body #{hit} args={args_ptr:#x} col_div={col_div_ptr:#x} msg_ptr={msg_ptr:#x} msg_id={msg_id} pre_len={pre_len} hdr={has_header}"
     );
 
     let mut ret = orig(args_ptr, col_div_ptr);
@@ -1471,9 +1496,9 @@ unsafe extern "C" fn cozy_append_body_detour(args_ptr: usize, col_div_ptr: usize
                 ret = push_div(ret, edits_div);
                 let div_inner = div_mut((&raw mut ret) as usize);
                 if div_inner >= 0x10000 && is_writable(div_inner + CHILDREN_VEC_OFFSET, 0x28) {
-                    // `orig` already appended `[header?, body, ...]`; rotate the newly pushed
-                    // `inline_edits` right after the Cozy header (`insert_idx = 1` if `has_header`, else `0`).
-                    let insert_idx = usize::from(has_header);
+                    // `orig` already appended `[body, ...]`; rotate the newly pushed
+                    // `inline_edits` to `insert_idx = pre_len` (right after any Cozy header).
+                    let insert_idx = pre_len;
                     let len = std::ptr::read_unaligned(
                         (div_inner + CHILDREN_LEN_OFFSET) as *const usize,
                     );
@@ -1494,14 +1519,14 @@ unsafe extern "C" fn cozy_append_body_detour(args_ptr: usize, col_div_ptr: usize
                     let n = EDITED_ROW_PAINTS.fetch_add(1, Ordering::Relaxed) + 1;
                     if n <= 10 {
                         crate::abi_log(format!(
-                            "[ml-ui] cozy_append_body inserted native Arc<DivInner> inline edits msg_id={msg_id} versions={} hdr={has_header} len={len} (#{n})",
+                            "[ml-ui] cozy_append_body inserted native Arc<DivInner> inline edits msg_id={msg_id} versions={} pre_len={pre_len} len={len} (#{n})",
                             mark.edit_history.len()
                         ));
                         pv_log!(
                             LogCategory::MessageLogger,
                             LogLevel::Debug,
                             "pv-loader/message_logger_ui",
-                            "cozy_append_body inserted inline edits msg_id={msg_id} versions={} hdr={has_header} len={len} (#{n})",
+                            "cozy_append_body inserted inline edits msg_id={msg_id} versions={} pre_len={pre_len} len={len} (#{n})",
                             mark.edit_history.len()
                         );
                     }

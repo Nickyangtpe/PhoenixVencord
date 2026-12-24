@@ -623,6 +623,31 @@ fn clear_all_logs(host: &mut dyn Host) -> usize {
     count
 }
 
+fn queue_purge_delete(
+    host: &mut dyn Host,
+    channel_id: &str,
+    message_id: &str,
+    guild_id: Option<&str>,
+) {
+    let mut item = json!({
+        "channel_id": channel_id,
+        "id": message_id,
+        "mlDeleted": true,
+    });
+    if let Some(gid) = guild_id.filter(|s| !s.is_empty()) {
+        if let Some(obj) = item.as_object_mut() {
+            obj.insert("guild_id".to_string(), Value::String(gid.to_string()));
+        }
+    }
+    let mut list = host
+        .kv_get("_pv_ml_purge_deletes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    list.push(item);
+    host.kv_set("_pv_ml_purge_deletes".to_string(), Value::Array(list));
+}
+
 impl Plugin for MessageLogger {
     fn meta(&self) -> &PluginMeta {
         &META
@@ -726,7 +751,25 @@ impl Plugin for MessageLogger {
                 }
             }
             "clear_all" => {
+                let purge_targets: Vec<(String, String, Option<String>)> =
+                    collect_logged_messages(host)
+                        .into_iter()
+                        .filter(|m| m.get("deleted").and_then(Value::as_bool).unwrap_or(false))
+                        .filter_map(|m| {
+                            let ch = m.get("channel_id").and_then(Value::as_str)?.to_string();
+                            let mid = m.get("id").and_then(Value::as_str)?.to_string();
+                            let gid = m
+                                .get("guild_id")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string);
+                            Some((ch, mid, gid))
+                        })
+                        .collect();
                 let cleared = clear_all_logs(host);
+                for (ch, mid, gid) in purge_targets {
+                    queue_purge_delete(host, &ch, &mid, gid.as_deref());
+                }
                 host.kv_set("_pv_ml_clear_all".to_string(), Value::Bool(true));
                 host.log(
                     "info",
@@ -947,6 +990,11 @@ impl Plugin for MessageLogger {
                 }
             }
             "MESSAGE_DELETE" => {
+                if d.get("mlDeleted").and_then(Value::as_bool).unwrap_or(false)
+                    || d.get("ml_deleted").and_then(Value::as_bool).unwrap_or(false)
+                {
+                    return Verdict::Pass;
+                }
                 let Some(channel_id) = d.get("channel_id").and_then(Value::as_str).map(str::to_owned) else {
                     return Verdict::Pass;
                 };
@@ -1349,7 +1397,13 @@ impl Plugin for MessageLogger {
                                 }
                             }
                             if was_deleted {
+                                let gid = entry
+                                    .get("guild_id")
+                                    .and_then(Value::as_str)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string);
                                 host.kv_remove(&key);
+                                queue_purge_delete(host, ch, mid, gid.as_deref());
                             } else {
                                 host.kv_set(key, entry);
                             }
@@ -1380,20 +1434,36 @@ impl Plugin for MessageLogger {
             "vc-ml-clear-channel" => {
                 let mut cleared_ids = Vec::new();
                 let ch_filter = msg_id_str.as_deref();
-                let keys: Vec<(String, Option<u64>)> = logged
+                let keys: Vec<(String, String, String, Option<String>, bool, Option<u64>)> = logged
                     .iter()
                     .filter_map(|m| {
                         let ch = m.get("channel_id").and_then(Value::as_str)?;
                         let mid = m.get("id").and_then(Value::as_str)?;
+                        let is_del = m.get("deleted").and_then(Value::as_bool).unwrap_or(false);
+                        let gid = m
+                            .get("guild_id")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
                         if ch_filter.is_none_or(|f| f == "0" || f == ch) {
-                            Some((cache_key(ch, mid), mid.parse::<u64>().ok()))
+                            Some((
+                                cache_key(ch, mid),
+                                ch.to_string(),
+                                mid.to_string(),
+                                gid,
+                                is_del,
+                                mid.parse::<u64>().ok(),
+                            ))
                         } else {
                             None
                         }
                     })
                     .collect();
-                for (k, maybe_id) in keys {
+                for (k, ch, mid, gid, is_del, maybe_id) in keys {
                     if host.kv_remove(&k).is_some() {
+                        if is_del {
+                            queue_purge_delete(host, &ch, &mid, gid.as_deref());
+                        }
                         if let Some(id) = maybe_id {
                             cleared_ids.push(id);
                         }

@@ -63,32 +63,14 @@ pub struct HookTarget {
 }
 
 /// Resolves `spec` to a validated target address, trying the fast O(1) RVA
-/// first and falling back to `.text` unique-signature scan if `fallback_sig` is set.
+/// first and falling back to `.text` near/unique-signature scan if `fallback_sig` is set.
 pub fn resolve_hook_target(base: usize, spec: &HookTarget) -> Result<usize, String> {
     if spec.expected_prologue.len() < 12 {
         return Err(format!("{}: prologue shorter than 12 bytes", spec.name));
     }
 
-    let target = base + spec.rva;
-    if crate::embedded::memory::is_readable(target, spec.expected_prologue.len()) {
-        let original = unsafe {
-            std::slice::from_raw_parts(target as *const u8, spec.expected_prologue.len())
-        };
-        if original == spec.expected_prologue {
-            return Ok(target);
-        }
-    }
-
-    if let Some(sig) = spec.fallback_sig {
-        if let Ok(addr) = crate::sigscan::scan_text_unique(base, sig, spec.expected_prologue) {
-            return Ok(addr);
-        }
-    }
-
-    Err(format!(
-        "{}: prologue mismatch at {:#x}; refusing to patch",
-        spec.name, spec.rva
-    ))
+    crate::sigscan::resolve_hook(base, spec.rva, spec.expected_prologue, spec.fallback_sig)
+        .map_err(|e| format!("{}: {e}", spec.name))
 }
 
 /// Builds the 12-byte absolute jump sequence: `mov rax, addr; jmp rax`.

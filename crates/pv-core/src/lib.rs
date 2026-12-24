@@ -21,7 +21,7 @@ pub use plugin::{Host, Plugin, PluginAction, PluginMeta, SettingDef, SettingKind
 pub use route::{normalize_route, route_matches, split_query};
 pub use ui::{
     close_modal, collect_context_menu_items, copy_to_clipboard, dismiss_top_modal, get_top_modal,
-    has_active_modal, open_modal, register_context_menu_provider, show_confirm_dialog,
-    show_message_box, ContextMenuKind, ContextMenuItem, ContextMenuProvider, ContextMenuTarget,
-    ModalAction, ModalActionVariant, ModalDef, ModalResult, ModalTab,
+    has_active_modal, open_modal, register_context_menu_provider, set_modal_change_hook,
+    show_confirm_dialog, show_message_box, ContextMenuKind, ContextMenuItem, ContextMenuProvider,
+    ContextMenuTarget, ModalAction, ModalActionVariant, ModalDef, ModalResult, ModalTab,
 };

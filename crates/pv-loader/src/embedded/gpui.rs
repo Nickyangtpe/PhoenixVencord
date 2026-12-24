@@ -671,6 +671,8 @@ unsafe fn attach_click(
 // Redraw tracking from `Context` (`cx`).
 static LAST_APP: AtomicUsize = AtomicUsize::new(0);
 static LAST_ENTITY: AtomicUsize = AtomicUsize::new(0);
+static ROOT_APP: AtomicUsize = AtomicUsize::new(0);
+static ROOT_ENTITY: AtomicUsize = AtomicUsize::new(0);
 static NOTIFY_BASE: AtomicUsize = AtomicUsize::new(0);
 
 pub fn record_redraw_context(base: usize, cx: usize) {
@@ -687,36 +689,78 @@ pub fn record_redraw_context(base: usize, cx: usize) {
     }
 }
 
+/// Records the top-level `Root` render context separately so that Settings
+/// (`DeveloperPage`) redraws never overwrite the `Root` entity used to refresh
+/// global modal overlays immediately on click.
+pub fn record_root_redraw_context(base: usize, cx: usize) {
+    let Some(app) = read_word(cx + CX_APP_OFFSET) else {
+        return;
+    };
+    let Some(entity) = read_word(cx + CX_ENTITY_OFFSET) else {
+        return;
+    };
+    if app != 0 && (entity >> 32) != 0 {
+        NOTIFY_BASE.store(base, Ordering::Release);
+        ROOT_APP.store(app, Ordering::Release);
+        ROOT_ENTITY.store(entity, Ordering::Release);
+    }
+}
+
 pub fn has_redraw_context() -> bool {
-    NOTIFY_BASE.load(Ordering::Acquire) != 0
-        && LAST_APP.load(Ordering::Acquire) != 0
-        && (LAST_ENTITY.load(Ordering::Acquire) >> 32) != 0
+    let base = NOTIFY_BASE.load(Ordering::Acquire);
+    let has_last = LAST_APP.load(Ordering::Acquire) != 0 && (LAST_ENTITY.load(Ordering::Acquire) >> 32) != 0;
+    let has_root = ROOT_APP.load(Ordering::Acquire) != 0 && (ROOT_ENTITY.load(Ordering::Acquire) >> 32) != 0;
+    base != 0 && (has_last || has_root)
 }
 
 pub fn notify_redraw() {
     let base = NOTIFY_BASE.load(Ordering::Acquire);
-    let app = LAST_APP.load(Ordering::Acquire);
-    let entity = LAST_ENTITY.load(Ordering::Acquire);
-    if base == 0 || app == 0 || (entity >> 32) == 0 {
+    if base == 0 {
         pv_log!(
             LogCategory::Ui,
             LogLevel::Trace,
             "pv-loader/gpui",
-            "notify_redraw skipped (no redraw context) base={base:#x} app={app:#x} entity={entity:#x}"
+            "notify_redraw skipped (no base)"
         );
         return;
     }
-    let idx = entity as u32;
-    let ver = (entity >> 32) as u32;
-    pv_log!(
-        LogCategory::Ui,
-        LogLevel::Trace,
-        "pv-loader/gpui",
-        "notify_redraw app={app:#x} entity_idx={idx} entity_ver={ver}"
-    );
-    unsafe {
-        let f: AppNotifyFn = std::mem::transmute(base + build::current().rva_app_notify);
-        f(app, idx, ver);
+    let last_app = LAST_APP.load(Ordering::Acquire);
+    let last_entity = LAST_ENTITY.load(Ordering::Acquire);
+    let root_app = ROOT_APP.load(Ordering::Acquire);
+    let root_entity = ROOT_ENTITY.load(Ordering::Acquire);
+    let f: AppNotifyFn = unsafe { std::mem::transmute(base + build::current().rva_app_notify) };
+    let mut notified = false;
+    if last_app != 0 && (last_entity >> 32) != 0 {
+        let idx = last_entity as u32;
+        let ver = (last_entity >> 32) as u32;
+        pv_log!(
+            LogCategory::Ui,
+            LogLevel::Trace,
+            "pv-loader/gpui",
+            "notify_redraw last app={last_app:#x} entity_idx={idx} entity_ver={ver}"
+        );
+        unsafe { f(last_app, idx, ver) };
+        notified = true;
+    }
+    if root_app != 0 && (root_entity >> 32) != 0 && (root_app != last_app || root_entity != last_entity) {
+        let idx = root_entity as u32;
+        let ver = (root_entity >> 32) as u32;
+        pv_log!(
+            LogCategory::Ui,
+            LogLevel::Trace,
+            "pv-loader/gpui",
+            "notify_redraw root app={root_app:#x} entity_idx={idx} entity_ver={ver}"
+        );
+        unsafe { f(root_app, idx, ver) };
+        notified = true;
+    }
+    if !notified {
+        pv_log!(
+            LogCategory::Ui,
+            LogLevel::Trace,
+            "pv-loader/gpui",
+            "notify_redraw skipped (no redraw context)"
+        );
     }
 }
 

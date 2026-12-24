@@ -1650,13 +1650,21 @@ fn stash_gw_frame_bytes(bytes: &[u8]) -> (usize, usize) {
     (slot.as_ptr() as usize, slot.len())
 }
 
+static PENDING_DELETE_HITS: AtomicU64 = AtomicU64::new(0);
+
 extern "C" fn should_suppress_pending_delete(
     _store: usize,
     _channel: usize,
     _message: usize,
     action_ptr: usize,
 ) -> u8 {
+    let hit = PENDING_DELETE_HITS.fetch_add(1, Ordering::Relaxed) + 1;
     if !looks_like_user_ptr(action_ptr) {
+        if hit <= 10 {
+            abi_log(format!(
+                "[ml] pending_delete_record hit #{hit} skipped: invalid action_ptr={action_ptr:#x}"
+            ));
+        }
         return 0;
     }
     let active = NET_ACTIVE_MODE.lock().map(|g| *g).unwrap_or(false);
@@ -1665,6 +1673,11 @@ extern "C" fn should_suppress_pending_delete(
     }
     // Check action discriminant: `-1` (u64::MAX) is Delete (no edit content).
     let tag = unsafe { std::ptr::read_unaligned(action_ptr as *const u64) };
+    if hit <= 20 {
+        abi_log(format!(
+            "[ml] pending_delete_record hit #{hit} action_ptr={action_ptr:#x} tag={tag:#x}"
+        ));
+    }
     if tag != u64::MAX {
         return 0;
     }
@@ -1697,6 +1710,11 @@ extern "C" fn should_suppress_pending_delete(
         );
         1
     } else {
+        if hit <= 20 {
+            abi_log(format!(
+                "[ml] pending_delete_record hit #{hit} NOT suppressed (config)"
+            ));
+        }
         0
     }
 }

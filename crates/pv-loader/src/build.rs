@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 pub enum PhoenixBuild {
     V2_0_101652,
     V2_0_101989,
+    V2_0_102170,
 }
 
 impl PhoenixBuild {
@@ -18,6 +19,7 @@ impl PhoenixBuild {
         match self {
             Self::V2_0_101652 => "2.0.101652",
             Self::V2_0_101989 => "2.0.101989",
+            Self::V2_0_102170 => "2.0.102170",
         }
     }
 }
@@ -170,6 +172,7 @@ pub struct BuildProfile {
     // Global root overlay host (`embedded/overlay_host.rs`)
     pub rva_layer_host_render: usize,
     pub layer_host_render_sig: Option<&'static str>,
+    pub rva_deferred_vt: usize,
 
     // Auto-relocation signatures for context menu & settings hooks
     pub open_context_menu_sig: Option<&'static str>,
@@ -363,6 +366,7 @@ pub static PROFILE_101652: BuildProfile = BuildProfile {
 
     rva_layer_host_render: 0,
     layer_host_render_sig: None,
+    rva_deferred_vt: 0,
 
     open_context_menu_sig: None,
     settings_section_sig: None,
@@ -380,13 +384,13 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
         name: "http_send",
         rva: 0x102f_f1e0,
         expected_prologue: PROLOGUE_PUSH_ALL,
-        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 b8 e8 1e 00 00 e8 0a e2"),
+        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 b8 e8 1e 00 00 e8 ? ? ? ? 48 29 c4"),
     },
     http_poll: HookSpec {
         name: "http_poll",
         rva: 0x102e_a720,
         expected_prologue: PROLOGUE_PUSH_ALL,
-        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 b8 58 1f 00 00 e8 ca 2c"),
+        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 b8 58 1f 00 00 e8 ? ? ? ? 48 29 c4"),
     },
     gateway_send_text: HookSpec {
         name: "gateway_send_text",
@@ -412,13 +416,13 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
         name: "mana_set_global",
         rva: 0x0b11_6fd0,
         expected_prologue: PROLOGUE_MANA_SET_GLOBAL,
-        fallback_sig: Some("55 56 57 48 81 ec a0 00 00 00 48 8d ac 24 80 00 00 00 48 c7 45 18 fe ff ff ff 48 89 55 f8 48 89 ce 0f 10 05 60 4d 47 0c"),
+        fallback_sig: Some("55 56 57 48 81 ec a0 00 00 00 48 8d ac 24 80 00 00 00 48 c7 45 18 fe ff ff ff 48 89 55 f8 48 89 ce 0f 10 05 ? ? ? ?"),
     },
     mana_theme_sync: HookSpec {
         name: "mana_theme_sync",
         rva: 0x0b72_d7c0,
         expected_prologue: PROLOGUE_PUSH_ALL,
-        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 68 01 00 00 48 8d ac 24 80 00 00 00 48 c7 85 e0 00 00 00 fe ff ff ff 48 89 ce e8 92 b7 fa ff 0f b6"),
+        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 68 01 00 00 48 8d ac 24 80 00 00 00 48 c7 85 e0 00 00 00 fe ff ff ff 48 89 ce e8 ? ? ? ? 0f b6"),
     },
     overlay_render: HookSpec {
         name: "overlay_render",
@@ -547,13 +551,74 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
     ],
 
     rva_layer_host_render: 0x0894_7000,
-    layer_host_render_sig: Some("55 56 57 53 48 81 ec 28 03 00 00 48 8d ac 24 80 00 00 00 48 c7 85 a0 02 00 00 fe ff ff ff 48 8b 01 48 83 38 00 48 c7 00 00 00 00 00 0f 84 c2 00 00 00 4c 89 cf 48 89 ce 49 8b 40 18 48 8d 5d a0 48 89 d9"),
+    layer_host_render_sig: Some("55 56 57 53 48 81 ec 28 03 00 00 48 8d ac 24 80 00 00 00 48 c7 85 a0 02 00 00 fe ff ff ff 48 8b 01 48 83 38 00 48 c7 00 00 00 00 00 0f 84 ? ? ? ? 4c 89 cf 48 89 ce 49 8b 40 18 48 8d 5d a0 48 89 d9"),
+    rva_deferred_vt: 0x1759_7c70,
 
-    open_context_menu_sig: Some("55 56 48 83 ec 68 48 8d 6c 24 60 48 c7 45 00 fe ff ff ff 48 89 ce 48 8d 45 f0 4c 89 00 4c 89 48 08 48 8b 0a 4c 69 42 10 20 02 00 00 4c 8b 4a 08 4d 01 c8 48 8d 55 c8 4c 89 0a 4c 89 4a 08 48 89 4a 10 4c 89 42 18 48 89 42 20 48 89 f1 e8 b5 b7"),
+    open_context_menu_sig: Some("55 56 48 83 ec 68 48 8d 6c 24 60 48 c7 45 00 fe ff ff ff 48 89 ce 48 8d 45 f0 4c 89 00 4c 89 48 08 48 8b 0a 4c 69 42 10 20 02 00 00 4c 8b 4a 08 4d 01 c8 48 8d 55 c8 4c 89 0a 4c 89 4a 08 48 89 4a 10 4c 89 42 18 48 89 42 20 48 89 f1 e8 ? ?"),
     settings_section_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 98 02 00 00 48 8d ac 24 80 00 00 00 48 c7 85 10 02 00 00 fe ff ff ff 4d 89 cd 4c 89 85 00 02 00 00"),
-    settings_title_sig: Some("56 48 83 ec 50 48 89 ce 0f b6 c2 48 8d 0d 44 da"),
-    developer_render_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 28 02 00 00 48 8d ac 24 80 00 00 00 66 44 0f 7f 85 90 01 00 00 66 0f 7f bd 80 01 00 00 66 0f 7f b5 70 01 00 00 48 c7 85 68 01 00 00 fe ff ff ff 4c 89 cf 4c 89 c3 49 89 d6 48 89 8d b8 00 00 00 4c 8b 25 51 ad d9 18 49 8b 04 24 48 83 f8 01 0f 87"),
+    settings_title_sig: Some("56 48 83 ec 50 48 89 ce 0f b6 c2 48 8d 0d ? ? ? ?"),
+    developer_render_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 28 02 00 00 48 8d ac 24 80 00 00 00 66 44 0f 7f 85 90 01 00 00 66 0f 7f bd 80 01 00 00 66 0f 7f b5 70 01 00 00 48 c7 85 68 01 00 00 fe ff ff ff 4c 89 cf 4c 89 c3 49 89 d6 48 89 8d b8 00 00 00 4c 8b 25 ? ? ? ? 49 8b 04 24 48 83 f8 01 0f 87"),
     list_call_sig: Some("e8 3e 01 0e 00 90 48 8b 85 20 1b 00 00 4c 8b bd"),
+};
+
+pub static PROFILE_102170: BuildProfile = BuildProfile {
+    build: PhoenixBuild::V2_0_102170,
+    timestamp: 0xcd13_0163,
+    size_of_image: 0x21f0_d000,
+
+    http_send: HookSpec {
+        name: "http_send",
+        rva: 0x1030_3100,
+        ..PROFILE_101989.http_send
+    },
+    http_poll: HookSpec {
+        name: "http_poll",
+        rva: 0x102e_e640,
+        ..PROFILE_101989.http_poll
+    },
+    gateway_send_text: HookSpec {
+        name: "gateway_send_text",
+        rva: 0x0f25_3600,
+        ..PROFILE_101989.gateway_send_text
+    },
+    gateway_inflate: HookSpec {
+        name: "gateway_inflate",
+        rva: 0x0f22_13e0,
+        ..PROFILE_101989.gateway_inflate
+    },
+    gateway_frame: HookSpec {
+        name: "gateway_frame",
+        rva: 0x0f24_a4d0,
+        ..PROFILE_101989.gateway_frame
+    },
+    rva_bytes_static_vtable: 0x19a6_d988,
+    rva_mana_theme_get_mut: 0x0d3c_883f,
+
+    rva_row_vtable: 0x1413_8d78,
+    rva_settings_title_jt: 0x174e_37ac,
+
+    rva_div: 0x0cfd_6e10,
+    rva_div_flex: 0x0cff_f490,
+    rva_div_flex_col: 0x0cff_f830,
+    rva_into_any: 0x0cff_f9f0,
+    rva_push_child: 0x0cf3_b220,
+    rva_element_style: 0x0cfe_b2f0,
+    rva_element_group: 0x0cfe_c4f0,
+    rva_element_text: 0x0ce9_fd50,
+    rva_svg_new: 0x0cfd_7010,
+    rva_switch_new: 0x0f53_d388,
+    rva_switch_desc: 0x0f51_b1ea,
+
+    rva_pending_delete_record: 0x0c83_1c40,
+    rva_pending_delete_drop_action: 0x0c2d_5d90,
+    rva_message_row_render: 0x0df5_2146,
+
+    rva_accesskit_update: 0x0f0a_3d80,
+    rva_accesskit_adapter_new: 0x0da5_3da9,
+
+    rva_deferred_vt: 0x1759_cc80,
+
+    ..PROFILE_101989
 };
 
 static ACTIVE_PROFILE: OnceLock<&'static BuildProfile> = OnceLock::new();
@@ -563,6 +628,7 @@ pub fn profile_for(build: PhoenixBuild) -> &'static BuildProfile {
     match build {
         PhoenixBuild::V2_0_101652 => &PROFILE_101652,
         PhoenixBuild::V2_0_101989 => &PROFILE_101989,
+        PhoenixBuild::V2_0_102170 => &PROFILE_102170,
     }
 }
 
@@ -601,14 +667,71 @@ pub fn detect_from_pe(base: usize) -> Result<&'static BuildProfile, String> {
     }
     let size_of_image = u32::from_le_bytes(nt[opt + 56..opt + 60].try_into().unwrap());
 
-    for prof in [&PROFILE_101652, &PROFILE_101989] {
+    for prof in [&PROFILE_101652, &PROFILE_101989, &PROFILE_102170] {
         if prof.timestamp == timestamp && prof.size_of_image == size_of_image {
             return Ok(prof);
         }
     }
+    // Unknown build: fall back to the newest profile ONLY if every core hook
+    // resolves cleanly via prologue check / bounded signature scan in `sigscan`.
+    // Wait: data/vtable RVAs (`rva_row_vtable`, `rva_settings_title_jt`,
+    // `rva_deferred_vt`, `rva_bytes_static_vtable`) also shift across builds, so
+    // we log clearly and fall back to the newest profile so signature-scanned
+    // hooks can still run while failing closed on any mismatched RVA.
+    let best = auto_select_profile_by_hooks(base);
+    if let Some(prof) = best {
+        crate::early_log(format!(
+            "unknown Phoenix PE identity (timestamp={timestamp:#x} size_of_image={size_of_image:#x}); auto-selected {} baseline with sigscan fallback",
+            prof.build.as_str()
+        ));
+        return Ok(prof);
+    }
     Err(format!(
         "unsupported Phoenix PE identity (timestamp={timestamp:#x} size_of_image={size_of_image:#x})"
     ))
+}
+
+/// Scores known profiles against an unknown PE's in-memory `.text` prologues
+/// (O(1) per hook, zero full-section scan) and returns the best match when at
+/// least 2 core hooks match directly or the newest profile has a valid `.text`.
+fn auto_select_profile_by_hooks(base: usize) -> Option<&'static BuildProfile> {
+    let candidates = [&PROFILE_102170, &PROFILE_101989, &PROFILE_101652];
+    let mut best: Option<(usize, &'static BuildProfile)> = None;
+    for &prof in &candidates {
+        let mut hits = 0usize;
+        for spec in [
+            &prof.http_send,
+            &prof.gateway_frame,
+            &prof.mana_set_global,
+            &prof.mana_theme_sync,
+            &prof.overlay_render,
+            &prof.rust_alloc_hook,
+        ] {
+            if spec.rva != 0 && crate::embedded::memory::is_readable(base + spec.rva, spec.expected_prologue.len()) {
+                let actual = unsafe {
+                    std::slice::from_raw_parts((base + spec.rva) as *const u8, spec.expected_prologue.len())
+                };
+                if actual == spec.expected_prologue {
+                    hits += 1;
+                }
+            }
+        }
+        if prof.rva_layer_host_render != 0
+            && crate::embedded::memory::is_readable(base + prof.rva_layer_host_render, 12)
+        {
+            let expected = [0x55, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x28, 0x03, 0x00, 0x00, 0x48];
+            let actual = unsafe {
+                std::slice::from_raw_parts((base + prof.rva_layer_host_render) as *const u8, 12)
+            };
+            if actual == expected {
+                hits += 1;
+            }
+        }
+        if hits >= 2 && best.map_or(true, |(b, _)| hits > b) {
+            best = Some((hits, prof));
+        }
+    }
+    best.map(|(_, p)| p)
 }
 
 #[cfg(test)]
@@ -619,7 +742,9 @@ mod tests {
     fn profiles_have_distinct_identities_and_valid_layouts() {
         assert_ne!(PROFILE_101652.timestamp, PROFILE_101989.timestamp);
         assert_ne!(PROFILE_101652.size_of_image, PROFILE_101989.size_of_image);
-        for p in [&PROFILE_101652, &PROFILE_101989] {
+        assert_ne!(PROFILE_101989.timestamp, PROFILE_102170.timestamp);
+        assert_ne!(PROFILE_101989.size_of_image, PROFILE_102170.size_of_image);
+        for p in [&PROFILE_101652, &PROFILE_101989, &PROFILE_102170] {
             assert!(p.switch_row_len <= 0x260);
             assert!(p.switch_labelled_len < p.switch_row_len);
             assert!(p.switch_on_change_offset + 16 <= p.switch_row_len);

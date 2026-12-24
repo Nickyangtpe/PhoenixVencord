@@ -163,6 +163,30 @@ pub fn open_modal(
         guard.len() + 1
     );
     guard.push(ActiveModal { def, on_result });
+    drop(guard);
+    notify_modal_changed();
+}
+
+type ModalChangeHook = fn();
+
+fn modal_change_hook() -> &'static Mutex<Option<ModalChangeHook>> {
+    static HOOK: OnceLock<Mutex<Option<ModalChangeHook>>> = OnceLock::new();
+    HOOK.get_or_init(|| Mutex::new(None))
+}
+
+/// Registers a host callback invoked whenever a modal is opened or dismissed
+/// so callers (`show_message_box`, `show_confirm_dialog`, plugin `open_modal`)
+/// trigger an immediate UI redraw even without calling `notify_redraw()` themselves.
+pub fn set_modal_change_hook(cb: ModalChangeHook) {
+    let mut guard = modal_change_hook().lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(cb);
+}
+
+fn notify_modal_changed() {
+    let cb = *modal_change_hook().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(f) = cb {
+        f();
+    }
 }
 
 /// Shows a standard alert / message box.
@@ -237,6 +261,8 @@ pub fn close_modal(id: &str) -> bool {
             guard.len(),
             removed.on_result.is_some()
         );
+        drop(guard);
+        notify_modal_changed();
         if let Some(cb) = removed.on_result {
             cb(ModalResult {
                 modal_id: removed.def.id,
@@ -271,6 +297,8 @@ pub fn dismiss_top_modal(action_id: Option<String>, checkbox_checked: bool) -> b
             checkbox_checked,
             guard.len()
         );
+        drop(guard);
+        notify_modal_changed();
         if let Some(cb) = top.on_result {
             cb(ModalResult {
                 modal_id: top.def.id,

@@ -32,13 +32,26 @@ pub fn scan_unique(haystack: &[u8], pattern: &[Option<u8>]) -> Option<usize> {
     if pattern.is_empty() || haystack.len() < pattern.len() {
         return None;
     }
+    // Prefer the first fixed byte anchor so scanning ~337 MiB `.text` skips fast.
+    let anchor_idx = pattern.iter().position(|b| b.is_some())?;
+    let anchor_byte = pattern[anchor_idx]?;
     let mut found: Option<usize> = None;
     let limit = haystack.len() - pattern.len() + 1;
-    for i in 0..limit {
+    let mut i = 0usize;
+    while i < limit {
+        let search_start = i + anchor_idx;
+        let search_end = limit + anchor_idx;
+        let rel = haystack[search_start..search_end]
+            .iter()
+            .position(|&b| b == anchor_byte);
+        let Some(step) = rel else {
+            break;
+        };
+        let cand = i + step;
         let mut ok = true;
         for (j, pat) in pattern.iter().enumerate() {
             if let Some(b) = pat {
-                if haystack[i + j] != *b {
+                if haystack[cand + j] != *b {
                     ok = false;
                     break;
                 }
@@ -48,8 +61,9 @@ pub fn scan_unique(haystack: &[u8], pattern: &[Option<u8>]) -> Option<usize> {
             if found.is_some() {
                 return None; // ambiguous (>1 match) -> fail closed
             }
-            found = Some(i);
+            found = Some(cand);
         }
+        i = cand + 1;
     }
     found
 }
@@ -120,11 +134,58 @@ pub fn resolve_hook(
         }
     }
     match fallback_sig {
-        Some(sig) if !sig.is_empty() => scan_text_unique(base, sig, expected_prologue),
+        Some(sig) if !sig.is_empty() => {
+            if rva != 0 {
+                if let Ok(addr) = scan_text_near(base, rva, sig, expected_prologue, 0x0040_0000) {
+                    return Ok(addr);
+                }
+            }
+            scan_text_unique(base, sig, expected_prologue)
+        }
         _ => Err(format!(
             "prologue mismatch at RVA {rva:#x} and no fallback signature configured"
         )),
     }
+}
+
+/// Scans a bounded window (`±window` bytes around `hint_rva`) inside `.text` for
+/// a unique match of `sig` whose leading bytes also match `expected_prologue`.
+/// Avoids scanning the entire ~337 MiB `.text` when a minor update only shifts
+/// a cluster by a few KiB or MiB.
+pub fn scan_text_near(
+    base: usize,
+    hint_rva: usize,
+    sig: &str,
+    expected_prologue: &[u8],
+    window: usize,
+) -> Result<usize, String> {
+    let pattern = parse_pattern(sig)?;
+    let (text_start, text_size) = find_text_section(base)
+        .ok_or_else(|| "unable to locate readable .text section".to_string())?;
+    let text_rva = text_start - base;
+    let text_end_rva = text_rva + text_size;
+    let lo_rva = hint_rva.saturating_sub(window).max(text_rva);
+    let hi_rva = hint_rva.saturating_add(window).min(text_end_rva);
+    if hi_rva <= lo_rva || hi_rva - lo_rva < pattern.len() {
+        return Err("empty near-scan window".into());
+    }
+    let slice_start = base + lo_rva;
+    let slice_len = hi_rva - lo_rva;
+    if !is_readable(slice_start, slice_len) {
+        return Err("near-scan window is not readable".into());
+    }
+    let haystack = unsafe { std::slice::from_raw_parts(slice_start as *const u8, slice_len) };
+    let off = scan_unique(haystack, &pattern)
+        .ok_or_else(|| "signature had 0 or >1 matches in near window".to_string())?;
+    let addr = slice_start + off;
+    if !is_readable(addr, expected_prologue.len()) {
+        return Err("matched address is not readable".into());
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(addr as *const u8, expected_prologue.len()) };
+    if bytes != expected_prologue {
+        return Err("matched signature bytes do not match expected_prologue".into());
+    }
+    Ok(addr)
 }
 
 /// Scans the `.text` section of `base` for a unique match of `sig` whose leading

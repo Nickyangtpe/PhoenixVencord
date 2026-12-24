@@ -226,9 +226,11 @@ unsafe fn render_modal_dialog(b: &Builders, modal: &ModalDef) -> AnySlot {
     //    clicks inside `card` never bubble to the backdrop dismiss handler.
     let mut backdrop_st = Style::default();
     backdrop_st.inset = Some([Some(0.0); 4]);
+    backdrop_st.width = Some(Length::Fraction(1.0));
+    backdrop_st.height = Some(Length::Fraction(1.0));
     backdrop_st.background = Some(COLOR_SCRIM);
     backdrop_st.pointer = true;
-    let backdrop = b.div_box(
+    let backdrop = b.div_box_occlude(
         None,
         Some(&backdrop_st),
         Some((KEY_MODAL_BACKDROP, "modal_backdrop")),
@@ -237,6 +239,8 @@ unsafe fn render_modal_dialog(b: &Builders, modal: &ModalDef) -> AnySlot {
 
     let mut overlay_st = Style::column();
     overlay_st.inset = Some([Some(0.0); 4]);
+    overlay_st.width = Some(Length::Fraction(1.0));
+    overlay_st.height = Some(Length::Fraction(1.0));
     overlay_st.align = Some(ALIGN_CENTER);
     overlay_st.justify = Some(JUSTIFY_CENTER);
 
@@ -250,6 +254,13 @@ pub fn reset_checkbox_state() {
 
 /// Handles click keys routed from the modal overlay.
 pub fn handle_modal_click(key: u64) -> bool {
+    if key == KEY_MODAL_BACKDROP
+        || key == KEY_MODAL_CHECKBOX
+        || (KEY_MODAL_TAB_BASE..KEY_MODAL_TAB_BASE + 32).contains(&key)
+        || (KEY_MODAL_ACTION_BASE..KEY_MODAL_ACTION_BASE + 32).contains(&key)
+    {
+        crate::abi_log(format!("[modal] handle_modal_click key={key}"));
+    }
     pv_log!(
         LogCategory::Modal,
         LogLevel::Debug,
