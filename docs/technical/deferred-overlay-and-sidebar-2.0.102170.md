@@ -112,17 +112,35 @@
 - `crates/pv-loader/src/build.rs`：`PROFILE_102170.rva_deferred_vt` 修正為 `0x1759_cc68`。
 - `crates/pv-loader/src/embedded/overlay_host.rs`：重新啟用 `wrap_deferred_priority(base, modal_overlay, 1_000_000)`，改用 `size = 0x60, align = 8`，移除 `DEFERRED_DROP_SCRATCH`。
 - 180 tests passed；release 同步至 `local/PhoenixVencord-Beta/` 與 `local/iso-bundle/`：`pv_loader.dll` `4,521,984` bytes、`pv-inject.exe` `723,968` bytes。
-- **待實機驗證**：確認開啟彈窗時是否不再閃退且正常壓過 Settings 頁面；同時核對 `2.0.101989` 的 `0x1759_7c70` 是否也有同樣的 `+0x18` 偏移。
+- **已套用修正（2026-12-25）**：在 `2.0.101989` 主程式靜態檢查 `0x1759_7c58..0x1759_7ca8` 確認具有完全相同的 `+0x18` 偏移（`-0x18: 0x0b14_7b40 drop_in_place`, `-0x10: 0x60`, `-0x08: 0x8`, `+0x00: 0x0b4f_fdc0 as_any`, `+0x08: 0x0b4f_fde0 request_layout`）。已將 `PROFILE_101989.rva_deferred_vt` 同步修正為 `0x1759_7c58`。
 
-## 5. 本地客戶端自刪（`pending_delete_record`）觀察（`pv-loader.log`）
+## 4.4 `defer_draw` 優先權排序驗證（`2.0.102170`，觀察）
+
+- Draw loop 位於 `0x0b94_2c67..0x0b94_2e5c`：
+  - 呼叫 `0x0cf3_e720(out_vec, start, end)` 產生未排序的索引陣列 `[start..end)`。
+  - 若元素數 `>= 2`，跳至 `0x0b94_4b63`：
+    - `< 0x15` (21) 個元素：insertion sort 呼叫 `0x0cf0_1440`。
+    - `>= 0x15` 個元素：呼叫 `0x0bb8_704a0`（實際位址 `0x0b87_04a0`）。
+- 反編譯 `sub_14CF01440`（`0x0cf0_1440`）確認比較鍵：
+  - `*(u64*)(base + 0x840 * idx + 0x40)` 升序排列（`2112 == 0x840`, `+64 == +0x40`）。
+  - 數值愈大愈晚繪製（壓在愈上層），因此 `wrap_deferred_priority(base, modal_overlay, 1_000_000)` 確實能將彈窗排在所有低於 `1_000_000` 的延遲層之後繪製。
+- **待實機視覺確認**：`d328079`（`pv_loader.dll` `4,521,984` bytes）已 live 驗證 `deferred=true deferred_vt=0x1759cc68` 不再閃退（`alert_1`/`ml_history`/`alert_2`/`alert_3` 皆正常開啟與關閉），仍待使用者確認是否壓過 Settings 頁面及 ~5s 點擊延遲是否消失。
+
+## 5. 本地客戶端自刪（`pending_delete_record`）逆向觀察（`2.0.102170` + `pv-loader.log`）
 
 - Live log（`pid=4816`）觀察：
   - `[ml] pending_delete_record hit #2 action_ptr=0x33103fe6f0 tag=0xffffffffffffffff`
   - `[ml] suppressed optimistic PendingDelete::record #1 (own message)`
   - `MESSAGE_DELETE msg_id=1585679499088101417 channel_id=... cached=true native_ui=true` → `[gw-dropped->op11]`
   - `[ml-ui] wrapped deleted row msg_id=1585679499088101417 style=text collapse=false (#1..#10)`
-- 確認 `pending_delete_record` 攔截與 `wrapped deleted row` 在該筆訊息 (`1585679499088101417`) **有**成功執行；另在 `message_logger_ui.rs` 補上 `mark_deleted` 時清除 `cleared_deleted` 集合與 `hiding cleared deleted row` 日誌。
-- **待驗證**：`encode_pending_delete_detour` 回傳 `eax=0` vs 原生 `eax=1` 是否造成呼叫端走刪除分支。
+- **`idat.exe` 偽 C++ 確認（`local/notes/ida_re_102170_batch1.c` / `batch2.c` / `batch3.c` / `batch4.txt`）**：
+  - `pending_delete_record`（`0x0c83_1c40..0x0c83_2626`）共有 **2 個直接 `E8` 呼叫端**：`0x06ce_c4a4`（`sub_146CEB9D0`）與 `0x0a3a_41ff`（`sub_14A3A1510`）。（先前腳本誤報的 `0x5fee530`、`0x5ff1d47` 不是實際呼叫指令。）
+  - 兩個呼叫端都會在 `sub_14C831C40` 之後緊接著呼叫 `sub_14C831930(client, ret_val, msg_ref)`。
+  - `sub_14C831930` 開頭即檢查 `if (a2 != 1) return 0;`：只有當 `pending_delete_record` 回傳 `1` 時，才會把 `a3` 推入 client 的 `pending_delete` extension `Vec`；回傳 `0`（對應原生 `v12 == 0` skip 路徑，`0x0c83_1c40` 內呼叫 `sub_14C2D5D90` 後 `return 0`）時會完全跳過記錄。
+  - 因此 `encode_pending_delete_detour`（`crates/pv-loader/src/lib.rs:1763`）在 suppressed 分支呼叫 `drop_action_fn` 並回傳 **`eax = 0` 是正確的**（不可改為 `eax = 1`）。
+  - `sub_14C832E00`（唯一被 `pending_delete_record` 呼叫）是 `"pending message actions"` store 的持久化/日誌發送函式，不會再被別處呼叫。
+- **推論 / 未知**：
+  - 既然 `pending_delete_record` 回傳 `0` 正確且 `sub_14C831930` 不會記錄，本地刪除後訊息若仍在 UI 消失，可能是因為在 `pending_delete_record` **之前**或之後另有獨立的 store/UI 移除路徑，或與 `MESSAGE_DELETE` 抵達前的 `hit #1` / 另一條 delete 呼叫有關。待在實機測試時觀察完整 `pending_delete_record` + `MESSAGE_DELETE` + `wrapped deleted row` 時序。
 
 ## 6. Settings 側欄折疊群組（`sidebar.rs` / `selection.rs`）
 
@@ -130,12 +148,16 @@
   1. 使用 **Discord 原生樹狀折疊介面元素**（左側垂直導線 + 縮排子項，如「通知 → 概要 / 音效 / 徽章 / 電子郵件 / 進階」）。
   2. **`Vencord` 與 `Plugins` 單獨保留、不折疊**；其餘項目按分類折疊。
   3. **`MCP` 與 `Logging` 放進「其他（Other）」類別**。
-- **`2.0.102170` `list_call_fn` 逆向觀察（`0x17299a..0x1768e9`）**：
+- **`2.0.102170` `list_call_fn` 逆向觀察（`0x17299a..0x1768e9`，`idat.exe` 結果在 `local/notes/ida_re_102170_batch1.c` / `batch4.txt` / `batch5.txt` / `batch6.c`）**：
+  - 檔案來源字串確認：`external/+desktop_crates+ld_desktop_src/misc/incubator/libdiscord/desktop/discord-desktop-user-settings/src\nav\settings\user\host\sidebar.rs`（`off_15412AFE0`）。
   - 推入 `ListItem`（stride `0xa8`）的 5 處位置：`0x17451f`（kind `7` divider）、`0x175400`（動態 kind `eax`：`0`/`1`/`2`）、`0x1758b1`（kind `5` `KIND_OPEN_ROW`）、`0x175978`（kind `4`）、`0x175f3d`（kind `7` divider）。
-  - `KIND_OPEN_ROW = 5` 的實際佈局（`0x17569e..0x1758fb`）：
+  - `sub_14025623B`（呼叫點 `0x1754eb`）透過 trait object `[vtable + 0x110]`（272）建立 `0xa8` bytes `ListItem` 子元素；`sub_140256368`（呼叫點 `0x176225`）透過 `[vtable + 0x118]`（280）包裝整份側欄列表。
+  - `0x17552e..0x1755f6` 是 `gpui::Div` 建構鏈：`sub_14CFD6E10`（`div()`）、`sub_14DD05710`/`sub_14CFFF490`/`sub_14CFFF830`（設定 `DivInner` 樣式旗標 `629/631/632`）、`sub_14DCDDA70`（`child`）、`sub_14CF40570`（`child`）、`sub_14D2817FD`（`child`），接著在 `0x175978` 推入 `kind = 4`（群組容器/摺疊列）。
+  - `KIND_OPEN_ROW = 5`（`0x1758b1`）的實際佈局（`0x17569e..0x1758fb`）：
     - `+0x00`: `u32 = 5`
     - `+0x08..+0x20`: `[rbp+0x1440..0x1458]`（父群組欄位）
     - `+0x20..+0x38`: `[rbp+0x1a98..0x1ab0]`（子項/標籤字串，來自 `0x216b09`）
     - `+0x38..+0x50`: `[rbp+0x1cd0..0x1ce8]`（來自 `0x25623b`）
     - `+0x50`: 指向 heap 上 `0xa8` bytes boxed `ListItem`（父列本體）
-  - **待辦**：在 `2.0.102170` 確認 `ListItem` 渲染端（讀 `kind == 4` 與 `kind == 5` 的 `match`）如何繪製縮排、左側垂直導線與展開狀態，再實作「`Vencord`、`Plugins` 獨立 + 原生可折疊分類群組（含 `Other`: `MCP`、`Logging`）」。
+  - **關鍵發現**：`kind = 4` 與 `kind = 5` **已經是在 `list_call_fn`（`sidebar.rs`）內直接組合好原生 `Div`（垂直導線/縮排）並推入 `ListItem` Vec 的**，而不是在後面由單一 renderer 統一畫出來。
+  - **下一步**：反組譯 `0x175632..0x175732` 與 `0x175480` 前方的樣式呼叫，確認原生垂直導線與展開/收合箭頭是在 `kind = 4` 還是 `kind = 5` 裡掛進 `Div` 的，並找出 `sub_1401754EB` 中 `[vtable + 0x110]` / `[vtable + 0x118]` 的實作函式，以決定用原生 `KIND_OPEN_ROW = 5` 還是複製同樣的 `Div` 樹狀導線來實作「`Vencord`、`Plugins` 獨立 + 原生可折疊分類群組（含 `Other`: `MCP`、`Logging`）」。

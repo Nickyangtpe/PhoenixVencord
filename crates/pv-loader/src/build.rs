@@ -552,7 +552,7 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
 
     rva_layer_host_render: 0x0894_7000,
     layer_host_render_sig: Some("55 56 57 53 48 81 ec 28 03 00 00 48 8d ac 24 80 00 00 00 48 c7 85 a0 02 00 00 fe ff ff ff 48 8b 01 48 83 38 00 48 c7 00 00 00 00 00 0f 84 ? ? ? ? 4c 89 cf 48 89 ce 49 8b 40 18 48 8d 5d a0 48 89 d9"),
-    rva_deferred_vt: 0x1759_7c70,
+    rva_deferred_vt: 0x1759_7c58,
 
     open_context_menu_sig: Some("55 56 48 83 ec 68 48 8d 6c 24 60 48 c7 45 00 fe ff ff ff 48 89 ce 48 8d 45 f0 4c 89 00 4c 89 48 08 48 8b 0a 4c 69 42 10 20 02 00 00 4c 8b 4a 08 4d 01 c8 48 8d 55 c8 4c 89 0a 4c 89 4a 08 48 89 4a 10 4c 89 42 18 48 89 42 20 48 89 f1 e8 ? ?"),
     settings_section_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 98 02 00 00 48 8d ac 24 80 00 00 00 48 c7 85 10 02 00 00 fe ff ff ff 4d 89 cd 4c 89 85 00 02 00 00"),

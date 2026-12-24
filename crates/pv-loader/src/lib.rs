@@ -1757,7 +1757,9 @@ fn encode_pending_delete_detour(
     s.extend_from_slice(&[0xFF, 0xD0]);
     // add rsp, 0x20
     s.extend_from_slice(&[0x48, 0x83, 0xC4, 0x20]);
-    // pop rdx (original store); xor eax, eax (return 0); ret
+    // pop rdx (original store); xor eax, eax (return 0, matching native
+    // `pending_delete_record`'s `v12 == 0` skip path at `0x0c83_1c40` so
+    // `sub_14C831930` also skips recording the pending delete); ret
     s.extend_from_slice(&[0x5A, 0x31, 0xC0, 0xC3]);
     s
 }
