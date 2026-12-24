@@ -35,14 +35,13 @@ pub enum VencordPage {
 }
 
 impl VencordPage {
-    /// Preferred display ordering for the collapsible Vencord Settings section.
-    /// Groups core/plugin settings first, then integrations/tools, then appearance/utility.
+    /// Preferred display ordering for Vencord Settings pages.
     pub const ALL: [VencordPage; 9] = [
         VencordPage::Vencord,
         VencordPage::Plugins,
-        VencordPage::Themes,
         VencordPage::Mcp,
         VencordPage::Logging,
+        VencordPage::Themes,
         VencordPage::Updater,
         VencordPage::Cloud,
         VencordPage::Backup,

@@ -79,13 +79,25 @@
   - `pv_loader.dll`: `4,529,152` bytes
   - `pv-inject.exe`: `723,968` bytes
 
-## 4. `Deferred` 仍需 live 驗證的未知項目（未知/待驗證）
+## 4. `wrap_deferred_priority` 實機崩潰紀錄與退回（觀察）
 
-1. **`wrap_deferred_priority` 的實際 `drop` 安全性**：`0x0b16_8b20` 還會檢查 `[rax + 0x80]`、`[rax + 0x18]`、`[rax + 0x40]` 並尾呼叫 `0x0a51_c8d0`（會對 `[rcx]` 為 `0` 或 `1` 的情況解參考 `[rcx + 8]` 做 `dec`）。因此若 `Deferred` 真的被 Discord 呼叫 `drop`，`ptr` 內 `+0x08` 被改寫後可能仍會走進 `0x0a51_c8d0` 並讀 `[ptr + 0x08]`。**需在隔離實機啟動測試觀察是否 crash 或成功壓過 Settings**。
-2. 若 `0x1759_cc80` 因 `size = 0xc0` 與 `0x0b16_8b20` 行為不符而 crash，改用：
-   - 核對 `0x1759_cc40`（`size = 0x60`）或直接在 `Root` 外尋找實際承載 Settings `Deferred` draws 的更高層 render hook，或
-   - 使用自訂 6-slot `ElementObject` vtable 直接呼叫 `defer_draw`（`0x0b94_1280`）而不依賴 Discord 的 `Deferred::drop`。
-3. `defer_draw`（`0x0b94_1280`）是否以數值「較大」代表「較後繪製／較上層」仍待 live 驗證。
+2026-12-25 實機測試 `pv_loader.dll`（`4,529,152` bytes，`pid=34788`, `tid=34948`）開啟彈窗時發生 crash：
+
+- 例外：`first-chance 0xC0000005`（read `target=0x309`）→ `second-chance 0xC000041D`
+- 崩潰位址：`Discord-original.exe+0xcf9bcb4`
+  - `0xcf9bcad: mov rax, qword ptr [rbp + 0x5c8]`（讀到 `0x80`）
+  - `0xcf9bcb4: cmp byte ptr [rax + 0x289], 2`（`0x80 + 0x289 = 0x309` AV）
+- 呼叫堆疊關鍵段：
+  `#0 0xcf9bcb4 (Interactivity::request_layout, 0xcf9b950)`
+  `#1 0xb88987f` → `#2 0xb844436` → `#3 0xb84113a` → `#4 0xcf95a76 (Div::request_layout)`
+  `#5 0xb336dff (Deferred::request_layout, 0xb336d90 -> 0xcff98a0)`
+  `#6 0xb3368d0 (Deferred::layout_as_root, 0xb336890)`
+  `#7 0xcf3a182`
+- 觀察與推論：
+  - `0xcf3a16a` 以 `[data, window, app, ...]` 呼叫 vtable[4]（`0xb336890`），而 `0xb336890` 轉呼叫 `0xb336d90` 時重新排列了暫存器參數（`rdx=r8`, `r8=r9`），導致 `Div::request_layout` 進入 `0xcf9b950` 時第 6 參數 `[rbp+0x5c8]` 拿到垃圾值 `0x80`。
+  - **已處理**：`overlay_host.rs` 已暫時退回安全的 sibling 掛載（移除 `wrap_deferred_priority` 呼叫，`#[allow(dead_code)]` 保留供參考），避免開啟彈窗即閃退。
+- **下一步方案**：
+  - 不再偽造 Discord 內部 `Deferred`（`0x1759_cc80`）struct layout；改為實作自訂 6-slot `ElementObject` vtable，在 `prepaint` 直接呼叫 `defer_draw`（`0x0b94_1280`）並正確傳遞 `window` / `app` 與 `priority`，或在 `Settings` 自身的渲染層之後掛載。
 
 ## 5. 本地客戶端自刪（`pending_delete_record`）觀察（`pv-loader.log`）
 
@@ -99,7 +111,10 @@
 
 ## 6. Settings 側欄折疊群組（`sidebar.rs` / `selection.rs`）
 
-- 已將 `Vencord Settings` 改為預設自動折疊（`VENCORD_EXPANDED = false`），標題顯示 `▸ Vencord Settings` / `▾ Vencord Settings`，點擊後透過 `toggle_wrapper_vtable` 切換展開狀態並觸發 `notify_redraw()`。
-- `VencordPage::ALL` 排序已調整為：`Vencord` → `Plugins` → `Themes` → `Mcp` → `Logging` → `Updater` → `Cloud` → `Backup` → `PatchHelper`。
-- 若使用者點擊 Discord 原生頁面重新進入 Settings，會自動恢復折疊。
-- **待驗證**：live 點擊標題列切換展開/收合的視覺與排序效果，以及後續是否需要進一步逆向原生 `KIND_OPEN_ROW = 5`（`0x1758b1`）以完全複刻原生群組箭頭樣式。
+- 使用者反映手動字元箭頭（`▸` / `▾`）與扁平切換列並非目標樣式，期望使用 **Discord 原生樹狀折疊介面元素**（左側垂直導線 + 縮排子項，如「通知 → 概要 / 音效 / 徽章 / 電子郵件 / 進階」）並維持 `VencordPage::ALL` 原預設順序。
+- **已處理**：暫時恢復 `sidebar.rs` 的原始 `Vencord Settings` 標題與 `selection.rs` 的預設排序：
+  `Vencord` → `Plugins` → `Mcp` → `Logging` → `Themes` → `Updater` → `Cloud` → `Backup` → `PatchHelper`。
+- **`2.0.102170` `list_call_fn` 逆向觀察（`0x17299a..0x1768e9`）**：
+  - 推入 `ListItem`（stride `0xa8`）的 5 處位置：`0x17451f`（kind `7` divider）、`0x175400`（動態 kind `eax`）、`0x1758b1`（kind `5` `KIND_OPEN_ROW`）、`0x175978`（kind `4`）、`0x175f3d`（kind `7` divider）。
+  - `0x1754eb` 呼叫 `0x25623b` 建構父/子設定列，並透過 `0x17585c`（`0xe56fd8c`）組裝 `KIND_OPEN_ROW = 5`（`[rbp+0x14d0]`）。
+  - **待辦**：繼續反編譯 `0x25623b`、`0x256368` 與 `ListItem` 渲染端，確認原生樹狀群組（帶左側垂直線與縮排）是由 `kind = 4/5` 還是子列表結構控制，再實作原生可折疊 `Vencord Settings` 群組。

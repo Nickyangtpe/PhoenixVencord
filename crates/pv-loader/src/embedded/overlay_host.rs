@@ -81,6 +81,7 @@ static mut DEFERRED_DROP_SCRATCH: [u8; 0x80] = [0; 0x80];
 /// native `Deferred` layers.
 ///
 /// Returns `None` if `rva_deferred_vt == 0` or the input slot is invalid.
+#[allow(dead_code)]
 unsafe fn wrap_deferred_priority(
     base: usize,
     child: AnySlot,
@@ -230,23 +231,24 @@ unsafe extern "C" fn layer_host_render_detour(
         stack_st.min_height = Some(Length::Px(0.0));
         stack_st.grow = Some(1.0);
         stack_st.shrink = Some(1.0);
-        // Wrap `modal_overlay` in Discord's native `Deferred` element with a high
-        // priority so its paint pass runs AFTER Settings and native `Deferred` layers.
-        let modal_layer = wrap_deferred_priority(base, modal_overlay, 1_000_000);
-        let used_deferred = modal_layer.is_some();
-        let top_elem = modal_layer.unwrap_or(modal_overlay);
+        // Temporarily revert to sibling mounting inside `Root` after
+        // `wrap_deferred_priority` (`0x1759_cc80`) caused an AV at
+        // `Discord-original.exe+0xcf9bcb4` (`rax=0x80`, `[rax+0x289]`).
+        // Next step: build a custom 6-slot `ElementObject` vtable calling
+        // `defer_draw` (`0x0b94_1280`) directly instead of faking Discord's
+        // `Deferred` struct layout.
         let wrapped = b.div_box(
             Some(true),
             Some(&stack_st),
             None,
-            vec![orig_elem, top_elem],
+            vec![orig_elem, modal_overlay],
         );
         if holds_element((&raw const wrapped) as usize) {
             std::ptr::write_unaligned(sret as *mut AnySlot, wrapped);
             let n = MODAL_PAINTS.fetch_add(1, Ordering::Relaxed) + 1;
             if n <= 10 {
                 crate::abi_log(format!(
-                    "[overlay] mounted global modal layer (#{n}) id={modal_id} deferred={used_deferred} deferred_vt={:#x} orig={} wrapped={}",
+                    "[overlay] mounted global modal layer (#{n}) id={modal_id} deferred=false deferred_vt={:#x} orig={} wrapped={}",
                     build::current().rva_deferred_vt,
                     format_any_slot(&orig_elem),
                     format_any_slot(&wrapped),

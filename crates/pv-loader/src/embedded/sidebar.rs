@@ -69,19 +69,21 @@ type CloneWeakFn = unsafe extern "C-unwind" fn(usize, usize) -> usize;
 
 static BASE_ADDR: AtomicUsize = AtomicUsize::new(0);
 static LOGGED_ONCE: AtomicBool = AtomicBool::new(false);
-/// Whether the Vencord Settings sidebar section is currently expanded.
-/// Defaults to `false` (auto-collapsed) so the native Discord Settings sidebar
-/// stays clean until the user clicks the Vencord Settings header row.
+/// Default collapsed state for future native tree-group (`KIND_OPEN_ROW = 5`) integration.
+#[allow(dead_code)]
 static VENCORD_EXPANDED: AtomicBool = AtomicBool::new(false);
 
+#[allow(dead_code)]
 pub fn is_vencord_expanded() -> bool {
     VENCORD_EXPANDED.load(Ordering::Acquire)
 }
 
+#[allow(dead_code)]
 pub fn set_vencord_expanded(expanded: bool) {
     VENCORD_EXPANDED.store(expanded, Ordering::Release);
 }
 
+#[allow(dead_code)]
 pub fn toggle_vencord_expanded() -> bool {
     let next = !VENCORD_EXPANDED.load(Ordering::Acquire);
     VENCORD_EXPANDED.store(next, Ordering::Release);
@@ -379,14 +381,11 @@ fn extend_sidebar_list(list_ptr: usize) {
     // clear any stale Vencord selection and transient MCP warning modal so
     // neither persists across closing and reopening Settings.
     let mut active_ours = SELECTION.current();
-        // Ensure `Vencord Settings` starts collapsed when reopening Settings onto a client page,
-        // unless one of our pages is active.
-        if active_ours.is_some() && selected_client_page.is_some_and(|p| p != CARRIER) {
-            let _ = pv_core::close_modal("mcp_enable_risk_warning");
-            SELECTION.select(None);
-            set_vencord_expanded(false);
-            active_ours = None;
-        }
+    if active_ours.is_some() && selected_client_page.is_some_and(|p| p != CARRIER) {
+        let _ = pv_core::close_modal("mcp_enable_risk_warning");
+        SELECTION.select(None);
+        active_ours = None;
+    }
 
     // Wrap all client rows with wrapper[0] and clear client selection if ours is active.
     let wrap0_addr = (wrap0 as *const RowVtable) as usize;
@@ -399,39 +398,18 @@ fn extend_sidebar_list(list_ptr: usize) {
         }
     }
 
-    // Build and append divider, collapsible Vencord heading row, and (when expanded
-    // or when one of our pages is currently active) the sorted Vencord page rows.
+    // Build and append divider, heading, and Vencord page rows.
     let divider = make_divider();
     push_item(base, list_ptr, &divider);
 
-    let expanded = is_vencord_expanded() || active_ours.is_some();
-    let heading_label = if expanded {
-        "\u{25be} Vencord Settings"
-    } else {
-        "\u{25b8} Vencord Settings"
-    };
-    let toggle_icon = pick_and_cache_icon(VencordPage::Vencord, &page_icons[..icon_count], donor.icon);
-    if let Some(toggle_row) = build_toggle_row(
-        base,
-        donor.captures,
-        toggle_icon,
-        heading_label,
-        active_ours.is_some(),
-        &client_vt,
-    ) {
-        push_item(base, list_ptr, &toggle_row);
-    } else {
-        let heading = make_heading(heading_label);
-        push_item(base, list_ptr, &heading);
-    }
+    let heading = make_heading("Vencord Settings");
+    push_item(base, list_ptr, &heading);
 
-    if expanded {
-        for page in VencordPage::ALL {
-            let icon = pick_and_cache_icon(page, &page_icons[..icon_count], donor.icon);
-            let selected = active_ours == Some(page);
-            if let Some(item) = build_page_row(base, donor.captures, icon, page, selected, &client_vt) {
-                push_item(base, list_ptr, &item);
-            }
+    for page in VencordPage::ALL {
+        let icon = pick_and_cache_icon(page, &page_icons[..icon_count], donor.icon);
+        let selected = active_ours == Some(page);
+        if let Some(item) = build_page_row(base, donor.captures, icon, page, selected, &client_vt) {
+            push_item(base, list_ptr, &item);
         }
     }
 
@@ -521,6 +499,7 @@ fn clone_captures(base: usize, donor: usize, out: &mut CapturesBuf) -> bool {
     true
 }
 
+#[allow(dead_code)]
 fn build_toggle_row(
     base: usize,
     donor_captures: usize,
