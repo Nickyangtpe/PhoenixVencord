@@ -126,6 +126,11 @@ pub struct BuildProfile {
     pub pending_delete_sig: Option<&'static str>,
     pub rva_pending_delete_drop_action: usize,
 
+    // Local REST delete completion (`sub_14C831880` on 2.0.102170 — removes from message cache & emits 0x1c delete event)
+    pub rva_local_delete_apply: usize,
+    pub local_delete_apply_prologue: &'static [u8],
+    pub local_delete_apply_sig: Option<&'static str>,
+
     // Native MessageLogger row, body-color, content, inline-edit & hover-bar hooks (`embedded/message_logger_ui.rs`)
     pub rva_message_row_render: usize,
     pub message_row_render_prologue: &'static [u8],
@@ -323,6 +328,10 @@ pub static PROFILE_101652: BuildProfile = BuildProfile {
     pending_delete_sig: None,
     rva_pending_delete_drop_action: 0,
 
+    rva_local_delete_apply: 0,
+    local_delete_apply_prologue: &[],
+    local_delete_apply_sig: None,
+
     rva_message_row_render: 0,
     message_row_render_prologue: &[],
     message_row_render_sig: None,
@@ -498,6 +507,13 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
     pending_delete_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 28 0a 00 00 48 8d ac 24 80 00 00 00 48 c7 85 a0 09 00 00 fe ff ff ff 4c 89 8d 60 09 00 00 4c 89 c7"),
     rva_pending_delete_drop_action: 0x0c2d_5670,
 
+    rva_local_delete_apply: 0x0c82_fb40,
+    local_delete_apply_prologue: &[
+        0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xf0, 0x00, 0x00, 0x00, 0x4c, 0x89, 0xc7, 0x48, 0x89,
+        0xd3, 0x48, 0x89, 0xce,
+    ],
+    local_delete_apply_sig: Some("56 57 53 48 81 ec f0 00 00 00 4c 89 c7 48 89 d3 48 89 ce 48 89 54 24 30 4c 89 44 24 38 c6 44 24"),
+
     rva_message_row_render: 0x0df3_1426,
     message_row_render_prologue: PROLOGUE_PUSH_ALL,
     message_row_render_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 b8 a8 48 00"),
@@ -611,6 +627,7 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
 
     rva_pending_delete_record: 0x0c83_1c40,
     rva_pending_delete_drop_action: 0x0c2d_5d90,
+    rva_local_delete_apply: 0x0c83_1880,
     rva_message_row_render: 0x0df5_2146,
 
     rva_accesskit_update: 0x0f0a_3d80,

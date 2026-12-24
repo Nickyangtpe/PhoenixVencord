@@ -124,23 +124,45 @@
 - 反編譯 `sub_14CF01440`（`0x0cf0_1440`）確認比較鍵：
   - `*(u64*)(base + 0x840 * idx + 0x40)` 升序排列（`2112 == 0x840`, `+64 == +0x40`）。
   - 數值愈大愈晚繪製（壓在愈上層），因此 `wrap_deferred_priority(base, modal_overlay, 1_000_000)` 確實能將彈窗排在所有低於 `1_000_000` 的延遲層之後繪製。
-- **待實機視覺確認**：`d328079`（`pv_loader.dll` `4,521,984` bytes）已 live 驗證 `deferred=true deferred_vt=0x1759cc68` 不再閃退（`alert_1`/`ml_history`/`alert_2`/`alert_3` 皆正常開啟與關閉），仍待使用者確認是否壓過 Settings 頁面及 ~5s 點擊延遲是否消失。
+- **待實機視覺確認 → 已確認解決（2026-12-25）**：使用者回報「彈窗問題已解決」。
 
-## 5. 本地客戶端自刪（`pending_delete_record`）逆向觀察（`2.0.102170` + `pv-loader.log`）
+## 5. 本地客戶端自刪（`pending_delete_record` + `sub_14C831880`）逆向發現（`2.0.102170`）
 
-- Live log（`pid=4816`）觀察：
-  - `[ml] pending_delete_record hit #2 action_ptr=0x33103fe6f0 tag=0xffffffffffffffff`
+- Live log（`pid=30064`, `2026-12-24T16:46:16.847Z`）觀察：
+  - `[ml] pending_delete_record hit #1 action_ptr=0x74321fea40 tag=0xffffffffffffffff`
   - `[ml] suppressed optimistic PendingDelete::record #1 (own message)`
-  - `MESSAGE_DELETE msg_id=1585679499088101417 channel_id=... cached=true native_ui=true` → `[gw-dropped->op11]`
-  - `[ml-ui] wrapped deleted row msg_id=1585679499088101417 style=text collapse=false (#1..#10)`
-- **`idat.exe` 偽 C++ 確認（`local/notes/ida_re_102170_batch1.c` / `batch2.c` / `batch3.c` / `batch4.txt`）**：
-  - `pending_delete_record`（`0x0c83_1c40..0x0c83_2626`）共有 **2 個直接 `E8` 呼叫端**：`0x06ce_c4a4`（`sub_146CEB9D0`）與 `0x0a3a_41ff`（`sub_14A3A1510`）。（先前腳本誤報的 `0x5fee530`、`0x5ff1d47` 不是實際呼叫指令。）
+  - `MESSAGE_DELETE msg_id=1585700141984383037 channel_id=1266389313575452723 cached=true native_ui=true` → `[gw-dropped->op11]`
+  - `[ml-ui] wrapped deleted row msg_id=1585700141984383037 style=text collapse=false (#1..#10)`（`tick=801` 時 `del_rows=43 del_colors=43`）
+- **`idat.exe` 偽 C++ 確認（`local/notes/ida_re_102170_batch1.c` / `batch2.c` / `batch3.c` / `ida_re_102170_delete_ui.txt`）**：
+  - `pending_delete_record`（`0x0c83_1c40..0x0c83_2626`）只有 **2 個真正的直接呼叫端**：`0x06ce_c4a4`（`sub_146CEB9D0`）與 `0x0a3a_41ff`（`sub_14A3A1510`）。
   - 兩個呼叫端都會在 `sub_14C831C40` 之後緊接著呼叫 `sub_14C831930(client, ret_val, msg_ref)`。
-  - `sub_14C831930` 開頭即檢查 `if (a2 != 1) return 0;`：只有當 `pending_delete_record` 回傳 `1` 時，才會把 `a3` 推入 client 的 `pending_delete` extension `Vec`；回傳 `0`（對應原生 `v12 == 0` skip 路徑，`0x0c83_1c40` 內呼叫 `sub_14C2D5D90` 後 `return 0`）時會完全跳過記錄。
-  - 因此 `encode_pending_delete_detour`（`crates/pv-loader/src/lib.rs:1763`）在 suppressed 分支呼叫 `drop_action_fn` 並回傳 **`eax = 0` 是正確的**（不可改為 `eax = 1`）。
-  - `sub_14C832E00`（唯一被 `pending_delete_record` 呼叫）是 `"pending message actions"` store 的持久化/日誌發送函式，不會再被別處呼叫。
-- **推論 / 未知**：
-  - 既然 `pending_delete_record` 回傳 `0` 正確且 `sub_14C831930` 不會記錄，本地刪除後訊息若仍在 UI 消失，可能是因為在 `pending_delete_record` **之前**或之後另有獨立的 store/UI 移除路徑，或與 `MESSAGE_DELETE` 抵達前的 `hit #1` / 另一條 delete 呼叫有關。待在實機測試時觀察完整 `pending_delete_record` + `MESSAGE_DELETE` + `wrapped deleted row` 時序。
+  - `sub_14C831930` 開頭檢查 `if (a2 != 1) return 0;`：因此 `encode_pending_delete_detour`（`crates/pv-loader/src/lib.rs:1763`）在 suppressed 分支呼叫 `drop_action_fn` 並回傳 **`eax = 0` 是正確的**。
+  - `sub_14C832E00`（唯一被 `pending_delete_record` 呼叫）是 `"libdiscord.pending_message_actions"` store 的持久化/日誌寫入函式。
+- **關鍵新發現：找到真正刪除 UI / 本地 store 的 REST 成功回呼 `sub_14C831880`（`0x0c83_1880`）（觀察）**：
+  - 在 `sub_146CEB9D0`（`local/notes/ida_re_102170_batch2.c:630-669`）執行完 HTTP 請求 `sub_14A3456EF` 後：
+    - 若回傳成功（`*(_QWORD *)v129 == -1`），會直接呼叫 **`sub_14C831880(client, channel_id, message_id)`**（`0x0c83_1880`），完全不理會先前 `pending_delete_record` 是否被抑制！
+  - `sub_14C831880(client, channel_id, message_id)` 實際依序呼叫 4 個函式（已由 Capstone 反組譯確認）：
+    1. `0x0c1a_b1b0`（派發客戶端刪除事件）
+    2. **`0x0c62_e750`（`sub_14C62E750(client, channel_id, message_id)`）**：鎖住 `[client + 0x8b28]`，從 `[client + 0x8b30]` store map 移除該訊息，並配置 `0xa8` bytes 事件（tag `0x1c`, `channel_id`, `message_id`）交給 `0x0c61_d0b0`
+    3. `0x0c67_eb40(client, {9, channel_id}, 0)`（通知頻道狀態更新）
+    4. `0x0c65_0dd0(client, {0x800000000000000e})`（觸發 UI 列表重繪）
+  - **`.text` 分塊掃描 `sub_14C831880`（`0x0c83_1880`）呼叫端（共 5 處）**：
+    - `0x05ff_22a9`、`0x06ce_cdf8`（`sub_146CEB9D0`）、`0x0806_d0f1`、`0x0a34_59fd`、`0x0a3a_4945`（`sub_14A3A1510`）。
+  - **Prologue 與跨版本特徵（觀察）**：
+    - `2.0.102170` `sub_14C831880`（`0x0c83_1880`）前 32 bytes：
+      `56 57 53 48 81 ec f0 00 00 00 4c 89 c7 48 89 d3 48 89 ce 48 89 54 24 30 4c 89 44 24 38 c6 44 24`
+    - `2.0.101989` 掃描前 24 bytes **唯一命中 1 處**（file offset `0x0c82_ef40`）。
+  - **`sub_14C62E750`（`0x0c62_e750`）呼叫端（共 11 處）**：
+    - `0x05fe_fa14`、`0x05ff_1c4c`、`0x05ff_fa14`、`0x06ce_c0d4`、`0x0a3a_3db2`、`0x0c51_96ca`、`0x0c51_998b`、`0x0c51_9bd1`、`0x0c51_9d4b`、`0x0c51_a083`、`0x0c83_18e0`（`sub_14C831880`）。
+  - **`sub_14C831570`（`0x0c83_1570`）呼叫鏈（觀察）**：
+    - 被 `pending_delete_record` 於 `0x0c83_22fb` 呼叫；非 `tag == 2` 時於 `0x0c83_162f` 呼叫 `sub_14C7B2A30`（`MESSAGE_UPDATE`）或於 `0x0c83_169e` 呼叫 `sub_14C1BAD40` 並接 `sub_14C67EB40(client, {9, channel_id}, 0)`。
+- **結論與驗證（推論 -> 待實機 hook 驗證）**：
+  - 使用者的判斷完全正確：抑制 `pending_delete_record` 加上丟棄 Gateway `MESSAGE_DELETE` 之後，本地 UI 訊息仍被移除的關鍵原因正是 **REST 刪除成功後直接呼叫 `sub_14C831880`（進而呼叫 `sub_14C62E750` 移除 store 並派發 `0x1c` 刪除事件與 UI 重繪）**。
+  - **已實作 `local_delete_apply` detour（2026-12-25，待實機驗證）**：
+    - `crates/pv-loader/src/build.rs`：新增 `rva_local_delete_apply`、`local_delete_apply_prologue`（19 bytes）、`local_delete_apply_sig`（32 bytes），填入 `PROFILE_102170 = 0x0c83_1880` 與 `PROFILE_101989 = 0x0c82_fb40`。
+    - `crates/pv-loader/src/lib.rs`：新增 `should_suppress_local_delete` / `encode_local_delete_apply_detour` / `install_local_delete_apply_hook`；當 `messageLogger` 啟用且 `logDeletes && !ignoreSelf` 時，直接呼叫 `message_logger_ui::mark_deleted(message_id)` 並 `ret` 跳過整個 `sub_14C831880`，保留本地 UI 訊息並立即標紅。
+    - 備註：已確認 `0x0c82_ef40` 是 `2.0.101989` 的 **file offset**，轉換成 RVA 後為 **`0x0c82_fb40`**。
+  - **注意（`idat.exe` 狀態）**：`local/ida/discord-2.0.102170.i64` 在 `re_102170_del_ui3.log` 出現 `Database initialization failed with error 4`（與先前 `101989.i64` 相同症狀，待檢查是否為 `.i64` 寫入後重新開啟問題或需 `-c` 重建）。
 
 ## 6. Settings 側欄折疊群組（`sidebar.rs` / `selection.rs`）
 
