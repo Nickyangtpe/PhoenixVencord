@@ -249,6 +249,95 @@ impl AnimState {
     }
 }
 
+/// Animates the left-rail thumb `(top_px, animating)` using Discord's native
+/// spring parameters from `xmmword_1572F0190` (`stiffness=300.0, damping=20.0,
+/// precision=0.1` in `sub_14964DFCD` -> `sub_14B1B87A0`).
+fn rail_thumb_top_and_step(
+    cat: SidebarCategory,
+    active_idx: Option<usize>,
+    row_step: f32,
+) -> (Option<f32>, bool) {
+    let lock = match cat {
+        SidebarCategory::Appearance => &RAIL_APPEARANCE_ANIM,
+        SidebarCategory::Other => &RAIL_OTHER_ANIM,
+    };
+    let Ok(mut st) = lock.lock() else {
+        return (active_idx.map(|i| (i as f32) * row_step), false);
+    };
+    let Some(idx) = active_idx else {
+        st.initialized = false;
+        st.animating = false;
+        st.last_ms = 0;
+        return (None, false);
+    };
+    let target = (idx as f32) * row_step;
+    let now = now_ms();
+    if !st.initialized {
+        st.initialized = true;
+        st.target = target;
+        st.pos = target;
+        st.vel = 0.0;
+        st.last_ms = now;
+        st.animating = false;
+        return (Some(target), false);
+    }
+    if (st.target - target).abs() > 0.01 {
+        st.target = target;
+        st.animating = true;
+        if st.last_ms == 0 {
+            st.last_ms = now;
+        }
+    }
+    if !st.animating {
+        st.pos = target;
+        st.vel = 0.0;
+        st.last_ms = now;
+        return (Some(target), false);
+    }
+    let dt = ((now.saturating_sub(st.last_ms)) as f32 / 1000.0).clamp(0.001, 0.05);
+    st.last_ms = now;
+    // Semi-implicit Euler integration of Discord's spring (k=300, c=20, threshold=0.1).
+    let steps = ((dt / 0.004).ceil() as usize).clamp(1, 16);
+    let sub_dt = dt / (steps as f32);
+    for _ in 0..steps {
+        let acc = 300.0 * (st.target - st.pos) - 20.0 * st.vel;
+        st.vel += acc * sub_dt;
+        st.pos += st.vel * sub_dt;
+    }
+    if (st.target - st.pos).abs() < 0.1 && st.vel.abs() < 0.5 {
+        st.pos = target;
+        st.vel = 0.0;
+        st.animating = false;
+        return (Some(target), false);
+    }
+    (Some(st.pos), true)
+}
+
+#[derive(Clone, Copy)]
+struct RailThumbState {
+    initialized: bool,
+    target: f32,
+    pos: f32,
+    vel: f32,
+    last_ms: u64,
+    animating: bool,
+}
+
+impl RailThumbState {
+    const fn zero() -> Self {
+        Self {
+            initialized: false,
+            target: 0.0,
+            pos: 0.0,
+            vel: 0.0,
+            last_ms: 0,
+            animating: false,
+        }
+    }
+}
+
+static RAIL_APPEARANCE_ANIM: Mutex<RailThumbState> = Mutex::new(RailThumbState::zero());
+static RAIL_OTHER_ANIM: Mutex<RailThumbState> = Mutex::new(RailThumbState::zero());
 static CAT_APPEARANCE_ANIM: Mutex<AnimState> = Mutex::new(AnimState::zero());
 static CAT_OTHER_ANIM: Mutex<AnimState> = Mutex::new(AnimState::zero());
 
@@ -684,8 +773,21 @@ fn extend_sidebar_list(list_ptr: usize) {
             push_item(base, list_ptr, &header);
         }
 
+        let active_idx = active_ours.and_then(|ap| cat_pages.iter().position(|&p| p == ap));
+        let (thumb_top_opt, thumb_animating) =
+            rail_thumb_top_and_step(cat, active_idx, 36.0);
+        if thumb_animating {
+            need_anim_redraw = true;
+        }
         if h_prog > 0.001 {
-            let children = build_category_children_item(base, cat_pages, active_ours, h_prog, o_prog);
+            let children = build_category_children_item(
+                base,
+                cat_pages,
+                active_ours,
+                thumb_top_opt,
+                h_prog,
+                o_prog,
+            );
             push_item(base, list_ptr, &children);
         }
     }
@@ -805,6 +907,7 @@ fn build_category_children_item(
     base: usize,
     pages: &[VencordPage],
     active_ours: Option<VencordPage>,
+    thumb_top_opt: Option<f32>,
     h_prog: f32,
     o_prog: f32,
 ) -> ListItem {
@@ -822,7 +925,6 @@ fn build_category_children_item(
         (n as f32) * ROW_H + ((n - 1) as f32) * ROW_GAP
     };
     let full_outer_h = PAD_TOP + total_h + PAD_BOTTOM;
-    let active_idx = active_ours.and_then(|ap| pages.iter().position(|&p| p == ap));
 
     unsafe {
         let b = Builders::from_base(base);
@@ -834,8 +936,7 @@ fn build_category_children_item(
         rail_st.shrink = Some(0.0);
         rail_st.radius = Some(1.0);
         rail_st.background = Some(Hsla::rgb(0x3f4147, 1.0));
-        let rail_children = if let Some(idx) = active_idx {
-            let thumb_top = (idx as f32) * (ROW_H + ROW_GAP);
+        let rail_children = if let Some(thumb_top) = thumb_top_opt {
             let mut thumb_st = Style::row();
             thumb_st.inset = Some([Some(thumb_top), None, None, Some(0.0)]);
             thumb_st.width = Some(Length::Px(2.0));

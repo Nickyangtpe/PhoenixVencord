@@ -41,6 +41,8 @@ pub const KEY_BACKUP_IMPORT: u64 = 228;
 pub const KEY_PLUGIN_SEARCH_FOCUS: u64 = 229;
 pub const KEY_PLUGIN_SEARCH_CLEAR: u64 = 230;
 pub const KEY_SIDEBAR_CAT_BASE: u64 = 231; // + 0..=1 (Appearance, Other)
+pub const KEY_FILTER_TAGS_TOGGLE: u64 = 233;
+pub const KEY_FILTER_TAG_BASE: u64 = 234; // + 0..=4 (All, HasSettings, Required, Optional, Modified)
 
 // ---------------------------------------------------------------------------
 // MCP single controls (240..=299)
@@ -106,6 +108,10 @@ pub const KEY_SETTING_INT_DEC_BASE: u64 = 3200; // + setting idx
 pub const KEY_SETTING_INT_INC_BASE: u64 = 3300; // + setting idx
 pub const KEY_SETTING_CHOICE_BASE: u64 = 3400; // + setting_idx * 16 + choice_idx (max 32 * 16)
 pub const KEY_PLUGIN_ACTION_BASE: u64 = 4000; // + action_idx (max 32)
+pub const KEY_SETTING_STR_FOCUS_BASE: u64 = 4100; // + setting_idx (max 64)
+pub const KEY_SETTING_STR_CLEAR_BASE: u64 = 4200; // + setting_idx (max 64)
+pub const KEY_PLUGIN_MODAL_TOGGLE: u64 = 4300;
+pub const KEY_PLUGIN_MODAL_RESET: u64 = 4301;
 pub const KEY_MCP_TOOL_TOGGLE_BASE: u64 = 5000; // + tool_idx in catalog (max 400)
 pub const KEY_MCP_UI_TOOL_TOGGLE_BASE: u64 = 5500; // + ui_tool_idx (max 64)
 pub const KEY_MCP_SCOPE_REM_USER_BASE: u64 = 5600; // + idx (max 64)
@@ -143,6 +149,9 @@ mod tests {
             ("setting_int_inc", KEY_SETTING_INT_INC_BASE, 3399),
             ("setting_choice", KEY_SETTING_CHOICE_BASE, 3911),
             ("plugin_action", KEY_PLUGIN_ACTION_BASE, 4031),
+            ("setting_str_focus", KEY_SETTING_STR_FOCUS_BASE, 4163),
+            ("setting_str_clear", KEY_SETTING_STR_CLEAR_BASE, 4263),
+            ("plugin_modal_extra", KEY_PLUGIN_MODAL_TOGGLE, 4301),
             ("mcp_tool_toggle", KEY_MCP_TOOL_TOGGLE_BASE, 5399),
             ("mcp_ui_tool_toggle", KEY_MCP_UI_TOOL_TOGGLE_BASE, 5563),
             ("mcp_scope_rem_user", KEY_MCP_SCOPE_REM_USER_BASE, 5663),

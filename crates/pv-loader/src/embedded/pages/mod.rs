@@ -43,6 +43,27 @@ enum PluginFilter {
     Disabled,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PluginTagFilter {
+    All,
+    HasSettings,
+    Required,
+    Optional,
+    Modified,
+}
+
+impl PluginTagFilter {
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "Filter by Tags",
+            Self::HasSettings => "Tag: Has Settings",
+            Self::Required => "Tag: Required",
+            Self::Optional => "Tag: Optional",
+            Self::Modified => "Tag: Modified",
+        }
+    }
+}
+
 impl PluginFilter {
     fn label(self) -> &'static str {
         match self {
@@ -56,10 +77,13 @@ impl PluginFilter {
 
 static HANDLERS_INIT: AtomicBool = AtomicBool::new(false);
 static PLUGIN_FILTER: AtomicU8 = AtomicU8::new(0);
+static PLUGIN_TAG_FILTER: AtomicU8 = AtomicU8::new(0);
 static FILTER_DROPDOWN_OPEN: AtomicBool = AtomicBool::new(false);
+static TAG_DROPDOWN_OPEN: AtomicBool = AtomicBool::new(false);
 pub(super) static THEME_SUBTAB: AtomicU8 = AtomicU8::new(0); // 0 = Local, 1 = Online
 static RESTART_REQUIRED: AtomicBool = AtomicBool::new(false);
 static SELECTED_PLUGIN: Mutex<Option<usize>> = Mutex::new(None);
+static FOCUSED_PLUGIN_STR_IDX: Mutex<Option<usize>> = Mutex::new(None);
 static LAST_ACTION_STATUS: Mutex<Option<String>> = Mutex::new(None);
 static PLUGIN_SEARCH_FOCUSED: AtomicBool = AtomicBool::new(false);
 static PLUGIN_SEARCH_QUERY: Mutex<String> = Mutex::new(String::new());
@@ -212,7 +236,54 @@ fn unfocus_text_inputs() {
     PLUGIN_SEARCH_FOCUSED.store(false, Ordering::Release);
     MCP_PHRASE_FOCUSED.store(false, Ordering::Release);
     MCP_SCOPE_INPUT_FOCUSED.store(false, Ordering::Release);
+    if let Ok(mut g) = FOCUSED_PLUGIN_STR_IDX.lock() {
+        *g = None;
+    }
     SEARCH_HIGH_SURROGATE.store(0, Ordering::Release);
+}
+
+fn current_focused_plugin_str_idx() -> Option<usize> {
+    FOCUSED_PLUGIN_STR_IDX.lock().ok().and_then(|g| *g)
+}
+
+fn mutate_focused_plugin_string(f: impl FnOnce(&mut String)) {
+    let Some(s_idx) = current_focused_plugin_str_idx() else {
+        return;
+    };
+    let Some(p_idx) = SELECTED_PLUGIN.lock().ok().and_then(|g| *g) else {
+        return;
+    };
+    let plugins = plugin_chain().plugins();
+    let Some(plugin) = plugins.get(p_idx) else {
+        return;
+    };
+    let meta = plugin.meta();
+    let Some(def) = meta.settings.get(s_idx) else {
+        return;
+    };
+    let SettingValue::String(default_s) = &def.default else {
+        return;
+    };
+    if let Ok(mut host) = host_state().lock() {
+        let mut cur = host
+            .config
+            .plugins
+            .get(meta.id)
+            .and_then(|p| p.settings.get(def.key))
+            .and_then(|v| v.as_str())
+            .unwrap_or(default_s.as_str())
+            .to_string();
+        f(&mut cur);
+        host.config
+            .set_setting(meta.id, def.key, SettingValue::String(cur));
+        if meta.id == "messageLogger" {
+            super::message_logger_ui::sync_config_from_host(&host.config);
+        }
+    }
+    if plugin.setting_restart_needed(def.key) {
+        RESTART_REQUIRED.store(true, Ordering::Release);
+    }
+    save_config_to_env();
 }
 
 unsafe extern "system" fn search_wnd_proc(
@@ -225,7 +296,8 @@ unsafe extern "system" fn search_wnd_proc(
     let search_focused = PLUGIN_SEARCH_FOCUSED.load(Ordering::Acquire);
     let mcp_focused = MCP_PHRASE_FOCUSED.load(Ordering::Acquire);
     let scope_focused = MCP_SCOPE_INPUT_FOCUSED.load(Ordering::Acquire);
-    if !search_focused && !mcp_focused && !scope_focused {
+    let plugin_str_focused = current_focused_plugin_str_idx().is_some();
+    if !search_focused && !mcp_focused && !scope_focused && !plugin_str_focused {
         return if orig != 0 {
             CallWindowProcW(orig, hwnd, msg, wparam, lparam)
         } else {
@@ -246,7 +318,15 @@ unsafe extern "system" fn search_wnd_proc(
             }
             if wparam == VK_V && GetKeyState(VK_CONTROL) < 0 {
                 if let Some(clip) = read_clipboard_text() {
-                    if search_focused {
+                    if plugin_str_focused {
+                        mutate_focused_plugin_string(|s| {
+                            for ch in clip.chars() {
+                                if !ch.is_control() && s.chars().count() < 512 {
+                                    s.push(ch);
+                                }
+                            }
+                        });
+                    } else if search_focused {
                         paste_into_search(&clip);
                     } else if scope_focused {
                         paste_into_mcp_scope(&clip);
@@ -262,7 +342,11 @@ unsafe extern "system" fn search_wnd_proc(
             let code = wparam as u32;
             if code == 0x08 {
                 SEARCH_HIGH_SURROGATE.store(0, Ordering::Release);
-                if search_focused {
+                if plugin_str_focused {
+                    mutate_focused_plugin_string(|s| {
+                        s.pop();
+                    });
+                } else if search_focused {
                     if let Ok(mut q) = PLUGIN_SEARCH_QUERY.lock() {
                         q.pop();
                     }
@@ -286,7 +370,7 @@ unsafe extern "system" fn search_wnd_proc(
                 }
                 return 0;
             }
-            if !search_focused {
+            if !search_focused && !plugin_str_focused {
                 if let Some(ch) = char::from_u32(code) {
                     append_mcp_phrase_char(ch);
                     notify_redraw();
@@ -311,7 +395,15 @@ unsafe extern "system" fn search_wnd_proc(
                 char::from_u32(code)
             };
             if let Some(ch) = ch_opt {
-                append_search_char(ch);
+                if plugin_str_focused {
+                    mutate_focused_plugin_string(|s| {
+                        if s.chars().count() < 512 {
+                            s.push(ch);
+                        }
+                    });
+                } else {
+                    append_search_char(ch);
+                }
                 notify_redraw();
             }
             return 0;
@@ -456,6 +548,16 @@ fn current_filter() -> PluginFilter {
         2 => PluginFilter::Disabled,
         3 => PluginFilter::Favorites,
         _ => PluginFilter::All,
+    }
+}
+
+fn current_tag_filter() -> PluginTagFilter {
+    match PLUGIN_TAG_FILTER.load(Ordering::Acquire) {
+        1 => PluginTagFilter::HasSettings,
+        2 => PluginTagFilter::Required,
+        3 => PluginTagFilter::Optional,
+        4 => PluginTagFilter::Modified,
+        _ => PluginTagFilter::All,
     }
 }
 
@@ -1463,13 +1565,80 @@ fn handle_click(key: u64) {
         KEY_FILTER_DROPDOWN_TOGGLE => {
             let cur = FILTER_DROPDOWN_OPEN.load(Ordering::Acquire);
             FILTER_DROPDOWN_OPEN.store(!cur, Ordering::Release);
+            TAG_DROPDOWN_OPEN.store(false, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_FILTER_TAGS_TOGGLE => {
+            let cur = TAG_DROPDOWN_OPEN.load(Ordering::Acquire);
+            TAG_DROPDOWN_OPEN.store(!cur, Ordering::Release);
+            FILTER_DROPDOWN_OPEN.store(false, Ordering::Release);
+            notify_redraw();
+        }
+        k if (KEY_FILTER_TAG_BASE..=KEY_FILTER_TAG_BASE + 4).contains(&k) => {
+            PLUGIN_TAG_FILTER.store((k - KEY_FILTER_TAG_BASE) as u8, Ordering::Release);
+            TAG_DROPDOWN_OPEN.store(false, Ordering::Release);
             notify_redraw();
         }
         KEY_PLUGIN_MODAL_CLOSE => {
             if let Ok(mut sel) = SELECTED_PLUGIN.lock() {
                 *sel = None;
             }
+            if let Ok(mut f) = FOCUSED_PLUGIN_STR_IDX.lock() {
+                *f = None;
+            }
             notify_redraw();
+        }
+        KEY_PLUGIN_MODAL_TOGGLE => {
+            let sel_idx = SELECTED_PLUGIN.lock().ok().and_then(|g| *g);
+            if let Some(p_idx) = sel_idx {
+                let plugins = plugin_chain().plugins();
+                if let Some(plugin) = plugins.get(p_idx) {
+                    let meta = plugin.meta();
+                    if !meta.required {
+                        if let Ok(mut host) = host_state().lock() {
+                            let cur = host.config.is_enabled(meta.id, meta.required);
+                            host.config.set_enabled(meta.id, !cur);
+                            if meta.id == "messageLogger" {
+                                super::message_logger_ui::sync_config_from_host(&host.config);
+                            }
+                        }
+                        save_config_to_env();
+                        notify_redraw();
+                    }
+                }
+            }
+        }
+        KEY_PLUGIN_MODAL_RESET => {
+            let sel_idx = SELECTED_PLUGIN.lock().ok().and_then(|g| *g);
+            if let Some(p_idx) = sel_idx {
+                let plugins = plugin_chain().plugins();
+                if let Some(plugin) = plugins.get(p_idx) {
+                    let meta = plugin.meta();
+                    if let Ok(mut host) = host_state().lock() {
+                        let fav = host
+                            .config
+                            .plugins
+                            .get(meta.id)
+                            .and_then(|p| p.settings.get("isFavorite"))
+                            .cloned();
+                        if let Some(p_cfg) = host.config.plugins.get_mut(meta.id) {
+                            p_cfg.settings.clear();
+                            if let Some(f) = fav {
+                                p_cfg.settings.insert("isFavorite".to_string(), f);
+                            }
+                        }
+                        if meta.id == "messageLogger" {
+                            super::message_logger_ui::sync_config_from_host(&host.config);
+                        }
+                    }
+                    if let Ok(mut f) = FOCUSED_PLUGIN_STR_IDX.lock() {
+                        *f = None;
+                    }
+                    save_config_to_env();
+                    set_status(format!("Reset {} settings to defaults.", meta.name));
+                    notify_redraw();
+                }
+            }
         }
         KEY_PLUGIN_MODAL_FAVORITE => {
             let sel_idx = SELECTED_PLUGIN.lock().ok().and_then(|g| *g);
@@ -1661,10 +1830,52 @@ fn handle_click(key: u64) {
         k if (KEY_PLUGIN_SELECT_BASE..KEY_PLUGIN_SELECT_BASE + 512).contains(&k) => {
             let idx = (k - KEY_PLUGIN_SELECT_BASE) as usize;
             FILTER_DROPDOWN_OPEN.store(false, Ordering::Release);
+            TAG_DROPDOWN_OPEN.store(false, Ordering::Release);
+            if let Ok(mut f) = FOCUSED_PLUGIN_STR_IDX.lock() {
+                *f = None;
+            }
             if let Ok(mut sel) = SELECTED_PLUGIN.lock() {
                 *sel = if *sel == Some(idx) { None } else { Some(idx) };
             }
             notify_redraw();
+        }
+        k if (KEY_SETTING_STR_FOCUS_BASE..KEY_SETTING_STR_FOCUS_BASE + 64).contains(&k) => {
+            let s_idx = (k - KEY_SETTING_STR_FOCUS_BASE) as usize;
+            ensure_search_wndproc_installed();
+            PLUGIN_SEARCH_FOCUSED.store(false, Ordering::Release);
+            MCP_PHRASE_FOCUSED.store(false, Ordering::Release);
+            MCP_SCOPE_INPUT_FOCUSED.store(false, Ordering::Release);
+            if let Ok(mut f) = FOCUSED_PLUGIN_STR_IDX.lock() {
+                *f = Some(s_idx);
+            }
+            notify_redraw();
+        }
+        k if (KEY_SETTING_STR_CLEAR_BASE..KEY_SETTING_STR_CLEAR_BASE + 64).contains(&k) => {
+            let s_idx = (k - KEY_SETTING_STR_CLEAR_BASE) as usize;
+            let sel_idx = SELECTED_PLUGIN.lock().ok().and_then(|g| *g);
+            if let Some(p_idx) = sel_idx {
+                let plugins = plugin_chain().plugins();
+                if let Some(plugin) = plugins.get(p_idx) {
+                    let meta = plugin.meta();
+                    if let Some(def) = meta.settings.get(s_idx) {
+                        if let Ok(mut host) = host_state().lock() {
+                            host.config.set_setting(
+                                meta.id,
+                                def.key,
+                                SettingValue::String(String::new()),
+                            );
+                            if meta.id == "messageLogger" {
+                                super::message_logger_ui::sync_config_from_host(&host.config);
+                            }
+                        }
+                        if plugin.setting_restart_needed(def.key) {
+                            RESTART_REQUIRED.store(true, Ordering::Release);
+                        }
+                        save_config_to_env();
+                        notify_redraw();
+                    }
+                }
+            }
         }
         k if (KEY_SETTING_INT_DEC_BASE..KEY_SETTING_INT_DEC_BASE + 100).contains(&k)
             || (KEY_SETTING_INT_INC_BASE..KEY_SETTING_INT_INC_BASE + 100).contains(&k) =>

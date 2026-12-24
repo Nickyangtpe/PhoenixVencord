@@ -263,4 +263,11 @@
              2. **透明度（`0x15412af88`）**：`150ms`（`0x08f0d180` ns = `150_000_000` ns）、`80ms` delay（`0x04c4b400` ns = `80_000_000` ns）、`ease_in_out`（tag `3`），透過 `sub_14A44D502` / `sub_14B5251B0` 寫入 `StyleRefinement +0x100/+0x104`（`OPACITY`）。
            - 已在 `build_category_children_item` 改為雙層結構（外層 `clip + height + opacity` 包裹完整尺寸內層 `inner`），以 `ease_in_out_cubic`（`200ms` 高度 + `80ms` 延遲 `150ms` 淡入／`120ms` 淡出）精確還原 Discord 原生平滑展開與收合動態。
          - **分組調整**：`Backup & Restore` 放回 `Other`（`Logging`, `Cloud`, `Backup & Restore`, `Patch Helper`）；獨立頂層列為 `Vencord`、`Plugins`、`MCP`、`Updater`。
-       - 驗證：`cargo test -p pv-loader -- --test-threads=1` 95 passed / 0 failed；`cargo build --release -p pv-loader -p pv-inject` 成功並同步至 `local/PhoenixVencord-Beta/` 與 `local/iso-bundle/`（`pv_loader.dll` `4,540,928` bytes、`pv-inject.exe` `723,968` bytes）。
+       - **左側導線滑塊（`"{}-thumb"` / `"{}-thumb-height"`）彈簧動畫逆向（2026-12-25，`local/notes/ida_re_102170_anim_and_rail.c`）**：
+         - 反編譯 `sub_14964DFCD`、`sub_14B3D7480`（`mana_gpui::components::motion::animate::Slot`）與 `sub_14B3D5610`，確認左側導線白色滑塊並非固定瞬移，而是透過 `sub_14B1B87A0` 以 `xmmword_1572F0190` 彈簧參數（`stiffness = 300.0`, `damping = 20.0`, `precision = 0.1`）驅動 `inset_top` 垂直滑動。
+         - 已在 `sidebar.rs` 新增 `rail_thumb_top_and_step`（半隱式歐拉積分 `k=300, c=20, threshold=0.1`）平移動畫，切換類別內子列時導線亮白滑塊會依原生彈簧曲線平滑滑動。
+       - **Plugins 介面完整嵌入式重構與動畫（2026-12-25，`plugins.rs` / `pages/mod.rs` / `keys.rs`）**：
+         - 移除 `plugins.rs` 中 `SettingValue::String` 的 `KEY_QUICK_WIN32_UI` 外部視窗依賴，改為完整嵌入式 GPUI inline 文字輸入框（點擊對焦游標、支援鍵盤輸入 / Backspace / `Ctrl+V` 貼上 / `×` 清除按鈕，並同步更新 `MessageLogger` 狀態與設定檔）。
+         - 啟用右欄「Filter by Tags」互動下拉選單（`All` / `Has Settings` / `Required` / `Optional` / `Modified`），並為兩個篩選下拉選單加上 `140ms` ease-out 高度/透明度展開收合動畫。
+         - 強化 `build_plugin_modal_layer`：新增 `160ms` ease-out 開啟漸顯與上滑進場動畫、頂部獨立 `Enabled`/`Disabled`/`Required` 切換按鈕、底部 `Reset to Defaults` 與 `Close` 按鈕列。
+       - 驗證：`cargo test -p pv-loader -- --test-threads=1` 95 passed / 0 failed；`cargo build --release -p pv-loader -p pv-inject` 成功並同步至 `local/PhoenixVencord-Beta/` 與 `local/iso-bundle/`（`pv_loader.dll` `4,565,504` bytes、`pv-inject.exe` `723,968` bytes）。

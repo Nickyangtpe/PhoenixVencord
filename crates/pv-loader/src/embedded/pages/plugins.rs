@@ -1,20 +1,126 @@
 //! Plugins embedded GPUI settings tab, card grid, and plugin settings modal.
 
-use crate::embedded::gpui::{AnySlot, Builders, SharedString};
+use crate::embedded::gpui::{notify_redraw, AnySlot, Builders, SharedString};
 use crate::embedded::keys::*;
 use crate::embedded::style::{Hsla, Length, Style, ALIGN_CENTER, JUSTIFY_CENTER, JUSTIFY_SPACE_BETWEEN};
 use crate::{host_state, plugin_chain};
 use pv_core::SettingValue;
 use std::sync::atomic::Ordering;
+use std::sync::Mutex;
 
 use super::{
-    build_divider, build_styled_button, current_filter, current_search_query,
-    icon_or_text, is_plugin_favorite, label_text, label_text_bold, label_text_semibold,
-    plugin_matches_query, styled_text, truncate_card_desc, PluginFilter, BG_ACCENT, BG_CARD,
-    BG_CARD_ALT, BG_DANGER, BG_INPUT, BG_MODAL, BG_PILL, BG_SCRIM, BG_WARN, BG_WARN_BTN, BORDER_SUBTLE, BORDER_WARN,
-    FILTER_DROPDOWN_OPEN, PLUGIN_SEARCH_FOCUSED, RESTART_REQUIRED, SELECTED_PLUGIN, TEXT_FAVORITE,
+    build_divider, build_styled_button, current_filter, current_focused_plugin_str_idx,
+    current_search_query, current_tag_filter, icon_or_text, is_plugin_favorite, label_text,
+    label_text_bold, label_text_semibold, plugin_matches_query, styled_text, truncate_card_desc,
+    PluginFilter, PluginTagFilter, BG_ACCENT, BG_CARD, BG_CARD_ALT, BG_DANGER, BG_INPUT, BG_MODAL,
+    BG_PILL, BG_SCRIM, BG_WARN, BG_WARN_BTN, BORDER_SUBTLE, BORDER_WARN, FILTER_DROPDOWN_OPEN,
+    PLUGIN_SEARCH_FOCUSED, RESTART_REQUIRED, SELECTED_PLUGIN, TAG_DROPDOWN_OPEN, TEXT_FAVORITE,
     TEXT_MUTED, TEXT_PRIMARY,
 };
+
+fn now_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
+fn ease_out_cubic(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
+}
+
+#[derive(Clone, Copy)]
+struct ModalAnimState {
+    last_sel: Option<usize>,
+    start_ms: u64,
+    progress: f32,
+}
+
+static MODAL_ANIM: Mutex<ModalAnimState> = Mutex::new(ModalAnimState {
+    last_sel: None,
+    start_ms: 0,
+    progress: 0.0,
+});
+
+fn plugin_modal_anim_step(sel: Option<usize>) -> f32 {
+    let Ok(mut st) = MODAL_ANIM.lock() else {
+        return if sel.is_some() { 1.0 } else { 0.0 };
+    };
+    let now = now_ms();
+    if st.last_sel != sel {
+        st.last_sel = sel;
+        if sel.is_some() {
+            st.start_ms = now;
+            st.progress = 0.0;
+        } else {
+            st.start_ms = 0;
+            st.progress = 0.0;
+            return 0.0;
+        }
+    }
+    if sel.is_none() || st.start_ms == 0 {
+        return if sel.is_some() { 1.0 } else { 0.0 };
+    }
+    let elapsed = now.saturating_sub(st.start_ms) as f32;
+    let raw = (elapsed / 160.0).clamp(0.0, 1.0);
+    let eased = ease_out_cubic(raw);
+    st.progress = eased;
+    if raw >= 1.0 {
+        st.start_ms = 0;
+        st.progress = 1.0;
+        return 1.0;
+    }
+    notify_redraw();
+    eased
+}
+
+#[derive(Clone, Copy)]
+struct DropdownAnimState {
+    open: bool,
+    start_ms: u64,
+    from: f32,
+    cur: f32,
+}
+
+impl DropdownAnimState {
+    const fn closed() -> Self {
+        Self {
+            open: false,
+            start_ms: 0,
+            from: 0.0,
+            cur: 0.0,
+        }
+    }
+}
+
+static FILTER_DD_ANIM: Mutex<DropdownAnimState> = Mutex::new(DropdownAnimState::closed());
+static TAG_DD_ANIM: Mutex<DropdownAnimState> = Mutex::new(DropdownAnimState::closed());
+
+fn dropdown_anim_step(lock: &Mutex<DropdownAnimState>, open: bool) -> f32 {
+    let target = if open { 1.0 } else { 0.0 };
+    let Ok(mut st) = lock.lock() else {
+        return target;
+    };
+    let now = now_ms();
+    if st.open != open {
+        st.open = open;
+        st.start_ms = now;
+        st.from = st.cur;
+    }
+    if st.start_ms == 0 {
+        st.cur = target;
+        return target;
+    }
+    let elapsed = now.saturating_sub(st.start_ms) as f32;
+    let raw = (elapsed / 140.0).clamp(0.0, 1.0);
+    let eased = ease_out_cubic(raw);
+    st.cur = st.from + (target - st.from) * eased;
+    if raw >= 1.0 {
+        st.start_ms = 0;
+        st.cur = target;
+        return target;
+    }
+    notify_redraw();
+    st.cur
+}
 
 unsafe fn build_plugin_card(
     b: &Builders,
@@ -116,7 +222,9 @@ unsafe fn build_plugin_card(
 /// Direct translation of upstream PluginModal.tsx + PluginModal.css.
 /// Floats above the Plugins tab when a user clicks the cogwheel / info icon.
 pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
-    let sel_idx = SELECTED_PLUGIN.lock().ok().and_then(|g| *g)?;
+    let sel_opt = SELECTED_PLUGIN.lock().ok().and_then(|g| *g);
+    let modal_prog = plugin_modal_anim_step(sel_opt);
+    let sel_idx = sel_opt?;
     let plugins = plugin_chain().plugins();
     let plugin = plugins.get(sel_idx)?;
     let meta = plugin.meta();
@@ -125,6 +233,8 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
         .map(|h| h.config.clone())
         .unwrap_or_default();
     let is_fav = is_plugin_favorite(&config_snap, meta.id);
+    let is_enabled = config_snap.is_enabled(meta.id, meta.required);
+    let focused_str_idx = current_focused_plugin_str_idx();
 
     // 1. Header: title (left) + [Favorite ★] [Source] [Close ×] (right).
     let mut title_wrap_st = Style::row();
@@ -145,6 +255,23 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
         "pv_plugin_modal_fav",
         if is_fav { BG_WARN_BTN } else { BG_PILL },
     );
+    let toggle_btn = if meta.required {
+        build_styled_button(
+            b,
+            "Required",
+            KEY_PLUGIN_MODAL_TOGGLE,
+            "pv_plugin_modal_toggle",
+            BG_CARD_ALT,
+        )
+    } else {
+        build_styled_button(
+            b,
+            if is_enabled { "Enabled" } else { "Disabled" },
+            KEY_PLUGIN_MODAL_TOGGLE,
+            "pv_plugin_modal_toggle",
+            if is_enabled { BG_ACCENT } else { BG_PILL },
+        )
+    };
     let src_btn = build_styled_button(
         b,
         "Source",
@@ -168,7 +295,7 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
         Some(false),
         Some(&actions_st),
         None,
-        vec![fav_btn, src_btn, close_btn],
+        vec![toggle_btn, fav_btn, src_btn, close_btn],
     );
 
     let mut hdr_st = Style::row();
@@ -362,8 +489,15 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
                         }
                         inner.push(b.div_box(Some(false), Some(&pill_row), None, pills));
                     } else {
+                        let is_focused = focused_str_idx == Some(s_idx);
                         let display_val = if cur.is_empty() {
-                            "(empty — edit via Ctrl+Shift+V)".to_string()
+                            if is_focused {
+                                "|".to_string()
+                            } else {
+                                "Click to type value...".to_string()
+                            }
+                        } else if is_focused {
+                            format!("{cur}|")
                         } else {
                             cur.to_string()
                         };
@@ -374,26 +508,43 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
                         val_row.padding = Some([8.0, 12.0, 8.0, 12.0]);
                         val_row.radius = Some(6.0);
                         val_row.background = Some(BG_INPUT);
-                        val_row.border = Some((1.0, BORDER_SUBTLE));
+                        val_row.border = Some((1.0, if is_focused { BG_ACCENT } else { BORDER_SUBTLE }));
+                        val_row.pointer = true;
+                        let mut row_children = vec![styled_text(
+                            b,
+                            SharedString::from_owned(display_val),
+                            12.5,
+                            if cur.is_empty() && !is_focused {
+                                TEXT_MUTED
+                            } else {
+                                TEXT_PRIMARY
+                            },
+                        )];
+                        if !cur.is_empty() && s_idx < 64 {
+                            let mut clr_st = Style::row();
+                            clr_st.align = Some(ALIGN_CENTER);
+                            clr_st.justify = Some(JUSTIFY_CENTER);
+                            clr_st.padding = Some([2.0, 6.0, 2.0, 6.0]);
+                            clr_st.radius = Some(4.0);
+                            clr_st.background = Some(BG_PILL);
+                            clr_st.pointer = true;
+                            row_children.push(b.div_box(
+                                Some(false),
+                                Some(&clr_st),
+                                Some((KEY_SETTING_STR_CLEAR_BASE + s_idx as u64, "pv_str_clr")),
+                                vec![label_text(b, "×", 13.0, TEXT_MUTED)],
+                            ));
+                        }
+                        let focus_key = if s_idx < 64 {
+                            Some((KEY_SETTING_STR_FOCUS_BASE + s_idx as u64, "pv_str_focus"))
+                        } else {
+                            None
+                        };
                         inner.push(b.div_box(
                             Some(false),
                             Some(&val_row),
-                            None,
-                            vec![
-                                styled_text(
-                                    b,
-                                    SharedString::from_owned(display_val),
-                                    12.5,
-                                    TEXT_MUTED,
-                                ),
-                                build_styled_button(
-                                    b,
-                                    "Edit",
-                                    KEY_QUICK_WIN32_UI,
-                                    "pv_edit_str_win32",
-                                    BG_PILL,
-                                ),
-                            ],
+                            focus_key,
+                            row_children,
                         ));
                     }
                     settings_items.push(b.div_box(Some(true), Some(&box_st), None, inner));
@@ -433,7 +584,31 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
     body_st.padding = Some([4.0, 4.0, 4.0, 0.0]);
     let body = b.div_scroll_box("pv_plugin_modal_scroll", &body_st, settings_items);
 
-    // 4. Modal card (size="lg": 620px wide, rounded 8px).
+    // 4. Modal card (size="lg": 620px wide, rounded 8px) + Reset button + smooth open animation.
+    let mut footer_st = Style::row();
+    footer_st.align = Some(ALIGN_CENTER);
+    footer_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+    footer_st.width = Some(Length::Fraction(1.0));
+    let footer_left = if meta.settings.is_empty() {
+        label_text(b, "", 12.0, TEXT_MUTED)
+    } else {
+        build_styled_button(
+            b,
+            "Reset to Defaults",
+            KEY_PLUGIN_MODAL_RESET,
+            "pv_plugin_modal_reset",
+            BG_PILL,
+        )
+    };
+    let footer_close = build_styled_button(
+        b,
+        "Close",
+        KEY_PLUGIN_MODAL_CLOSE,
+        "pv_plugin_modal_done",
+        BG_ACCENT,
+    );
+    let footer = b.div_box(Some(false), Some(&footer_st), None, vec![footer_left, footer_close]);
+
     let mut card_st = Style::column();
     card_st.background = Some(BG_MODAL);
     card_st.border = Some((1.0, BORDER_SUBTLE));
@@ -442,18 +617,25 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
     card_st.gap = Some(16.0);
     card_st.width = Some(Length::Px(620.0));
     card_st.max_height = Some(Length::Px(660.0));
+    if modal_prog < 0.999 {
+        card_st.opacity = Some(modal_prog);
+        card_st.margin = Some([(1.0 - modal_prog) * 14.0, 0.0, 0.0, 0.0]);
+    }
     let card = b.div_box_occlude(
         Some(true),
         Some(&card_st),
         None,
-        vec![header, subtitle, build_divider(b), body],
+        vec![header, subtitle, build_divider(b), body, build_divider(b), footer],
     );
 
     // 5. Full-screen floating overlay: backdrop is a sibling behind `card` so
     //    clicks inside `card` never bubble to the backdrop close handler.
     let mut backdrop_st = Style::default();
     backdrop_st.inset = Some([Some(0.0); 4]);
-    backdrop_st.background = Some(BG_SCRIM);
+    backdrop_st.background = Some(Hsla {
+        a: BG_SCRIM.a * modal_prog,
+        ..BG_SCRIM
+    });
     backdrop_st.width = Some(Length::Fraction(1.0));
     backdrop_st.height = Some(Length::Fraction(1.0));
     backdrop_st.pointer = true;
@@ -610,7 +792,11 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
 
     // 3. Filters section (direct translation of index.tsx lines 267-308 + .vc-plugins-filter-controls).
     let filter = current_filter();
+    let tag_filter = current_tag_filter();
     let dropdown_open = FILTER_DROPDOWN_OPEN.load(Ordering::Acquire);
+    let tag_dropdown_open = TAG_DROPDOWN_OPEN.load(Ordering::Acquire);
+    let filter_dd_prog = dropdown_anim_step(&FILTER_DD_ANIM, dropdown_open);
+    let tag_dd_prog = dropdown_anim_step(&TAG_DD_ANIM, tag_dropdown_open);
     let search_focused = PLUGIN_SEARCH_FOCUSED.load(Ordering::Acquire);
     let search_query = current_search_query();
     let search_query_lower = search_query.trim().to_lowercase();
@@ -695,7 +881,7 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             ],
         );
 
-        // Right half: SearchableSelect placeholder ("Filter by Tags ▾").
+        // Right half: interactive Tag Filter dropdown ("Filter by Tags ▾").
         let mut tags_box_st = Style::row();
         tags_box_st.align = Some(ALIGN_CENTER);
         tags_box_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
@@ -703,18 +889,38 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
         tags_box_st.padding = Some([0.0, 12.0, 0.0, 12.0]);
         tags_box_st.radius = Some(8.0);
         tags_box_st.background = Some(BG_INPUT);
-        tags_box_st.border = Some((1.0, BORDER_SUBTLE));
+        tags_box_st.border = Some((1.0, if tag_dropdown_open { BG_ACCENT } else { BORDER_SUBTLE }));
         tags_box_st.grow = Some(1.0);
         tags_box_st.shrink = Some(1.0);
         tags_box_st.width = Some(Length::Fraction(0.5));
         tags_box_st.min_width = Some(Length::Px(0.0));
+        tags_box_st.pointer = true;
         let tags_box = b.div_box(
             Some(false),
             Some(&tags_box_st),
-            None,
+            Some((KEY_FILTER_TAGS_TOGGLE, "pv_filter_tags")),
             vec![
-                label_text(b, "Filter by Tags", 13.5, TEXT_MUTED),
-                icon_or_text(b, "icons/ChevronSmallDown.svg", 18.0, TEXT_MUTED, "▾"),
+                label_text(
+                    b,
+                    tag_filter.label(),
+                    13.5,
+                    if tag_filter == PluginTagFilter::All {
+                        TEXT_MUTED
+                    } else {
+                        TEXT_PRIMARY
+                    },
+                ),
+                icon_or_text(
+                    b,
+                    if tag_dropdown_open {
+                        "icons/ChevronSmallUp.svg"
+                    } else {
+                        "icons/ChevronSmallDown.svg"
+                    },
+                    18.0,
+                    TEXT_MUTED,
+                    if tag_dropdown_open { "▴" } else { "▾" },
+                ),
             ],
         );
 
@@ -730,7 +936,7 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             ctrl_row,
         ];
 
-        if dropdown_open {
+        if filter_dd_prog > 0.001 {
             let options = [
                 (PluginFilter::All, KEY_FILTER_ALL, "pv_opt_all"),
                 (PluginFilter::Favorites, KEY_FILTER_FAVORITES, "pv_opt_fav"),
@@ -765,6 +971,7 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
                     ],
                 ));
             }
+            let full_h = 8.0 + 4.0 * 34.0 + 3.0 * 2.0 + 2.0;
             let mut menu_st = Style::column();
             menu_st.padding = Some([4.0, 4.0, 4.0, 4.0]);
             menu_st.gap = Some(2.0);
@@ -772,7 +979,68 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             menu_st.background = Some(BG_MODAL);
             menu_st.border = Some((1.0, BORDER_SUBTLE));
             menu_st.width = Some(Length::Fraction(0.5));
+            if filter_dd_prog < 0.999 {
+                menu_st.clip = true;
+                menu_st.height = Some(Length::Px(full_h * filter_dd_prog));
+                menu_st.opacity = Some(filter_dd_prog);
+            }
             sec_items.push(b.div_box(Some(true), Some(&menu_st), None, menu_items));
+        }
+
+        if tag_dd_prog > 0.001 {
+            let tag_options = [
+                (PluginTagFilter::All, KEY_FILTER_TAG_BASE, "pv_tag_all"),
+                (PluginTagFilter::HasSettings, KEY_FILTER_TAG_BASE + 1, "pv_tag_settings"),
+                (PluginTagFilter::Required, KEY_FILTER_TAG_BASE + 2, "pv_tag_req"),
+                (PluginTagFilter::Optional, KEY_FILTER_TAG_BASE + 3, "pv_tag_opt"),
+                (PluginTagFilter::Modified, KEY_FILTER_TAG_BASE + 4, "pv_tag_mod"),
+            ];
+            let mut menu_items = Vec::new();
+            for (opt, key, elem_id) in tag_options {
+                let active = tag_filter == opt;
+                let mut item_st = Style::row();
+                item_st.align = Some(ALIGN_CENTER);
+                item_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+                item_st.height = Some(Length::Px(34.0));
+                item_st.padding = Some([0.0, 12.0, 0.0, 12.0]);
+                item_st.radius = Some(6.0);
+                item_st.width = Some(Length::Fraction(1.0));
+                item_st.pointer = true;
+                if active {
+                    item_st.background = Some(BG_PILL);
+                }
+                menu_items.push(b.div_box(
+                    Some(false),
+                    Some(&item_st),
+                    Some((key, elem_id)),
+                    vec![
+                        label_text(b, opt.label(), 13.0, TEXT_PRIMARY),
+                        if active {
+                            icon_or_text(b, "icons/CheckmarkSmallBold.svg", 16.0, BG_ACCENT, "✓")
+                        } else {
+                            label_text(b, "", 13.0, BG_ACCENT)
+                        },
+                    ],
+                ));
+            }
+            let full_h = 8.0 + 5.0 * 34.0 + 4.0 * 2.0 + 2.0;
+            let mut menu_st = Style::column();
+            menu_st.padding = Some([4.0, 4.0, 4.0, 4.0]);
+            menu_st.gap = Some(2.0);
+            menu_st.radius = Some(8.0);
+            menu_st.background = Some(BG_MODAL);
+            menu_st.border = Some((1.0, BORDER_SUBTLE));
+            menu_st.width = Some(Length::Fraction(0.5));
+            if tag_dd_prog < 0.999 {
+                menu_st.clip = true;
+                menu_st.height = Some(Length::Px(full_h * tag_dd_prog));
+                menu_st.opacity = Some(tag_dd_prog);
+            }
+            let mut right_wrap_st = Style::row();
+            right_wrap_st.justify = Some(super::super::style::JUSTIFY_END);
+            right_wrap_st.width = Some(Length::Fraction(1.0));
+            let menu = b.div_box(Some(true), Some(&menu_st), None, menu_items);
+            sec_items.push(b.div_box(Some(false), Some(&right_wrap_st), None, vec![menu]));
         }
 
         let mut sec_st = Style::column();
@@ -793,6 +1061,21 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             PluginFilter::Favorites if !is_fav => continue,
             PluginFilter::Enabled if !enabled => continue,
             PluginFilter::Disabled if enabled => continue,
+            _ => {}
+        }
+        match tag_filter {
+            PluginTagFilter::HasSettings if meta.settings.is_empty() => continue,
+            PluginTagFilter::Required if !meta.required => continue,
+            PluginTagFilter::Optional if meta.required => continue,
+            PluginTagFilter::Modified => {
+                let has_custom = config_snap
+                    .plugins
+                    .get(meta.id)
+                    .is_some_and(|p| p.settings.keys().any(|k| k != "isFavorite"));
+                if !has_custom {
+                    continue;
+                }
+            }
             _ => {}
         }
         if !plugin_matches_query(meta, &search_query_lower) {
