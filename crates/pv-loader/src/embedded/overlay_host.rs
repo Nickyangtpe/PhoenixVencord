@@ -38,38 +38,11 @@ pub fn is_installed() -> bool {
     INSTALLED.load(Ordering::Acquire) && TRAMPOLINE.load(Ordering::Acquire) != 0
 }
 
-/// Wraps an `AnySlot` (`gpui::AnyElement`) in a `gpui::elements::deferred::Deferred`
-/// with a high draw `priority` so it paints and hit-tests above Settings, Popouts,
-/// and native `ModalLayerHook` deferred draws.
-///
-/// Verified on Discord Phoenix `2.0.101989` via Hex-Rays (`local/notes/ida_deferred_drop.c`):
-/// - `Deferred` layout (`0x60` bytes, align `8`):
-///   - `+0x00..0x38`: state enum (`0` = initial/unlaid-out)
-///   - `+0x38..0x58`: `child: AnyElement` (`AnySlot`, 32 bytes)
-///   - `+0x58..0x60`: `priority: usize`
-/// - `ElementObject` vtable at RVA `0x1759_7c70` (`drop` `0x0b14_7b40`, `size` `0x60`, `align` `8`).
-/// - Returned `AnySlot` has `arena_ref = 0` so Discord's `AnyElement` deref
-///   (`sub_14CFEA780`) returns `data_ptr` directly without touching the arena
-///   header, and `AnyElement::drop` (`sub_14A4B1330`) never attempts to free our
-///   Rust-allocated `Box` with Discord's allocator.
-unsafe fn wrap_deferred_priority(base: usize, child: AnySlot, priority: usize) -> AnySlot {
-    let rva_deferred_vt = build::current().rva_deferred_vt;
-    if rva_deferred_vt == 0 {
-        return child;
-    }
-    const DEFERRED_SIZE: usize = 0x60;
-
-    #[repr(C, align(8))]
-    struct DeferredBuf([u8; DEFERRED_SIZE]);
-
-    let mut buf = Box::new(DeferredBuf([0u8; DEFERRED_SIZE]));
-    let raw = buf.0.as_mut_ptr();
-    std::ptr::write_unaligned(raw.add(0x38) as *mut AnySlot, child);
-    std::ptr::write_unaligned(raw.add(0x58) as *mut usize, priority);
-    let data_ptr = Box::into_raw(buf) as usize;
-    let vt_ptr = base + rva_deferred_vt;
-
-    AnySlot([0, data_ptr, vt_ptr, 0])
+fn format_any_slot(slot: &AnySlot) -> String {
+    format!(
+        "[{:#x}, {:#x}, {:#x}, {:#x}]",
+        slot.0[0], slot.0[1], slot.0[2], slot.0[3]
+    )
 }
 
 unsafe extern "C" fn layer_host_render_detour(
@@ -117,14 +90,28 @@ unsafe extern "C" fn layer_host_render_detour(
         if top_modal.is_none() {
             return;
         }
+        let modal_id = top_modal.as_ref().map(|m| m.id.clone()).unwrap_or_default();
+        let modal_title = top_modal.as_ref().map(|m| m.title.clone()).unwrap_or_default();
+        let n_seen = MODAL_PAINTS.load(Ordering::Relaxed);
+        if n_seen < 10 {
+            crate::abi_log(format!(
+                "[overlay] active modal id={modal_id} title={modal_title:?} hit=#{hit} sret={sret:#x} cx={cx:#x}"
+            ));
+        }
         pv_log!(
             LogCategory::Modal,
             LogLevel::Debug,
             "pv-loader/overlay",
-            "render frame has active modal title={:?}",
-            top_modal.as_ref().map(|m| m.title.clone())
+            "render frame has active modal id={modal_id} title={modal_title:?}"
         );
         if !is_writable(sret, std::mem::size_of::<AnySlot>()) || !holds_element(sret) {
+            if n_seen < 10 {
+                crate::abi_log(format!(
+                    "[overlay] SKIP modal: sret={sret:#x} writable={} holds={}",
+                    is_writable(sret, std::mem::size_of::<AnySlot>()),
+                    holds_element(sret)
+                ));
+            }
             pv_log!(
                 LogCategory::Modal,
                 LogLevel::Warn,
@@ -135,6 +122,7 @@ unsafe extern "C" fn layer_host_render_detour(
         }
         let b = Builders::from_base(base);
         let Some(modal_overlay) = super::modal::build_modal_layer(&b) else {
+            crate::abi_log("[overlay] SKIP modal: build_modal_layer returned None".to_string());
             pv_log!(
                 LogCategory::Modal,
                 LogLevel::Warn,
@@ -144,29 +132,32 @@ unsafe extern "C" fn layer_host_render_detour(
             return;
         };
         let orig_elem = std::ptr::read_unaligned(sret as *const AnySlot);
-        // Wrap the modal overlay in `gpui::elements::deferred::Deferred` with a
-        // very high priority so it paints and hit-tests above Settings, Popouts,
-        // and native modal layers.
-        let modal_deferred = wrap_deferred_priority(base, modal_overlay, 1_000_000);
         let mut stack_st = Style::column();
         stack_st.width = Some(Length::Fraction(1.0));
         stack_st.height = Some(Length::Fraction(1.0));
         stack_st.min_height = Some(Length::Px(0.0));
         stack_st.grow = Some(1.0);
         stack_st.shrink = Some(1.0);
+        // Keep `orig_elem` and `modal_overlay` as siblings inside a full-size
+        // flex column. `modal_overlay` uses `position: absolute; inset: 0` so it
+        // fills the entire window above `orig_elem`. We avoid wrapping in
+        // `Deferred` with `arena_ref = 0` until its layout/prepaint vtable
+        // contract is dynamically verified on `2.0.102170`.
         let wrapped = b.div_box(
             Some(true),
             Some(&stack_st),
             None,
-            vec![orig_elem, modal_deferred],
+            vec![orig_elem, modal_overlay],
         );
         if holds_element((&raw const wrapped) as usize) {
             std::ptr::write_unaligned(sret as *mut AnySlot, wrapped);
             let n = MODAL_PAINTS.fetch_add(1, Ordering::Relaxed) + 1;
-            if n <= 5 {
+            if n <= 10 {
                 crate::abi_log(format!(
-                    "[overlay] mounted global modal layer (#{n}) deferred_vt={:#x}",
-                    build::current().rva_deferred_vt
+                    "[overlay] mounted global modal layer (#{n}) id={modal_id} deferred_vt={:#x} orig={} wrapped={}",
+                    build::current().rva_deferred_vt,
+                    format_any_slot(&orig_elem),
+                    format_any_slot(&wrapped),
                 ));
             }
             pv_log!(
@@ -176,6 +167,10 @@ unsafe extern "C" fn layer_host_render_detour(
                 "mounted global modal layer frame=#{n} sret={sret:#x}"
             );
         } else {
+            crate::abi_log(format!(
+                "[overlay] ERROR wrapped element failed holds_element wrapped={}",
+                format_any_slot(&wrapped)
+            ));
             pv_log!(
                 LogCategory::Modal,
                 LogLevel::Error,
@@ -188,6 +183,16 @@ unsafe extern "C" fn layer_host_render_detour(
     sret
 }
 
+fn on_modal_changed(reason: &str) {
+    crate::abi_log(format!(
+        "[overlay] modal_changed {reason} has_redraw_ctx={} overlay_installed={} root_hits={}",
+        super::gpui::has_redraw_context(),
+        is_installed(),
+        HOOK_HITS.load(Ordering::Relaxed)
+    ));
+    super::gpui::notify_redraw();
+}
+
 pub fn install(base: usize) -> Result<(), String> {
     let prof = build::current();
     if prof.rva_layer_host_render == 0 {
@@ -196,16 +201,13 @@ pub fn install(base: usize) -> Result<(), String> {
     if INSTALLED.swap(true, Ordering::AcqRel) {
         return Ok(());
     }
-    // Always hook modal open/dismiss to trigger an immediate redraw even when
-    // callers (`show_message_box`, `show_confirm_dialog`, plugins) do not call
-    // `notify_redraw()` themselves.
-    // Notify the host even if `show_message_box` is called from a plugin or context
-    // menu while Settings is closed.
+    // Register the host callback so `show_message_box` / `open_modal` always trigger
+    // an immediate redraw, even when called while Settings is closed.
     crate::abi_log(format!(
         "[overlay] modal_change_hook registered (rva_deferred_vt={:#x})",
         prof.rva_deferred_vt
     ));
-    pv_core::set_modal_change_hook(super::gpui::notify_redraw);
+    pv_core::set_modal_change_hook(on_modal_changed);
     let target = match crate::sigscan::resolve_hook(
         base,
         prof.rva_layer_host_render,

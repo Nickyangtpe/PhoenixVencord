@@ -148,26 +148,32 @@ pub fn open_modal(
     } else {
         false
     };
+    let modal_id = def.id.clone();
+    let modal_title = def.title.clone();
+    let actions_len = def.actions.len();
+    let tabs_len = def.tabs.len();
+    let depth_after = guard.len() + 1;
     pv_log!(
         LogCategory::Modal,
         LogLevel::Debug,
         "pv-core/ui",
-        "open_modal id={} title_len={} content_len={} actions={} tabs={} checkbox={} has_callback={} replaced={replaced} stack_depth={}",
+        "open_modal id={} title_len={} content_len={} actions={} tabs={} checkbox={} has_callback={} replaced={replaced} stack_depth={depth_after}",
         def.id,
         def.title.len(),
         def.content.len(),
         def.actions.len(),
         def.tabs.len(),
         def.checkbox_label.is_some(),
-        on_result.is_some(),
-        guard.len() + 1
+        on_result.is_some()
     );
     guard.push(ActiveModal { def, on_result });
     drop(guard);
-    notify_modal_changed();
+    notify_modal_changed(&format!(
+        "open id={modal_id} title={modal_title:?} actions={actions_len} tabs={tabs_len} replaced={replaced} depth={depth_after}"
+    ));
 }
 
-type ModalChangeHook = fn();
+type ModalChangeHook = fn(&str);
 
 fn modal_change_hook() -> &'static Mutex<Option<ModalChangeHook>> {
     static HOOK: OnceLock<Mutex<Option<ModalChangeHook>>> = OnceLock::new();
@@ -182,10 +188,10 @@ pub fn set_modal_change_hook(cb: ModalChangeHook) {
     *guard = Some(cb);
 }
 
-fn notify_modal_changed() {
+fn notify_modal_changed(reason: &str) {
     let cb = *modal_change_hook().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(f) = cb {
-        f();
+        f(reason);
     }
 }
 
@@ -252,17 +258,19 @@ pub fn close_modal(id: &str) -> bool {
     let mut guard = modal_stack().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(pos) = guard.iter().position(|m| m.def.id == id) {
         let removed = guard.remove(pos);
+        let removed_id = removed.def.id.clone();
+        let depth_after = guard.len();
         pv_log!(
             LogCategory::Modal,
             LogLevel::Debug,
             "pv-core/ui",
             "close_modal id={} depth_after={} has_callback={}",
             removed.def.id,
-            guard.len(),
+            depth_after,
             removed.on_result.is_some()
         );
         drop(guard);
-        notify_modal_changed();
+        notify_modal_changed(&format!("close id={removed_id} depth={depth_after}"));
         if let Some(cb) = removed.on_result {
             cb(ModalResult {
                 modal_id: removed.def.id,
@@ -287,18 +295,21 @@ pub fn close_modal(id: &str) -> bool {
 pub fn dismiss_top_modal(action_id: Option<String>, checkbox_checked: bool) -> bool {
     let mut guard = modal_stack().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(top) = guard.pop() {
+        let top_id = top.def.id.clone();
+        let depth_after = guard.len();
         pv_log!(
             LogCategory::Modal,
             LogLevel::Debug,
             "pv-core/ui",
-            "dismiss_top_modal id={} action={:?} checkbox_checked={} depth_after={}",
+            "dismiss_top_modal id={} action={:?} checkbox_checked={} depth_after={depth_after}",
             top.def.id,
             action_id,
-            checkbox_checked,
-            guard.len()
+            checkbox_checked
         );
         drop(guard);
-        notify_modal_changed();
+        notify_modal_changed(&format!(
+            "dismiss id={top_id} action={action_id:?} checkbox={checkbox_checked} depth={depth_after}"
+        ));
         if let Some(cb) = top.on_result {
             cb(ModalResult {
                 modal_id: top.def.id,
