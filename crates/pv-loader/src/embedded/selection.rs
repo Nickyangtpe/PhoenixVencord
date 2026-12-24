@@ -35,12 +35,14 @@ pub enum VencordPage {
 }
 
 impl VencordPage {
+    /// Preferred display ordering for the collapsible Vencord Settings section.
+    /// Groups core/plugin settings first, then integrations/tools, then appearance/utility.
     pub const ALL: [VencordPage; 9] = [
         VencordPage::Vencord,
         VencordPage::Plugins,
+        VencordPage::Themes,
         VencordPage::Mcp,
         VencordPage::Logging,
-        VencordPage::Themes,
         VencordPage::Updater,
         VencordPage::Cloud,
         VencordPage::Backup,
@@ -234,6 +236,46 @@ pub fn validate_row_vtable(vt: &RowVtable) -> bool {
 }
 
 type CallFn = unsafe extern "C-unwind" fn(usize, usize, usize, usize) -> usize;
+
+/// Wrapper vtable for the collapsible `Vencord Settings` header row.
+/// Clicking it toggles `sidebar::is_vencord_expanded()` and triggers a redraw.
+pub fn toggle_wrapper_vtable(client_vt: RowVtable) -> Option<&'static RowVtable> {
+    if !validate_row_vtable(&client_vt) {
+        return None;
+    }
+    let _ = CLIENT_VTABLE_LOCK.set(client_vt);
+    for (slot, &addr) in client_vt.calls.iter().enumerate() {
+        let _ = CLIENT_CALLS[slot].compare_exchange(0, addr, Ordering::AcqRel, Ordering::Acquire);
+    }
+    static TOGGLE_VT: OnceLock<RowVtable> = OnceLock::new();
+    let vt = TOGGLE_VT.get_or_init(|| RowVtable {
+        drop: client_vt.drop,
+        size: client_vt.size,
+        align: client_vt.align,
+        calls: [
+            forward_toggle::<0> as *const () as usize,
+            forward_toggle::<1> as *const () as usize,
+            forward_toggle::<2> as *const () as usize,
+        ],
+    });
+    Some(vt)
+}
+
+unsafe extern "C-unwind" fn forward_toggle<const SLOT: usize>(
+    _data: usize,
+    _window: usize,
+    _app: usize,
+    _fourth: usize,
+) -> usize {
+    let _ = std::panic::catch_unwind(|| {
+        let next = super::sidebar::toggle_vencord_expanded();
+        crate::abi_log(format!(
+            "[emb] sidebar toggle clicked: slot={SLOT} expanded={next}"
+        ));
+        super::gpui::notify_redraw();
+    });
+    0
+}
 
 unsafe extern "C-unwind" fn forward<const PAGE: u8, const SLOT: usize>(
     data: usize,

@@ -19,6 +19,7 @@
 | [logging-architecture.md](logging-architecture.md) | 全專案結構化日誌：等級／18 分類模型、`pv_log!`／`pv_plugin_log!`、`[logging]` 設定、Logging 設定頁（第 9 分頁）開關與覆寫、輸出格式與敏感資料遮罩、覆蓋範圍與驗證結果 | Phoenix 2.0.101989 stable/win（`pv-core`/`pv-loader`/`pv-plugins`/`pv-inject`） |
 | [cozy-inline-edits-and-sidebar-icons-2.0.101989.md](cozy-inline-edits-and-sidebar-icons-2.0.101989.md) | Cozy Inline Edit History 位置校準與 Settings 側欄圖示映射逆向分析：Settings 32 client pages 完整圖示映射表、MCP/Logging 語意圖示選取、`body_colors_build` 雙呼叫點 RVA（`0x07f7_f7d8` / `0x07f7_f8b2`）與 Header 判定根因分析 | Phoenix 2.0.101989 stable/win |
 | [cozy-layout-modal-interaction-and-continuation-fix.md](cozy-layout-modal-interaction-and-continuation-fix.md) | Cozy Layout、Modal 互動與訊息延續群組修復技術分析：`body_colors_build` 首則訊息 else 分支、清除被刪除訊息後 author continuation 遺失與 `MESSAGE_DELETE` Gateway store purge 逆向對照、Modal 命中測試與 Settings 遮擋分析 | Phoenix 2.0.101989 stable/win |
+| [deferred-overlay-and-sidebar-2.0.102170.md](deferred-overlay-and-sidebar-2.0.102170.md) | `Deferred` vtable `0x1759_cc80` 逆向分析（`request_layout`/`prepaint`/`paint`/`drop` 與 `defer_draw`）、`FAKE_DEFERRED_ARENA` 包裝方案與未知風險、本地自刪 `pending_delete_record` live 觀察、Settings 側欄折疊群組設計 | Phoenix 2.0.102170 stable/win |
 
 
 ## 相關本機資源（不進 repo）

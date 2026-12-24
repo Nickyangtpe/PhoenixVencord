@@ -69,6 +69,24 @@ type CloneWeakFn = unsafe extern "C-unwind" fn(usize, usize) -> usize;
 
 static BASE_ADDR: AtomicUsize = AtomicUsize::new(0);
 static LOGGED_ONCE: AtomicBool = AtomicBool::new(false);
+/// Whether the Vencord Settings sidebar section is currently expanded.
+/// Defaults to `false` (auto-collapsed) so the native Discord Settings sidebar
+/// stays clean until the user clicks the Vencord Settings header row.
+static VENCORD_EXPANDED: AtomicBool = AtomicBool::new(false);
+
+pub fn is_vencord_expanded() -> bool {
+    VENCORD_EXPANDED.load(Ordering::Acquire)
+}
+
+pub fn set_vencord_expanded(expanded: bool) {
+    VENCORD_EXPANDED.store(expanded, Ordering::Release);
+}
+
+pub fn toggle_vencord_expanded() -> bool {
+    let next = !VENCORD_EXPANDED.load(Ordering::Acquire);
+    VENCORD_EXPANDED.store(next, Ordering::Release);
+    next
+}
 /// Cached `(best_priority_idx, icon_id)` per `VencordPage` (indexed by `page.number() - 1`).
 /// Prevents 1-frame icon flicker when Settings temporarily rebuilds a partial/reordered
 /// sidebar list where a preferred client row or the first `donor` row differs.
@@ -361,11 +379,14 @@ fn extend_sidebar_list(list_ptr: usize) {
     // clear any stale Vencord selection and transient MCP warning modal so
     // neither persists across closing and reopening Settings.
     let mut active_ours = SELECTION.current();
-    if active_ours.is_some() && selected_client_page.is_some_and(|p| p != CARRIER) {
-        let _ = pv_core::close_modal("mcp_enable_risk_warning");
-        SELECTION.select(None);
-        active_ours = None;
-    }
+        // Ensure `Vencord Settings` starts collapsed when reopening Settings onto a client page,
+        // unless one of our pages is active.
+        if active_ours.is_some() && selected_client_page.is_some_and(|p| p != CARRIER) {
+            let _ = pv_core::close_modal("mcp_enable_risk_warning");
+            SELECTION.select(None);
+            set_vencord_expanded(false);
+            active_ours = None;
+        }
 
     // Wrap all client rows with wrapper[0] and clear client selection if ours is active.
     let wrap0_addr = (wrap0 as *const RowVtable) as usize;
@@ -378,18 +399,39 @@ fn extend_sidebar_list(list_ptr: usize) {
         }
     }
 
-    // Build and append divider, heading, and Vencord page rows.
+    // Build and append divider, collapsible Vencord heading row, and (when expanded
+    // or when one of our pages is currently active) the sorted Vencord page rows.
     let divider = make_divider();
     push_item(base, list_ptr, &divider);
 
-    let heading = make_heading("Vencord Settings");
-    push_item(base, list_ptr, &heading);
+    let expanded = is_vencord_expanded() || active_ours.is_some();
+    let heading_label = if expanded {
+        "\u{25be} Vencord Settings"
+    } else {
+        "\u{25b8} Vencord Settings"
+    };
+    let toggle_icon = pick_and_cache_icon(VencordPage::Vencord, &page_icons[..icon_count], donor.icon);
+    if let Some(toggle_row) = build_toggle_row(
+        base,
+        donor.captures,
+        toggle_icon,
+        heading_label,
+        active_ours.is_some(),
+        &client_vt,
+    ) {
+        push_item(base, list_ptr, &toggle_row);
+    } else {
+        let heading = make_heading(heading_label);
+        push_item(base, list_ptr, &heading);
+    }
 
-    for page in VencordPage::ALL {
-        let icon = pick_and_cache_icon(page, &page_icons[..icon_count], donor.icon);
-        let selected = active_ours == Some(page);
-        if let Some(item) = build_page_row(base, donor.captures, icon, page, selected, &client_vt) {
-            push_item(base, list_ptr, &item);
+    if expanded {
+        for page in VencordPage::ALL {
+            let icon = pick_and_cache_icon(page, &page_icons[..icon_count], donor.icon);
+            let selected = active_ours == Some(page);
+            if let Some(item) = build_page_row(base, donor.captures, icon, page, selected, &client_vt) {
+                push_item(base, list_ptr, &item);
+            }
         }
     }
 
@@ -477,6 +519,47 @@ fn clone_captures(base: usize, donor: usize, out: &mut CapturesBuf) -> bool {
         );
     }
     true
+}
+
+fn build_toggle_row(
+    base: usize,
+    donor_captures: usize,
+    icon: u16,
+    label_text: &'static str,
+    selected: bool,
+    client_vt: &RowVtable,
+) -> Option<ListItem> {
+    let wrap = super::selection::toggle_wrapper_vtable(*client_vt)?;
+    let mut cap_copy = CapturesBuf([0u8; CAPTURES_SIZE]);
+    if !clone_captures(base, donor_captures, &mut cap_copy) {
+        return None;
+    }
+    let id_str = "vencord_section_toggle";
+    let mut rust_id = RustString {
+        capacity: 0,
+        text: id_str.as_ptr(),
+        len: id_str.len(),
+    };
+    let mut label = SharedString::of(label_text);
+    let mut out = ListItem([0u8; ITEM_LEN]);
+    unsafe {
+        let builder: RowBuilderFn = std::mem::transmute(base + build::current().rva_row_builder);
+        builder(
+            (&raw mut out) as usize,
+            (&raw mut rust_id) as usize,
+            (&raw mut label) as usize,
+            icon,
+            selected as u8,
+            0,
+            (&raw mut cap_copy) as usize,
+        );
+        let wrap_addr = (wrap as *const RowVtable) as usize;
+        std::ptr::write_unaligned(
+            out.0.as_mut_ptr().add(ROW_VTABLE_OFFSET) as *mut usize,
+            wrap_addr,
+        );
+    }
+    Some(out)
 }
 
 fn build_page_row(

@@ -403,6 +403,7 @@ pub fn mark_deleted(message_id: u64) {
     if let Ok(mut s) = state().write() {
         let entry = s.marks.entry(message_id).or_default();
         entry.deleted = true;
+        s.cleared_deleted.remove(&message_id);
     }
     pv_log!(
         LogCategory::MessageLogger,
@@ -1691,6 +1692,9 @@ unsafe extern "C" fn message_row_render_detour(
             let b = Builders::from_base(base);
             let hidden = build_hidden_row(&b);
             std::ptr::write_unaligned(sret as *mut AnySlot, hidden);
+            crate::abi_log(format!(
+                "[ml-ui] hiding cleared deleted row msg_id={msg_id}"
+            ));
             pv_log!(
                 LogCategory::MessageLogger,
                 LogLevel::Debug,
