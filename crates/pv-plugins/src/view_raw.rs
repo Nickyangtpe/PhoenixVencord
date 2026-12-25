@@ -15,7 +15,7 @@ const SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "messageContextMenu",
         description: "Show 'View Raw' in message context menu",
-        default: SettingValue::Bool(true),
+        default: SettingValue::Bool(false),
     },
     SettingDef {
         key: "sortKeys",
@@ -60,6 +60,10 @@ fn strip_sensitive_fields(val: &mut serde_json::Value) {
         serde_json::Value::Object(map) => {
             map.remove("email");
             map.remove("phone");
+            map.remove("storeCountry");
+            map.remove("store_country");
+            map.remove("personalConnectionId");
+            map.remove("personal_connection_id");
             for v in map.values_mut() {
                 strip_sensitive_fields(v);
             }

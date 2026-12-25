@@ -249,6 +249,8 @@ impl Plugin for NoReplyMention {
             if !should_ping_listed && !is_listed {
                 return Verdict::Pass;
             }
+        } else if !host.get_bool("shouldPingListed", true) {
+            return Verdict::Pass;
         }
 
         let entry = obj

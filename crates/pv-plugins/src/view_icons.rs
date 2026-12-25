@@ -37,7 +37,7 @@ pub struct ViewIcons;
 
 fn pick_ext(hash: &str, pref_format: &str) -> String {
     if hash.starts_with("a_") {
-        return "gif".to_string();
+        return "webp".to_string();
     }
     match pref_format.trim().to_ascii_lowercase().as_str() {
         "png" => "png".to_string(),
@@ -374,7 +374,7 @@ mod tests {
         let (url, _) = resolve_icon_url("vc_view_avatar", &t, "png", "2048").unwrap();
         assert_eq!(
             url,
-            "https://cdn.discordapp.com/avatars/12345/a_deadbeef.gif?size=2048"
+            "https://cdn.discordapp.com/avatars/12345/a_deadbeef.webp?size=2048"
         );
         let (srv_url, _) = resolve_icon_url("vc_view_server_avatar", &t, "png", "512").unwrap();
         assert_eq!(

@@ -39,7 +39,7 @@ static SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "transformCompoundSentence",
         description: "Transform emojis/stickers even inside compound sentences",
-        default: SettingValue::Bool(true),
+        default: SettingValue::Bool(false),
     },
     SettingDef {
         key: "useHyperLinks",
@@ -264,7 +264,7 @@ impl Plugin for FakeNitro {
                 };
                 let hyperlinks = host.get_bool("useHyperLinks", true);
                 let tpl = host.get_str("hyperLinkText", "");
-                let compound = host.get_bool("transformCompoundSentence", true);
+                let compound = host.get_bool("transformCompoundSentence", false);
                 let mut changed = false;
 
                 if host.get_bool("enableStickerBypass", true) {
@@ -333,6 +333,11 @@ mod tests {
     fn rewrites_custom_emojis_in_outgoing_message() {
         let mut cfg = Config::default();
         cfg.set_enabled("fakeNitro", true);
+        cfg.set_setting(
+            "fakeNitro",
+            "transformCompoundSentence",
+            SettingValue::Bool(true),
+        );
         let mut host = HostState::new(cfg);
         let chain = Chain::new(vec![Box::new(FakeNitro)]);
 
@@ -355,11 +360,10 @@ mod tests {
     fn sticker_bypass_and_compound_sentence_settings() {
         let mut cfg = Config::default();
         cfg.set_enabled("fakeNitro", true);
-        cfg.set_setting("fakeNitro", "transformCompoundSentence", SettingValue::Bool(false));
         let mut host = HostState::new(cfg);
         let chain = Chain::new(vec![Box::new(FakeNitro)]);
 
-        // Compound sentence with text + emoji is left untouched when transformCompoundSentence=false
+        // Compound sentence with text + emoji is left untouched by default (transformCompoundSentence=false)
         let mut compound = Some(json!({ "content": "hello <:ok:789>" }));
         assert_eq!(
             chain.run_rest_request(&mut host, HttpMethod::Post, "/channels/1/messages", None, &mut compound),
