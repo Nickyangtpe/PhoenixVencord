@@ -230,14 +230,32 @@ Helper functions added to `crates/pv-loader/src/embedded/ui_accesskit.rs`:
   - Release build: `pv_loader.dll` (`4,967,936` bytes) synced to `local/PhoenixVencord-Beta/` and `local/iso-bundle/`.
   - Live `2.0.102170` (`local/phoenix-iso-test-102170/`): `ui_snapshot` returned `hook_installed: true`, `has_action_handler: true`, `update_count: 37`, `total_cached: 776`; `ui_action(click, rail-home)` returned `status: "ok"`, `changed: true` (`37 -> 38`). Isolated PIDs `12820`/`32356` stopped afterward.
 
-### 9. `ComposerSendText` `cs_listener` Capture Layout Fix (Observation + Patch)
+### 9. `ComposerSendText` `cs_listener` Capture Layout & ABI Fixes (Observation + Live Verification)
 - **Disassembly (`Discord.exe` `2.0.101989`, Capstone bounded ranges)**:
-  - `cs_listener` (`0x05f6_6d10`): receives `self` in `rcx` (`rsi`), verifies the `chat::ComposerSubmit` `TypeId`, sets `[r9] = rsi + 0x20`, and calls `0x05f1_5360` with `rcx = rsi` and callback vtable `0x1491_75d8` (`fn[3] = 0x05fc_5de0` -> `jmp 0x0617_d51a`).
-  - `0x05f1_5360`: immediately calls `0x0b92_fe40` with `rdx = rcx` (`rsi`), which reads `Weak<...>` control block pointer at `[rdx + 0x08]`, confirming `rcx` starts with `WeakEntity<ChatPaneView>` (`+0x00` = `EntityId { slot: u32, gen: u32 }`, `+0x08` = `Arc` weak ptr).
+  - `cs_listener` (`0x05f6_6d10`): receives `self` in `rcx` (`rsi`), verifies `chat::ComposerSubmit` `TypeId`, sets `[r9] = rsi + 0x20`, and calls `0x05f1_5360` with `rcx = rsi` and callback vtable `0x1491_75d8` (`fn[3] = 0x05fc_5de0` -> `jmp 0x0617_d51a`).
+  - `0x05f1_5360` -> `0x0b92_fe40`: reads `Weak<...>` control block pointer at `[rdx + 0x08]`, confirming `closure + 0x00` is `WeakEntity<ChatPaneView>` (`EntityId { slot: u32, gen: u32 }`, weak ptr at `+0x08`).
   - `submit_handler` (`0x0617_d51a`): leases `RichTextState` using `[rsi + 0x1aa8]` (`slot: u32`) and `[rsi + 0x1aac]` (`gen: u32`) via `EntityMap::lease` (`0x0b8e_d1a0`), checks `TypeId` against `RICH_TEXT_STATE_TYPE_ID`, and reads buffer pointer/len at `[r12 + 0x38]`/`[r12 + 0x40]`.
-- **Root cause of previous partial failure**: `ui_accesskit.rs` previously treated `words[0]` (the `cs_listener` closure pointer itself) as a raw `ChatPaneView*` instead of a pointer to `WeakEntity<ChatPaneView>`, so reading `words[0] + 0x1aa8` never yielded a valid `RichTextState` `(slot, gen)`.
-- **Fix**: updated `crates/pv-loader/src/embedded/ui_accesskit.rs` to read `(view_slot, view_gen)` from `closure_ptr + 0x00` and perform a two-step `EntityMap::lease`: (1) lease `ChatPaneView` to read `RichTextState` `EntityId` at `+0x1aa8`, restore the lease flag, then (2) lease `RichTextState`, verify `TypeId`, call `replace_range`, and restore the lease flag.
+  - **`EntityMap::lease` (`0x0b8e_d1a0`) ABI trap (caused `exit_code=0x65`)**: on Windows x64, Rust returns the 16-byte `Option<&mut dyn Any>` as scalar registers `(rax, rdx)` rather than via a hidden `sret` pointer in `rcx`. Declaring `extern "C" fn(*mut c_void, u32, u32) -> LeaseResult` shifted `rcx` to a stack `sret` pointer and crashed.
+  - **`RichTextState::replace_range` (`0x0b2e_1000`) ABI trap (caused `0xc0000005`)**:
+    1. Takes **8 arguments**, not 7 (`0x0b2d_f735..0x0b2d_f751`, `0x0b2e_1304..0x0b2e_133f`).
+    2. The 8th argument is **`*mut *mut c_void` (`&mut Context`)**, not raw `cx` (`0x0b2d_613a`: `mov rbx, qword ptr [rsi]` -> `0x11f2_9fc4: cmp [rcx + 0x4e0], 0`).
+- **Fixes in `crates/pv-loader/src/embedded/ui_accesskit.rs`**:
+  1. Two-step `EntityMap::lease`: read `(view_slot, view_gen)` from `closure_ptr + 0x00`, lease `ChatPaneView`, read `RichTextState` `EntityId` at `+0x1aa8`, restore lease flag, lease `RichTextState`, verify `TypeId`, call `replace_range`, restore lease flag.
+  2. `call_entity_map_lease` inline-asm wrapper passing `(rcx=entities, edx=slot, r8d=gen)` and reading `(rax=data, rdx=vtable)`.
+  3. Updated `RichTextReplaceRangeFn` to 8 args passing `&mut cx_slot` (`*mut *mut c_void`).
+  4. Added diagnostic logging before dispatching `ComposerSubmit` (`[ak-gpui] dispatching ComposerSubmit on node ...`).
 - **Verification**:
   - Unit tests: `cargo test -p pv-loader -- --test-threads=1` -> **`106 passed, 0 failed`**.
-  - Release build: `pv_loader.dll` (`4,968,448` bytes) synced to `local/PhoenixVencord-Beta/` and `local/iso-bundle/`.
-- **Unknown / pending**: live `ComposerSendText` test (sending a message to a user-designated safe test channel) and confirming whether `exit_code=0x65` (101) still occurs after this fix.
+  - Release build: `pv_loader.dll` (`4,964,352` bytes) synced to `local/PhoenixVencord-Beta/` and `local/iso-bundle/`.
+  - Live `2.0.101989` (`local/phoenix-iso-test/`, channel `1266389313575452723`):
+    - **Before `sret` fix**: `exit_code=0x00000065` immediately after `#1 ComposerSendText`.
+    - **After `sret` fix, before 8th-arg fix**: `0xc0000005` in `Discord.exe+0xb2d613a` (`mov rbx, [rsi]`).
+    - **After 8th-arg (`*mut c_void`) fix**: `0xc0000005` in `Discord.exe+0x11f29fc4` (`cmp [rcx+0x4e0], 0` with `rcx=0x1`).
+    - **After `&mut cx_slot` (`*mut *mut c_void`) fix**: **no crash, no `exit_code=0x65`**! Log confirmed:
+      - `[ak-gpui] #1: ComposerSendText len=10 cs_nodes=[2664] view_eids=[(1, 99)]`
+      - `[ak-gpui] injected 10 bytes into RichTextState=0x2212f256270 (prev_len=0, view=(0x1,0x63), rt=(0x1,0x64))`
+      - `[ak-gpui] #2: ComposerSendText len=9 cs_nodes=[2664] view_eids=[(1, 99)]`
+      - `[ak-gpui] injected 9 bytes into RichTextState=0x2212f256270 (prev_len=0, view=(0x1,0x63), rt=(0x1,0x64))`
+      - Both calls kept `Discord.exe` alive and responding (`@Chatgpt - Discord`).
+- **Remaining unknown / follow-up**:
+  - `RichTextState::replace_range` succeeded cleanly and `prev_len` stayed `0` on the second call, yet **no `POST /channels/1266389313575452723/messages`** appeared in `http_send` logs (and `pv-test` did not appear in `ui_snapshot`). That means either `dispatch(window, 2664, 1, rva_action_vt_composer_submit, cx)` did not match/trigger the listener (node index / action payload / `cx` state), or `replace_range` wrote into a different buffer/cleared it on submit without posting. Investigate `dispatch_action` (`0x0b96_a100`) and `cs_nodes` action payload next.

@@ -1113,10 +1113,40 @@ struct LeaseResult {
     data: *mut c_void,
     vtable: usize,
 }
-type EntityMapLeaseFn = unsafe extern "C" fn(*mut c_void, u32, u32) -> LeaseResult;
+// On Windows x64 ABI, a 16-byte struct returned by value uses a hidden sret
+// pointer in `rcx`. Rust/LLVM in `Discord.exe` (`0x0b8ed1a0`) instead returns
+// `(rax, rdx)` directly (scalar pair) because `Option<(&mut dyn Any)>` is
+// lowered as `u128` register pair! Use `u128` / scalar `rax, rdx` via asm
+// wrapper so we never pass a bogus `sret` pointer in `rcx`.
+type EntityMapLeaseRawFn = unsafe extern "C" fn(*mut c_void, u32, u32) -> u128;
+#[inline]
+unsafe fn call_entity_map_lease(
+    lease_fn: EntityMapLeaseRawFn,
+    entities: *mut c_void,
+    slot: u32,
+    gen: u32,
+) -> LeaseResult {
+    let data: *mut c_void;
+    let vtable: usize;
+    std::arch::asm!(
+        "call {f}",
+        f = in(reg) lease_fn,
+        in("rcx") entities,
+        in("edx") slot,
+        in("r8d") gen,
+        lateout("rax") data,
+        lateout("rdx") vtable,
+        clobber_abi("win64"),
+    );
+    LeaseResult { data, vtable }
+}
 type TypeIdSretFn = unsafe extern "C" fn(*mut [u64; 2], *mut c_void);
+// Verified 8-arg signature from `0x0b2df735..0x0b2df751`, `0x0b2e1304..0x0b2e133f`,
+// and `0x0b2d613a` (`mov rbx, qword ptr [rsi]` -> `0x11f29fc4: cmp [rcx + 0x4e0], 0`):
+// `(self, start, end, text_ptr, text_len, flag0, flag1, cx_slot: *mut *mut c_void)`.
+// The 8th arg is a pointer to `*mut App` (`&mut Context`), NOT raw `cx`.
 type RichTextReplaceRangeFn =
-    unsafe extern "C" fn(*mut c_void, usize, usize, *const u8, usize, u8, u8);
+    unsafe extern "C" fn(*mut c_void, usize, usize, *const u8, usize, u8, u8, *mut *mut c_void);
 
 unsafe extern "C" fn handle_a11y_action_detour(
     window: *mut c_void,
@@ -1337,13 +1367,17 @@ unsafe extern "C" fn handle_a11y_action_detour(
                             let saved_lease =
                                 std::ptr::read_unaligned(lease_flag_addr as *const u64);
                             if saved_lease == 0 {
-                                let lease_fn: EntityMapLeaseFn =
+                                let lease_fn: EntityMapLeaseRawFn =
                                     std::mem::transmute(base + prof.rva_entity_map_lease);
                                 let replace_fn: RichTextReplaceRangeFn =
                                     std::mem::transmute(base + prof.rva_rich_text_replace_range);
                                 for &(view_slot, view_gen) in &cs_view_entities {
-                                    let view_lr =
-                                        lease_fn(entities_addr as *mut c_void, view_slot, view_gen);
+                                    let view_lr = call_entity_map_lease(
+                                        lease_fn,
+                                        entities_addr as *mut c_void,
+                                        view_slot,
+                                        view_gen,
+                                    );
                                     let rt_eid = if !view_lr.data.is_null()
                                         && is_readable(
                                             view_lr.data as usize + CHAT_PANE_RICH_TEXT_ENTITY_OFFSET,
@@ -1378,7 +1412,12 @@ unsafe extern "C" fn handle_a11y_action_detour(
                                     if slot == 0 && gen == 0 {
                                         continue;
                                     }
-                                    let lr = lease_fn(entities_addr as *mut c_void, slot, gen);
+                                    let lr = call_entity_map_lease(
+                                        lease_fn,
+                                        entities_addr as *mut c_void,
+                                        slot,
+                                        gen,
+                                    );
                                     if !lr.data.is_null()
                                         && lr.vtable != 0
                                         && is_readable(lr.vtable + 0x18, 8)
@@ -1401,6 +1440,7 @@ unsafe extern "C" fn handle_a11y_action_detour(
                                                 } else {
                                                     0
                                                 };
+                                            let mut cx_slot: *mut c_void = cx;
                                             replace_fn(
                                                 lr.data,
                                                 0,
@@ -1409,6 +1449,7 @@ unsafe extern "C" fn handle_a11y_action_detour(
                                                 text.len(),
                                                 0,
                                                 0,
+                                                &mut cx_slot,
                                             );
                                             injected = true;
                                             crate::abi_log(format!(
@@ -1439,24 +1480,32 @@ unsafe extern "C" fn handle_a11y_action_detour(
                             }
                         }
                         if injected {
-                            if cs_nodes.is_empty() {
+                            let target_nodes: Vec<usize> = if cs_nodes.is_empty() {
+                                vec![0]
+                            } else {
+                                cs_nodes.clone()
+                            };
+                            for &cn in &target_nodes {
+                                crate::abi_log(format!(
+                                    "[ak-gpui] dispatching ComposerSubmit on node {cn} (vt_rva={:#x})",
+                                    prof.rva_action_vt_composer_submit
+                                ));
                                 dispatch(
                                     window,
-                                    0,
+                                    cn,
                                     1usize as *const c_void,
                                     base + prof.rva_action_vt_composer_submit,
                                     cx,
                                 );
-                            } else {
-                                for &cn in &cs_nodes {
-                                    dispatch(
-                                        window,
-                                        cn,
-                                        1usize as *const c_void,
-                                        base + prof.rva_action_vt_composer_submit,
-                                        cx,
-                                    );
-                                }
+                            }
+                            if cs_nodes.is_empty() && prof.rva_action_vt_submit_on_enter != 0 {
+                                dispatch(
+                                    window,
+                                    0,
+                                    1usize as *const c_void,
+                                    base + prof.rva_action_vt_submit_on_enter,
+                                    cx,
+                                );
                             }
                         }
                     }
