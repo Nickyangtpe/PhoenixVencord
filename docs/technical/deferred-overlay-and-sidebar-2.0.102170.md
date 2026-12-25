@@ -271,3 +271,8 @@
          - 啟用右欄「Filter by Tags」互動下拉選單（`All` / `Has Settings` / `Required` / `Optional` / `Modified`），並為兩個篩選下拉選單加上 `140ms` ease-out 高度/透明度展開收合動畫。
          - 強化 `build_plugin_modal_layer`：新增 `160ms` ease-out 開啟漸顯與上滑進場動畫、頂部獨立 `Enabled`/`Disabled`/`Required` 切換按鈕、底部 `Reset to Defaults` 與 `Close` 按鈕列。
        - 驗證：`cargo test -p pv-loader -- --test-threads=1` 95 passed / 0 failed；`cargo build --release -p pv-loader -p pv-inject` 成功並同步至 `local/PhoenixVencord-Beta/` 與 `local/iso-bundle/`（`pv_loader.dll` `4,565,504` bytes、`pv-inject.exe` `723,968` bytes）。
+- **Plugins 額外頁面原生摺疊與高光動畫重繪（2026-12-25 現況與分析，尚未實作）**：
+  - 詳見新增技術報告 [`sidebar-plugins-extra-pages-and-redraw-2.0.102170.md`](sidebar-plugins-extra-pages-and-redraw-2.0.102170.md)。
+  - 現行工作樹仍保留被否決的 `build_plugin_extra_group_item` 與 `PLUGIN_EXTRA_*` 群組狀態，需改為單一 `Plugins` 子區塊並泛化 `build_category_children_item` 接受混合子列（頁面列 `KEY_TAB_BASE + page.number()`、額外頁列 `KEY_PLUGIN_EXTRA_SUBVIEW_BASE + page.subview`）；`KEY_PLUGIN_EXTRA_GROUP_TOGGLE_BASE = 6750` 可移除。
+  - 高光動畫卡頓根因（推論，尚未 live 驗證）：`WM_TIMER` 呼叫 `notify_redraw()` 時 `LAST_ENTITY` 為右側 Settings 頁面 entity；側欄 entity 未被通知，可能只在滑鼠事件時才推進側欄動畫。需檢查 `sub_14015341E` / `0x157393` 附近 context 傳遞與 `rva_clone_weak`（102170：`0x0b8f_97a0`），或評估通知 Root／`window_refresh` 候選路徑。
+  - 本輪未修改 Rust、未跑測試／建置／同步二進位。

@@ -9,11 +9,31 @@ use std::collections::BTreeMap;
 
 const MAX_HOST_LOGS: usize = 2000;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotificationKind {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct NotificationEntry {
+    pub id: u64,
+    pub timestamp: String,
+    pub title: String,
+    pub body: String,
+    pub source: String,
+    pub kind: NotificationKind,
+}
+
 #[derive(Debug, Default)]
 pub struct HostState {
     pub config: Config,
     pub kv: BTreeMap<String, BTreeMap<String, Value>>,
     pub logs: Vec<String>,
+    pub notifications: Vec<NotificationEntry>,
+    pub next_notification_id: u64,
 }
 
 impl HostState {
@@ -22,7 +42,53 @@ impl HostState {
             config,
             kv: BTreeMap::new(),
             logs: Vec::new(),
+            notifications: Vec::new(),
+            next_notification_id: 1,
         }
+    }
+
+    pub fn push_notification(
+        &mut self,
+        title: impl Into<String>,
+        body: impl Into<String>,
+        source: impl Into<String>,
+        kind: NotificationKind,
+    ) {
+        let limit = self.config.notifications.log_limit;
+        if limit == 0 {
+            return;
+        }
+        let id = self.next_notification_id.max(1);
+        self.next_notification_id = id + 1;
+        let unix_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let timestamp = logging::format_utc_timestamp(unix_ms);
+        self.notifications.insert(
+            0,
+            NotificationEntry {
+                id,
+                timestamp,
+                title: title.into(),
+                body: body.into(),
+                source: source.into(),
+                kind,
+            },
+        );
+        if limit < 200 && self.notifications.len() > limit {
+            self.notifications.truncate(limit);
+        }
+    }
+
+    pub fn delete_notification(&mut self, id: u64) -> bool {
+        let before = self.notifications.len();
+        self.notifications.retain(|n| n.id != id);
+        self.notifications.len() != before
+    }
+
+    pub fn clear_notifications(&mut self) {
+        self.notifications.clear();
     }
 
     pub fn push_log(&mut self, line: String) {

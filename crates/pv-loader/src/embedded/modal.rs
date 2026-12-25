@@ -20,16 +20,17 @@ pub const KEY_MODAL_CHECKBOX: u64 = 501;
 pub const KEY_MODAL_ACTION_BASE: u64 = 510;
 pub const KEY_MODAL_TAB_BASE: u64 = 550;
 
-// Discord UI color palette
-const COLOR_SCRIM: Hsla = Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.7 };
-const COLOR_MODAL_BG: Hsla = Hsla { h: 0.61, s: 0.07, l: 0.18, a: 1.0 };
-const COLOR_TEXT_TITLE: Hsla = Hsla { h: 0.61, s: 0.15, l: 0.95, a: 1.0 };
+// Discord UI color palette (matching embedded::pages Discord Dark / Ash)
+const COLOR_SCRIM: Hsla = Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.72 };
+const COLOR_MODAL_BG: Hsla = Hsla { h: 0.62, s: 0.05, l: 0.17, a: 1.0 }; // #292b2f
+const COLOR_MODAL_BORDER: Hsla = Hsla { h: 0.62, s: 0.05, l: 0.24, a: 1.0 }; // #383a40
+const COLOR_TEXT_TITLE: Hsla = Hsla { h: 0.60, s: 0.10, l: 0.95, a: 1.0 };
 const COLOR_TEXT_BODY: Hsla = Hsla { h: 0.60, s: 0.08, l: 0.84, a: 1.0 };
-const COLOR_TEXT_MUTED: Hsla = Hsla { h: 0.59, s: 0.08, l: 0.60, a: 1.0 };
+const COLOR_TEXT_MUTED: Hsla = Hsla { h: 0.60, s: 0.06, l: 0.60, a: 1.0 };
 
 const COLOR_BTN_PRIMARY: Hsla = Hsla { h: 0.65, s: 0.86, l: 0.65, a: 1.0 }; // #5865f2
-const COLOR_BTN_SECONDARY: Hsla = Hsla { h: 0.63, s: 0.06, l: 0.33, a: 1.0 }; // #4e5058
-const COLOR_BTN_CRITICAL: Hsla = Hsla { h: 0.99, s: 0.67, l: 0.54, a: 1.0 }; // #da373c
+const COLOR_BTN_SECONDARY: Hsla = Hsla { h: 0.62, s: 0.05, l: 0.22, a: 1.0 }; // #35373d
+const COLOR_BTN_CRITICAL: Hsla = Hsla { h: 0.99, s: 0.66, l: 0.52, a: 1.0 }; // #da373c
 
 static MODAL_CHECKBOX_STATE: AtomicBool = AtomicBool::new(false);
 static MODAL_ACTIVE_TAB: AtomicUsize = AtomicUsize::new(0);
@@ -214,10 +215,11 @@ unsafe fn render_modal_dialog(b: &Builders, modal: &ModalDef) -> AnySlot {
     // 5. Card container
     let mut card_st = Style::column();
     card_st.background = Some(COLOR_MODAL_BG);
+    card_st.border = Some((1.0, COLOR_MODAL_BORDER));
     card_st.radius = Some(8.0);
-    card_st.padding = Some([20.0, 24.0, 20.0, 24.0]);
+    card_st.padding = Some([22.0, 24.0, 22.0, 24.0]);
     card_st.gap = Some(16.0);
-    card_st.width = Some(Length::Px(if modal.tabs.is_empty() { 480.0 } else { 600.0 }));
+    card_st.width = Some(Length::Px(if modal.tabs.is_empty() { 480.0 } else { 620.0 }));
     card_st.max_height = Some(Length::Px(640.0));
 
     let card = b.div_box_occlude(Some(true), Some(&card_st), None, middle_items);

@@ -9,7 +9,7 @@ use super::style::{self, Style};
 use crate::build;
 use pv_core::{pv_log, LogCategory, LogLevel};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 pub const ANY_ELEMENT_WORDS: usize = 4;
@@ -689,7 +689,29 @@ static LAST_APP: AtomicUsize = AtomicUsize::new(0);
 static LAST_ENTITY: AtomicUsize = AtomicUsize::new(0);
 static ROOT_APP: AtomicUsize = AtomicUsize::new(0);
 static ROOT_ENTITY: AtomicUsize = AtomicUsize::new(0);
+static SIDEBAR_ENTITY: AtomicUsize = AtomicUsize::new(0);
 static NOTIFY_BASE: AtomicUsize = AtomicUsize::new(0);
+static ANIM_FRAME_REQUESTED: AtomicBool = AtomicBool::new(false);
+static ANIM_PUMP_START: AtomicUsize = AtomicUsize::new(0);
+
+pub fn register_anim_pump_start(f: fn()) {
+    ANIM_PUMP_START.store(f as usize, Ordering::Release);
+}
+
+/// Schedules a redraw on the next frame via the main UI thread's `WM_TIMER`
+/// pump (outside GPUI's `render` pass), enabling smooth 60-120+ FPS animations.
+pub fn request_anim_frame() {
+    ANIM_FRAME_REQUESTED.store(true, Ordering::Release);
+    let ptr = ANIM_PUMP_START.load(Ordering::Acquire);
+    if ptr != 0 {
+        let f: fn() = unsafe { std::mem::transmute(ptr) };
+        f();
+    }
+}
+
+pub fn take_anim_frame_request() -> bool {
+    ANIM_FRAME_REQUESTED.swap(false, Ordering::AcqRel)
+}
 
 pub fn record_redraw_context(base: usize, cx: usize) {
     let Some(app) = read_word(cx + CX_APP_OFFSET) else {
@@ -730,11 +752,33 @@ pub fn record_root_redraw_context(base: usize, cx: usize) {
     }
 }
 
+/// Records the Settings sidebar view entity (`WeakEntity` `EntityId` from
+/// `donor.captures + CAP_WEAK_OFFSET`) so `notify_redraw()` marks the sidebar
+/// view itself dirty during highlight/rail/accordion animations.
+/// Returns `true` when the sidebar entity changed (e.g. Settings was reopened).
+pub fn record_sidebar_entity(base: usize, entity: usize) -> bool {
+    if (entity >> 32) != 0 {
+        NOTIFY_BASE.store(base, Ordering::Release);
+        let prev = SIDEBAR_ENTITY.swap(entity, Ordering::AcqRel);
+        if prev != entity {
+            crate::abi_log(format!(
+                "[emb] sidebar entity recorded: entity={entity:#x} (idx={} ver={})",
+                entity as u32,
+                (entity >> 32) as u32
+            ));
+            return prev != 0;
+        }
+    }
+    false
+}
+
 pub fn has_redraw_context() -> bool {
     let base = NOTIFY_BASE.load(Ordering::Acquire);
     let has_last = LAST_APP.load(Ordering::Acquire) != 0 && (LAST_ENTITY.load(Ordering::Acquire) >> 32) != 0;
     let has_root = ROOT_APP.load(Ordering::Acquire) != 0 && (ROOT_ENTITY.load(Ordering::Acquire) >> 32) != 0;
-    base != 0 && (has_last || has_root)
+    let has_sidebar = (LAST_APP.load(Ordering::Acquire) != 0 || ROOT_APP.load(Ordering::Acquire) != 0)
+        && (SIDEBAR_ENTITY.load(Ordering::Acquire) >> 32) != 0;
+    base != 0 && (has_last || has_root || has_sidebar)
 }
 
 pub fn notify_redraw() {
@@ -752,9 +796,26 @@ pub fn notify_redraw() {
     let last_entity = LAST_ENTITY.load(Ordering::Acquire);
     let root_app = ROOT_APP.load(Ordering::Acquire);
     let root_entity = ROOT_ENTITY.load(Ordering::Acquire);
+    let sidebar_entity = SIDEBAR_ENTITY.load(Ordering::Acquire);
     let f: AppNotifyFn = unsafe { std::mem::transmute(base + build::current().rva_app_notify) };
     let mut notified = false;
-    if last_app != 0 && (last_entity >> 32) != 0 {
+    let sidebar_app = if root_app != 0 { root_app } else { last_app };
+    if sidebar_app != 0 && (sidebar_entity >> 32) != 0 {
+        let idx = sidebar_entity as u32;
+        let ver = (sidebar_entity >> 32) as u32;
+        pv_log!(
+            LogCategory::Ui,
+            LogLevel::Trace,
+            "pv-loader/gpui",
+            "notify_redraw sidebar app={sidebar_app:#x} entity_idx={idx} entity_ver={ver}"
+        );
+        unsafe { f(sidebar_app, idx, ver) };
+        notified = true;
+    }
+    if last_app != 0
+        && (last_entity >> 32) != 0
+        && (last_app != sidebar_app || last_entity != sidebar_entity)
+    {
         let idx = last_entity as u32;
         let ver = (last_entity >> 32) as u32;
         pv_log!(
@@ -766,7 +827,11 @@ pub fn notify_redraw() {
         unsafe { f(last_app, idx, ver) };
         notified = true;
     }
-    if root_app != 0 && (root_entity >> 32) != 0 && (root_app != last_app || root_entity != last_entity) {
+    if root_app != 0
+        && (root_entity >> 32) != 0
+        && (root_app != last_app || root_entity != last_entity)
+        && (root_app != sidebar_app || root_entity != sidebar_entity)
+    {
         let idx = root_entity as u32;
         let ver = (root_entity >> 32) as u32;
         pv_log!(

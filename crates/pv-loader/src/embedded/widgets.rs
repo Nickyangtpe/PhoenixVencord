@@ -7,13 +7,13 @@
 use super::gpui::{AnySlot, Builders, SharedString};
 use super::style::{Hsla, Length, Style, ALIGN_CENTER, JUSTIFY_CENTER};
 
-pub const TEXT_PRIMARY: Hsla = Hsla { h: 0.60, s: 0.11, l: 0.95, a: 1.0 }; // #f2f3f5
-pub const TEXT_MUTED: Hsla = Hsla { h: 0.60, s: 0.06, l: 0.61, a: 1.0 }; // #949ba4
-pub const BG_INPUT: Hsla = Hsla { h: 0.61, s: 0.07, l: 0.13, a: 1.0 }; // #1e1f22
-pub const BG_ACCENT: Hsla = Hsla { h: 0.65, s: 0.85, l: 0.65, a: 1.0 }; // #5865f2
-pub const BG_WARN_BTN: Hsla = Hsla { h: 0.10, s: 0.82, l: 0.44, a: 1.0 };
-pub const BORDER_SUBTLE: Hsla = Hsla { h: 0.61, s: 0.06, l: 0.25, a: 1.0 }; // #3a3d45
-pub const BORDER_WARN: Hsla = Hsla { h: 0.10, s: 0.85, l: 0.55, a: 1.0 };
+pub const TEXT_PRIMARY: Hsla = Hsla { h: 0.60, s: 0.10, l: 0.95, a: 1.0 }; // #f2f3f5
+pub const TEXT_MUTED: Hsla = Hsla { h: 0.60, s: 0.06, l: 0.60, a: 1.0 }; // #949ba4
+pub const BG_INPUT: Hsla = Hsla { h: 0.63, s: 0.06, l: 0.10, a: 1.0 }; // #18191c
+pub const BG_ACCENT: Hsla = Hsla { h: 0.65, s: 0.86, l: 0.65, a: 1.0 }; // #5865f2
+pub const BG_WARN_BTN: Hsla = Hsla { h: 0.11, s: 0.82, l: 0.46, a: 1.0 };
+pub const BORDER_SUBTLE: Hsla = Hsla { h: 0.62, s: 0.05, l: 0.22, a: 1.0 }; // #35373d
+pub const BORDER_WARN: Hsla = Hsla { h: 0.11, s: 0.86, l: 0.57, a: 1.0 };
 pub const WEIGHT_SEMIBOLD: f32 = 600.0;
 
 /// Renders a single line of text with explicit font size, color, and optional weight.
@@ -61,21 +61,13 @@ pub unsafe fn checkbox(
         box_st.border = Some((1.5, BORDER_SUBTLE));
     }
     let mark = if checked {
-        vec![text_styled(
-            b,
-            SharedString::of("✓"),
-            11.0,
-            TEXT_PRIMARY,
-            Some(WEIGHT_SEMIBOLD),
-        )]
+        b.icon("icons/CheckmarkSmallBold.svg", 12.0, TEXT_PRIMARY)
+            .into_iter()
+            .collect()
     } else if indeterminate {
-        vec![text_styled(
-            b,
-            SharedString::of("–"),
-            11.0,
-            TEXT_PRIMARY,
-            Some(WEIGHT_SEMIBOLD),
-        )]
+        b.icon("icons/Minus.svg", 12.0, TEXT_PRIMARY)
+            .into_iter()
+            .collect()
     } else {
         Vec::new()
     };

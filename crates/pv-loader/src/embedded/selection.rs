@@ -128,6 +128,9 @@ impl Selection {
         let next = page.map_or(0, VencordPage::number);
         let prev = self.page.swap(next, Ordering::AcqRel);
         self.owner.store(0, Ordering::Release);
+        // Any explicit sidebar selection (even re-clicking the active page)
+        // returns to the page's home view and resets transient sub-view state.
+        super::pages::reset_view_state();
         pv_log!(
             LogCategory::Ui,
             LogLevel::Debug,
@@ -341,13 +344,25 @@ unsafe extern "C-unwind" fn forward<const PAGE: u8, const SLOT: usize>(
             "sidebar row clicked page={PAGE} slot={SLOT} resolved={page:?} data={data:#x}"
         );
         SELECTION.select(page);
-        if page.is_none()
-            || page.is_some_and(|p| {
-                !super::sidebar::SidebarCategory::Appearance.pages().contains(&p)
-                    && !super::sidebar::SidebarCategory::Other.pages().contains(&p)
-            })
-        {
-            super::sidebar::collapse_all_categories();
+        match page {
+            Some(VencordPage::Vencord) => {
+                super::sidebar::collapse_all_categories();
+                let _ = super::sidebar::toggle_vencord_extra();
+            }
+            Some(VencordPage::Plugins) => {
+                super::sidebar::collapse_all_categories();
+                let _ = super::sidebar::toggle_plugins_extra();
+            }
+            Some(p)
+                if super::sidebar::SidebarCategory::Appearance.pages().contains(&p)
+                    || super::sidebar::SidebarCategory::Other.pages().contains(&p) =>
+            {
+                super::sidebar::collapse_plugins_extra();
+                super::sidebar::collapse_vencord_extra();
+            }
+            _ => {
+                super::sidebar::collapse_all_categories();
+            }
         }
     });
     let target = CLIENT_CALLS[SLOT].load(Ordering::Acquire);

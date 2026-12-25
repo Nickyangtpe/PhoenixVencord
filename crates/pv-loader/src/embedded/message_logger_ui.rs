@@ -1865,7 +1865,7 @@ pub fn install(base: usize) -> Result<(), String> {
             base,
             prof.rva_message_content,
             prof.message_content_prologue,
-            None,
+            prof.message_content_sig,
             message_content_detour as *const () as usize,
             "message_content",
         ) {
@@ -1882,7 +1882,7 @@ pub fn install(base: usize) -> Result<(), String> {
             base,
             prof.rva_message_inner_layout,
             prof.message_inner_layout_prologue,
-            None,
+            prof.message_inner_layout_sig,
             message_inner_layout_detour as *const () as usize,
             "message_inner_layout",
         ) {
@@ -1899,7 +1899,7 @@ pub fn install(base: usize) -> Result<(), String> {
             base,
             prof.rva_hover_bar_2,
             prof.hover_bar_2_prologue,
-            None,
+            prof.hover_bar_2_sig,
             hover_bar_detour as *const () as usize,
             "hover_bar_2",
         ) {
@@ -1916,7 +1916,7 @@ pub fn install(base: usize) -> Result<(), String> {
             base,
             prof.rva_hover_bar_container,
             prof.hover_bar_container_prologue,
-            None,
+            prof.hover_bar_container_sig,
             hover_bar_container_detour as *const () as usize,
             "hover_bar_container",
         ) {

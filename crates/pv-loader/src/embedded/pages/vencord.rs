@@ -7,8 +7,9 @@ use crate::host_state;
 use pv_core::SettingValue;
 
 use super::{
-    build_divider, build_styled_button, label_text, styled_text, BG_ACCENT, BG_CARD_ALT, BG_PILL,
-    BG_SPECIAL, BORDER_SPECIAL, TEXT_MUTED, TEXT_ON_SPECIAL, TEXT_PRIMARY,
+    build_divider, build_icon_button, build_styled_button, label_text, label_text_semibold,
+    styled_text, BG_ACCENT, BG_CARD_ALT, BG_PILL, BG_SPECIAL, BORDER_SPECIAL, BORDER_SUBTLE,
+    TEXT_MUTED, TEXT_ON_SPECIAL, TEXT_PRIMARY,
 };
 
 pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
@@ -58,7 +59,7 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
 
         let mut card_st = Style::column();
         card_st.gap = Some(8.0);
-        card_st.padding = Some([16.0, 18.0, 16.0, 18.0]);
+        card_st.padding = Some([18.0, 20.0, 18.0, 20.0]);
         card_st.radius = Some(8.0);
         card_st.background = Some(BG_SPECIAL);
         card_st.border = Some((1.0, BORDER_SPECIAL));
@@ -67,7 +68,7 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
             Some(&card_st),
             None,
             vec![
-                label_text(b, "Support the Project", 15.0, TEXT_ON_SPECIAL),
+                label_text_semibold(b, "Support the Project", 15.5, TEXT_ON_SPECIAL),
                 label_text(
                     b,
                     "Please consider supporting the development of Vencord by donating! (PhoenixVencord native port)",
@@ -111,20 +112,14 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
                     "pv_qa_source",
                     BG_PILL,
                 ),
-                build_styled_button(
-                    b,
-                    "Win32 Settings (Ctrl+Shift+V)",
-                    KEY_QUICK_WIN32_UI,
-                    "pv_qa_win32",
-                    BG_PILL,
-                ),
             ],
         );
 
         let mut bar_st = Style::column();
-        bar_st.padding = Some([10.0, 12.0, 10.0, 12.0]);
+        bar_st.padding = Some([12.0, 14.0, 12.0, 14.0]);
         bar_st.radius = Some(8.0);
         bar_st.background = Some(BG_CARD_ALT);
+        bar_st.border = Some((1.0, BORDER_SUBTLE));
         let bar = b.div_box(Some(true), Some(&bar_st), None, vec![grid]);
 
         let mut sec_st = Style::column();
@@ -133,7 +128,7 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
             Some(true),
             Some(&sec_st),
             None,
-            vec![label_text(b, "Quick Actions", 14.0, TEXT_PRIMARY), bar],
+            vec![label_text_semibold(b, "Quick Actions", 14.5, TEXT_PRIMARY), bar],
         )
     };
 
@@ -175,7 +170,7 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
             Some(&sec_st),
             None,
             vec![
-                label_text(b, "Settings", 14.0, TEXT_PRIMARY),
+                label_text_semibold(b, "Settings", 14.5, TEXT_PRIMARY),
                 sw_css,
                 sw_analytics,
                 sw_badge,
@@ -192,19 +187,21 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
             Some(&btn_row),
             None,
             vec![
-                build_styled_button(
+                build_icon_button(
                     b,
+                    "icons/Bell.svg",
                     "Notification Settings",
                     KEY_NOTIF_SETTINGS,
                     "pv_notif_settings",
                     BG_ACCENT,
                 ),
-                build_styled_button(
+                build_icon_button(
                     b,
+                    "icons/ClipboardList.svg",
                     "View Notification Log",
                     KEY_QUICK_LOG,
                     "pv_notif_log",
-                    BG_ACCENT,
+                    BG_PILL,
                 ),
             ],
         );

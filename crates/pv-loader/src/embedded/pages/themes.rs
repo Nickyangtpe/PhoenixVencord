@@ -7,29 +7,33 @@ use crate::{host_state, list_local_themes, themes_dir};
 use std::sync::atomic::Ordering;
 
 use super::{
-    build_card, build_colored_card, build_owned_button, build_styled_button, label_text,
-    BG_ACCENT, BG_CARD_ALT, BG_INFO_GREEN, BG_PILL, BORDER_INFO_GREEN, TEXT_PRIMARY,
-    THEME_PRESETS, THEME_SUBTAB,
+    build_card, build_colored_card, build_owned_button, build_styled_button,
+    label_text_semibold, BG_ACCENT, BG_CARD_ALT, BG_INFO_GREEN, BG_PILL, BORDER_INFO_GREEN,
+    BORDER_SUBTLE, TEXT_PRIMARY, THEME_PRESETS, THEME_SUBTAB,
 };
 
 pub(super) unsafe fn build_themes_tab(b: &Builders) -> AnySlot {
     let subtab = THEME_SUBTAB.load(Ordering::Acquire);
     let tab_row = {
         let mut st = Style::row();
-        st.gap = Some(12.0);
+        st.gap = Some(4.0);
+        st.padding = Some([4.0, 4.0, 4.0, 4.0]);
+        st.radius = Some(8.0);
+        st.background = Some(super::BG_INPUT);
+        st.border = Some((1.0, BORDER_SUBTLE));
         let b_local = build_styled_button(
             b,
             "Local Themes",
             KEY_THEME_TAB_LOCAL,
             "pv_theme_local",
-            if subtab == 0 { BG_INFO_GREEN } else { BG_CARD_ALT },
+            if subtab == 0 { BG_ACCENT } else { super::BG_INPUT },
         );
         let b_online = build_styled_button(
             b,
             "Online Themes",
             KEY_THEME_TAB_ONLINE,
             "pv_theme_online",
-            if subtab == 1 { BG_INFO_GREEN } else { BG_CARD_ALT },
+            if subtab == 1 { BG_ACCENT } else { super::BG_INPUT },
         );
         b.div_box(Some(false), Some(&st), None, vec![b_local, b_online])
     };
@@ -120,9 +124,10 @@ pub(super) unsafe fn build_themes_tab(b: &Builders) -> AnySlot {
                 ],
             );
             let mut bar_st = Style::column();
-            bar_st.padding = Some([10.0, 12.0, 10.0, 12.0]);
+            bar_st.padding = Some([12.0, 14.0, 12.0, 14.0]);
             bar_st.radius = Some(8.0);
             bar_st.background = Some(BG_CARD_ALT);
+            bar_st.border = Some((1.0, BORDER_SUBTLE));
             let bar = b.div_box(Some(true), Some(&bar_st), None, vec![row]);
 
             let mut sec_st = Style::column();
@@ -131,7 +136,7 @@ pub(super) unsafe fn build_themes_tab(b: &Builders) -> AnySlot {
                 Some(true),
                 Some(&sec_st),
                 None,
-                vec![label_text(b, "Local Themes", 14.0, TEXT_PRIMARY), bar],
+                vec![label_text_semibold(b, "Local Themes", 14.5, TEXT_PRIMARY), bar],
             )
         };
 

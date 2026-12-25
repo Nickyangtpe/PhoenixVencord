@@ -93,6 +93,34 @@ pub const KEY_LOG_LEVEL_PREV: u64 = 278;
 pub const KEY_LOG_LEVEL_NEXT: u64 = 279;
 
 // ---------------------------------------------------------------------------
+// MessageLogger dedicated embedded views (280..=299)
+// ---------------------------------------------------------------------------
+pub const KEY_ML_VIEW_BACK: u64 = 280;
+pub const KEY_ML_VIEW_TAB_LOG: u64 = 281;
+pub const KEY_ML_VIEW_TAB_HISTORY: u64 = 282;
+pub const KEY_ML_LOG_FILTER_ALL: u64 = 283;
+pub const KEY_ML_LOG_FILTER_DELETED: u64 = 284;
+pub const KEY_ML_LOG_FILTER_EDITED: u64 = 285;
+pub const KEY_ML_LOG_CLEAR_ALL: u64 = 286;
+
+// ---------------------------------------------------------------------------
+// Notification Settings & Notification Log dedicated views (287..=299, 6600..=6699)
+// ---------------------------------------------------------------------------
+pub const KEY_NOTIF_VIEW_BACK: u64 = 287;
+pub const KEY_NOTIF_VIEW_TAB_SETTINGS: u64 = 288;
+pub const KEY_NOTIF_VIEW_TAB_LOG: u64 = 289;
+pub const KEY_NOTIF_STYLE_NOT_FOCUSED: u64 = 290;
+pub const KEY_NOTIF_STYLE_ALWAYS: u64 = 291;
+pub const KEY_NOTIF_STYLE_NEVER: u64 = 292;
+pub const KEY_NOTIF_POS_BOTTOM_RIGHT: u64 = 293;
+pub const KEY_NOTIF_POS_TOP_RIGHT: u64 = 294;
+pub const KEY_NOTIF_TIMEOUT_DEC: u64 = 295;
+pub const KEY_NOTIF_TIMEOUT_INC: u64 = 296;
+pub const KEY_NOTIF_LIMIT_DEC: u64 = 297;
+pub const KEY_NOTIF_LIMIT_INC: u64 = 298;
+pub const KEY_NOTIF_TEST_SEND: u64 = 299;
+
+// ---------------------------------------------------------------------------
 // Indexed ranges (disjoint; modal.rs reserves 500..=582)
 // ---------------------------------------------------------------------------
 pub const KEY_THEME_PRESET_BASE: u64 = 300; // + idx (4 presets)
@@ -121,8 +149,22 @@ pub const KEY_MCP_UI_SUBCAT_EXPAND_BASE: u64 = 5820; // + idx (max 16)
 pub const KEY_MCP_UI_SUBCAT_TOGGLE_BASE: u64 = 5840; // + idx (max 16)
 pub const KEY_ML_EDIT_HISTORY_BASE: u64 = 5900; // + slot (max 64)
 pub const KEY_ML_HOVER_CLEAR_BASE: u64 = 5964; // + slot (max 36)
+pub const KEY_ML_HIST_VER_BASE: u64 = 6000; // + version idx (max 32)
+pub const KEY_ML_LOG_OPEN_HIST_BASE: u64 = 6050; // + msg idx (max 100)
+pub const KEY_ML_LOG_CLEAR_MSG_BASE: u64 = 6150; // + msg idx (max 100)
+pub const KEY_ML_HIST_SELECT_MSG_BASE: u64 = 6250; // + msg idx (max 100)
 pub const KEY_LOG_CATEGORY_BASE: u64 = 6400; // + category idx (max 32)
 pub const KEY_LOG_PLUGIN_BASE: u64 = 6500; // + plugin idx (max 64)
+pub const KEY_NOTIF_TIMEOUT_PRESET_BASE: u64 = 6600; // + idx (5 presets)
+pub const KEY_NOTIF_LIMIT_PRESET_BASE: u64 = 6610; // + idx (5 presets)
+pub const KEY_NOTIF_LOG_CLEAR_ALL: u64 = 6620;
+pub const KEY_NOTIF_LOG_FILTER_ALL: u64 = 6621;
+pub const KEY_NOTIF_LOG_FILTER_PLUGIN: u64 = 6622;
+pub const KEY_NOTIF_LOG_FILTER_SYSTEM: u64 = 6623;
+pub const KEY_NOTIF_LOG_DELETE_BASE: u64 = 6650; // + slot idx (max 100)
+pub const KEY_PLUGIN_MODAL_WEBSITE: u64 = 4302;
+pub const KEY_PLUGIN_EXTRA_SUBVIEW_BASE: u64 = 6760; // + subview id (max 32)
+pub const KEY_VENCORD_SUBVIEW_BASE: u64 = 6800; // + subview id (max 16)
 
 #[cfg(test)]
 mod tests {
@@ -135,6 +177,8 @@ mod tests {
             ("general", KEY_QUICK_LOG, 239),
             ("mcp_single", KEY_MCP_TOGGLE_SERVER, 272),
             ("logging_single", KEY_LOG_OPEN_FOLDER, 279),
+            ("ml_view_single", KEY_ML_VIEW_BACK, 286),
+            ("notif_view_single", KEY_NOTIF_VIEW_BACK, 299),
             ("theme_preset", KEY_THEME_PRESET_BASE, 399),
             ("modal_reserved", 500, 582),
             ("theme_file", KEY_THEME_FILE_BASE, 699),
@@ -151,7 +195,7 @@ mod tests {
             ("plugin_action", KEY_PLUGIN_ACTION_BASE, 4031),
             ("setting_str_focus", KEY_SETTING_STR_FOCUS_BASE, 4163),
             ("setting_str_clear", KEY_SETTING_STR_CLEAR_BASE, 4263),
-            ("plugin_modal_extra", KEY_PLUGIN_MODAL_TOGGLE, 4301),
+            ("plugin_modal_extra", KEY_PLUGIN_MODAL_TOGGLE, 4302),
             ("mcp_tool_toggle", KEY_MCP_TOOL_TOGGLE_BASE, 5399),
             ("mcp_ui_tool_toggle", KEY_MCP_UI_TOOL_TOGGLE_BASE, 5563),
             ("mcp_scope_rem_user", KEY_MCP_SCOPE_REM_USER_BASE, 5663),
@@ -161,8 +205,18 @@ mod tests {
             ("mcp_ui_subcat_toggle", KEY_MCP_UI_SUBCAT_TOGGLE_BASE, 5855),
             ("ml_edit_history", KEY_ML_EDIT_HISTORY_BASE, 5963),
             ("ml_hover_clear", KEY_ML_HOVER_CLEAR_BASE, 5999),
+            ("ml_hist_ver", KEY_ML_HIST_VER_BASE, 6031),
+            ("ml_log_open_hist", KEY_ML_LOG_OPEN_HIST_BASE, 6149),
+            ("ml_log_clear_msg", KEY_ML_LOG_CLEAR_MSG_BASE, 6249),
+            ("ml_hist_select_msg", KEY_ML_HIST_SELECT_MSG_BASE, 6349),
             ("log_category", KEY_LOG_CATEGORY_BASE, 6431),
             ("log_plugin", KEY_LOG_PLUGIN_BASE, 6563),
+            ("notif_timeout_preset", KEY_NOTIF_TIMEOUT_PRESET_BASE, 6604),
+            ("notif_limit_preset", KEY_NOTIF_LIMIT_PRESET_BASE, 6614),
+            ("notif_log_controls", KEY_NOTIF_LOG_CLEAR_ALL, 6623),
+            ("notif_log_delete", KEY_NOTIF_LOG_DELETE_BASE, 6749),
+            ("plugin_extra_subview", KEY_PLUGIN_EXTRA_SUBVIEW_BASE, 6792),
+            ("vencord_subview", KEY_VENCORD_SUBVIEW_BASE, 6816),
         ];
         for i in 0..ranges.len() {
             for j in (i + 1)..ranges.len() {

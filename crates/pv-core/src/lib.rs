@@ -13,8 +13,10 @@ pub mod plugin;
 pub mod route;
 pub mod ui;
 
-pub use chain::{Chain, ChainOutcome, HostState};
-pub use config::{parse_css_color_vars, parse_hex_rgba, Config, PluginConfig, ThemeConfig};
+pub use chain::{Chain, ChainOutcome, HostState, NotificationEntry, NotificationKind};
+pub use config::{
+    parse_css_color_vars, parse_hex_rgba, Config, NotificationsConfig, PluginConfig, ThemeConfig,
+};
 pub use logging::{LogCategory, LogEvent, LogLevel, LoggingConfig};
 pub use event::{Event, EventKind, HttpMethod, Verdict};
 pub use plugin::{Host, Plugin, PluginAction, PluginMeta, SettingDef, SettingKind, SettingValue};

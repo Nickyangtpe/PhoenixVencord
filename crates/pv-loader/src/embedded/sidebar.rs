@@ -8,7 +8,7 @@
 //! upstream Vencord's `aboveNitro` placement).
 
 use super::gpui::{current_click_ctx, AnySlot, Builders, SharedString};
-use super::keys::KEY_TAB_BASE;
+use super::keys::{KEY_PLUGIN_EXTRA_SUBVIEW_BASE, KEY_TAB_BASE, KEY_VENCORD_SUBVIEW_BASE};
 use super::memory::{is_readable, read_u16, read_u32, read_u8, read_word};
 use super::selection::{
     invoke_client_row_click, read_and_validate_row_vtable, wrapper_vtable, RowVtable, VencordPage,
@@ -199,6 +199,8 @@ impl SidebarCategory {
         self.set_expanded(next);
         if next {
             collapse_other_categories(self);
+            collapse_plugins_extra();
+            collapse_vencord_extra();
         }
         next
     }
@@ -212,10 +214,112 @@ impl SidebarCategory {
     }
 }
 
-/// Collapses all sidebar categories (used when selecting a standalone/native page).
+/// Collapses all sidebar categories and the dynamic `Vencord` / `Plugins` extra blocks
+/// (used when selecting a standalone/native page).
 pub fn collapse_all_categories() {
     CAT_APPEARANCE_EXPANDED.store(false, Ordering::Release);
     CAT_OTHER_EXPANDED.store(false, Ordering::Release);
+    PLUGINS_EXTRA_EXPANDED.store(false, Ordering::Release);
+    VENCORD_EXTRA_EXPANDED.store(false, Ordering::Release);
+}
+
+/// Expanded state of the native `Vencord` child block (`Notification Settings`,
+/// `View Notification Log`).
+static VENCORD_EXTRA_EXPANDED: AtomicBool = AtomicBool::new(false);
+
+pub fn vencord_extra_expanded() -> bool {
+    VENCORD_EXTRA_EXPANDED.load(Ordering::Acquire)
+}
+
+pub fn toggle_vencord_extra() -> bool {
+    let next = !VENCORD_EXTRA_EXPANDED.load(Ordering::Acquire);
+    VENCORD_EXTRA_EXPANDED.store(next, Ordering::Release);
+    next
+}
+
+/// Collapses the `Vencord` extra block without touching other sections.
+pub fn collapse_vencord_extra() {
+    VENCORD_EXTRA_EXPANDED.store(false, Ordering::Release);
+}
+
+/// Expands the `Vencord` extra block (e.g. when opening `Notification Settings`
+/// or `View Notification Log`) and collapses all other sections.
+pub fn expand_vencord_extra() {
+    CAT_APPEARANCE_EXPANDED.store(false, Ordering::Release);
+    CAT_OTHER_EXPANDED.store(false, Ordering::Release);
+    PLUGINS_EXTRA_EXPANDED.store(false, Ordering::Release);
+    VENCORD_EXTRA_EXPANDED.store(true, Ordering::Release);
+}
+
+/// Expanded state of the single dynamic `Plugins` extra-pages child block.
+/// The block is omitted entirely when no extra pages are currently enabled.
+static PLUGINS_EXTRA_EXPANDED: AtomicBool = AtomicBool::new(false);
+/// Whether the previous sidebar render had at least one enabled plugin extra page.
+/// Used to auto-expand the block when a plugin with extra pages is re-enabled
+/// while the user is actively viewing the `Plugins` page.
+static PLUGINS_EXTRA_HAD_PAGES: AtomicBool = AtomicBool::new(false);
+
+pub fn plugins_extra_expanded() -> bool {
+    PLUGINS_EXTRA_EXPANDED.load(Ordering::Acquire)
+}
+
+pub fn toggle_plugins_extra() -> bool {
+    let next = !PLUGINS_EXTRA_EXPANDED.load(Ordering::Acquire);
+    PLUGINS_EXTRA_EXPANDED.store(next, Ordering::Release);
+    next
+}
+
+/// Collapses the `Plugins` extra block without touching the categories.
+pub fn collapse_plugins_extra() {
+    PLUGINS_EXTRA_EXPANDED.store(false, Ordering::Release);
+}
+
+/// Expands the `Plugins` extra block (e.g. when a plugin action or in-page tab
+/// opens `Message Log` / `Edit History`) and collapses the categories so the
+/// sidebar behaves like the native accordion.
+pub fn expand_plugins_extra() {
+    CAT_APPEARANCE_EXPANDED.store(false, Ordering::Release);
+    CAT_OTHER_EXPANDED.store(false, Ordering::Release);
+    VENCORD_EXTRA_EXPANDED.store(false, Ordering::Release);
+    PLUGINS_EXTRA_EXPANDED.store(true, Ordering::Release);
+}
+
+/// Immediately collapses all sidebar groups and snaps their animation states
+/// to closed (used when Settings is closed and reopened).
+fn reset_all_sidebar_collapse_states() {
+    collapse_all_categories();
+    for lock in [
+        &CAT_APPEARANCE_ANIM,
+        &CAT_OTHER_ANIM,
+        &PLUGINS_EXTRA_ANIM,
+        &VENCORD_EXTRA_ANIM,
+    ] {
+        if let Ok(mut st) = lock.lock() {
+            *st = AnimState::zero();
+        }
+    }
+    for lock in [
+        &RAIL_APPEARANCE_ANIM,
+        &RAIL_OTHER_ANIM,
+        &PLUGINS_EXTRA_RAIL_ANIM,
+        &VENCORD_EXTRA_RAIL_ANIM,
+    ] {
+        if let Ok(mut st) = lock.lock() {
+            *st = RailThumbState::zero();
+        }
+    }
+}
+
+/// Clears the `Plugins` extra expanded block and its animation state when no
+/// extra pages are enabled, so re-enabling a plugin starts collapsed again.
+fn reset_plugins_extra_state() {
+    PLUGINS_EXTRA_EXPANDED.store(false, Ordering::Release);
+    if let Ok(mut st) = PLUGINS_EXTRA_ANIM.lock() {
+        *st = AnimState::zero();
+    }
+    if let Ok(mut st) = PLUGINS_EXTRA_RAIL_ANIM.lock() {
+        *st = RailThumbState::zero();
+    }
 }
 
 /// Collapses every category except `keep` (accordion auto-collapse).
@@ -261,6 +365,14 @@ fn rail_thumb_top_and_step(
         SidebarCategory::Appearance => &RAIL_APPEARANCE_ANIM,
         SidebarCategory::Other => &RAIL_OTHER_ANIM,
     };
+    rail_thumb_step_state(lock, active_idx, row_step)
+}
+
+fn rail_thumb_step_state(
+    lock: &Mutex<RailThumbState>,
+    active_idx: Option<usize>,
+    row_step: f32,
+) -> (Option<f32>, bool) {
     let Ok(mut st) = lock.lock() else {
         return (active_idx.map(|i| (i as f32) * row_step), false);
     };
@@ -340,6 +452,10 @@ static RAIL_APPEARANCE_ANIM: Mutex<RailThumbState> = Mutex::new(RailThumbState::
 static RAIL_OTHER_ANIM: Mutex<RailThumbState> = Mutex::new(RailThumbState::zero());
 static CAT_APPEARANCE_ANIM: Mutex<AnimState> = Mutex::new(AnimState::zero());
 static CAT_OTHER_ANIM: Mutex<AnimState> = Mutex::new(AnimState::zero());
+static PLUGINS_EXTRA_ANIM: Mutex<AnimState> = Mutex::new(AnimState::zero());
+static PLUGINS_EXTRA_RAIL_ANIM: Mutex<RailThumbState> = Mutex::new(RailThumbState::zero());
+static VENCORD_EXTRA_ANIM: Mutex<AnimState> = Mutex::new(AnimState::zero());
+static VENCORD_EXTRA_RAIL_ANIM: Mutex<RailThumbState> = Mutex::new(RailThumbState::zero());
 
 fn now_ms() -> u64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -360,11 +476,18 @@ fn ease_in_out_cubic(t: f32) -> f32 {
 /// - Opacity: `150ms` cubic ease-in-out with `80ms` delay on expand
 ///   (`0x08f0d180` / `0x04c4b400` ns at `0x15412af88`)
 fn anim_progress_and_step(cat: SidebarCategory, expanded: bool) -> (f32, f32, bool) {
-    let target_f = if expanded { 1.0 } else { 0.0 };
     let lock = match cat {
         SidebarCategory::Appearance => &CAT_APPEARANCE_ANIM,
         SidebarCategory::Other => &CAT_OTHER_ANIM,
     };
+    anim_progress_and_step_lock(lock, expanded)
+}
+
+fn anim_progress_and_step_lock(
+    lock: &Mutex<AnimState>,
+    expanded: bool,
+) -> (f32, f32, bool) {
+    let target_f = if expanded { 1.0 } else { 0.0 };
     let Ok(mut st) = lock.lock() else {
         return (target_f, target_f, false);
     };
@@ -704,14 +827,32 @@ fn extend_sidebar_list(list_ptr: usize) {
         return;
     };
 
+    // Record the Settings sidebar entity (`WeakEntity` at `captures + 0x38`) so
+    // `notify_redraw()` directly marks the sidebar view dirty during animations.
+    // When this entity changes, Settings was closed and reopened: reset every
+    // collapsible group back to closed so nothing stays stuck open across reopens.
+    let mut sidebar_reopened = false;
+    if let Some(sidebar_entity) = read_word(donor.captures + CAP_WEAK_OFFSET) {
+        if (sidebar_entity >> 32) != 0 {
+            sidebar_reopened = super::gpui::record_sidebar_entity(base, sidebar_entity);
+        }
+    }
+
     // If the client reopened Settings (or navigated) onto any non-carrier page,
-    // clear any stale Vencord selection and transient MCP warning modal so
-    // neither persists across closing and reopening Settings.
+    // clear any stale Vencord selection, collapse all groups, and close transient
+    // MCP warning modal so nothing persists across closing and reopening Settings.
     let mut active_ours = SELECTION.current();
-    if active_ours.is_some() && selected_client_page.is_some_and(|p| p != CARRIER) {
+    if sidebar_reopened || (active_ours.is_some() && selected_client_page.is_some_and(|p| p != CARRIER))
+    {
         let _ = pv_core::close_modal("mcp_enable_risk_warning");
-        SELECTION.select(None);
-        active_ours = None;
+        reset_all_sidebar_collapse_states();
+        if active_ours.is_some() && selected_client_page.is_some_and(|p| p != CARRIER) {
+            SELECTION.select(None);
+            active_ours = None;
+        } else if sidebar_reopened {
+            SELECTION.select(None);
+            active_ours = None;
+        }
     }
 
     // Wrap all client rows with wrapper[0] and clear client selection if ours is active.
@@ -744,15 +885,84 @@ fn extend_sidebar_list(list_ptr: usize) {
     let heading = make_heading("Vencord Settings");
     push_item(base, list_ptr, &heading);
 
+    let mut need_anim_redraw = false;
+    // Keep the visible extra pages in sync with the plugin config: hide the
+    // sub-view if its owning plugin was disabled since the last render.
+    // When extra pages transition from empty -> non-empty while the user is
+    // actively viewing the `Plugins` page, auto-expand the block so the newly
+    // enabled plugin's option appears immediately without an extra click.
+    let extra_pages = super::pages::enabled_plugin_extra_pages();
+    super::pages::ensure_plugins_subview_available();
+    let had_extra_pages = PLUGINS_EXTRA_HAD_PAGES.swap(!extra_pages.is_empty(), Ordering::AcqRel);
+    if extra_pages.is_empty() {
+        reset_plugins_extra_state();
+    } else if !had_extra_pages && active_ours == Some(VencordPage::Plugins) {
+        expand_plugins_extra();
+    }
+    let active_subview = if active_ours == Some(VencordPage::Plugins) {
+        super::pages::canonical_plugin_extra_subview(super::pages::current_plugins_subview_id())
+    } else {
+        0
+    };
+
+    let active_vencord_subview = if active_ours == Some(VencordPage::Vencord) {
+        super::pages::current_vencord_subview_id()
+    } else {
+        0
+    };
+
     for page in STANDALONE_PAGES {
         let icon = pick_and_cache_icon(page, &page_icons[..icon_count], donor.icon);
         let selected = active_ours == Some(page);
         if let Some(item) = build_page_row(base, donor.captures, icon, page, selected, &client_vt) {
             push_item(base, list_ptr, &item);
         }
+        if page == VencordPage::Vencord {
+            let expanded = vencord_extra_expanded();
+            let (h_prog, o_prog, animating) =
+                anim_progress_and_step_lock(&VENCORD_EXTRA_ANIM, expanded);
+            if animating {
+                need_anim_redraw = true;
+            }
+            let active_idx = VENCORD_EXTRA_PAGES
+                .iter()
+                .position(|p| p.subview == active_vencord_subview);
+            let (thumb_opt, thumb_animating) =
+                rail_thumb_step_state(&VENCORD_EXTRA_RAIL_ANIM, active_idx, 36.0);
+            if thumb_animating {
+                need_anim_redraw = true;
+            }
+            if h_prog > 0.001 {
+                let entries = vencord_extra_children(active_ours, active_vencord_subview);
+                let children =
+                    build_sidebar_children_item(base, &entries, thumb_opt, h_prog, o_prog);
+                push_item(base, list_ptr, &children);
+            }
+        }
+        if page == VencordPage::Plugins && !extra_pages.is_empty() {
+            let expanded = plugins_extra_expanded();
+            let (h_prog, o_prog, animating) =
+                anim_progress_and_step_lock(&PLUGINS_EXTRA_ANIM, expanded);
+            if animating {
+                need_anim_redraw = true;
+            }
+            let active_idx = extra_pages
+                .iter()
+                .position(|p| p.subview == active_subview);
+            let (thumb_opt, thumb_animating) =
+                rail_thumb_step_state(&PLUGINS_EXTRA_RAIL_ANIM, active_idx, 36.0);
+            if thumb_animating {
+                need_anim_redraw = true;
+            }
+            if h_prog > 0.001 {
+                let entries = plugin_extra_children(&extra_pages, active_ours, active_subview);
+                let children =
+                    build_sidebar_children_item(base, &entries, thumb_opt, h_prog, o_prog);
+                push_item(base, list_ptr, &children);
+            }
+        }
     }
 
-    let mut need_anim_redraw = false;
     for cat in SIDEBAR_CATEGORIES {
         let cat_pages = cat.pages();
         let contains_active = active_ours.is_some_and(|p| cat_pages.contains(&p));
@@ -780,10 +990,10 @@ fn extend_sidebar_list(list_ptr: usize) {
             need_anim_redraw = true;
         }
         if h_prog > 0.001 {
-            let children = build_category_children_item(
+            let entries = category_children(cat_pages, active_ours);
+            let children = build_sidebar_children_item(
                 base,
-                cat_pages,
-                active_ours,
+                &entries,
                 thumb_top_opt,
                 h_prog,
                 o_prog,
@@ -792,7 +1002,7 @@ fn extend_sidebar_list(list_ptr: usize) {
         }
     }
     if need_anim_redraw {
-        super::gpui::notify_redraw();
+        super::gpui::request_anim_frame();
     }
 
     if !LOGGED_ONCE.swap(true, Ordering::AcqRel) {
@@ -896,17 +1106,92 @@ fn build_category_row(
     Some(out)
 }
 
+/// One child row inside a native sidebar `kind = 4` child block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SidebarChildEntry {
+    label: &'static str,
+    id: &'static str,
+    click_key: u64,
+    selected: bool,
+}
+
+fn category_children(
+    pages: &[VencordPage],
+    active_ours: Option<VencordPage>,
+) -> Vec<SidebarChildEntry> {
+    pages
+        .iter()
+        .map(|&page| SidebarChildEntry {
+            label: page.label(),
+            id: page.id(),
+            click_key: KEY_TAB_BASE + page.number() as u64,
+            selected: active_ours == Some(page),
+        })
+        .collect()
+}
+
+struct VencordExtraPageSpec {
+    subview: u8,
+    label: &'static str,
+    id: &'static str,
+}
+
+const VENCORD_EXTRA_PAGES: &[VencordExtraPageSpec] = &[
+    VencordExtraPageSpec {
+        subview: 1,
+        label: "Notification Settings",
+        id: "vencord_notif_settings",
+    },
+    VencordExtraPageSpec {
+        subview: 2,
+        label: "View Notification Log",
+        id: "vencord_notif_log",
+    },
+];
+
+fn vencord_extra_children(
+    active_ours: Option<VencordPage>,
+    active_subview: u8,
+) -> Vec<SidebarChildEntry> {
+    let vencord_active = active_ours == Some(VencordPage::Vencord);
+    VENCORD_EXTRA_PAGES
+        .iter()
+        .map(|page| SidebarChildEntry {
+            label: page.label,
+            id: page.id,
+            click_key: KEY_VENCORD_SUBVIEW_BASE + page.subview as u64,
+            selected: vencord_active && active_subview != 0 && page.subview == active_subview,
+        })
+        .collect()
+}
+
+fn plugin_extra_children(
+    pages: &[&'static super::pages::PluginExtraPage],
+    active_ours: Option<VencordPage>,
+    active_subview: u8,
+) -> Vec<SidebarChildEntry> {
+    let plugins_active = active_ours == Some(VencordPage::Plugins);
+    pages
+        .iter()
+        .map(|page| SidebarChildEntry {
+            label: page.label,
+            id: page.id,
+            click_key: KEY_PLUGIN_EXTRA_SUBVIEW_BASE + page.subview as u64,
+            selected: plugins_active && active_subview != 0 && page.subview == active_subview,
+        })
+        .collect()
+}
+
 /// Builds a single `kind = 4` (`ListItem::Element(AnyElement)`) child block matching
 /// Discord's native `sub_14964DFCD` + `sub_14E73FEDD` + `sub_14E78FB1B` layout:
 /// - Outer row: `margin_left = 17`, `padding = [4, 0, 12, 0]`, `gap = 17`, `min_w = 0`.
 /// - Left rail (`{}-thumb-height`): `2px` wide, `rounded_full` (`1px`), dark gray track,
 ///   with an absolute-positioned bright white `2px x 20px` thumb over the active child.
 /// - Right column (`{}-rows`): `flex_1`, `min_w = 0`, `gap = 16`, containing text-only
-///   `20px`-tall child rows (`text_size = 14`, `WEIGHT_MEDIUM`).
-fn build_category_children_item(
+///   `20px`-tall child rows (`text_size = 16`, `WEIGHT_MEDIUM`).
+fn build_sidebar_children_item(
     base: usize,
-    pages: &[VencordPage],
-    active_ours: Option<VencordPage>,
+    entries: &[SidebarChildEntry],
     thumb_top_opt: Option<f32>,
     h_prog: f32,
     o_prog: f32,
@@ -918,7 +1203,7 @@ fn build_category_children_item(
     const PAD_TOP: f32 = 4.0;
     const PAD_BOTTOM: f32 = 12.0;
 
-    let n = pages.len();
+    let n = entries.len();
     let total_h = if n == 0 {
         0.0
     } else {
@@ -950,14 +1235,13 @@ fn build_category_children_item(
         let rail = b.div_box(Some(false), Some(&rail_st), None, rail_children);
 
         let mut rows = Vec::with_capacity(n);
-        for &page in pages {
-            let selected = active_ours == Some(page);
-            let text_color = if selected {
+        for entry in entries {
+            let text_color = if entry.selected {
                 Hsla::rgb(0xf2f3f5, 1.0)
             } else {
                 Hsla::rgb(0x949ba4, 1.0)
             };
-            let lbl_text = b.text(SharedString::of(page.label()));
+            let lbl_text = b.text(SharedString::of(entry.label));
             let mut row_st = Style::row();
             row_st.align = Some(ALIGN_CENTER);
             row_st.width = Some(Length::Fraction(1.0));
@@ -969,7 +1253,7 @@ fn build_category_children_item(
             rows.push(b.div_box(
                 Some(false),
                 Some(&row_st),
-                Some((KEY_TAB_BASE + page.number() as u64, page.id())),
+                Some((entry.click_key, entry.id)),
                 vec![lbl_text],
             ));
         }
@@ -1184,5 +1468,122 @@ mod tests {
         let icons = [(21, 50), (11, 60)];
         assert_eq!(pick_icon(&icons, &[23, 21], 9), 50);
         assert_eq!(pick_icon(&icons, &[1], 9), 9);
+    }
+
+    #[test]
+    fn category_children_use_page_tab_keys_and_selection() {
+        let entries = category_children(
+            &[VencordPage::Logging, VencordPage::Cloud],
+            Some(VencordPage::Cloud),
+        );
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].label, "Logging");
+        assert_eq!(entries[0].id, VencordPage::Logging.id());
+        assert_eq!(
+            entries[0].click_key,
+            KEY_TAB_BASE + VencordPage::Logging.number() as u64
+        );
+        assert!(!entries[0].selected);
+        assert_eq!(entries[1].label, "Cloud");
+        assert_eq!(entries[1].id, VencordPage::Cloud.id());
+        assert_eq!(
+            entries[1].click_key,
+            KEY_TAB_BASE + VencordPage::Cloud.number() as u64
+        );
+        assert!(entries[1].selected);
+    }
+
+    #[test]
+    fn plugin_extra_children_follow_declaration_order_and_subview_selection() {
+        let group = &crate::embedded::pages::PLUGIN_EXTRA_GROUPS[0];
+        let pages: Vec<&'static crate::embedded::pages::PluginExtraPage> =
+            group.pages.iter().collect();
+        assert_eq!(pages.len(), 1);
+
+        let entries = plugin_extra_children(&pages, Some(VencordPage::Plugins), 1);
+        assert_eq!(entries[0].label, "MessageLogger");
+        assert_eq!(entries[0].id, "vencord_plugin_ml");
+        assert_eq!(
+            entries[0].click_key,
+            KEY_PLUGIN_EXTRA_SUBVIEW_BASE + pages[0].subview as u64
+        );
+        assert!(entries[0].selected);
+
+        // Extra children are only selected while the Plugins page itself is active.
+        for entry in plugin_extra_children(&pages, Some(VencordPage::Themes), 1) {
+            assert!(!entry.selected);
+        }
+        for entry in plugin_extra_children(&pages, Some(VencordPage::Plugins), 0) {
+            assert!(!entry.selected);
+        }
+    }
+
+    #[test]
+    fn mixed_page_and_plugin_subview_child_keys_do_not_collide() {
+        let mut mixed = category_children(
+            &[VencordPage::Logging, VencordPage::Themes],
+            Some(VencordPage::Logging),
+        );
+        let group = &crate::embedded::pages::PLUGIN_EXTRA_GROUPS[0];
+        let pages: Vec<&'static crate::embedded::pages::PluginExtraPage> =
+            group.pages.iter().collect();
+        mixed.extend(plugin_extra_children(&pages, Some(VencordPage::Plugins), 1));
+
+        assert_eq!(mixed.len(), 3);
+        assert_eq!(
+            mixed[0].click_key,
+            KEY_TAB_BASE + VencordPage::Logging.number() as u64
+        );
+        assert_eq!(
+            mixed[1].click_key,
+            KEY_TAB_BASE + VencordPage::Themes.number() as u64
+        );
+        assert_eq!(mixed[2].click_key, KEY_PLUGIN_EXTRA_SUBVIEW_BASE + 1);
+        for i in 0..mixed.len() {
+            for j in (i + 1)..mixed.len() {
+                assert_ne!(mixed[i].click_key, mixed[j].click_key);
+            }
+        }
+        assert_eq!(mixed.iter().filter(|e| e.selected).count(), 2);
+    }
+
+    #[test]
+    fn plugins_extra_state_toggles_and_resets_to_collapsed() {
+        reset_plugins_extra_state();
+        assert!(!plugins_extra_expanded());
+        assert!(toggle_plugins_extra());
+        assert!(plugins_extra_expanded());
+        assert!(!toggle_plugins_extra());
+        assert!(!plugins_extra_expanded());
+
+        reset_plugins_extra_state();
+        assert!(!vencord_extra_expanded());
+        assert!(toggle_vencord_extra());
+        assert!(vencord_extra_expanded());
+        collapse_all_categories();
+        assert!(!vencord_extra_expanded());
+
+        let entries = vencord_extra_children(Some(VencordPage::Vencord), 2);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].label, "Notification Settings");
+        assert_eq!(entries[0].click_key, KEY_VENCORD_SUBVIEW_BASE + 1);
+        assert!(!entries[0].selected);
+        assert_eq!(entries[1].label, "View Notification Log");
+        assert_eq!(entries[1].click_key, KEY_VENCORD_SUBVIEW_BASE + 2);
+        assert!(entries[1].selected);
+        for entry in vencord_extra_children(Some(VencordPage::Plugins), 2) {
+            assert!(!entry.selected);
+        }
+
+        expand_plugins_extra();
+        assert!(plugins_extra_expanded());
+        assert!(!SidebarCategory::Appearance.is_expanded());
+        assert!(!SidebarCategory::Other.is_expanded());
+        collapse_plugins_extra();
+        assert!(!plugins_extra_expanded());
+
+        assert!(toggle_plugins_extra());
+        reset_plugins_extra_state();
+        assert!(!plugins_extra_expanded());
     }
 }

@@ -51,3 +51,21 @@ This document captures hard-won lessons from building and debugging PhoenixVenco
 ## 11. Build & Verify Loop Discipline
 - Check `%LOCALAPPDATA%\PhoenixVencord\pv-loader.log` directly for live crash/menu/UI evidence (do not touch running production Discord processes).
 - Run targeted offline tests (`pv-loader --test-threads=1`, `pv-inject`, `pv-plugins`), build `--release --offline`, and sync both `local/PhoenixVencord-Beta/` and `local/iso-bundle/` after every build.
+
+## 12. Phoenix `2.0.102170`: `Deferred` Vtable & `overlay_host`
+- **Failure**: Global modals mounted as plain siblings inside `overlay_host.rs` (`layer_host_render_detour`) were painted **behind** Settings and native popovers because Settings uses GPUI `Deferred::prepaint` -> `defer_draw` (`0x0b94_1280`).
+- **Trap**: An earlier `Drawable<Deferred>` wrapper pointed at `0x1759_cc80` instead of the real vtable `0x1759_cc68` (`size = 0x60, align = 8`).
+- **Rule**: Verify vtable base pointers and `AnySlot` layout (`+0x00` getter, `+0x08` drop, `+0x10..` methods) in Hex-Rays before allocating fake element slots. Keep `layer_host_render_detour` reading `Root`'s `EntityId` from `**(a1 + 8)` (`cx` is `&mut App`, not `&mut Context`).
+- Reference: `docs/technical/deferred-overlay-and-sidebar-2.0.102170.md`.
+
+## 13. Phoenix `2.0.102170`: Local Self-Delete (`pending_delete_record` + `sub_14C831880`)
+- **Finding**: Suppressing `pending_delete_record` (`0x0c83_1c40..0x0c83_2626`) plus dropping Gateway `MESSAGE_DELETE` still removed self-deleted messages from the UI.
+- **Root Cause**: The two callers of `pending_delete_record` (`sub_146CEB9D0` and `sub_14A3A1510`) call **`sub_14C831880(client, channel_id, message_id)`** (`0x0c83_1880`) directly after REST delete succeeds, bypassing `pending_delete_record` and dispatching the store removal (`0x1c`) and UI redraw.
+- **Rule**: Do not assume a single "pending action" store hook gates the whole local delete flow; trace all callers in Hex-Rays through REST completion callbacks.
+- Reference: `docs/technical/deferred-overlay-and-sidebar-2.0.102170.md`.
+
+## 14. Sidebar Highlight/Rail Animation Needs the Sidebar's Own `EntityId`
+- **Failure**: `WM_TIMER` (`8ms`) called `notify_redraw()`, which only notified `LAST_ENTITY` (`DeveloperPage`) and `ROOT_ENTITY` (`Root`). The Settings sidebar highlight/rail animation still looked choppy because the sidebar view entity itself was never marked dirty.
+- **Fix**: Capture the sidebar `WeakEntity` `EntityId` from `donor.captures + CAP_WEAK_OFFSET (0x38)` inside `sidebar::on_list_call` and pass it to `gpui::record_sidebar_entity(base, sidebar_entity)` so `notify_redraw()` calls `app_notify` (`0x0b92_9330`) on the sidebar view directly.
+- **Bonus**: When Settings closes and reopens, `SIDEBAR_ENTITY` changes (`prev != entity`), which gives an exact signal to reset collapsible sidebar state on reopen.
+- Reference: `docs/technical/sidebar-plugins-extra-pages-and-redraw-2.0.102170.md`.

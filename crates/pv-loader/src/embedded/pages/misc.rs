@@ -8,9 +8,9 @@ use crate::embedded::style::Style;
 use crate::{build, host_state};
 
 use super::{
-    build_card, build_colored_card, build_styled_button, label_text, styled_text, BG_ACCENT,
-    BG_DANGER, BG_INFO_GREEN, BG_INPUT, BG_SUCCESS, BORDER_INFO_GREEN, BORDER_SUBTLE, TEXT_MUTED,
-    TEXT_PRIMARY,
+    build_card, build_colored_card, build_styled_button, label_text, label_text_semibold,
+    styled_text, BG_ACCENT, BG_CARD, BG_DANGER, BG_INFO_GREEN, BG_INPUT, BG_SUCCESS,
+    BORDER_INFO_GREEN, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
 };
 
 pub(super) unsafe fn build_updater_tab(b: &Builders) -> AnySlot {
@@ -69,12 +69,16 @@ pub(super) unsafe fn build_cloud_tab(b: &Builders) -> AnySlot {
 
         let mut sec_st = Style::column();
         sec_st.gap = Some(10.0);
+        sec_st.padding = Some([16.0, 18.0, 16.0, 18.0]);
+        sec_st.radius = Some(8.0);
+        sec_st.background = Some(BG_CARD);
+        sec_st.border = Some((1.0, BORDER_SUBTLE));
         b.div_box(
             Some(true),
             Some(&sec_st),
             None,
             vec![
-                label_text(b, "Cloud Integrations", 15.0, TEXT_PRIMARY),
+                label_text_semibold(b, "Cloud Integrations", 15.0, TEXT_PRIMARY),
                 label_text(
                     b,
                     "Vencord comes with a cloud integration that adds goodies like settings sync across devices. It respects your privacy, and the source code is AGPL 3.0 licensed so you can host it yourself.",
@@ -82,7 +86,7 @@ pub(super) unsafe fn build_cloud_tab(b: &Builders) -> AnySlot {
                     TEXT_MUTED,
                 ),
                 sw_cloud,
-                label_text(b, "Backend URL", 13.0, TEXT_PRIMARY),
+                label_text_semibold(b, "Backend URL", 13.0, TEXT_PRIMARY),
                 backend_box,
                 build_styled_button(
                     b,
@@ -129,12 +133,16 @@ pub(super) unsafe fn build_cloud_tab(b: &Builders) -> AnySlot {
 
         let mut sec_st = Style::column();
         sec_st.gap = Some(10.0);
+        sec_st.padding = Some([16.0, 18.0, 16.0, 18.0]);
+        sec_st.radius = Some(8.0);
+        sec_st.background = Some(BG_CARD);
+        sec_st.border = Some((1.0, BORDER_SUBTLE));
         b.div_box(
             Some(true),
             Some(&sec_st),
             None,
             vec![
-                label_text(b, "Settings Sync", 15.0, TEXT_PRIMARY),
+                label_text_semibold(b, "Settings Sync", 15.0, TEXT_PRIMARY),
                 sw_sync,
                 sync_btns,
             ],
@@ -166,17 +174,24 @@ pub(super) unsafe fn build_cloud_tab(b: &Builders) -> AnySlot {
             ],
         );
         let mut sec_st = Style::column();
-        sec_st.gap = Some(8.0);
+        sec_st.gap = Some(10.0);
+        sec_st.padding = Some([16.0, 18.0, 16.0, 18.0]);
+        sec_st.radius = Some(8.0);
+        sec_st.background = Some(BG_CARD);
+        sec_st.border = Some((1.0, BORDER_SUBTLE));
         b.div_box(
             Some(true),
             Some(&sec_st),
             None,
-            vec![label_text(b, "Reset Cloud Data", 15.0, TEXT_PRIMARY), reset_btns],
+            vec![
+                label_text_semibold(b, "Reset Cloud Data", 15.0, TEXT_PRIMARY),
+                reset_btns,
+            ],
         )
     };
 
     let mut col_st = Style::column();
-    col_st.gap = Some(18.0);
+    col_st.gap = Some(12.0);
     b.div_box(
         Some(true),
         Some(&col_st),

@@ -8,11 +8,15 @@
 mod logging;
 mod mcp;
 mod misc;
+mod ml_views;
+mod notif_views;
 mod plugins;
 mod themes;
 mod vencord;
 
-use super::gpui::{notify_redraw, register_handlers, AnySlot, Builders, SharedString};
+use super::gpui::{
+    notify_redraw, register_anim_pump_start, register_handlers, AnySlot, Builders, SharedString,
+};
 use super::selection::{VencordPage, SELECTION};
 use super::style::{
     Hsla, Length, Style, ALIGN_CENTER, WEIGHT_BOLD,
@@ -75,9 +79,74 @@ impl PluginFilter {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MlLogFilter {
+    All,
+    Deleted,
+    Edited,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PluginsSubView {
+    Grid,
+    MessageLog,
+    EditHistory,
+}
+
+/// Extra page contributed under the `Plugins` sidebar group by an enabled plugin.
+#[derive(Clone, Copy)]
+pub(crate) struct PluginExtraPage {
+    pub subview: u8,
+    pub label: &'static str,
+    pub id: &'static str,
+}
+
+/// Collapsible group of extra pages owned by one plugin. Shown in the sidebar
+/// only while the owning plugin is enabled.
+#[derive(Clone, Copy)]
+pub(crate) struct PluginExtraGroup {
+    pub plugin_id: &'static str,
+    pub label: &'static str,
+    pub pages: &'static [PluginExtraPage],
+}
+
+const MESSAGE_LOGGER_EXTRA_PAGES: &[PluginExtraPage] = &[PluginExtraPage {
+    subview: 1,
+    label: "MessageLogger",
+    id: "vencord_plugin_ml",
+}];
+
+pub(crate) const PLUGIN_EXTRA_GROUPS: &[PluginExtraGroup] = &[PluginExtraGroup {
+    plugin_id: "messageLogger",
+    label: "MessageLogger",
+    pages: MESSAGE_LOGGER_EXTRA_PAGES,
+}];
+
+pub(crate) const PLUGIN_EXTRA_GROUP_MAX: usize = 8;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VencordSubView {
+    Home,
+    NotifSettings,
+    NotifLog,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NotifLogFilter {
+    All,
+    Plugin,
+    System,
+}
+
 static HANDLERS_INIT: AtomicBool = AtomicBool::new(false);
 static PLUGIN_FILTER: AtomicU8 = AtomicU8::new(0);
 static PLUGIN_TAG_FILTER: AtomicU8 = AtomicU8::new(0);
+static PLUGINS_SUBVIEW: AtomicU8 = AtomicU8::new(0); // 0 = Grid, 1 = MessageLog, 2 = EditHistory
+static VENCORD_SUBVIEW: AtomicU8 = AtomicU8::new(0); // 0 = Home, 1 = NotifSettings, 2 = NotifLog
+static NOTIF_LOG_FILTER: AtomicU8 = AtomicU8::new(0); // 0 = All, 1 = Plugin, 2 = System
+static ML_LOG_FILTER: AtomicU8 = AtomicU8::new(0); // 0 = All, 1 = Deleted, 2 = Edited
+static ML_HIST_SELECTED_MSG_ID: Mutex<Option<String>> = Mutex::new(None);
+static ML_HIST_VER_IDX: AtomicUsize = AtomicUsize::new(0);
 static FILTER_DROPDOWN_OPEN: AtomicBool = AtomicBool::new(false);
 static TAG_DROPDOWN_OPEN: AtomicBool = AtomicBool::new(false);
 pub(super) static THEME_SUBTAB: AtomicU8 = AtomicU8::new(0); // 0 = Local, 1 = Online
@@ -102,13 +171,28 @@ static SEARCH_SUBCLASS_HWND: AtomicUsize = AtomicUsize::new(0);
 static SEARCH_ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 static SEARCH_HIGH_SURROGATE: std::sync::atomic::AtomicU16 =
     std::sync::atomic::AtomicU16::new(0);
+/// HWND the animation `WM_TIMER` is currently running on (0 = no timer).
+static ANIM_TIMER_HWND: AtomicUsize = AtomicUsize::new(0);
+static ANIM_TIMER_TICKS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static ANIM_TIMER_LAST_REQUEST_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
 
 const GWLP_WNDPROC: i32 = -4;
 const WM_KILLFOCUS: u32 = 0x0008;
 const WM_KEYDOWN: u32 = 0x0100;
 const WM_CHAR: u32 = 0x0102;
+const WM_TIMER: u32 = 0x0113;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_RBUTTONDOWN: u32 = 0x0204;
+const ANIM_TIMER_ID: usize = 0x5056_414E;
+const ANIM_TIMER_INTERVAL_MS: u32 = 8; // ~120 Hz frame pump during active animations
+const ANIM_TIMER_IDLE_GRACE_MS: u64 = 220; // keep pumping while the next GPUI frame is pending
 const VK_RETURN: usize = 0x0D;
 const VK_ESCAPE: usize = 0x1B;
 const VK_CONTROL: i32 = 0x11;
@@ -131,6 +215,13 @@ extern "system" {
         wparam: usize,
         lparam: isize,
     ) -> isize;
+    fn SetTimer(
+        hwnd: *mut std::ffi::c_void,
+        n_id_event: usize,
+        u_elapse: u32,
+        lp_timer_func: *const std::ffi::c_void,
+    ) -> usize;
+    fn KillTimer(hwnd: *mut std::ffi::c_void, u_id_event: usize) -> i32;
     fn GetKeyState(n_virt_key: i32) -> i16;
     fn OpenClipboard(hwnd: *mut std::ffi::c_void) -> i32;
     fn GetClipboardData(format: u32) -> *mut std::ffi::c_void;
@@ -141,6 +232,12 @@ extern "system" {
 extern "system" {
     fn GlobalLock(hmem: *mut std::ffi::c_void) -> *const u16;
     fn GlobalUnlock(hmem: *mut std::ffi::c_void) -> i32;
+}
+
+#[link(name = "winmm")]
+extern "system" {
+    fn timeBeginPeriod(u_period: u32) -> u32;
+    fn timeEndPeriod(u_period: u32) -> u32;
 }
 
 unsafe fn read_clipboard_text() -> Option<String> {
@@ -242,6 +339,31 @@ fn unfocus_text_inputs() {
     SEARCH_HIGH_SURROGATE.store(0, Ordering::Release);
 }
 
+/// Resets transient page/sub-view state whenever the user navigates in the
+/// Settings sidebar (including re-clicking the already-active page).
+pub(super) fn reset_view_state() {
+    unfocus_text_inputs();
+    PLUGINS_SUBVIEW.store(0, Ordering::Release);
+    VENCORD_SUBVIEW.store(0, Ordering::Release);
+    FILTER_DROPDOWN_OPEN.store(false, Ordering::Release);
+    TAG_DROPDOWN_OPEN.store(false, Ordering::Release);
+    PLUGIN_FILTER.store(0, Ordering::Release);
+    PLUGIN_TAG_FILTER.store(0, Ordering::Release);
+    ML_LOG_FILTER.store(0, Ordering::Release);
+    ML_HIST_VER_IDX.store(0, Ordering::Release);
+    NOTIF_LOG_FILTER.store(0, Ordering::Release);
+    if let Ok(mut g) = ML_HIST_SELECTED_MSG_ID.lock() {
+        *g = None;
+    }
+    if let Ok(mut g) = SELECTED_PLUGIN.lock() {
+        *g = None;
+    }
+    plugins::reset_modal_anim();
+    if let Ok(mut g) = PLUGIN_SEARCH_QUERY.lock() {
+        g.clear();
+    }
+}
+
 fn current_focused_plugin_str_idx() -> Option<usize> {
     FOCUSED_PLUGIN_STR_IDX.lock().ok().and_then(|g| *g)
 }
@@ -293,6 +415,31 @@ unsafe extern "system" fn search_wnd_proc(
     lparam: isize,
 ) -> isize {
     let orig = SEARCH_ORIG_WNDPROC.load(Ordering::Acquire);
+    if msg == WM_TIMER && wparam == ANIM_TIMER_ID {
+        let now = now_ms();
+        if super::gpui::take_anim_frame_request() {
+            ANIM_TIMER_LAST_REQUEST_MS.store(now, Ordering::Release);
+            let tick = ANIM_TIMER_TICKS.fetch_add(1, Ordering::Relaxed) + 1;
+            if tick <= 5 || tick % 60 == 0 {
+                crate::abi_log(format!("[emb] anim_timer tick #{tick} -> notify_redraw"));
+            }
+            notify_redraw();
+        } else if now.saturating_sub(ANIM_TIMER_LAST_REQUEST_MS.load(Ordering::Acquire))
+            >= ANIM_TIMER_IDLE_GRACE_MS
+        {
+            // Only stop after an idle grace period: a GPUI render may still be
+            // in flight and only request the next animation frame once it ends.
+            let _ = KillTimer(hwnd, ANIM_TIMER_ID);
+            if ANIM_TIMER_HWND
+                .compare_exchange(hwnd as usize, 0, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                timeEndPeriod(1);
+            }
+        }
+        return 0;
+    }
+
     let search_focused = PLUGIN_SEARCH_FOCUSED.load(Ordering::Acquire);
     let mcp_focused = MCP_PHRASE_FOCUSED.load(Ordering::Acquire);
     let scope_focused = MCP_SCOPE_INPUT_FOCUSED.load(Ordering::Acquire);
@@ -418,33 +565,81 @@ unsafe extern "system" fn search_wnd_proc(
     }
 }
 
-fn ensure_search_wndproc_installed() {
+fn start_anim_timer_on_ui_thread() {
+    let hwnd_addr = ensure_search_wndproc_installed();
+    if hwnd_addr == 0 {
+        return;
+    }
+    ANIM_TIMER_LAST_REQUEST_MS.store(now_ms(), Ordering::Release);
+    let prev = ANIM_TIMER_HWND.load(Ordering::Acquire);
+    if prev == hwnd_addr {
+        return;
+    }
+    if prev != 0 {
+        // Ensure the previous window's timer is gone before moving the pump.
+        ANIM_TIMER_HWND.store(0, Ordering::Release);
+    }
+    unsafe {
+        if prev != 0 {
+            KillTimer(prev as *mut std::ffi::c_void, ANIM_TIMER_ID);
+        } else {
+            timeBeginPeriod(1);
+        }
+        let ok = SetTimer(
+            hwnd_addr as *mut std::ffi::c_void,
+            ANIM_TIMER_ID,
+            ANIM_TIMER_INTERVAL_MS,
+            std::ptr::null(),
+        );
+        if ok == 0 {
+            timeEndPeriod(1);
+        } else {
+            ANIM_TIMER_HWND.store(hwnd_addr, Ordering::Release);
+        }
+    }
+}
+
+fn ensure_search_wndproc_installed() -> usize {
     unsafe {
         let mut hwnd = GetActiveWindow();
         if hwnd.is_null() {
             hwnd = GetForegroundWindow();
         }
         if hwnd.is_null() {
-            return;
+            return 0;
         }
         let hwnd_addr = hwnd as usize;
-        if SEARCH_SUBCLASS_HWND.load(Ordering::Acquire) == hwnd_addr {
-            return;
+        let stored = SEARCH_SUBCLASS_HWND.load(Ordering::Acquire);
+        if stored == hwnd_addr {
+            return hwnd_addr;
         }
-        if SEARCH_SUBCLASS_HWND
-            .compare_exchange(0, hwnd_addr, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            let prev = SetWindowLongPtrW(
-                hwnd,
-                GWLP_WNDPROC,
-                search_wnd_proc as *const () as usize as isize,
-            );
-            if prev != 0 {
-                SEARCH_ORIG_WNDPROC.store(prev, Ordering::Release);
-            } else {
-                SEARCH_SUBCLASS_HWND.store(0, Ordering::Release);
+        if stored != 0 {
+            // The active window changed (e.g. a new Discord window). Restore the
+            // old window procedure and move the subclass/timer to the new HWND.
+            let timer_hwnd = ANIM_TIMER_HWND.swap(0, Ordering::AcqRel);
+            if timer_hwnd != 0 {
+                KillTimer(timer_hwnd as *mut std::ffi::c_void, ANIM_TIMER_ID);
+                timeEndPeriod(1);
             }
+            let old_orig = SEARCH_ORIG_WNDPROC.load(Ordering::Acquire);
+            if old_orig != 0 {
+                SetWindowLongPtrW(stored as *mut std::ffi::c_void, GWLP_WNDPROC, old_orig);
+            }
+            SEARCH_ORIG_WNDPROC.store(0, Ordering::Release);
+            SEARCH_SUBCLASS_HWND.store(0, Ordering::Release);
+        }
+        let prev = SetWindowLongPtrW(
+            hwnd,
+            GWLP_WNDPROC,
+            search_wnd_proc as *const () as usize as isize,
+        );
+        if prev != 0 {
+            SEARCH_ORIG_WNDPROC.store(prev, Ordering::Release);
+            SEARCH_SUBCLASS_HWND.store(hwnd_addr, Ordering::Release);
+            hwnd_addr
+        } else {
+            SEARCH_SUBCLASS_HWND.store(0, Ordering::Release);
+            0
         }
     }
 }
@@ -533,6 +728,7 @@ pub(crate) fn plugin_matches_query(meta: &pv_core::PluginMeta, query_lower: &str
 pub fn ensure_handlers_registered() {
     if !HANDLERS_INIT.swap(true, Ordering::AcqRel) {
         register_handlers(handle_click, handle_switch);
+        register_anim_pump_start(start_anim_timer_on_ui_thread);
     }
 }
 
@@ -559,6 +755,158 @@ fn current_tag_filter() -> PluginTagFilter {
         4 => PluginTagFilter::Modified,
         _ => PluginTagFilter::All,
     }
+}
+
+fn current_plugins_subview() -> PluginsSubView {
+    match PLUGINS_SUBVIEW.load(Ordering::Acquire) {
+        1 => PluginsSubView::MessageLog,
+        2 => PluginsSubView::EditHistory,
+        _ => PluginsSubView::Grid,
+    }
+}
+
+/// Returns the extra-page groups whose owning plugin is currently enabled.
+pub(crate) fn enabled_plugin_extra_groups() -> Vec<&'static PluginExtraGroup> {
+    let plugins = plugin_chain().plugins();
+    let Ok(host) = host_state().lock() else {
+        return Vec::new();
+    };
+    select_enabled_extra_groups(
+        PLUGIN_EXTRA_GROUPS,
+        |id| {
+            plugins
+                .iter()
+                .find(|p| p.meta().id == id)
+                .map(|p| p.meta().required)
+        },
+        |id, required| host.config.is_enabled(id, required),
+    )
+}
+
+fn select_enabled_extra_groups<'a>(
+    groups: &'a [PluginExtraGroup],
+    mut required_of: impl FnMut(&str) -> Option<bool>,
+    mut is_enabled: impl FnMut(&str, bool) -> bool,
+) -> Vec<&'a PluginExtraGroup> {
+    groups
+        .iter()
+        .filter(|group| {
+            let required = required_of(group.plugin_id).unwrap_or(false);
+            is_enabled(group.plugin_id, required)
+        })
+        .collect()
+}
+
+/// Flattens enabled plugin extra groups into the ordered child list rendered
+/// in the sidebar directly under `Plugins`.
+pub(crate) fn enabled_plugin_extra_pages() -> Vec<&'static PluginExtraPage> {
+    flatten_plugin_extra_pages(&enabled_plugin_extra_groups())
+}
+
+fn flatten_plugin_extra_pages<'a>(
+    groups: &[&'a PluginExtraGroup],
+) -> Vec<&'a PluginExtraPage> {
+    let mut pages = Vec::new();
+    for group in groups {
+        for page in group.pages {
+            if page.subview != 0 {
+                pages.push(page);
+            }
+        }
+    }
+    pages
+}
+
+/// Whether `subview` is still provided by an enabled plugin.
+/// A plugin with a single merged sidebar entry (e.g. `messageLogger` with
+/// `Message Log` = 1 and `Edit History` = 2) keeps all of its internal tab
+/// subviews available while that plugin is enabled.
+pub(crate) fn plugin_extra_subview_available(subview: u8) -> bool {
+    subview != 0 && subview_available_in_groups(&enabled_plugin_extra_groups(), subview)
+}
+
+fn subview_available_in_groups(groups: &[&PluginExtraGroup], subview: u8) -> bool {
+    groups.iter().any(|group| {
+        if group.plugin_id == "messageLogger" {
+            matches!(subview, 1 | 2)
+        } else {
+            group.pages.iter().any(|p| p.subview == subview)
+        }
+    })
+}
+
+/// Maps an active `PLUGINS_SUBVIEW` (including internal tab subviews like
+/// `EditHistory = 2`) to the single merged sidebar entry subview ID that should
+/// be highlighted for that plugin.
+pub(crate) fn canonical_plugin_extra_subview(subview: u8) -> u8 {
+    match subview {
+        2 => 1,
+        other => other,
+    }
+}
+
+/// Whether `subview` is the currently displayed `Plugins` extra page.
+pub(crate) fn plugin_extra_subview_is_active(subview: u8) -> bool {
+    SELECTION.current() == Some(VencordPage::Plugins)
+        && PLUGINS_SUBVIEW.load(Ordering::Acquire) == subview
+}
+
+fn evict_unavailable_subview(subview: u8, available: impl FnOnce(u8) -> bool) -> u8 {
+    if subview != 0 && !available(subview) {
+        0
+    } else {
+        subview
+    }
+}
+
+/// If the user is viewing a plugin extra page whose plugin was just disabled,
+/// fall back to the Plugins grid so no removed page stays on screen.
+pub(crate) fn ensure_plugins_subview_available() {
+    let subview = PLUGINS_SUBVIEW.load(Ordering::Acquire);
+    let next = evict_unavailable_subview(subview, plugin_extra_subview_available);
+    if next != subview {
+        PLUGINS_SUBVIEW.store(next, Ordering::Release);
+    }
+}
+
+pub(crate) fn current_plugins_subview_id() -> u8 {
+    PLUGINS_SUBVIEW.load(Ordering::Acquire)
+}
+
+pub(crate) fn current_vencord_subview_id() -> u8 {
+    VENCORD_SUBVIEW.load(Ordering::Acquire)
+}
+
+fn current_vencord_subview() -> VencordSubView {
+    match VENCORD_SUBVIEW.load(Ordering::Acquire) {
+        1 => VencordSubView::NotifSettings,
+        2 => VencordSubView::NotifLog,
+        _ => VencordSubView::Home,
+    }
+}
+
+fn current_notif_log_filter() -> NotifLogFilter {
+    match NOTIF_LOG_FILTER.load(Ordering::Acquire) {
+        1 => NotifLogFilter::Plugin,
+        2 => NotifLogFilter::System,
+        _ => NotifLogFilter::All,
+    }
+}
+
+fn current_ml_log_filter() -> MlLogFilter {
+    match ML_LOG_FILTER.load(Ordering::Acquire) {
+        1 => MlLogFilter::Deleted,
+        2 => MlLogFilter::Edited,
+        _ => MlLogFilter::All,
+    }
+}
+
+fn current_ml_history_msg_id() -> Option<String> {
+    ML_HIST_SELECTED_MSG_ID.lock().ok().and_then(|g| g.clone())
+}
+
+fn current_ml_history_ver_idx() -> usize {
+    ML_HIST_VER_IDX.load(Ordering::Acquire)
 }
 
 fn is_plugin_favorite(config: &pv_core::Config, plugin_id: &str) -> bool {
@@ -1473,18 +1821,8 @@ fn handle_click(key: u64) {
             notify_redraw();
         }
         KEY_QUICK_LOG => {
-            let body = host_state()
-                .lock()
-                .map(|h| {
-                    if h.logs.is_empty() {
-                        "No notifications or plugin events have been logged in this session yet.\n\nLoader log file: %LOCALAPPDATA%\\DiscordPhoenix\\pv-loader.log".to_string()
-                    } else {
-                        let start = h.logs.len().saturating_sub(30);
-                        h.logs[start..].join("\n")
-                    }
-                })
-                .unwrap_or_else(|_| "Unable to read session log buffer.".to_string());
-            show_message_box("Notification Log", &body);
+            VENCORD_SUBVIEW.store(2, Ordering::Release);
+            super::sidebar::expand_vencord_extra();
             notify_redraw();
         }
         KEY_DONATE_INFO => {
@@ -1501,10 +1839,8 @@ fn handle_click(key: u64) {
             notify_redraw();
         }
         KEY_NOTIF_SETTINGS => {
-            show_message_box(
-                "Notification Settings",
-                "In-app notifications on Discord Phoenix use native GPUI modal dialogs.\n\nUse 'View Notification Log' to inspect recent plugin & loader events.",
-            );
+            VENCORD_SUBVIEW.store(1, Ordering::Release);
+            super::sidebar::expand_vencord_extra();
             notify_redraw();
         }
         KEY_UPDATER_BUILD_INFO => {
@@ -1603,6 +1939,7 @@ fn handle_click(key: u64) {
                             }
                         }
                         save_config_to_env();
+                        ensure_plugins_subview_available();
                         notify_redraw();
                     }
                 }
@@ -1659,13 +1996,27 @@ fn handle_click(key: u64) {
                 }
             }
         }
+        KEY_PLUGIN_MODAL_WEBSITE => {
+            let sel_idx = SELECTED_PLUGIN.lock().ok().and_then(|g| *g);
+            if let Some(p_idx) = sel_idx {
+                let plugins = plugin_chain().plugins();
+                if let Some(plugin) = plugins.get(p_idx) {
+                    let name = plugin.meta().name;
+                    let url = format!("https://vencord.dev/plugins/{name}");
+                    open_path_in_shell(std::path::Path::new(&url));
+                    notify_redraw();
+                }
+            }
+        }
         KEY_PLUGIN_MODAL_SOURCE => {
             let sel_idx = SELECTED_PLUGIN.lock().ok().and_then(|g| *g);
             if let Some(p_idx) = sel_idx {
                 let plugins = plugin_chain().plugins();
                 if let Some(plugin) = plugins.get(p_idx) {
-                    let src = plugin.meta().vencord_source;
-                    let url = format!("https://github.com/Vendicated/Vencord/tree/main/{src}");
+                    let meta = plugin.meta();
+                    let (_authors, _tags, folder) = plugins::plugin_upstream_meta(meta.id);
+                    let folder_name = if folder.is_empty() { meta.id } else { folder };
+                    let url = format!("https://github.com/Vendicated/Vencord/tree/main/src/plugins/{folder_name}");
                     open_path_in_shell(std::path::Path::new(&url));
                     notify_redraw();
                 }
@@ -1954,6 +2305,340 @@ fn handle_click(key: u64) {
                 }
             }
         }
+        KEY_ML_VIEW_BACK => {
+            PLUGINS_SUBVIEW.store(0, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_ML_VIEW_TAB_LOG => {
+            PLUGINS_SUBVIEW.store(1, Ordering::Release);
+            super::sidebar::expand_plugins_extra();
+            notify_redraw();
+        }
+        KEY_ML_VIEW_TAB_HISTORY => {
+            PLUGINS_SUBVIEW.store(2, Ordering::Release);
+            ML_HIST_VER_IDX.store(0, Ordering::Release);
+            super::sidebar::expand_plugins_extra();
+            notify_redraw();
+        }
+        KEY_ML_LOG_FILTER_ALL => {
+            ML_LOG_FILTER.store(0, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_ML_LOG_FILTER_DELETED => {
+            ML_LOG_FILTER.store(1, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_ML_LOG_FILTER_EDITED => {
+            ML_LOG_FILTER.store(2, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_ML_LOG_CLEAR_ALL => {
+            let plugins = plugin_chain().plugins();
+            if let Some(plugin) = plugins.iter().find(|p| p.meta().id == "messageLogger") {
+                if let Ok(mut host) = host_state().lock() {
+                    host.run_plugin_action(plugin.as_ref(), "clear_all");
+                    super::message_logger_ui::drain_host_ui_signals(&mut host);
+                }
+            }
+            notify_redraw();
+        }
+        KEY_NOTIF_VIEW_BACK => {
+            VENCORD_SUBVIEW.store(0, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_NOTIF_VIEW_TAB_SETTINGS => {
+            VENCORD_SUBVIEW.store(1, Ordering::Release);
+            super::sidebar::expand_vencord_extra();
+            notify_redraw();
+        }
+        KEY_NOTIF_VIEW_TAB_LOG => {
+            VENCORD_SUBVIEW.store(2, Ordering::Release);
+            super::sidebar::expand_vencord_extra();
+            notify_redraw();
+        }
+        KEY_NOTIF_STYLE_NOT_FOCUSED | KEY_NOTIF_STYLE_ALWAYS | KEY_NOTIF_STYLE_NEVER => {
+            let val = match key {
+                KEY_NOTIF_STYLE_ALWAYS => "always",
+                KEY_NOTIF_STYLE_NEVER => "never",
+                _ => "not-focused",
+            };
+            if let Ok(mut h) = host_state().lock() {
+                h.config.notifications.style = val.to_string();
+            }
+            save_config_to_env();
+            set_status(format!("Notification style: {val}"));
+            notify_redraw();
+        }
+        KEY_NOTIF_POS_BOTTOM_RIGHT | KEY_NOTIF_POS_TOP_RIGHT => {
+            let val = if key == KEY_NOTIF_POS_TOP_RIGHT {
+                "top-right"
+            } else {
+                "bottom-right"
+            };
+            if let Ok(mut h) = host_state().lock() {
+                h.config.notifications.position = val.to_string();
+            }
+            save_config_to_env();
+            set_status(format!("Notification position: {val}"));
+            notify_redraw();
+        }
+        KEY_NOTIF_TIMEOUT_DEC => {
+            if let Ok(mut h) = host_state().lock() {
+                h.config.notifications.timeout_ms =
+                    h.config.notifications.timeout_ms.saturating_sub(1000);
+            }
+            save_config_to_env();
+            notify_redraw();
+        }
+        KEY_NOTIF_TIMEOUT_INC => {
+            if let Ok(mut h) = host_state().lock() {
+                let next = (h.config.notifications.timeout_ms + 1000).min(20_000);
+                h.config.notifications.timeout_ms = next;
+            }
+            save_config_to_env();
+            notify_redraw();
+        }
+        k if (KEY_NOTIF_TIMEOUT_PRESET_BASE..KEY_NOTIF_TIMEOUT_PRESET_BASE + 5).contains(&k) => {
+            let idx = (k - KEY_NOTIF_TIMEOUT_PRESET_BASE) as usize;
+            if let Some(&ms) = notif_views::TIMEOUT_PRESETS_MS.get(idx) {
+                if let Ok(mut h) = host_state().lock() {
+                    h.config.notifications.timeout_ms = ms;
+                }
+                save_config_to_env();
+                notify_redraw();
+            }
+        }
+        KEY_NOTIF_LIMIT_DEC => {
+            if let Ok(mut h) = host_state().lock() {
+                h.config.notifications.log_limit =
+                    h.config.notifications.log_limit.saturating_sub(25);
+            }
+            save_config_to_env();
+            notify_redraw();
+        }
+        KEY_NOTIF_LIMIT_INC => {
+            if let Ok(mut h) = host_state().lock() {
+                let next = (h.config.notifications.log_limit + 25).min(200);
+                h.config.notifications.log_limit = next;
+            }
+            save_config_to_env();
+            notify_redraw();
+        }
+        k if (KEY_NOTIF_LIMIT_PRESET_BASE..KEY_NOTIF_LIMIT_PRESET_BASE + 5).contains(&k) => {
+            let idx = (k - KEY_NOTIF_LIMIT_PRESET_BASE) as usize;
+            if let Some(&lim) = notif_views::LIMIT_PRESETS.get(idx) {
+                if let Ok(mut h) = host_state().lock() {
+                    h.config.notifications.log_limit = lim;
+                }
+                save_config_to_env();
+                notify_redraw();
+            }
+        }
+        KEY_NOTIF_TEST_SEND => {
+            if let Ok(mut h) = host_state().lock() {
+                let enabled_cnt = plugin_chain()
+                    .plugins()
+                    .iter()
+                    .filter(|p| h.config.is_enabled(p.meta().id, p.meta().required))
+                    .count();
+                let msg = format!(
+                    "Test notification delivered ({} plugins active, style={}, pos={}).",
+                    enabled_cnt, h.config.notifications.style, h.config.notifications.position
+                );
+                h.push_notification(
+                    "PhoenixVencord Notification",
+                    msg,
+                    "Vencord",
+                    pv_core::NotificationKind::Info,
+                );
+            }
+            set_status("Sent test notification to Notification Log.");
+            notify_redraw();
+        }
+        KEY_NOTIF_LOG_CLEAR_ALL => {
+            if let Ok(mut h) = host_state().lock() {
+                h.clear_notifications();
+            }
+            set_status("Cleared Notification Log.");
+            notify_redraw();
+        }
+        KEY_NOTIF_LOG_FILTER_ALL => {
+            NOTIF_LOG_FILTER.store(0, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_NOTIF_LOG_FILTER_PLUGIN => {
+            NOTIF_LOG_FILTER.store(1, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_NOTIF_LOG_FILTER_SYSTEM => {
+            NOTIF_LOG_FILTER.store(2, Ordering::Release);
+            notify_redraw();
+        }
+        k if (KEY_NOTIF_LOG_DELETE_BASE..KEY_NOTIF_LOG_DELETE_BASE + 100).contains(&k) => {
+            let slot = (k - KEY_NOTIF_LOG_DELETE_BASE) as usize;
+            let filter = current_notif_log_filter();
+            if let Ok(mut h) = host_state().lock() {
+                let target_id = h
+                    .notifications
+                    .iter()
+                    .filter(|e| match filter {
+                        NotifLogFilter::All => true,
+                        NotifLogFilter::Plugin => {
+                            !e.source.eq_ignore_ascii_case("system")
+                                && !e.source.eq_ignore_ascii_case("vencord")
+                        }
+                        NotifLogFilter::System => {
+                            e.source.eq_ignore_ascii_case("system")
+                                || e.source.eq_ignore_ascii_case("vencord")
+                        }
+                    })
+                    .nth(slot)
+                    .map(|e| e.id);
+                if let Some(id) = target_id {
+                    h.delete_notification(id);
+                }
+            }
+            notify_redraw();
+        }
+        k if (KEY_ML_HIST_VER_BASE..KEY_ML_HIST_VER_BASE + 32).contains(&k) => {
+            let v_idx = (k - KEY_ML_HIST_VER_BASE) as usize;
+            ML_HIST_VER_IDX.store(v_idx, Ordering::Release);
+            notify_redraw();
+        }
+        k if (KEY_ML_LOG_OPEN_HIST_BASE..KEY_ML_LOG_OPEN_HIST_BASE + 100).contains(&k) => {
+            let slot_idx = (k - KEY_ML_LOG_OPEN_HIST_BASE) as usize;
+            let filter = current_ml_log_filter();
+            let target_id = host_state().lock().ok().and_then(|hs| {
+                let map = hs.kv.get("messageLogger")?;
+                let mut rows: Vec<(u64, String, bool, bool)> = map
+                    .iter()
+                    .filter(|(k, _)| k.starts_with("msg:"))
+                    .filter_map(|(k, v)| {
+                        let del = v.get("deleted").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                        let has_ed = v
+                            .get("editHistory")
+                            .and_then(serde_json::Value::as_array)
+                            .is_some_and(|a| !a.is_empty());
+                        if !del && !has_ed {
+                            return None;
+                        }
+                        let id = v
+                            .get("id")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_else(|| k.strip_prefix("msg:").unwrap_or(""))
+                            .to_string();
+                        Some((id.parse::<u64>().unwrap_or(0), id, del, has_ed))
+                    })
+                    .collect();
+                rows.sort_by(|a, b| b.0.cmp(&a.0));
+                rows.into_iter()
+                    .filter(|(_, _, del, has_ed)| match filter {
+                        MlLogFilter::All => true,
+                        MlLogFilter::Deleted => *del,
+                        MlLogFilter::Edited => *has_ed,
+                    })
+                    .nth(slot_idx)
+                    .map(|(_, id, _, _)| id)
+            });
+            if let Some(id) = target_id {
+                if let Ok(mut g) = ML_HIST_SELECTED_MSG_ID.lock() {
+                    *g = Some(id);
+                }
+                ML_HIST_VER_IDX.store(0, Ordering::Release);
+                PLUGINS_SUBVIEW.store(2, Ordering::Release);
+                super::sidebar::expand_plugins_extra();
+                notify_redraw();
+            }
+        }
+        k if (KEY_ML_LOG_CLEAR_MSG_BASE..KEY_ML_LOG_CLEAR_MSG_BASE + 100).contains(&k) => {
+            let slot_idx = (k - KEY_ML_LOG_CLEAR_MSG_BASE) as usize;
+            let filter = current_ml_log_filter();
+            let target_id = host_state().lock().ok().and_then(|hs| {
+                let map = hs.kv.get("messageLogger")?;
+                let mut rows: Vec<(u64, String, bool, bool)> = map
+                    .iter()
+                    .filter(|(k, _)| k.starts_with("msg:"))
+                    .filter_map(|(k, v)| {
+                        let del = v.get("deleted").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                        let has_ed = v
+                            .get("editHistory")
+                            .and_then(serde_json::Value::as_array)
+                            .is_some_and(|a| !a.is_empty());
+                        if !del && !has_ed {
+                            return None;
+                        }
+                        let id = v
+                            .get("id")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_else(|| k.strip_prefix("msg:").unwrap_or(""))
+                            .to_string();
+                        Some((id.parse::<u64>().unwrap_or(0), id, del, has_ed))
+                    })
+                    .collect();
+                rows.sort_by(|a, b| b.0.cmp(&a.0));
+                rows.into_iter()
+                    .filter(|(_, _, del, has_ed)| match filter {
+                        MlLogFilter::All => true,
+                        MlLogFilter::Deleted => *del,
+                        MlLogFilter::Edited => *has_ed,
+                    })
+                    .nth(slot_idx)
+                    .map(|(_, id, _, _)| id)
+            });
+            if let Some(id_str) = target_id {
+                if let Ok(msg_id) = id_str.parse::<u64>() {
+                    if let Ok(mut hs) = host_state().lock() {
+                        let target = pv_core::ContextMenuTarget {
+                            kind: pv_core::ContextMenuKind::Message,
+                            id: Some(msg_id),
+                            secondary_id: None,
+                        };
+                        let _ = plugin_chain().dispatch_context_menu_action(
+                            &mut hs,
+                            "messageLogger",
+                            "ml-remove-history",
+                            &target,
+                        );
+                        super::message_logger_ui::drain_host_ui_signals(&mut hs);
+                    }
+                    notify_redraw();
+                }
+            }
+        }
+        k if (KEY_ML_HIST_SELECT_MSG_BASE..KEY_ML_HIST_SELECT_MSG_BASE + 100).contains(&k) => {
+            let sel_idx = (k - KEY_ML_HIST_SELECT_MSG_BASE) as usize;
+            let target_id = host_state().lock().ok().and_then(|hs| {
+                let map = hs.kv.get("messageLogger")?;
+                let mut rows: Vec<(u64, String)> = map
+                    .iter()
+                    .filter(|(k, _)| k.starts_with("msg:"))
+                    .filter_map(|(k, v)| {
+                        let has_ed = v
+                            .get("editHistory")
+                            .and_then(serde_json::Value::as_array)
+                            .is_some_and(|a| !a.is_empty());
+                        if !has_ed {
+                            return None;
+                        }
+                        let id = v
+                            .get("id")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_else(|| k.strip_prefix("msg:").unwrap_or(""))
+                            .to_string();
+                        Some((id.parse::<u64>().unwrap_or(0), id))
+                    })
+                    .collect();
+                rows.sort_by(|a, b| b.0.cmp(&a.0));
+                rows.into_iter().nth(sel_idx).map(|(_, id)| id)
+            });
+            if let Some(id) = target_id {
+                if let Ok(mut g) = ML_HIST_SELECTED_MSG_ID.lock() {
+                    *g = Some(id);
+                }
+                ML_HIST_VER_IDX.store(0, Ordering::Release);
+                notify_redraw();
+            }
+        }
         k if (KEY_PLUGIN_ACTION_BASE..KEY_PLUGIN_ACTION_BASE + 32).contains(&k) => {
             let a_idx = (k - KEY_PLUGIN_ACTION_BASE) as usize;
             let sel_idx = SELECTED_PLUGIN.lock().ok().and_then(|g| *g);
@@ -1969,6 +2654,25 @@ fn handle_click(key: u64) {
                             plugin.meta().id,
                             action.id
                         );
+                        if plugin.meta().id == "messageLogger"
+                            && (action.id == "view_log" || action.id == "view_latest_history")
+                        {
+                            if let Ok(mut sel) = SELECTED_PLUGIN.lock() {
+                                *sel = None;
+                            }
+                            if let Ok(mut f) = FOCUSED_PLUGIN_STR_IDX.lock() {
+                                *f = None;
+                            }
+                            if action.id == "view_log" {
+                                PLUGINS_SUBVIEW.store(1, Ordering::Release);
+                            } else {
+                                ML_HIST_VER_IDX.store(0, Ordering::Release);
+                                PLUGINS_SUBVIEW.store(2, Ordering::Release);
+                            }
+                            super::sidebar::expand_plugins_extra();
+                            notify_redraw();
+                            return;
+                        }
                         if let Ok(mut host) = host_state().lock() {
                             host.run_plugin_action(plugin.as_ref(), action.id);
                             if plugin.meta().id == "messageLogger" {
@@ -1979,6 +2683,26 @@ fn handle_click(key: u64) {
                         notify_redraw();
                     }
                 }
+            }
+        }
+        k if (KEY_PLUGIN_EXTRA_SUBVIEW_BASE..KEY_PLUGIN_EXTRA_SUBVIEW_BASE + 32).contains(&k) => {
+            let subview = (k - KEY_PLUGIN_EXTRA_SUBVIEW_BASE) as u8;
+            if plugin_extra_subview_available(subview) {
+                SELECTION.select(Some(VencordPage::Plugins));
+                PLUGINS_SUBVIEW.store(subview, Ordering::Release);
+                super::sidebar::expand_plugins_extra();
+                super::sidebar::try_switch_to_carrier_from_click();
+                notify_redraw();
+            }
+        }
+        k if (KEY_VENCORD_SUBVIEW_BASE..KEY_VENCORD_SUBVIEW_BASE + 16).contains(&k) => {
+            let subview = (k - KEY_VENCORD_SUBVIEW_BASE) as u8;
+            if matches!(subview, 1 | 2) {
+                SELECTION.select(Some(VencordPage::Vencord));
+                VENCORD_SUBVIEW.store(subview, Ordering::Release);
+                super::sidebar::expand_vencord_extra();
+                super::sidebar::try_switch_to_carrier_from_click();
+                notify_redraw();
             }
         }
         _ => {}
@@ -2298,6 +3022,7 @@ fn handle_switch(key: u64, on: bool) {
                 }
             }
             save_config_to_env();
+            ensure_plugins_subview_available();
             set_status(format!(
                 "{} {}",
                 name,
@@ -2334,29 +3059,30 @@ fn handle_switch(key: u64, on: bool) {
     }
 }
 
-// Exact Discord dark-theme palette matching upstream Vencord CSS variables
-// (--card-background-default, --background-floating, --border-subtle, --brand-500, etc.).
-pub(crate) const BG_SURFACE: Hsla = Hsla { h: 0.62, s: 0.05, l: 0.11, a: 1.0 }; // #1a1b1f (matches Phoenix dark settings surface)
-pub(crate) const BG_CARD: Hsla = Hsla { h: 0.62, s: 0.06, l: 0.18, a: 1.0 }; // #2b2d31
-pub(crate) const BG_CARD_ALT: Hsla = Hsla { h: 0.62, s: 0.05, l: 0.16, a: 1.0 }; // #27282c
-pub(crate) const BG_MODAL: Hsla = Hsla { h: 0.61, s: 0.05, l: 0.20, a: 1.0 }; // #313338
+// Native Discord Dark / Ash palette (aligned to Discord Desktop CSS variables:
+// --background-base-low, --background-base-lower, --background-surface-high,
+// --border-subtle, --brand-500, --text-primary, --text-muted).
+pub(crate) const BG_SURFACE: Hsla = Hsla { h: 0.63, s: 0.05, l: 0.105, a: 1.0 }; // #1a1b1e (Discord settings content canvas)
+pub(crate) const BG_CARD: Hsla = Hsla { h: 0.63, s: 0.05, l: 0.145, a: 1.0 }; // #232428 (--card-primary-bg)
+pub(crate) const BG_CARD_ALT: Hsla = Hsla { h: 0.63, s: 0.05, l: 0.13, a: 1.0 }; // #1f2024 (--background-base-lower)
+pub(crate) const BG_MODAL: Hsla = Hsla { h: 0.62, s: 0.05, l: 0.17, a: 1.0 }; // #292b2f (--background-surface-high)
 pub(crate) const BG_SCRIM: Hsla = Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.72 };
-pub(crate) const BG_SPECIAL: Hsla = Hsla { h: 0.80, s: 0.34, l: 0.72, a: 1.0 };
-pub(crate) const BORDER_SPECIAL: Hsla = Hsla { h: 0.80, s: 0.34, l: 0.64, a: 1.0 };
-pub(crate) const TEXT_ON_SPECIAL: Hsla = Hsla { h: 0.64, s: 0.15, l: 0.14, a: 1.0 };
-pub(crate) const BG_WARN: Hsla = Hsla { h: 0.11, s: 0.86, l: 0.57, a: 0.14 }; // #f0b232 @ 14%
-pub(crate) const BORDER_WARN: Hsla = Hsla { h: 0.11, s: 0.86, l: 0.57, a: 0.65 }; // #f0b232
-pub(crate) const BG_WARN_BTN: Hsla = Hsla { h: 0.11, s: 0.86, l: 0.50, a: 1.0 }; // --icon-status-idle
-pub(crate) const BG_INFO_GREEN: Hsla = Hsla { h: 0.42, s: 0.32, l: 0.15, a: 1.0 };
-pub(crate) const BORDER_INFO_GREEN: Hsla = Hsla { h: 0.42, s: 0.40, l: 0.28, a: 1.0 };
-pub(crate) const BG_ACCENT: Hsla = Hsla { h: 0.65, s: 0.85, l: 0.65, a: 1.0 }; // #5865f2
-pub(crate) const BG_SUCCESS: Hsla = Hsla { h: 0.40, s: 0.65, l: 0.39, a: 1.0 }; // #23a559
-pub(crate) const BG_DANGER: Hsla = Hsla { h: 0.99, s: 0.69, l: 0.54, a: 1.0 }; // #da373c
-pub(crate) const BG_PILL: Hsla = Hsla { h: 0.62, s: 0.05, l: 0.24, a: 1.0 }; // #383a40
-pub(crate) const BG_INPUT: Hsla = Hsla { h: 0.63, s: 0.06, l: 0.125, a: 1.0 }; // #1e1f22
-pub(crate) const BORDER_SUBTLE: Hsla = Hsla { h: 0.62, s: 0.06, l: 0.26, a: 1.0 }; // #3f4147
-pub(crate) const TEXT_PRIMARY: Hsla = Hsla { h: 0.60, s: 0.11, l: 0.95, a: 1.0 }; // #f2f3f5
-pub(crate) const TEXT_MUTED: Hsla = Hsla { h: 0.60, s: 0.06, l: 0.61, a: 1.0 }; // #949ba4
+pub(crate) const BG_SPECIAL: Hsla = Hsla { h: 0.78, s: 0.30, l: 0.68, a: 1.0 };
+pub(crate) const BORDER_SPECIAL: Hsla = Hsla { h: 0.78, s: 0.30, l: 0.58, a: 1.0 };
+pub(crate) const TEXT_ON_SPECIAL: Hsla = Hsla { h: 0.64, s: 0.15, l: 0.12, a: 1.0 };
+pub(crate) const BG_WARN: Hsla = Hsla { h: 0.11, s: 0.86, l: 0.57, a: 0.12 }; // #f0b232 @ 12%
+pub(crate) const BORDER_WARN: Hsla = Hsla { h: 0.11, s: 0.86, l: 0.57, a: 0.45 }; // #f0b232
+pub(crate) const BG_WARN_BTN: Hsla = Hsla { h: 0.11, s: 0.82, l: 0.46, a: 1.0 };
+pub(crate) const BG_INFO_GREEN: Hsla = Hsla { h: 0.42, s: 0.28, l: 0.14, a: 1.0 };
+pub(crate) const BORDER_INFO_GREEN: Hsla = Hsla { h: 0.42, s: 0.35, l: 0.25, a: 1.0 };
+pub(crate) const BG_ACCENT: Hsla = Hsla { h: 0.65, s: 0.86, l: 0.65, a: 1.0 }; // #5865f2 (--brand-500)
+pub(crate) const BG_SUCCESS: Hsla = Hsla { h: 0.40, s: 0.62, l: 0.36, a: 1.0 }; // #23a559
+pub(crate) const BG_DANGER: Hsla = Hsla { h: 0.99, s: 0.66, l: 0.52, a: 1.0 }; // #da373c
+pub(crate) const BG_PILL: Hsla = Hsla { h: 0.62, s: 0.05, l: 0.21, a: 1.0 }; // #32343a (--button-secondary-background)
+pub(crate) const BG_INPUT: Hsla = Hsla { h: 0.63, s: 0.06, l: 0.10, a: 1.0 }; // #18191c (--input-background)
+pub(crate) const BORDER_SUBTLE: Hsla = Hsla { h: 0.62, s: 0.05, l: 0.22, a: 1.0 }; // #35373d (--border-subtle)
+pub(crate) const TEXT_PRIMARY: Hsla = Hsla { h: 0.60, s: 0.10, l: 0.95, a: 1.0 }; // #f2f3f5
+pub(crate) const TEXT_MUTED: Hsla = Hsla { h: 0.60, s: 0.06, l: 0.60, a: 1.0 }; // #949ba4
 pub(crate) const TEXT_LINK: Hsla = Hsla { h: 0.55, s: 0.98, l: 0.48, a: 1.0 }; // #00a8fc
 pub(crate) const TEXT_FAVORITE: Hsla = Hsla { h: 0.12, s: 0.90, l: 0.58, a: 1.0 }; // #f0b232
 
@@ -2373,8 +3099,19 @@ pub unsafe fn build_page(b: &Builders, page: VencordPage) -> AnySlot {
 
     let mut children = Vec::new();
     match page {
-        VencordPage::Vencord => children.push(build_vencord_tab(b)),
-        VencordPage::Plugins => children.push(build_plugins_tab(b)),
+        VencordPage::Vencord => match current_vencord_subview() {
+            VencordSubView::Home => children.push(build_vencord_tab(b)),
+            VencordSubView::NotifSettings => children.push(notif_views::build_notif_settings_view(b)),
+            VencordSubView::NotifLog => children.push(notif_views::build_notif_log_view(b)),
+        },
+        VencordPage::Plugins => {
+            ensure_plugins_subview_available();
+            match current_plugins_subview() {
+                PluginsSubView::Grid => children.push(build_plugins_tab(b)),
+                PluginsSubView::MessageLog => children.push(ml_views::build_ml_log_view(b)),
+                PluginsSubView::EditHistory => children.push(ml_views::build_ml_history_view(b)),
+            }
+        }
         VencordPage::Mcp => children.push(build_mcp_tab(b)),
         VencordPage::Logging => children.push(build_logging_tab(b)),
         VencordPage::Themes => children.push(build_themes_tab(b)),
@@ -2384,16 +3121,20 @@ pub unsafe fn build_page(b: &Builders, page: VencordPage) -> AnySlot {
         VencordPage::PatchHelper => children.push(build_patch_helper_tab(b)),
     }
 
+    let mut page_st = Style::column();
+    page_st.gap = Some(14.0);
+    page_st.width = Some(Length::Fraction(1.0));
+    let page_inner = b.div_box(Some(true), Some(&page_st), None, children);
+
     let mut root_st = Style::column();
-    root_st.gap = Some(14.0);
-    root_st.padding = Some([20.0, 28.0, 48.0, 28.0]);
+    root_st.padding = Some([24.0, 32.0, 48.0, 32.0]);
     root_st.width = Some(Length::Fraction(1.0));
     root_st.height = Some(Length::Fraction(1.0));
     root_st.min_height = Some(Length::Px(0.0));
     root_st.background = Some(BG_SURFACE);
     root_st.scroll_y = true;
     root_st.clip = true;
-    let page_content = b.div_scroll_box("pv_settings_page_scroll", &root_st, children);
+    let page_content = b.div_scroll_box("pv_settings_page_scroll", &root_st, vec![page_inner]);
 
     let overlay = if super::overlay_host::is_installed() {
         // Global `layer_host_render` renders `modal::build_modal_layer` on top of the
@@ -2486,7 +3227,7 @@ pub(crate) unsafe fn build_colored_card(
     border: Hsla,
     extra: Vec<AnySlot>,
 ) -> AnySlot {
-    let mut children = vec![label_text(b, title, 15.0, TEXT_PRIMARY)];
+    let mut children = vec![label_text_semibold(b, title, 15.0, TEXT_PRIMARY)];
     if let Some(body_ss) = body {
         children.push(styled_text(b, body_ss, 13.0, TEXT_MUTED));
     }
@@ -2498,8 +3239,8 @@ pub(crate) unsafe fn build_colored_card(
     }
 
     let mut card_st = Style::column();
-    card_st.gap = Some(8.0);
-    card_st.padding = Some([14.0, 14.0, 14.0, 14.0]);
+    card_st.gap = Some(10.0);
+    card_st.padding = Some([16.0, 18.0, 16.0, 18.0]);
     card_st.radius = Some(8.0);
     card_st.background = Some(bg);
     card_st.border = Some((1.0, border));
@@ -2524,11 +3265,21 @@ pub(crate) unsafe fn build_owned_button(
 ) -> AnySlot {
     let mut st = Style::row();
     st.align = Some(ALIGN_CENTER);
-    st.padding = Some([6.0, 12.0, 6.0, 12.0]);
+    st.justify = Some(super::style::JUSTIFY_CENTER);
+    st.padding = Some([7.0, 14.0, 7.0, 14.0]);
     st.radius = Some(6.0);
     st.background = Some(bg);
+    if bg == BG_PILL || bg == BG_CARD_ALT {
+        st.border = Some((1.0, BORDER_SUBTLE));
+    }
     st.pointer = true;
-    let txt = styled_text(b, SharedString::from_owned(label), 12.0, TEXT_PRIMARY);
+    let txt = styled_text_weighted(
+        b,
+        SharedString::from_owned(label),
+        12.5,
+        TEXT_PRIMARY,
+        Some(super::style::WEIGHT_MEDIUM),
+    );
     b.div_box(Some(false), Some(&st), Some((key, elem_id)), vec![txt])
 }
 
@@ -2541,23 +3292,81 @@ pub(crate) unsafe fn build_styled_button(
 ) -> AnySlot {
     let mut st = Style::row();
     st.align = Some(ALIGN_CENTER);
-    st.padding = Some([6.0, 12.0, 6.0, 12.0]);
+    st.justify = Some(super::style::JUSTIFY_CENTER);
+    st.padding = Some([7.0, 14.0, 7.0, 14.0]);
     st.radius = Some(6.0);
     st.background = Some(bg);
+    if bg == BG_PILL || bg == BG_CARD_ALT {
+        st.border = Some((1.0, BORDER_SUBTLE));
+    }
     st.pointer = true;
-    let txt = label_text(b, label, 12.0, TEXT_PRIMARY);
+    let txt = styled_text_weighted(
+        b,
+        SharedString::of(label),
+        12.5,
+        TEXT_PRIMARY,
+        Some(super::style::WEIGHT_MEDIUM),
+    );
     b.div_box(Some(false), Some(&st), Some((key, elem_id)), vec![txt])
 }
 
-unsafe fn icon_or_text(
+pub(crate) unsafe fn build_icon_button(
     b: &Builders,
-    path: &'static str,
-    size: f32,
-    color: Hsla,
-    fallback: &'static str,
+    icon_path: &'static str,
+    label: &'static str,
+    key: u64,
+    elem_id: &'static str,
+    bg: Hsla,
 ) -> AnySlot {
-    b.icon(path, size, color)
-        .unwrap_or_else(|| label_text(b, fallback, size, color))
+    let mut st = Style::row();
+    st.align = Some(ALIGN_CENTER);
+    st.justify = Some(super::style::JUSTIFY_CENTER);
+    st.gap = Some(6.0);
+    st.padding = Some([7.0, 12.0, 7.0, 12.0]);
+    st.radius = Some(6.0);
+    st.background = Some(bg);
+    if bg == BG_PILL || bg == BG_CARD_ALT {
+        st.border = Some((1.0, BORDER_SUBTLE));
+    }
+    st.pointer = true;
+    let mut children = Vec::with_capacity(2);
+    if let Some(ic) = b.icon(icon_path, 14.0, TEXT_PRIMARY) {
+        children.push(ic);
+    }
+    children.push(styled_text_weighted(
+        b,
+        SharedString::of(label),
+        12.5,
+        TEXT_PRIMARY,
+        Some(super::style::WEIGHT_MEDIUM),
+    ));
+    b.div_box(Some(false), Some(&st), Some((key, elem_id)), children)
+}
+
+pub(crate) unsafe fn build_icon_only_button(
+    b: &Builders,
+    icon_path: &'static str,
+    size: f32,
+    icon_color: Hsla,
+    key: u64,
+    elem_id: &'static str,
+    bg: Hsla,
+) -> AnySlot {
+    let mut st = Style::row();
+    st.align = Some(ALIGN_CENTER);
+    st.justify = Some(super::style::JUSTIFY_CENTER);
+    st.padding = Some([6.0, 8.0, 6.0, 8.0]);
+    st.radius = Some(6.0);
+    st.background = Some(bg);
+    if bg == BG_PILL || bg == BG_CARD_ALT {
+        st.border = Some((1.0, BORDER_SUBTLE));
+    }
+    st.pointer = true;
+    let children = match b.icon(icon_path, size, icon_color) {
+        Some(ic) => vec![ic],
+        None => Vec::new(),
+    };
+    b.div_box(Some(false), Some(&st), Some((key, elem_id)), children)
 }
 
 pub(crate) unsafe fn label_text(b: &Builders, text: &'static str, size: f32, color: Hsla) -> AnySlot {
@@ -2613,7 +3422,7 @@ fn truncate_card_desc(desc: &'static str) -> SharedString {
 
 #[cfg(test)]
 mod tests {
-    use super::plugin_matches_query;
+    use super::*;
     use pv_core::PluginMeta;
 
     const TEST_META: PluginMeta = PluginMeta {
@@ -2631,5 +3440,140 @@ mod tests {
         assert!(plugin_matches_query(&TEST_META, "messagelog"));
         assert!(plugin_matches_query(&TEST_META, "deleted"));
         assert!(!plugin_matches_query(&TEST_META, "fakenitro"));
+    }
+
+    const TEST_PAGES_A: &[PluginExtraPage] = &[PluginExtraPage {
+        subview: 1,
+        label: "A1",
+        id: "a1",
+    }];
+    const TEST_PAGES_B: &[PluginExtraPage] = &[
+        PluginExtraPage {
+            subview: 2,
+            label: "B1",
+            id: "b1",
+        },
+        PluginExtraPage {
+            subview: 3,
+            label: "B2",
+            id: "b2",
+        },
+    ];
+    const TEST_EXTRA_GROUPS: &[PluginExtraGroup] = &[
+        PluginExtraGroup {
+            plugin_id: "alpha",
+            label: "Alpha",
+            pages: TEST_PAGES_A,
+        },
+        PluginExtraGroup {
+            plugin_id: "beta",
+            label: "Beta",
+            pages: TEST_PAGES_B,
+        },
+    ];
+
+    #[test]
+    fn enabled_extra_groups_filter_by_plugin_config_and_required_flag() {
+        let groups = select_enabled_extra_groups(
+            TEST_EXTRA_GROUPS,
+            |id| match id {
+                "alpha" => Some(true),
+                "beta" => Some(false),
+                _ => None,
+            },
+            |id, required| required || id == "beta",
+        );
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].plugin_id, "alpha");
+        assert_eq!(groups[1].plugin_id, "beta");
+
+        // Only the required group stays when beta is disabled (required=false).
+        let groups = select_enabled_extra_groups(
+            TEST_EXTRA_GROUPS,
+            |id| match id {
+                "alpha" => Some(true),
+                "beta" => Some(false),
+                _ => None,
+            },
+            |_, required| required,
+        );
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].plugin_id, "alpha");
+
+        let groups = select_enabled_extra_groups(
+            TEST_EXTRA_GROUPS,
+            |_| None,
+            |id, required| !required && id == "beta",
+        );
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].plugin_id, "beta");
+
+        let none = select_enabled_extra_groups(TEST_EXTRA_GROUPS, |_| None, |_, _| false);
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn flatten_plugin_extra_pages_preserves_order_and_skips_grid_sentinel() {
+        const PAGES_WITH_SENTINEL: &[PluginExtraPage] = &[
+            PluginExtraPage {
+                subview: 4,
+                label: "Four",
+                id: "four",
+            },
+            PluginExtraPage {
+                subview: 0,
+                label: "Grid",
+                id: "grid",
+            },
+            PluginExtraPage {
+                subview: 5,
+                label: "Five",
+                id: "five",
+            },
+        ];
+        const GROUPS: &[PluginExtraGroup] = &[
+            PluginExtraGroup {
+                plugin_id: "beta",
+                label: "Beta",
+                pages: TEST_PAGES_B,
+            },
+            PluginExtraGroup {
+                plugin_id: "gamma",
+                label: "Gamma",
+                pages: PAGES_WITH_SENTINEL,
+            },
+        ];
+        let groups: Vec<&PluginExtraGroup> = GROUPS.iter().collect();
+        let pages = flatten_plugin_extra_pages(&groups);
+        let subviews: Vec<u8> = pages.iter().map(|p| p.subview).collect();
+        assert_eq!(subviews, vec![2, 3, 4, 5]);
+        let labels: Vec<&str> = pages.iter().map(|p| p.label).collect();
+        assert_eq!(labels, vec!["B1", "B2", "Four", "Five"]);
+    }
+
+    #[test]
+    fn message_logger_extra_pages_are_merged_to_one_sidebar_entry() {
+        let groups: Vec<&PluginExtraGroup> = PLUGIN_EXTRA_GROUPS.iter().collect();
+        let pages = flatten_plugin_extra_pages(&groups);
+        let subviews: Vec<u8> = pages.iter().map(|p| p.subview).collect();
+        assert_eq!(subviews, vec![1]);
+        let labels: Vec<&str> = pages.iter().map(|p| p.label).collect();
+        assert_eq!(labels, vec!["MessageLogger"]);
+        assert_eq!(pages[0].id, "vencord_plugin_ml");
+        // Both internal MessageLogger tabs remain available while the plugin is enabled.
+        assert!(subview_available_in_groups(&groups, 1));
+        assert!(subview_available_in_groups(&groups, 2));
+        assert!(!subview_available_in_groups(&groups, 3));
+        assert_eq!(canonical_plugin_extra_subview(1), 1);
+        assert_eq!(canonical_plugin_extra_subview(2), 1);
+        assert_eq!(canonical_plugin_extra_subview(0), 0);
+    }
+
+    #[test]
+    fn evict_unavailable_subview_falls_back_to_grid_only_when_needed() {
+        assert_eq!(evict_unavailable_subview(0, |_| false), 0);
+        assert_eq!(evict_unavailable_subview(1, |_| false), 0);
+        assert_eq!(evict_unavailable_subview(1, |s| s == 1), 1);
+        assert_eq!(evict_unavailable_subview(2, |s| s == 1), 0);
     }
 }

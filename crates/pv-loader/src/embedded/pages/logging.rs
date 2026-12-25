@@ -12,8 +12,8 @@ use crate::{host_state, plugin_chain};
 use pv_core::{LogCategory, LogLevel, LoggingConfig};
 
 use super::{
-    build_divider, build_owned_button, build_styled_button, label_text, styled_text, BG_PILL,
-    BG_SUCCESS, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
+    build_divider, build_icon_only_button, build_owned_button, build_styled_button, label_text,
+    label_text_semibold, styled_text, BG_PILL, BG_SUCCESS, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
 };
 
 const LOG_CATEGORY_COUNT: usize = pv_core::logging::CATEGORY_COUNT;
@@ -59,15 +59,15 @@ unsafe fn build_section(
     children: Vec<AnySlot>,
 ) -> AnySlot {
     let mut all = Vec::with_capacity(children.len() + 2);
-    all.push(label_text(b, title, 14.0, TEXT_PRIMARY));
+    all.push(label_text_semibold(b, title, 14.5, TEXT_PRIMARY));
     if let Some(ss) = body {
-        all.push(styled_text(b, ss, 12.0, TEXT_MUTED));
+        all.push(styled_text(b, ss, 12.5, TEXT_MUTED));
     }
     all.extend(children);
     let mut st = Style::column();
     st.gap = Some(10.0);
-    st.padding = Some([14.0, 14.0, 14.0, 14.0]);
-    st.radius = Some(10.0);
+    st.padding = Some([16.0, 18.0, 16.0, 18.0]);
+    st.radius = Some(8.0);
     st.background = Some(super::BG_CARD);
     st.border = Some((1.0, BORDER_SUBTLE));
     b.div_box(Some(true), Some(&st), None, all)
@@ -114,9 +114,25 @@ pub(super) unsafe fn build_logging_tab(b: &Builders) -> AnySlot {
         let mut row_st = Style::row();
         row_st.align = Some(ALIGN_CENTER);
         row_st.gap = Some(10.0);
-        let prev = build_styled_button(b, "-", KEY_LOG_LEVEL_PREV, "pv_log_level_prev", BG_PILL);
+        let prev = build_icon_only_button(
+            b,
+            "icons/Minus.svg",
+            14.0,
+            TEXT_PRIMARY,
+            KEY_LOG_LEVEL_PREV,
+            "pv_log_level_prev",
+            BG_PILL,
+        );
         let cur = label_text(b, level_title(global_level), 13.0, TEXT_PRIMARY);
-        let next = build_styled_button(b, "+", KEY_LOG_LEVEL_NEXT, "pv_log_level_next", BG_PILL);
+        let next = build_icon_only_button(
+            b,
+            "icons/PlusSmall.svg",
+            14.0,
+            TEXT_PRIMARY,
+            KEY_LOG_LEVEL_NEXT,
+            "pv_log_level_next",
+            BG_PILL,
+        );
         let row = b.div_box(
             Some(false),
             Some(&row_st),

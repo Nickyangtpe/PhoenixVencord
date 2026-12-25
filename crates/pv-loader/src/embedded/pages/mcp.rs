@@ -11,13 +11,13 @@ use crate::embedded::widgets;
 use std::sync::atomic::Ordering;
 
 use super::{
-    build_badge, build_checkbox, build_owned_button, build_styled_button, clip_chars,
-    compact_json, current_mcp_feedback, current_mcp_phrase, current_mcp_scope_input, label_text,
-    label_text_bold, label_text_semibold, mcp_pending_ids, styled_text, styled_text_weighted,
-    BG_ACCENT, BG_CARD, BG_CARD_ALT, BG_DANGER, BG_INPUT, BG_PILL, BG_SUCCESS, BG_WARN_BTN,
-    BORDER_SUBTLE, BORDER_WARN, MCP_API_GROUP_EXPANDED, MCP_EXPANDED_CATS, MCP_PHRASE_FOCUSED,
-    MCP_SCOPE_INPUT_FOCUSED, MCP_SCOPE_TAB, MCP_SUBTAB, MCP_UI_EXPANDED_SUBCATS,
-    MCP_UI_GROUP_EXPANDED, TEXT_MUTED, TEXT_PRIMARY,
+    build_badge, build_checkbox, build_icon_only_button, build_owned_button, build_styled_button,
+    clip_chars, compact_json, current_mcp_feedback, current_mcp_phrase, current_mcp_scope_input,
+    label_text, label_text_bold, label_text_semibold, mcp_pending_ids, styled_text,
+    styled_text_weighted, BG_ACCENT, BG_CARD, BG_CARD_ALT, BG_DANGER, BG_INPUT, BG_PILL,
+    BG_SUCCESS, BG_WARN_BTN, BORDER_SUBTLE, BORDER_WARN, MCP_API_GROUP_EXPANDED, MCP_EXPANDED_CATS,
+    MCP_PHRASE_FOCUSED, MCP_SCOPE_INPUT_FOCUSED, MCP_SCOPE_TAB, MCP_SUBTAB,
+    MCP_UI_EXPANDED_SUBCATS, MCP_UI_GROUP_EXPANDED, TEXT_MUTED, TEXT_PRIMARY,
 };
 
 unsafe fn build_mcp_section(
@@ -27,15 +27,15 @@ unsafe fn build_mcp_section(
     children: Vec<AnySlot>,
 ) -> AnySlot {
     let mut all = Vec::with_capacity(children.len() + 2);
-    all.push(label_text_semibold(b, title, 14.0, TEXT_PRIMARY));
+    all.push(label_text_semibold(b, title, 14.5, TEXT_PRIMARY));
     if let Some(ss) = body {
-        all.push(styled_text(b, ss, 12.0, TEXT_MUTED));
+        all.push(styled_text(b, ss, 12.5, TEXT_MUTED));
     }
     all.extend(children);
     let mut st = Style::column();
     st.gap = Some(10.0);
-    st.padding = Some([14.0, 14.0, 14.0, 14.0]);
-    st.radius = Some(10.0);
+    st.padding = Some([16.0, 18.0, 16.0, 18.0]);
+    st.radius = Some(8.0);
     st.background = Some(BG_CARD);
     st.border = Some((1.0, BORDER_SUBTLE));
     b.div_box(Some(true), Some(&st), None, all)
@@ -47,20 +47,13 @@ unsafe fn build_mcp_metric_tile(
     label: &'static str,
     value: String,
     sub: String,
-    accent: Hsla,
+    _accent: Hsla,
 ) -> AnySlot {
-    let mut bar_st = Style::default();
-    bar_st.width = Some(Length::Fraction(1.0));
-    bar_st.height = Some(Length::Px(3.0));
-    bar_st.radius = Some(2.0);
-    bar_st.background = Some(accent);
-    let bar = b.div_box(Some(false), Some(&bar_st), None, Vec::new());
-
     let mut tile_st = Style::column();
     tile_st.grow = Some(1.0);
     tile_st.width = Some(Length::Fraction(0.25));
     tile_st.gap = Some(4.0);
-    tile_st.padding = Some([10.0, 12.0, 10.0, 12.0]);
+    tile_st.padding = Some([12.0, 14.0, 12.0, 14.0]);
     tile_st.radius = Some(8.0);
     tile_st.background = Some(BG_CARD_ALT);
     tile_st.border = Some((1.0, BORDER_SUBTLE));
@@ -70,7 +63,6 @@ unsafe fn build_mcp_metric_tile(
         Some(&tile_st),
         None,
         vec![
-            bar,
             label_text_semibold(b, label, 11.0, TEXT_MUTED),
             styled_text_weighted(
                 b,
@@ -410,7 +402,15 @@ pub(super) unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
                     ),
                     build_styled_button(b, "+30s", KEY_MCP_TTL_INC, "pv_mcp_ttl_inc", BG_PILL),
                     label_text(b, "   Loopback Port:", 12.0, TEXT_MUTED),
-                    build_styled_button(b, "-", KEY_MCP_PORT_DEC, "pv_mcp_port_dec", BG_PILL),
+                    build_icon_only_button(
+                        b,
+                        "icons/Minus.svg",
+                        14.0,
+                        TEXT_PRIMARY,
+                        KEY_MCP_PORT_DEC,
+                        "pv_mcp_port_dec",
+                        BG_PILL,
+                    ),
                     styled_text_weighted(
                         b,
                         SharedString::from_owned(format!("{}", cfg.bind_port)),
@@ -418,7 +418,15 @@ pub(super) unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
                         TEXT_PRIMARY,
                         Some(WEIGHT_SEMIBOLD),
                     ),
-                    build_styled_button(b, "+", KEY_MCP_PORT_INC, "pv_mcp_port_inc", BG_PILL),
+                    build_icon_only_button(
+                        b,
+                        "icons/PlusSmall.svg",
+                        14.0,
+                        TEXT_PRIMARY,
+                        KEY_MCP_PORT_INC,
+                        "pv_mcp_port_inc",
+                        BG_PILL,
+                    ),
                 ],
             );
             let safety_card = build_mcp_section(
@@ -589,17 +597,12 @@ pub(super) unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
                     let mut x_st = Style::row();
                     x_st.pointer = true;
                     x_st.padding = Some([0.0, 3.0, 0.0, 3.0]);
+                    let x_children = b.icon("icons/XSmall.svg", 12.0, TEXT_MUTED).into_iter().collect();
                     let x_btn = b.div_box(
                         Some(false),
                         Some(&x_st),
                         Some((rem_base + i as u64, rem_prefix)),
-                        vec![styled_text_weighted(
-                            b,
-                            SharedString::of("×"),
-                            12.0,
-                            TEXT_MUTED,
-                            Some(WEIGHT_SEMIBOLD),
-                        )],
+                        x_children,
                     );
                     pills.push(b.div_box(
                         Some(false),

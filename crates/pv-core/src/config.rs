@@ -74,6 +74,30 @@ pub fn parse_css_color_vars(css: &str) -> BTreeMap<String, u32> {
     out
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotificationsConfig {
+    /// "not-focused" | "always" | "never"
+    pub style: String,
+    /// "bottom-right" | "top-right"
+    pub position: String,
+    /// Timeout in milliseconds (`0` = never auto-timeout).
+    pub timeout_ms: u64,
+    /// Maximum entries kept in Notification Log (`0` = disabled, `200` = unlimited).
+    pub log_limit: usize,
+}
+
+impl Default for NotificationsConfig {
+    fn default() -> Self {
+        Self {
+            style: "not-focused".to_string(),
+            position: "bottom-right".to_string(),
+            timeout_ms: 5000,
+            log_limit: 50,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
@@ -82,6 +106,8 @@ pub struct Config {
     pub theme: ThemeConfig,
     #[serde(default)]
     pub logging: LoggingConfig,
+    #[serde(default)]
+    pub notifications: NotificationsConfig,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -151,6 +177,24 @@ mod tests {
             parsed.plugins["silentTyping"].settings["showTypingIn"].as_str(),
             Some("123,456")
         );
+    }
+
+    #[test]
+    fn roundtrips_notifications_config() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.notifications.style, "not-focused");
+        assert_eq!(cfg.notifications.position, "bottom-right");
+        assert_eq!(cfg.notifications.timeout_ms, 5000);
+        assert_eq!(cfg.notifications.log_limit, 50);
+
+        cfg.notifications.style = "never".to_string();
+        cfg.notifications.position = "top-right".to_string();
+        cfg.notifications.timeout_ms = 10_000;
+        cfg.notifications.log_limit = 200;
+
+        let s = cfg.to_toml().unwrap();
+        let parsed = Config::from_toml(&s).unwrap();
+        assert_eq!(parsed.notifications, cfg.notifications);
     }
 
     #[test]
