@@ -14,15 +14,38 @@ use crate::{
 };
 use pv_core::pv_log;
 use pv_core::{normalize_route, ChainOutcome, HttpMethod, LogCategory, LogLevel};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 static HTTP_POLL_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static HTTP_POLL_FUTS: OnceLock<Mutex<HashMap<usize, HttpMethod>>> = OnceLock::new();
+static HTTP_SEND_METHODS: OnceLock<Mutex<VecDeque<(String, HttpMethod)>>> = OnceLock::new();
 
 fn http_poll_futs() -> &'static Mutex<HashMap<usize, HttpMethod>> {
     HTTP_POLL_FUTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn http_send_methods() -> &'static Mutex<VecDeque<(String, HttpMethod)>> {
+    HTTP_SEND_METHODS.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+pub(crate) fn record_http_send_method(url: &str, method: HttpMethod) {
+    if method == HttpMethod::Other {
+        return;
+    }
+    if let Ok(mut q) = http_send_methods().lock() {
+        if q.len() >= 512 {
+            q.pop_front();
+        }
+        q.push_back((url.to_string(), method));
+    }
+}
+
+fn take_http_send_method(url: &str) -> Option<HttpMethod> {
+    let mut q = http_send_methods().lock().ok()?;
+    let pos = q.iter().position(|(u, _)| u == url)?;
+    q.remove(pos).map(|(_, m)| m)
 }
 
 unsafe fn extract_http_poll_meta(fut_ptr: usize) -> Option<(HttpMethod, String)> {
@@ -219,7 +242,7 @@ fn process_rest_response_body(method: HttpMethod, route: &str, status: u16, buf:
     let n = HTTP_POLL_HITS.fetch_add(1, Ordering::Relaxed);
     let safe_route = redact_route_ids(route);
     let mut plugin_logs = Vec::new();
-    let outcome = match host_state().try_lock() {
+    let outcome = match host_state().lock() {
         Ok(mut hs) => {
             let out =
                 plugin_chain().run_rest_response(&mut hs, method, route, status, &mut body_json);
@@ -231,15 +254,17 @@ fn process_rest_response_body(method: HttpMethod, route: &str, status: u16, buf:
             dispatch_pending_rest(pending);
             out
         }
-        Err(_) => {
-            pv_log!(
-                LogCategory::Rest,
-                LogLevel::Warn,
-                "pv-loader/http_poll",
-                "host_state busy; response passed through method={} route={safe_route} status={status}",
-                method.as_str()
-            );
-            ChainOutcome::Pass
+        Err(poisoned) => {
+            let mut hs = poisoned.into_inner();
+            let out =
+                plugin_chain().run_rest_response(&mut hs, method, route, status, &mut body_json);
+            if !hs.logs.is_empty() {
+                plugin_logs.append(&mut hs.logs);
+            }
+            let pending = hs.drain_pending_rest();
+            drop(hs);
+            dispatch_pending_rest(pending);
+            out
         }
     };
     for line in plugin_logs {
@@ -437,7 +462,6 @@ extern "C" fn detour_http_poll(sret: usize, fut_ptr: usize, cx_ptr: usize) -> us
     if disc != 0 {
         return ret;
     }
-    let method = tracked.unwrap_or_else(|| unsafe { infer_method_from_sret(sret) });
 
     let url_cap = unsafe { std::ptr::read_unaligned((sret + 416) as *const usize) };
     let url_ptr = unsafe { std::ptr::read_unaligned((sret + 424) as *const usize) };
@@ -458,6 +482,10 @@ extern "C" fn detour_http_poll(sret: usize, fut_ptr: usize, cx_ptr: usize) -> us
     if !is_discord_api_url(raw_url) {
         return ret;
     }
+    let method = tracked
+        .filter(|&m| m != HttpMethod::Other)
+        .or_else(|| take_http_send_method(raw_url))
+        .unwrap_or_else(|| unsafe { infer_method_from_sret(sret) });
 
     let body_tag = unsafe { std::ptr::read_unaligned((sret + 376) as *const u64) };
     let orig_data = unsafe { std::ptr::read_unaligned((sret + 384) as *const usize) };

@@ -1519,6 +1519,7 @@ extern "C" fn observe_http_send(_self_ptr: usize, req_ptr: usize, _r8: usize, _r
                 8 => HttpMethod::Patch,
                 _ => HttpMethod::Other,
             };
+            http_poll::record_http_send_method(&raw, method);
             let mut body_json = if body_disc == 3 {
                 unsafe { try_read_bytes_slice(req_ptr + 0x80) }
                     .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
