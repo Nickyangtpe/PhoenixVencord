@@ -105,6 +105,7 @@ pub struct BuildProfile {
     pub rva_switch_label: usize,
     pub rva_switch_desc: usize,
     pub rva_switch_into_div: usize,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub switch_row_len: usize,
     pub switch_labelled_len: usize,
     pub switch_on_change_offset: usize,
@@ -143,6 +144,7 @@ pub struct BuildProfile {
     pub body_colors_msg_id_offset: usize,
     pub body_colors_row_colors_offset: usize,
     pub rva_cozy_append_body: usize,
+    #[allow(dead_code)]
     pub rva_cozy_append_body_hdr_ret: usize,
     pub cozy_append_body_prologue: &'static [u8],
     pub cozy_append_body_sig: Option<&'static str>,
@@ -164,12 +166,16 @@ pub struct BuildProfile {
     pub rva_div_mut: usize,
     pub rva_vec_push_any: usize,
     pub rva_arc_div_new: usize,
+    #[allow(dead_code)]
     pub arc_div_new_sig: Option<&'static str>,
     pub rva_arc_div_push_text: usize,
+    #[allow(dead_code)]
     pub arc_div_push_text_sig: Option<&'static str>,
     pub rva_arc_div_push_div: usize,
+    #[allow(dead_code)]
     pub arc_div_push_div_sig: Option<&'static str>,
     pub rva_arc_div_style_mut: usize,
+    #[allow(dead_code)]
     pub arc_div_style_mut_sig: Option<&'static str>,
 
     // Embedded in-process AccessKit UI hooks (`embedded/ui_accesskit.rs`)
