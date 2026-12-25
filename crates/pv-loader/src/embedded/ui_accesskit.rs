@@ -1451,9 +1451,17 @@ unsafe extern "C" fn handle_a11y_action_detour(
                                                 0,
                                                 &mut cx_slot,
                                             );
+                                            let post_len =
+                                                if is_readable(lr.data as usize + 0x40, 8) {
+                                                    std::ptr::read_unaligned(
+                                                        (lr.data as usize + 0x40) as *const usize,
+                                                    )
+                                                } else {
+                                                    0
+                                                };
                                             injected = true;
                                             crate::abi_log(format!(
-                                                "[ak-gpui] injected {} bytes into RichTextState={:p} (prev_len={cur_len}, view=({view_slot:#x},{view_gen:#x}), rt=({slot:#x},{gen:#x}))",
+                                                "[ak-gpui] injected {} bytes into RichTextState={:p} (prev_len={cur_len}, post_len={post_len}, view=({view_slot:#x},{view_gen:#x}), rt=({slot:#x},{gen:#x}))",
                                                 text.len(),
                                                 lr.data
                                             ));

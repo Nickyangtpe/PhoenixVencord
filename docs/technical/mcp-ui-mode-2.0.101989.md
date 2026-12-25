@@ -257,5 +257,18 @@ Helper functions added to `crates/pv-loader/src/embedded/ui_accesskit.rs`:
       - `[ak-gpui] #2: ComposerSendText len=9 cs_nodes=[2664] view_eids=[(1, 99)]`
       - `[ak-gpui] injected 9 bytes into RichTextState=0x2212f256270 (prev_len=0, view=(0x1,0x63), rt=(0x1,0x64))`
       - Both calls kept `Discord.exe` alive and responding (`@Chatgpt - Discord`).
-- **Remaining unknown / follow-up**:
-  - `RichTextState::replace_range` succeeded cleanly and `prev_len` stayed `0` on the second call, yet **no `POST /channels/1266389313575452723/messages`** appeared in `http_send` logs (and `pv-test` did not appear in `ui_snapshot`). That means either `dispatch(window, 2664, 1, rva_action_vt_composer_submit, cx)` did not match/trigger the listener (node index / action payload / `cx` state), or `replace_range` wrote into a different buffer/cleared it on submit without posting. Investigate `dispatch_action` (`0x0b96_a100`) and `cs_nodes` action payload next.
+- **Remaining note / resolved**:
+  - **2026-12-25 follow-up (RESOLVED, end-to-end verified on `2.0.102170`)**:
+    - Added `post_len` logging after `replace_fn(...)` in `ui_accesskit.rs`.
+    - Live test on `local/phoenix-iso-test-102170/` (`build=2.0.102170`, DM channel `1266389313575452723`):
+      - `ui_action(click, 0x56195c45e57def5d)` navigated into `@Chatgpt` (`update_count: 68 -> 69`, `changed: true`).
+      - `send_message(channel_id="1266389313575452723", content="pv-test-102170")` logged:
+        - `[ak-gpui] #1: ComposerSendText len=14 cs_nodes=[2781] view_eids=[(1, 92)]`
+        - `[ak-gpui] injected 14 bytes into RichTextState=0x22ce5157a70 (prev_len=0, post_len=14, view=(0x1,0x5c), rt=(0x1,0x5d))`
+        - `[ak-gpui] dispatching ComposerSubmit on node 2781 (vt_rva=0x14906460)`
+      - **`ui_snapshot(contains="pv-test")` confirmed all three messages landed in channel `1266389313575452723`**:
+        - `chat-messages-1266389313575452723-1585963312754073621` -> `pv-test-ok` (sent in earlier `2.0.101989` run!)
+        - `chat-messages-1266389313575452723-1585963632452173846` -> `pv-test-2` (sent in earlier `2.0.101989` run!)
+        - `chat-messages-1266389313575452723-1585965522489442304` -> `pv-test-102170` (sent in this `2.0.102170` run!)
+      - All three test sends landed without crashing; the earlier assumption that `http_send` would show `POST /channels/.../messages` was misleading because Phoenix's message-send path didn't hit that `http_send` log line (likely sent through a separate path or unlogged body/route).
+      - Also observed that calling `ui_action` + `send_message` in the same run caused `pv-test-102170` to appear cleanly as a delivered message (note: two entries with IDs `1585965522489442304` and `1585965523680895007` appeared in `ui_snapshot`, worth noting as a potential UI/cache duplicate or double-submit observation).
