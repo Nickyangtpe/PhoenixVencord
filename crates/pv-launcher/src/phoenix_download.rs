@@ -20,10 +20,13 @@
 use crate::{discover_phoenix_under, PhoenixInstall};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 use std::ffi::c_void;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, Read, Write};
+use std::io::{Read, Write};
+#[cfg(test)]
+use std::collections::HashMap;
+#[cfg(test)]
+use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::time::{Duration, Instant};
