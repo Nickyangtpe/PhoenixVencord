@@ -7,10 +7,15 @@
 
 mod logging;
 mod mcp;
+mod mcp_approvals;
+mod mcp_audit;
+mod mcp_overview;
+mod mcp_tools;
 mod misc;
 mod ml_views;
 mod notif_views;
 mod plugins;
+mod plugins_modal;
 mod themes;
 mod click_dispatch;
 mod click_mcp;

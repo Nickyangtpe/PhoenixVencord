@@ -1,0 +1,295 @@
+//! MCP Approvals sub-tab builder.
+
+use super::{
+    build_badge, build_owned_button, build_styled_button, clip_chars, compact_json,
+    current_mcp_phrase, label_text, styled_text, styled_text_weighted, BG_ACCENT, BG_CARD_ALT,
+    BG_DANGER, BG_INPUT, BG_PILL, BG_SUCCESS, BG_WARN_BTN, BORDER_SUBTLE, BORDER_WARN,
+    MCP_PHRASE_FOCUSED, TEXT_MUTED, TEXT_PRIMARY,
+};
+use super::mcp::build_mcp_section;
+use crate::embedded::gpui::{AnySlot, Builders, SharedString};
+use crate::embedded::keys::*;
+use crate::embedded::mcp::{ApprovalStatus, McpConfig, PendingApproval};
+use crate::embedded::style::{
+    Hsla, Length, Style, ALIGN_CENTER, JUSTIFY_SPACE_BETWEEN, WEIGHT_SEMIBOLD,
+};
+use std::sync::atomic::Ordering;
+use serde_json::Value;
+
+pub(super) unsafe fn build_approvals_tab(
+    b: &Builders,
+    _cfg: &McpConfig,
+    pending: &[PendingApproval],
+    history: &[PendingApproval],
+    now: u64,
+) -> AnySlot {
+            let phrase_focused = MCP_PHRASE_FOCUSED.load(Ordering::Acquire);
+            let phrase = current_mcp_phrase();
+            let mut input_st = Style::row();
+            input_st.align = Some(ALIGN_CENTER);
+            input_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+            input_st.height = Some(Length::Px(34.0));
+            input_st.padding = Some([0.0, 12.0, 0.0, 12.0]);
+            input_st.radius = Some(8.0);
+            input_st.background = Some(BG_INPUT);
+            input_st.border = Some((1.0, if phrase_focused { BG_ACCENT } else { BORDER_SUBTLE }));
+            input_st.width = Some(Length::Fraction(1.0));
+            input_st.pointer = true;
+            let phrase_text = if phrase.is_empty() {
+                if phrase_focused {
+                    styled_text(b, SharedString::of("|"), 13.0, TEXT_PRIMARY)
+                } else {
+                    label_text(b, "Click and type APPROVE for high-risk actions", 12.0, TEXT_MUTED)
+                }
+            } else {
+                let display = if phrase_focused { format!("{phrase}|") } else { phrase.clone() };
+                styled_text(b, SharedString::from_owned(display), 13.0, TEXT_PRIMARY)
+            };
+            let mut phrase_children = vec![phrase_text];
+            if !phrase.is_empty() {
+                phrase_children.push(build_styled_button(
+                    b,
+                    "Clear",
+                    KEY_MCP_PHRASE_CLEAR,
+                    "pv_mcp_phrase_clr",
+                    BG_CARD_ALT,
+                ));
+            }
+            let phrase_box = b.div_box(
+                Some(false),
+                Some(&input_st),
+                Some((KEY_MCP_PHRASE_FOCUS, "pv_mcp_phrase_box")),
+                phrase_children,
+            );
+
+            let mut pending_items: Vec<AnySlot> = vec![phrase_box];
+            if pending.is_empty() {
+                let mut empty_row = Style::row();
+                empty_row.width = Some(Length::Fraction(1.0));
+                empty_row.justify = Some(JUSTIFY_SPACE_BETWEEN);
+                empty_row.align = Some(ALIGN_CENTER);
+                empty_row.wrap = true;
+                empty_row.gap = Some(8.0);
+                pending_items.push(b.div_box(
+                    Some(false),
+                    Some(&empty_row),
+                    None,
+                    vec![
+                        label_text(
+                            b,
+                            "No pending requests. Mutating tool calls pause here until reviewed.",
+                            12.0,
+                            TEXT_MUTED,
+                        ),
+                        build_styled_button(
+                            b,
+                            "Queue Synthetic Test",
+                            KEY_MCP_TEST_QUEUED_APPROVAL,
+                            "pv_mcp_test_app",
+                            BG_PILL,
+                        ),
+                    ],
+                ));
+            } else {
+                for (idx, req) in pending.iter().enumerate() {
+                    let remaining = req.expires_at.saturating_sub(now);
+                    let high = req.risk.is_high_risk();
+
+                    let mut tags_st = Style::row();
+                    tags_st.wrap = true;
+                    tags_st.gap = Some(6.0);
+                    tags_st.align = Some(ALIGN_CENTER);
+                    let tags = b.div_box(
+                        Some(false),
+                        Some(&tags_st),
+                        None,
+                        vec![
+                            build_badge(
+                                b,
+                                req.risk.label().to_string(),
+                                if high { BG_WARN_BTN } else { BG_ACCENT },
+                            ),
+                            build_badge(b, format!("{} {}", req.method, req.tool), BG_PILL),
+                            build_badge(
+                                b,
+                                format!("{remaining}s left"),
+                                if remaining <= 30 { BG_DANGER } else { BG_PILL },
+                            ),
+                            if req.requires_typed_confirmation {
+                                build_badge(b, "Needs APPROVE".to_string(), BG_DANGER)
+                            } else {
+                                build_badge(b, "1-Click".to_string(), BG_PILL)
+                            },
+                        ],
+                    );
+
+                    let mut act_st = Style::row();
+                    act_st.width = Some(Length::Fraction(1.0));
+                    act_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+                    act_st.align = Some(ALIGN_CENTER);
+                    let mut btns_st = Style::row();
+                    btns_st.gap = Some(8.0);
+                    let btns = b.div_box(
+                        Some(false),
+                        Some(&btns_st),
+                        None,
+                        vec![
+                            build_owned_button(
+                                b,
+                                "Approve".to_string(),
+                                KEY_MCP_APPROVE_BASE + idx as u64,
+                                "pv_mcp_app",
+                                if high { BG_WARN_BTN } else { BG_SUCCESS },
+                            ),
+                            build_owned_button(
+                                b,
+                                "Deny".to_string(),
+                                KEY_MCP_DENY_BASE + idx as u64,
+                                "pv_mcp_deny",
+                                BG_DANGER,
+                            ),
+                        ],
+                    );
+                    let footer = b.div_box(
+                        Some(false),
+                        Some(&act_st),
+                        None,
+                        vec![
+                            btns,
+                            styled_text(b, SharedString::from_owned(req.id.clone()), 11.0, TEXT_MUTED),
+                        ],
+                    );
+
+                    let mut card_st = Style::column();
+                    card_st.gap = Some(6.0);
+                    card_st.padding = Some([10.0, 12.0, 10.0, 12.0]);
+                    card_st.radius = Some(8.0);
+                    card_st.background = Some(BG_CARD_ALT);
+                    card_st.border = Some((1.0, if high { BORDER_WARN } else { BORDER_SUBTLE }));
+                    pending_items.push(b.div_box(
+                        Some(true),
+                        Some(&card_st),
+                        None,
+                        vec![
+                            tags,
+                            styled_text(
+                                b,
+                                SharedString::from_owned(format!("{} — {}", req.path, req.summary)),
+                                12.0,
+                                TEXT_PRIMARY,
+                            ),
+                            styled_text(
+                                b,
+                                SharedString::from_owned(format!(
+                                    "Target: {} · Args: {}",
+                                    clip_chars(&req.target, 70),
+                                    compact_json(&req.arguments, 120)
+                                )),
+                                11.0,
+                                TEXT_MUTED,
+                            ),
+                            footer,
+                        ],
+                    ));
+                }
+            }
+            let pending_card = build_mcp_section(
+                b,
+                "Pending Queue",
+                Some(SharedString::of(
+                    "No MCP tool can approve its own request. High-risk requests require typing APPROVE.",
+                )),
+                pending_items,
+            );
+
+            let mut hist_items: Vec<AnySlot> = Vec::new();
+            if history.is_empty() {
+                hist_items.push(label_text(b, "No decided approvals yet.", 12.0, TEXT_MUTED));
+            } else {
+                for req in history {
+                    let (badge_bg, status_text) = match req.status {
+                        ApprovalStatus::Completed => (BG_SUCCESS, "completed"),
+                        ApprovalStatus::Failed => (BG_DANGER, "failed"),
+                        ApprovalStatus::Denied => (BG_DANGER, "denied"),
+                        ApprovalStatus::Cancelled => (BG_PILL, "cancelled"),
+                        ApprovalStatus::Expired => (BG_WARN_BTN, "expired"),
+                        ApprovalStatus::Approved => (BG_ACCENT, "approved"),
+                        ApprovalStatus::Executing => (BG_ACCENT, "executing"),
+                        ApprovalStatus::Pending => (BG_PILL, "pending"),
+                    };
+                    let mut top = Style::row();
+                    top.gap = Some(6.0);
+                    top.align = Some(ALIGN_CENTER);
+                    top.wrap = true;
+                    let header = b.div_box(
+                        Some(false),
+                        Some(&top),
+                        None,
+                        vec![
+                            build_badge(b, status_text.to_string(), badge_bg),
+                            styled_text_weighted(
+                                b,
+                                SharedString::from_owned(format!("{} {}", req.method, req.tool)),
+                                12.0,
+                                TEXT_PRIMARY,
+                                Some(WEIGHT_SEMIBOLD),
+                            ),
+                            styled_text(
+                                b,
+                                SharedString::from_owned(clip_chars(&req.summary, 80)),
+                                12.0,
+                                TEXT_MUTED,
+                            ),
+                        ],
+                    );
+                    let detail = if let Some(err) = &req.error {
+                        let code = err.get("code").and_then(Value::as_str).unwrap_or("error");
+                        let msg = err
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| compact_json(err, 140));
+                        styled_text(
+                            b,
+                            SharedString::from_owned(format!("[{code}] {msg}")),
+                            11.0,
+                            Hsla { h: 0.0, s: 0.85, l: 0.68, a: 1.0 },
+                        )
+                    } else if let Some(res) = &req.result {
+                        styled_text(
+                            b,
+                            SharedString::from_owned(format!("Result: {}", compact_json(res, 160))),
+                            11.0,
+                            TEXT_MUTED,
+                        )
+                    } else {
+                        styled_text(
+                            b,
+                            SharedString::from_owned(format!(
+                                "Decided by {}",
+                                req.decided_by.as_deref().unwrap_or("unknown")
+                            )),
+                            11.0,
+                            TEXT_MUTED,
+                        )
+                    };
+                    let mut item_st = Style::column();
+                    item_st.gap = Some(4.0);
+                    item_st.padding = Some([8.0, 10.0, 8.0, 10.0]);
+                    item_st.radius = Some(6.0);
+                    item_st.background = Some(BG_CARD_ALT);
+                    item_st.border = Some((1.0, BORDER_SUBTLE));
+                    hist_items.push(b.div_box(Some(true), Some(&item_st), None, vec![header, detail]));
+                }
+            }
+            let history_card = build_mcp_section(
+                b,
+                "Recent Decisions",
+                Some(SharedString::of("Last 6 decided requests (newest first).")),
+                hist_items,
+            );
+
+            let mut col_st = Style::column();
+            col_st.gap = Some(10.0);
+            b.div_box(Some(true), Some(&col_st), None, vec![pending_card, history_card])
+}
