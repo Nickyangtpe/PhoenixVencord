@@ -1170,7 +1170,7 @@ unsafe extern "C" fn handle_a11y_action_detour(
             // ComposerSubmit TypeId: 0xb49f_a654_50be_7f13, 0xa867_f8ac_3bfd_0108
             let mut qs_nodes: Vec<usize> = Vec::new();
             let mut cs_nodes: Vec<usize> = Vec::new();
-            let mut cs_view_ptrs: Vec<usize> = Vec::new();
+            let mut cs_view_entities: Vec<(u32, u32)> = Vec::new();
             let mut all_listeners_count = 0usize;
 
             if nodes_ptr != 0 && tree_len > 0 && tree_len < 200_000 {
@@ -1221,16 +1221,26 @@ unsafe extern "C" fn handle_a11y_action_detour(
                                 let method_ptr = if view_vt != 0 && is_readable(view_vt + 0x28, 8) {
                                     std::ptr::read_unaligned((view_vt + 0x28) as *const usize)
                                 } else { 0 };
-                                // Note: `words[0]` is `EntityId` / pointer slot for `ChatPaneView`;
-                                // also probe `obj + 0x10` for an inline `ChatPaneView` or `Entity<ChatPaneView>`.
-                                if words[0] != 0 && !cs_view_ptrs.contains(&words[0]) {
-                                    cs_view_ptrs.push(words[0]);
+                                // Verified via `cs_listener` (`0x5f66d10`) -> `0x5f15360` -> `0xb92fe40`:
+                                // `words[0]` is `rcx` (`self`) of `cs_listener`, which starts with
+                                // `WeakEntity<ChatPaneView>`: `+0x00` = `EntityId { slot: u32, gen: u32 }`,
+                                // `+0x08` = `Arc` weak control block pointer.
+                                let closure_ptr = words[0];
+                                let (eid_slot, eid_gen) = if closure_ptr != 0 && is_readable(closure_ptr, 8) {
+                                    let s = std::ptr::read_unaligned(closure_ptr as *const u32);
+                                    let g = std::ptr::read_unaligned((closure_ptr + 4) as *const u32);
+                                    (s, g)
+                                } else {
+                                    (0, 0)
+                                };
+                                if (eid_slot != 0 || eid_gen != 0)
+                                    && !cs_view_entities.contains(&(eid_slot, eid_gen))
+                                {
+                                    cs_view_entities.push((eid_slot, eid_gen));
                                 }
                                 crate::abi_log(format!(
-                                    "[ak-gpui] CS listener on node {node_id}: method_rva={:#x} view={:#x} view_vt={:#x} data=[{:#x}, {:#x}, {:#x}, {:#x}, {:#x}, {:#x}]",
+                                    "[ak-gpui] CS listener on node {node_id}: method_rva={:#x} view_eid=({eid_slot:#x}, {eid_gen:#x}) closure={closure_ptr:#x} data=[{:#x}, {:#x}, {:#x}, {:#x}, {:#x}, {:#x}]",
                                     method_ptr.saturating_sub(base),
-                                    words[0],
-                                    words[1],
                                     words[0],
                                     words[1],
                                     words[2],
@@ -1310,12 +1320,14 @@ unsafe extern "C" fn handle_a11y_action_detour(
                     }
                     PendingGpuiAction::ComposerSendText(ref text) => {
                         crate::abi_log(format!(
-                            "[ak-gpui] #{n}: ComposerSendText len={} cs_nodes={cs_nodes:?} view_slots={cs_view_ptrs:?}",
+                            "[ak-gpui] #{n}: ComposerSendText len={} cs_nodes={cs_nodes:?} view_eids={cs_view_entities:?}",
                             text.len()
                         ));
                         let mut injected = false;
-                        // Try resolving `Entity<RichTextState>` from `ChatPaneView + 0x1aa8` via
-                        // `EntityMap::lease` (`cx + 0x28`) and verifying `TypeId`.
+                        // Two-step lease verified via `cs_listener` (`0x5f66d10`) -> `0x5f15360` -> `0x617d51a`:
+                        // 1. Lease `ChatPaneView` using `EntityId` `(view_slot, view_gen)` from `closure + 0x00`.
+                        // 2. Read composer `RichTextState` `EntityId` at `ChatPaneView + 0x1aa8`.
+                        // 3. Restore lease flag, lease `RichTextState`, verify `TypeId`, call `replace_range`.
                         let entities_addr = (cx as usize) + 0x28;
                         let lease_flag_addr = entities_addr + 0x48;
                         if is_readable(lease_flag_addr, 8)
@@ -1329,36 +1341,66 @@ unsafe extern "C" fn handle_a11y_action_detour(
                                     std::mem::transmute(base + prof.rva_entity_map_lease);
                                 let replace_fn: RichTextReplaceRangeFn =
                                     std::mem::transmute(base + prof.rva_rich_text_replace_range);
-                                for &vp in &cs_view_ptrs {
-                                    if !is_readable(vp + CHAT_PANE_RICH_TEXT_ENTITY_OFFSET, 8) {
+                                for &(view_slot, view_gen) in &cs_view_entities {
+                                    let view_lr =
+                                        lease_fn(entities_addr as *mut c_void, view_slot, view_gen);
+                                    let rt_eid = if !view_lr.data.is_null()
+                                        && is_readable(
+                                            view_lr.data as usize + CHAT_PANE_RICH_TEXT_ENTITY_OFFSET,
+                                            8,
+                                        ) {
+                                        let s = std::ptr::read_unaligned(
+                                            (view_lr.data as usize
+                                                + CHAT_PANE_RICH_TEXT_ENTITY_OFFSET)
+                                                as *const u32,
+                                        );
+                                        let g = std::ptr::read_unaligned(
+                                            (view_lr.data as usize
+                                                + CHAT_PANE_RICH_TEXT_ENTITY_OFFSET
+                                                + 4)
+                                                as *const u32,
+                                        );
+                                        Some((s, g))
+                                    } else {
+                                        None
+                                    };
+                                    // Always restore lease flag before leasing the nested `RichTextState`.
+                                    std::ptr::write_unaligned(
+                                        lease_flag_addr as *mut u64,
+                                        saved_lease,
+                                    );
+                                    let Some((slot, gen)) = rt_eid else {
+                                        crate::abi_log(format!(
+                                            "[ak-gpui] ChatPaneView lease failed for view=({view_slot:#x},{view_gen:#x})"
+                                        ));
                                         continue;
-                                    }
-                                    let slot = std::ptr::read_unaligned(
-                                        (vp + CHAT_PANE_RICH_TEXT_ENTITY_OFFSET) as *const u32,
-                                    );
-                                    let gen = std::ptr::read_unaligned(
-                                        (vp + CHAT_PANE_RICH_TEXT_ENTITY_OFFSET + 4) as *const u32,
-                                    );
+                                    };
                                     if slot == 0 && gen == 0 {
                                         continue;
                                     }
                                     let lr = lease_fn(entities_addr as *mut c_void, slot, gen);
-                                    if !lr.data.is_null() && lr.vtable != 0 && is_readable(lr.vtable + 0x18, 8) {
+                                    if !lr.data.is_null()
+                                        && lr.vtable != 0
+                                        && is_readable(lr.vtable + 0x18, 8)
+                                    {
                                         let tid_fn: TypeIdSretFn = std::mem::transmute(
-                                            std::ptr::read_unaligned((lr.vtable + 0x18) as *const usize),
+                                            std::ptr::read_unaligned(
+                                                (lr.vtable + 0x18) as *const usize,
+                                            ),
                                         );
                                         let mut tid = [0u64; 2];
                                         tid_fn(&mut tid, lr.data);
                                         if tid[0] == RICH_TEXT_STATE_TYPE_ID.0
                                             && tid[1] == RICH_TEXT_STATE_TYPE_ID.1
                                         {
-                                            let cur_len = if is_readable(lr.data as usize + 0x40, 8) {
-                                                std::ptr::read_unaligned(
-                                                    (lr.data as usize + 0x40) as *const usize,
-                                                )
-                                            } else {
-                                                0
-                                            };
+                                            let cur_len =
+                                                if is_readable(lr.data as usize + 0x40, 8) {
+                                                    std::ptr::read_unaligned(
+                                                        (lr.data as usize + 0x40) as *const usize,
+                                                    )
+                                                } else {
+                                                    0
+                                                };
                                             replace_fn(
                                                 lr.data,
                                                 0,
@@ -1370,13 +1412,13 @@ unsafe extern "C" fn handle_a11y_action_detour(
                                             );
                                             injected = true;
                                             crate::abi_log(format!(
-                                                "[ak-gpui] injected {} bytes into RichTextState={:p} (prev_len={cur_len}, slot={slot}, gen={gen})",
+                                                "[ak-gpui] injected {} bytes into RichTextState={:p} (prev_len={cur_len}, view=({view_slot:#x},{view_gen:#x}), rt=({slot:#x},{gen:#x}))",
                                                 text.len(),
                                                 lr.data
                                             ));
                                         } else {
                                             crate::abi_log(format!(
-                                                "[ak-gpui] lease TypeId mismatch: ({:#x}, {:#x}) for slot={slot} gen={gen}",
+                                                "[ak-gpui] lease TypeId mismatch: ({:#x}, {:#x}) for rt=({slot:#x},{gen:#x})",
                                                 tid[0], tid[1]
                                             ));
                                         }

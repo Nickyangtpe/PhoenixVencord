@@ -229,3 +229,15 @@ Helper functions added to `crates/pv-loader/src/embedded/ui_accesskit.rs`:
   - Unit tests: `cargo test -p pv-loader -- --test-threads=1` -> **`106 passed, 0 failed`**.
   - Release build: `pv_loader.dll` (`4,967,936` bytes) synced to `local/PhoenixVencord-Beta/` and `local/iso-bundle/`.
   - Live `2.0.102170` (`local/phoenix-iso-test-102170/`): `ui_snapshot` returned `hook_installed: true`, `has_action_handler: true`, `update_count: 37`, `total_cached: 776`; `ui_action(click, rail-home)` returned `status: "ok"`, `changed: true` (`37 -> 38`). Isolated PIDs `12820`/`32356` stopped afterward.
+
+### 9. `ComposerSendText` `cs_listener` Capture Layout Fix (Observation + Patch)
+- **Disassembly (`Discord.exe` `2.0.101989`, Capstone bounded ranges)**:
+  - `cs_listener` (`0x05f6_6d10`): receives `self` in `rcx` (`rsi`), verifies the `chat::ComposerSubmit` `TypeId`, sets `[r9] = rsi + 0x20`, and calls `0x05f1_5360` with `rcx = rsi` and callback vtable `0x1491_75d8` (`fn[3] = 0x05fc_5de0` -> `jmp 0x0617_d51a`).
+  - `0x05f1_5360`: immediately calls `0x0b92_fe40` with `rdx = rcx` (`rsi`), which reads `Weak<...>` control block pointer at `[rdx + 0x08]`, confirming `rcx` starts with `WeakEntity<ChatPaneView>` (`+0x00` = `EntityId { slot: u32, gen: u32 }`, `+0x08` = `Arc` weak ptr).
+  - `submit_handler` (`0x0617_d51a`): leases `RichTextState` using `[rsi + 0x1aa8]` (`slot: u32`) and `[rsi + 0x1aac]` (`gen: u32`) via `EntityMap::lease` (`0x0b8e_d1a0`), checks `TypeId` against `RICH_TEXT_STATE_TYPE_ID`, and reads buffer pointer/len at `[r12 + 0x38]`/`[r12 + 0x40]`.
+- **Root cause of previous partial failure**: `ui_accesskit.rs` previously treated `words[0]` (the `cs_listener` closure pointer itself) as a raw `ChatPaneView*` instead of a pointer to `WeakEntity<ChatPaneView>`, so reading `words[0] + 0x1aa8` never yielded a valid `RichTextState` `(slot, gen)`.
+- **Fix**: updated `crates/pv-loader/src/embedded/ui_accesskit.rs` to read `(view_slot, view_gen)` from `closure_ptr + 0x00` and perform a two-step `EntityMap::lease`: (1) lease `ChatPaneView` to read `RichTextState` `EntityId` at `+0x1aa8`, restore the lease flag, then (2) lease `RichTextState`, verify `TypeId`, call `replace_range`, and restore the lease flag.
+- **Verification**:
+  - Unit tests: `cargo test -p pv-loader -- --test-threads=1` -> **`106 passed, 0 failed`**.
+  - Release build: `pv_loader.dll` (`4,968,448` bytes) synced to `local/PhoenixVencord-Beta/` and `local/iso-bundle/`.
+- **Unknown / pending**: live `ComposerSendText` test (sending a message to a user-designated safe test channel) and confirming whether `exit_code=0x65` (101) still occurs after this fix.
