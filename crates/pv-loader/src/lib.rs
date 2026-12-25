@@ -682,15 +682,31 @@ extern "system" fn worker(_param: *mut c_void) -> u32 {
 
 fn abi_log(msg: String) {
     ABI_LINES_TOTAL.fetch_add(1, Ordering::Relaxed);
+    let is_emb = msg.starts_with("[emb]");
     if let Ok(mut guard) = ABI_LINES.try_lock() {
         if guard.len() < ABI_LINES_CAP {
-            guard.push(msg);
+            guard.push(msg.clone());
         } else {
             let dropped = ABI_LINES_DROPPED.fetch_add(1, Ordering::Relaxed) + 1;
             if dropped.is_power_of_two() {
                 guard.push(format!(
                     "[log] queue full (cap={ABI_LINES_CAP}), dropped {dropped} line(s) total; increase drain rate or level thresholds"
                 ));
+            }
+        }
+    }
+    if is_emb {
+        if let Some(path) = std::env::var_os("PV_LOG") {
+            if !path.is_empty() {
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                {
+                    use std::io::Write;
+                    let _ = writeln!(f, "{msg}");
+                    let _ = f.flush();
+                }
             }
         }
     }

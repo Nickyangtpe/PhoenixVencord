@@ -227,13 +227,25 @@ unsafe extern "system" fn search_wnd_proc(
     let orig = SEARCH_ORIG_WNDPROC.load(Ordering::Acquire);
     if msg == WM_TIMER && wparam == ANIM_TIMER_ID {
         let now = now_ms();
-        if crate::embedded::gpui::take_anim_frame_request() {
+        let (need_frame, need_full) = crate::embedded::gpui::take_anim_frame_request();
+        if need_frame {
             ANIM_TIMER_LAST_REQUEST_MS.store(now, Ordering::Release);
             let tick = ANIM_TIMER_TICKS.fetch_add(1, Ordering::Relaxed) + 1;
             if tick <= 5 || tick % 60 == 0 {
-                crate::abi_log(format!("[emb] anim_timer tick #{tick} -> notify_redraw"));
+                crate::abi_log(format!(
+                    "[emb] anim_timer tick #{tick} -> {}",
+                    if need_full {
+                        "notify_redraw"
+                    } else {
+                        "notify_sidebar_only_redraw"
+                    }
+                ));
             }
-            notify_redraw();
+            if need_full {
+                notify_redraw();
+            } else {
+                crate::embedded::gpui::notify_sidebar_only_redraw();
+            }
         } else if now.saturating_sub(ANIM_TIMER_LAST_REQUEST_MS.load(Ordering::Acquire))
             >= ANIM_TIMER_IDLE_GRACE_MS
         {

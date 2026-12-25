@@ -1002,7 +1002,7 @@ fn extend_sidebar_list(list_ptr: usize) {
         }
     }
     if need_anim_redraw {
-        super::gpui::request_anim_frame();
+        super::gpui::request_sidebar_anim_frame();
     }
 
     if !LOGGED_ONCE.swap(true, Ordering::AcqRel) {

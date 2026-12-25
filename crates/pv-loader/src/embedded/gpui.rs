@@ -718,15 +718,17 @@ static ROOT_ENTITY: AtomicUsize = AtomicUsize::new(0);
 static SIDEBAR_ENTITY: AtomicUsize = AtomicUsize::new(0);
 static NOTIFY_BASE: AtomicUsize = AtomicUsize::new(0);
 static ANIM_FRAME_REQUESTED: AtomicBool = AtomicBool::new(false);
+static ANIM_FULL_REDRAW_REQUESTED: AtomicBool = AtomicBool::new(false);
 static ANIM_PUMP_START: AtomicUsize = AtomicUsize::new(0);
 
 pub fn register_anim_pump_start(f: fn()) {
     ANIM_PUMP_START.store(f as usize, Ordering::Release);
 }
 
-/// Schedules a redraw on the next frame via the main UI thread's `WM_TIMER`
-/// pump (outside GPUI's `render` pass), enabling smooth 60-120+ FPS animations.
+/// Schedules a full redraw on the next frame via the main UI thread's `WM_TIMER`
+/// pump (outside GPUI's `render` pass), enabling smooth 60 FPS animations.
 pub fn request_anim_frame() {
+    ANIM_FULL_REDRAW_REQUESTED.store(true, Ordering::Release);
     ANIM_FRAME_REQUESTED.store(true, Ordering::Release);
     let ptr = ANIM_PUMP_START.load(Ordering::Acquire);
     if ptr != 0 {
@@ -735,8 +737,22 @@ pub fn request_anim_frame() {
     }
 }
 
-pub fn take_anim_frame_request() -> bool {
-    ANIM_FRAME_REQUESTED.swap(false, Ordering::AcqRel)
+/// Schedules a sidebar-only redraw on the next frame so sidebar collapse/expand
+/// animations do not rebuild the entire Settings page every tick.
+pub fn request_sidebar_anim_frame() {
+    ANIM_FRAME_REQUESTED.store(true, Ordering::Release);
+    let ptr = ANIM_PUMP_START.load(Ordering::Acquire);
+    if ptr != 0 {
+        let f: fn() = unsafe { std::mem::transmute(ptr) };
+        f();
+    }
+}
+
+/// Returns `(needs_frame, needs_full_redraw)` and clears both flags.
+pub fn take_anim_frame_request() -> (bool, bool) {
+    let full = ANIM_FULL_REDRAW_REQUESTED.swap(false, Ordering::AcqRel);
+    let any = ANIM_FRAME_REQUESTED.swap(false, Ordering::AcqRel);
+    (any || full, full)
 }
 
 pub fn record_redraw_context(base: usize, cx: usize) {
