@@ -9,7 +9,10 @@
 //!   incoming `READY` Gateway dispatch so Phoenix unlocks its native `Experiments` and
 //!   `Developer Options` settings pages.
 
-use pv_core::{Event, EventKind, Host, Plugin, PluginMeta, SettingDef, SettingValue, Verdict};
+use pv_core::{
+    route_matches, Event, EventKind, Host, HttpMethod, Plugin, PluginMeta, SettingDef,
+    SettingValue, Verdict,
+};
 use serde_json::Value;
 
 const STAFF_FLAG: u64 = 1 << 0;
@@ -40,25 +43,42 @@ impl Plugin for Experiments {
         matches!(
             kind,
             EventKind::GatewayDispatch {
-                event_name: "READY"
+                event_name: "READY" | "USER_UPDATE"
             }
+        ) || matches!(
+            kind,
+            EventKind::RestResponse {
+                method: HttpMethod::Get,
+                route,
+                ..
+            } if route_matches("/users/@me", route)
         )
     }
 
     fn on_event(&self, host: &mut dyn Host, event: Event<'_>) -> Verdict {
-        let Event::GatewayDispatch {
-            event_name: "READY",
-            d,
-        } = event
-        else {
-            return Verdict::Pass;
-        };
-
         if !host.get_bool("enableStaffFlag", true) {
             return Verdict::Pass;
         }
 
-        let Some(user) = d.get_mut("user").and_then(Value::as_object_mut) else {
+        let user = match event {
+            Event::GatewayDispatch {
+                event_name: "READY",
+                d,
+            } => d.get_mut("user").and_then(Value::as_object_mut),
+            Event::GatewayDispatch {
+                event_name: "USER_UPDATE",
+                d,
+            } => d.as_object_mut(),
+            Event::RestResponse {
+                method: HttpMethod::Get,
+                route,
+                body: Some(body),
+                ..
+            } if route_matches("/users/@me", route) => body.as_object_mut(),
+            _ => return Verdict::Pass,
+        };
+
+        let Some(user) = user else {
             return Verdict::Pass;
         };
 
@@ -76,7 +96,7 @@ impl Plugin for Experiments {
                 Value::from(cur_pub | STAFF_FLAG),
             );
         }
-        host.log("info", "experiments: enabled STAFF flag on READY user");
+        host.log("info", "experiments: enabled STAFF flag on user payload");
         Verdict::Changed
     }
 }

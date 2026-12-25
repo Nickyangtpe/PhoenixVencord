@@ -59,6 +59,39 @@ fn clear_view_deny_in_channel(ch: &mut Value) -> bool {
     changed
 }
 
+fn ensure_everyone_view_channel(guild: &mut Value) -> bool {
+    let Some(guild_id) = guild.get("id").and_then(Value::as_str).map(str::to_string) else {
+        return false;
+    };
+    let Some(roles) = guild.get_mut("roles").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let mut changed = false;
+    for role in roles {
+        let Some(obj) = role.as_object_mut() else {
+            continue;
+        };
+        if obj.get("id").and_then(Value::as_str) != Some(guild_id.as_str()) {
+            continue;
+        }
+        let perms_val = match obj.get("permissions") {
+            Some(Value::String(s)) => s.parse::<u64>().ok(),
+            Some(Value::Number(n)) => n.as_u64(),
+            _ => None,
+        };
+        if let Some(perms) = perms_val {
+            if perms & VIEW_CHANNEL_BIT == 0 {
+                obj.insert(
+                    "permissions".to_string(),
+                    Value::String((perms | VIEW_CHANNEL_BIT).to_string()),
+                );
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 fn clear_in_channels_array(channels: &mut Value) -> bool {
     let Some(arr) = channels.as_array_mut() else {
         return false;
@@ -109,6 +142,9 @@ impl Plugin for ShowHiddenChannels {
                     };
                     let mut any = false;
                     for g in guilds {
+                        if ensure_everyone_view_channel(g) {
+                            any = true;
+                        }
                         if let Some(chs) = g.get_mut("channels") {
                             if clear_in_channels_array(chs) {
                                 any = true;
@@ -117,9 +153,15 @@ impl Plugin for ShowHiddenChannels {
                     }
                     any
                 }
-                "GUILD_CREATE" => d
-                    .get_mut("channels")
-                    .is_some_and(clear_in_channels_array),
+                "GUILD_CREATE" => {
+                    let mut any = ensure_everyone_view_channel(d);
+                    if let Some(chs) = d.get_mut("channels") {
+                        if clear_in_channels_array(chs) {
+                            any = true;
+                        }
+                    }
+                    any
+                }
                 "CHANNEL_CREATE" | "CHANNEL_UPDATE" => clear_view_deny_in_channel(d),
                 _ => false,
             },
@@ -147,6 +189,10 @@ mod tests {
         let chain = Chain::new(vec![Box::new(ShowHiddenChannels)]);
 
         let mut d = json!({
+            "id": "999",
+            "roles": [
+                { "id": "999", "permissions": "0" }
+            ],
             "channels": [{
                 "id": "10",
                 "permission_overwrites": [
@@ -156,6 +202,7 @@ mod tests {
         });
         let out = chain.run_dispatch(&mut host, "GUILD_CREATE", &mut d);
         assert_eq!(out, ChainOutcome::Changed);
+        assert_eq!(d["roles"][0]["permissions"], "1024");
         assert_eq!(d["channels"][0]["permission_overwrites"][0]["deny"], "0");
     }
 }

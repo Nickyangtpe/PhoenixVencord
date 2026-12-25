@@ -3,7 +3,10 @@
 //!
 //! Upstream Vencord reference: `../Vencord/src/plugins/noBlockedMessages/index.ts` (GPL-3.0-or-later).
 
-use pv_core::{Event, EventKind, Host, Plugin, PluginMeta, SettingDef, SettingValue, Verdict};
+use pv_core::{
+    route_matches, Event, EventKind, Host, HttpMethod, Plugin, PluginMeta, SettingDef,
+    SettingValue, Verdict,
+};
 use serde_json::{json, Value};
 
 static SETTINGS: &[SettingDef] = &[
@@ -68,14 +71,53 @@ impl Plugin for NoBlockedMessages {
             EventKind::GatewayDispatch {
                 event_name: "READY"
                     | "RELATIONSHIP_ADD"
+                    | "RELATIONSHIP_UPDATE"
                     | "RELATIONSHIP_REMOVE"
                     | "MESSAGE_CREATE"
                     | "MESSAGE_UPDATE"
             }
+        ) || matches!(
+            kind,
+            EventKind::RestResponse {
+                method: HttpMethod::Get,
+                route,
+                ..
+            } if route_matches("/channels/*/messages", route)
         )
     }
 
     fn on_event(&self, host: &mut dyn Host, event: Event<'_>) -> Verdict {
+        if let Event::RestResponse {
+            method: HttpMethod::Get,
+            route,
+            body: Some(body),
+            ..
+        } = event
+        {
+            if !route_matches("/channels/*/messages", route)
+                || !host.get_bool("ignoreMessages", false)
+            {
+                return Verdict::Pass;
+            }
+            let apply_ignored = host.get_bool("applyToIgnoredUsers", true);
+            let Some(arr) = body.as_array_mut() else {
+                return Verdict::Pass;
+            };
+            let before = arr.len();
+            arr.retain(|m| {
+                let Some(author_id) = m.pointer("/author/id").and_then(Value::as_str) else {
+                    return true;
+                };
+                !(in_list(host, "blocked_ids", author_id)
+                    || (apply_ignored && in_list(host, "ignored_ids", author_id)))
+            });
+            return if arr.len() != before {
+                Verdict::Changed
+            } else {
+                Verdict::Pass
+            };
+        }
+
         let Event::GatewayDispatch { event_name, d } = event else {
             return Verdict::Pass;
         };
@@ -106,7 +148,7 @@ impl Plugin for NoBlockedMessages {
                 }
                 Verdict::Pass
             }
-            "RELATIONSHIP_ADD" => {
+            "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => {
                 if let Some(id) = d
                     .get("id")
                     .or_else(|| d.get("user").and_then(|u| u.get("id")))

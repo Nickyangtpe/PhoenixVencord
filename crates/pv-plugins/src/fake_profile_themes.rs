@@ -86,20 +86,49 @@ impl Plugin for FakeProfileThemes {
             _ => return Verdict::Pass,
         };
         let nitro_first = host.get_bool("nitroFirst", true);
-        let Some(profile) = root.get_mut("user_profile").and_then(Value::as_object_mut) else {
-            return Verdict::Pass;
-        };
-        if nitro_first && profile.get("theme_colors").is_some_and(|v| !v.is_null()) {
+        let has_real_nitro_colors = root
+            .pointer("/user_profile/theme_colors")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty());
+        if nitro_first && has_real_nitro_colors {
             return Verdict::Pass;
         }
-        let Some(bio) = profile.get("bio").and_then(Value::as_str) else {
+        let bio_in_profile = root
+            .pointer("/user_profile/bio")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let bio_in_user = root
+            .pointer("/user/bio")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let Some((bio_from_profile, bio)) = bio_in_profile
+            .filter(|s| !s.is_empty())
+            .map(|s| (true, s))
+            .or_else(|| bio_in_user.filter(|s| !s.is_empty()).map(|s| (false, s)))
+        else {
             return Verdict::Pass;
         };
-        let Some((clean_bio, colors)) = decode_profile_theme(bio) else {
+        let Some((clean_bio, colors)) = decode_profile_theme(&bio) else {
             return Verdict::Pass;
         };
-        profile.insert("bio".to_string(), Value::String(clean_bio));
-        profile.insert("theme_colors".to_string(), json!(colors));
+        if bio_from_profile {
+            if let Some(profile) = root.get_mut("user_profile").and_then(Value::as_object_mut) {
+                profile.insert("bio".to_string(), Value::String(clean_bio));
+                profile.insert("theme_colors".to_string(), json!(colors));
+            }
+        } else {
+            if let Some(user) = root.get_mut("user").and_then(Value::as_object_mut) {
+                user.insert("bio".to_string(), Value::String(clean_bio));
+            }
+            if let Some(profile) = root.get_mut("user_profile").and_then(Value::as_object_mut) {
+                profile.insert("theme_colors".to_string(), json!(colors));
+            } else if let Some(obj) = root.as_object_mut() {
+                obj.insert(
+                    "user_profile".to_string(),
+                    json!({ "theme_colors": colors }),
+                );
+            }
+        }
         Verdict::Changed
     }
 }

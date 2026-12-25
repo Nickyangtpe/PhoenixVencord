@@ -18,7 +18,7 @@ use serde_json::Value;
 static SETTINGS: &[SettingDef] = &[SettingDef {
     key: "keepPaused",
     description: "Ensure INVITES_DISABLED stays present when patching guild features",
-    default: SettingValue::Bool(true),
+    default: SettingValue::Bool(false),
 }];
 
 static META: PluginMeta = PluginMeta {
@@ -80,9 +80,10 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn preserves_invites_disabled_on_guild_patch() {
+    fn preserves_invites_disabled_on_guild_patch_when_enabled() {
         let mut cfg = Config::default();
         cfg.set_enabled("pauseInvitesForever", true);
+        cfg.set_setting("pauseInvitesForever", "keepPaused", SettingValue::Bool(true));
         let mut state = HostState::new(cfg);
         let chain = Chain::new(vec![Box::new(PauseInvitesForever)]);
         let mut body = Some(json!({ "features": ["COMMUNITY"] }));
@@ -96,5 +97,24 @@ mod tests {
         assert_eq!(outcome, ChainOutcome::Changed);
         let feats = body.unwrap()["features"].as_array().unwrap().clone();
         assert!(feats.iter().any(|v| v.as_str() == Some("INVITES_DISABLED")));
+    }
+
+    #[test]
+    fn allows_unpausing_by_default() {
+        let mut cfg = Config::default();
+        cfg.set_enabled("pauseInvitesForever", true);
+        let mut state = HostState::new(cfg);
+        let chain = Chain::new(vec![Box::new(PauseInvitesForever)]);
+        let mut body = Some(json!({ "features": ["COMMUNITY"] }));
+        let outcome = chain.run_rest_request(
+            &mut state,
+            HttpMethod::Patch,
+            "/guilds/12345",
+            None,
+            &mut body,
+        );
+        assert_eq!(outcome, ChainOutcome::Pass);
+        let feats = body.unwrap()["features"].as_array().unwrap().clone();
+        assert!(!feats.iter().any(|v| v.as_str() == Some("INVITES_DISABLED")));
     }
 }

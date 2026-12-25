@@ -9,7 +9,7 @@ use serde_json::Value;
 static SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "listMode",
-        description: "Filter mode: Blacklist (hide listed) or Whitelist (only keep listed)",
+        description: "Filter mode: Whitelist (keep listed even if type is ignored) or Blacklist (hide listed)",
         default: SettingValue::String(String::new()),
     },
     SettingDef {
@@ -124,18 +124,8 @@ impl Plugin for IgnoreActivities {
         let before = arr.len();
         arr.retain(|act| {
             let act_type = act.get("type").and_then(Value::as_u64).unwrap_or(0);
-            let type_ignored = match act_type {
-                0 => ignore_playing,
-                1 => ignore_streaming,
-                2 => ignore_listening,
-                3 => ignore_watching,
-                5 => ignore_competing,
-                _ => false,
-            };
-            if type_ignored {
-                return false;
-            }
-            if filters.is_empty() {
+            // Never filter Custom Status (type 4).
+            if act_type == 4 {
                 return true;
             }
             let act_name = act
@@ -148,14 +138,25 @@ impl Plugin for IgnoreActivities {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            let matched = filters
-                .iter()
-                .any(|n| n == &act_name || (!act_id.is_empty() && n == &act_id));
-            if whitelist {
-                matched
-            } else {
-                !matched
+            let matched = !filters.is_empty()
+                && filters
+                    .iter()
+                    .any(|n| n == &act_name || (!act_id.is_empty() && n == &act_id));
+            if matched {
+                // Upstream Vencord `isActivityTypeIgnored`:
+                // - Whitelist: listed IDs/names are exempted from type filters.
+                // - Blacklist: listed IDs/names are always ignored.
+                return whitelist;
             }
+            let type_ignored = match act_type {
+                0 => ignore_playing,
+                1 => ignore_streaming,
+                2 => ignore_listening,
+                3 => ignore_watching,
+                5 => ignore_competing,
+                _ => false,
+            };
+            !type_ignored
         });
         if arr.len() != before {
             Verdict::Changed
@@ -223,5 +224,35 @@ mod tests {
         });
         assert_eq!(chain.run_send(&mut host, 3, &mut payload), ChainOutcome::Pass);
         assert_eq!(payload["d"]["activities"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn whitelist_exempts_listed_app_when_type_is_ignored() {
+        let mut cfg = Config::default();
+        cfg.set_enabled("ignoreActivities", true);
+        cfg.set_setting("ignoreActivities", "ignorePlaying", SettingValue::Bool(true));
+        cfg.set_setting(
+            "ignoreActivities",
+            "idsList",
+            SettingValue::String("12345".into()),
+        );
+        let mut host = HostState::new(cfg);
+        let chain = Chain::new(vec![Box::new(IgnoreActivities)]);
+
+        let mut payload = json!({
+            "op": 3,
+            "d": {
+                "activities": [
+                    { "name": "AllowedApp", "application_id": "12345", "type": 0 },
+                    { "name": "OtherGame", "application_id": "99999", "type": 0 },
+                    { "name": "My Status", "type": 4 }
+                ]
+            }
+        });
+        assert_eq!(chain.run_send(&mut host, 3, &mut payload), ChainOutcome::Changed);
+        let acts = payload["d"]["activities"].as_array().unwrap();
+        assert_eq!(acts.len(), 2);
+        assert_eq!(acts[0]["name"], "AllowedApp");
+        assert_eq!(acts[1]["name"], "My Status");
     }
 }
