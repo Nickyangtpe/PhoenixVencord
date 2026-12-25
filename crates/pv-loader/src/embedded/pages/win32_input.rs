@@ -1,0 +1,455 @@
+//! Win32 window subclass for text inputs, clipboard paste, and animation WM_TIMER pumping.
+
+use super::*;
+
+static SEARCH_SUBCLASS_HWND: AtomicUsize = AtomicUsize::new(0);
+static SEARCH_ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+static SEARCH_HIGH_SURROGATE: std::sync::atomic::AtomicU16 =
+    std::sync::atomic::AtomicU16::new(0);
+/// HWND the animation `WM_TIMER` is currently running on (0 = no timer).
+static ANIM_TIMER_HWND: AtomicUsize = AtomicUsize::new(0);
+static ANIM_TIMER_TICKS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static ANIM_TIMER_LAST_REQUEST_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
+const GWLP_WNDPROC: i32 = -4;
+const WM_KILLFOCUS: u32 = 0x0008;
+const WM_KEYDOWN: u32 = 0x0100;
+const WM_CHAR: u32 = 0x0102;
+const WM_TIMER: u32 = 0x0113;
+const WM_LBUTTONDOWN: u32 = 0x0201;
+const WM_RBUTTONDOWN: u32 = 0x0204;
+const ANIM_TIMER_ID: usize = 0x5056_414E;
+const ANIM_TIMER_INTERVAL_MS: u32 = 8; // ~120 Hz frame pump during active animations
+const ANIM_TIMER_IDLE_GRACE_MS: u64 = 220; // keep pumping while the next GPUI frame is pending
+const VK_RETURN: usize = 0x0D;
+const VK_ESCAPE: usize = 0x1B;
+const VK_CONTROL: i32 = 0x11;
+const VK_V: usize = 0x56;
+const CF_UNICODETEXT: u32 = 13;
+
+#[link(name = "user32")]
+extern "system" {
+    fn GetActiveWindow() -> *mut std::ffi::c_void;
+    fn GetForegroundWindow() -> *mut std::ffi::c_void;
+    fn SetWindowLongPtrW(
+        hwnd: *mut std::ffi::c_void,
+        n_index: i32,
+        new_long: isize,
+    ) -> isize;
+    fn CallWindowProcW(
+        prev: isize,
+        hwnd: *mut std::ffi::c_void,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize;
+    fn SetTimer(
+        hwnd: *mut std::ffi::c_void,
+        n_id_event: usize,
+        u_elapse: u32,
+        lp_timer_func: *const std::ffi::c_void,
+    ) -> usize;
+    fn KillTimer(hwnd: *mut std::ffi::c_void, u_id_event: usize) -> i32;
+    fn GetKeyState(n_virt_key: i32) -> i16;
+    fn OpenClipboard(hwnd: *mut std::ffi::c_void) -> i32;
+    fn GetClipboardData(format: u32) -> *mut std::ffi::c_void;
+    fn CloseClipboard() -> i32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GlobalLock(hmem: *mut std::ffi::c_void) -> *const u16;
+    fn GlobalUnlock(hmem: *mut std::ffi::c_void) -> i32;
+}
+
+#[link(name = "winmm")]
+extern "system" {
+    fn timeBeginPeriod(u_period: u32) -> u32;
+    fn timeEndPeriod(u_period: u32) -> u32;
+}
+
+unsafe fn read_clipboard_text() -> Option<String> {
+    if OpenClipboard(std::ptr::null_mut()) == 0 {
+        return None;
+    }
+    let h = GetClipboardData(CF_UNICODETEXT);
+    let out = if !h.is_null() {
+        let ptr = GlobalLock(h);
+        if !ptr.is_null() {
+            let mut len = 0usize;
+            while *ptr.add(len) != 0 && len < 4096 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(ptr, len);
+            let s = String::from_utf16_lossy(slice);
+            GlobalUnlock(h);
+            Some(s)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    CloseClipboard();
+    out
+}
+
+fn append_search_char(ch: char) {
+    if let Ok(mut q) = PLUGIN_SEARCH_QUERY.lock() {
+        if q.chars().count() < 120 {
+            q.push(ch);
+        }
+    }
+}
+
+fn append_mcp_phrase_char(ch: char) {
+    if let Ok(mut q) = MCP_APPROVE_PHRASE.lock() {
+        if q.chars().count() < 16 && !ch.is_control() {
+            q.push(ch.to_ascii_uppercase());
+        }
+    }
+}
+
+fn paste_into_search(clip: &str) {
+    if let Ok(mut q) = PLUGIN_SEARCH_QUERY.lock() {
+        for ch in clip.chars() {
+            if !ch.is_control() && q.chars().count() < 120 {
+                q.push(ch);
+            }
+        }
+    }
+}
+
+fn paste_into_mcp_phrase(clip: &str) {
+    if let Ok(mut q) = MCP_APPROVE_PHRASE.lock() {
+        for ch in clip.chars() {
+            if !ch.is_control() && q.chars().count() < 16 {
+                q.push(ch.to_ascii_uppercase());
+            }
+        }
+    }
+}
+
+fn append_mcp_scope_char(ch: char) {
+    if ch.is_ascii_digit() {
+        if let Ok(mut q) = MCP_SCOPE_INPUT.lock() {
+            if q.len() < 24 {
+                q.push(ch);
+            }
+        }
+    }
+}
+
+fn paste_into_mcp_scope(clip: &str) {
+    if let Ok(mut q) = MCP_SCOPE_INPUT.lock() {
+        for ch in clip.chars() {
+            if ch.is_ascii_digit() && q.len() < 24 {
+                q.push(ch);
+            }
+        }
+    }
+}
+
+pub(super) fn current_mcp_scope_input() -> String {
+    MCP_SCOPE_INPUT
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default()
+}
+
+pub(super) fn unfocus_text_inputs() {
+    PLUGIN_SEARCH_FOCUSED.store(false, Ordering::Release);
+    MCP_PHRASE_FOCUSED.store(false, Ordering::Release);
+    MCP_SCOPE_INPUT_FOCUSED.store(false, Ordering::Release);
+    if let Ok(mut g) = FOCUSED_PLUGIN_STR_IDX.lock() {
+        *g = None;
+    }
+    SEARCH_HIGH_SURROGATE.store(0, Ordering::Release);
+}
+
+pub(super) fn current_focused_plugin_str_idx() -> Option<usize> {
+    FOCUSED_PLUGIN_STR_IDX.lock().ok().and_then(|g| *g)
+}
+
+fn mutate_focused_plugin_string(f: impl FnOnce(&mut String)) {
+    let Some(s_idx) = current_focused_plugin_str_idx() else {
+        return;
+    };
+    let Some(p_idx) = SELECTED_PLUGIN.lock().ok().and_then(|g| *g) else {
+        return;
+    };
+    let plugins = plugin_chain().plugins();
+    let Some(plugin) = plugins.get(p_idx) else {
+        return;
+    };
+    let meta = plugin.meta();
+    let Some(def) = meta.settings.get(s_idx) else {
+        return;
+    };
+    let SettingValue::String(default_s) = &def.default else {
+        return;
+    };
+    if let Ok(mut host) = host_state().lock() {
+        let mut cur = host
+            .config
+            .plugins
+            .get(meta.id)
+            .and_then(|p| p.settings.get(def.key))
+            .and_then(|v| v.as_str())
+            .unwrap_or(default_s.as_str())
+            .to_string();
+        f(&mut cur);
+        host.config
+            .set_setting(meta.id, def.key, SettingValue::String(cur));
+        if meta.id == "messageLogger" {
+            crate::embedded::message_logger_ui::sync_config_from_host(&host.config);
+        }
+    }
+    if plugin.setting_restart_needed(def.key) {
+        RESTART_REQUIRED.store(true, Ordering::Release);
+    }
+    save_config_to_env();
+}
+
+unsafe extern "system" fn search_wnd_proc(
+    hwnd: *mut std::ffi::c_void,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    let orig = SEARCH_ORIG_WNDPROC.load(Ordering::Acquire);
+    if msg == WM_TIMER && wparam == ANIM_TIMER_ID {
+        let now = now_ms();
+        if crate::embedded::gpui::take_anim_frame_request() {
+            ANIM_TIMER_LAST_REQUEST_MS.store(now, Ordering::Release);
+            let tick = ANIM_TIMER_TICKS.fetch_add(1, Ordering::Relaxed) + 1;
+            if tick <= 5 || tick % 60 == 0 {
+                crate::abi_log(format!("[emb] anim_timer tick #{tick} -> notify_redraw"));
+            }
+            notify_redraw();
+        } else if now.saturating_sub(ANIM_TIMER_LAST_REQUEST_MS.load(Ordering::Acquire))
+            >= ANIM_TIMER_IDLE_GRACE_MS
+        {
+            // Only stop after an idle grace period: a GPUI render may still be
+            // in flight and only request the next animation frame once it ends.
+            let _ = KillTimer(hwnd, ANIM_TIMER_ID);
+            if ANIM_TIMER_HWND
+                .compare_exchange(hwnd as usize, 0, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                timeEndPeriod(1);
+            }
+        }
+        return 0;
+    }
+
+    let search_focused = PLUGIN_SEARCH_FOCUSED.load(Ordering::Acquire);
+    let mcp_focused = MCP_PHRASE_FOCUSED.load(Ordering::Acquire);
+    let scope_focused = MCP_SCOPE_INPUT_FOCUSED.load(Ordering::Acquire);
+    let plugin_str_focused = current_focused_plugin_str_idx().is_some();
+    if !search_focused && !mcp_focused && !scope_focused && !plugin_str_focused {
+        return if orig != 0 {
+            CallWindowProcW(orig, hwnd, msg, wparam, lparam)
+        } else {
+            0
+        };
+    }
+
+    match msg {
+        WM_KILLFOCUS | WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
+            unfocus_text_inputs();
+            notify_redraw();
+        }
+        WM_KEYDOWN => {
+            if wparam == VK_ESCAPE || wparam == VK_RETURN {
+                unfocus_text_inputs();
+                notify_redraw();
+                return 0;
+            }
+            if wparam == VK_V && GetKeyState(VK_CONTROL) < 0 {
+                if let Some(clip) = read_clipboard_text() {
+                    if plugin_str_focused {
+                        mutate_focused_plugin_string(|s| {
+                            for ch in clip.chars() {
+                                if !ch.is_control() && s.chars().count() < 512 {
+                                    s.push(ch);
+                                }
+                            }
+                        });
+                    } else if search_focused {
+                        paste_into_search(&clip);
+                    } else if scope_focused {
+                        paste_into_mcp_scope(&clip);
+                    } else {
+                        paste_into_mcp_phrase(&clip);
+                    }
+                    notify_redraw();
+                }
+                return 0;
+            }
+        }
+        WM_CHAR => {
+            let code = wparam as u32;
+            if code == 0x08 {
+                SEARCH_HIGH_SURROGATE.store(0, Ordering::Release);
+                if plugin_str_focused {
+                    mutate_focused_plugin_string(|s| {
+                        s.pop();
+                    });
+                } else if search_focused {
+                    if let Ok(mut q) = PLUGIN_SEARCH_QUERY.lock() {
+                        q.pop();
+                    }
+                } else if scope_focused {
+                    if let Ok(mut q) = MCP_SCOPE_INPUT.lock() {
+                        q.pop();
+                    }
+                } else if let Ok(mut q) = MCP_APPROVE_PHRASE.lock() {
+                    q.pop();
+                }
+                notify_redraw();
+                return 0;
+            }
+            if code == 0x0D || code == 0x1B || code < 0x20 || code == 0x7F {
+                return 0;
+            }
+            if scope_focused {
+                if let Some(ch) = char::from_u32(code) {
+                    append_mcp_scope_char(ch);
+                    notify_redraw();
+                }
+                return 0;
+            }
+            if !search_focused && !plugin_str_focused {
+                if let Some(ch) = char::from_u32(code) {
+                    append_mcp_phrase_char(ch);
+                    notify_redraw();
+                }
+                return 0;
+            }
+            let unit = code as u16;
+            if (0xD800..=0xDBFF).contains(&unit) {
+                SEARCH_HIGH_SURROGATE.store(unit, Ordering::Release);
+                return 0;
+            }
+            let ch_opt = if (0xDC00..=0xDFFF).contains(&unit) {
+                let hi = SEARCH_HIGH_SURROGATE.swap(0, Ordering::AcqRel);
+                if (0xD800..=0xDBFF).contains(&hi) {
+                    let cp = 0x10000 + (((hi as u32 - 0xD800) << 10) | (unit as u32 - 0xDC00));
+                    char::from_u32(cp)
+                } else {
+                    None
+                }
+            } else {
+                SEARCH_HIGH_SURROGATE.store(0, Ordering::Release);
+                char::from_u32(code)
+            };
+            if let Some(ch) = ch_opt {
+                if plugin_str_focused {
+                    mutate_focused_plugin_string(|s| {
+                        if s.chars().count() < 512 {
+                            s.push(ch);
+                        }
+                    });
+                } else {
+                    append_search_char(ch);
+                }
+                notify_redraw();
+            }
+            return 0;
+        }
+        _ => {}
+    }
+
+    if orig != 0 {
+        CallWindowProcW(orig, hwnd, msg, wparam, lparam)
+    } else {
+        0
+    }
+}
+
+pub(super) fn start_anim_timer_on_ui_thread() {
+    let hwnd_addr = ensure_search_wndproc_installed();
+    if hwnd_addr == 0 {
+        return;
+    }
+    ANIM_TIMER_LAST_REQUEST_MS.store(now_ms(), Ordering::Release);
+    let prev = ANIM_TIMER_HWND.load(Ordering::Acquire);
+    if prev == hwnd_addr {
+        return;
+    }
+    if prev != 0 {
+        // Ensure the previous window's timer is gone before moving the pump.
+        ANIM_TIMER_HWND.store(0, Ordering::Release);
+    }
+    unsafe {
+        if prev != 0 {
+            KillTimer(prev as *mut std::ffi::c_void, ANIM_TIMER_ID);
+        } else {
+            timeBeginPeriod(1);
+        }
+        let ok = SetTimer(
+            hwnd_addr as *mut std::ffi::c_void,
+            ANIM_TIMER_ID,
+            ANIM_TIMER_INTERVAL_MS,
+            std::ptr::null(),
+        );
+        if ok == 0 {
+            timeEndPeriod(1);
+        } else {
+            ANIM_TIMER_HWND.store(hwnd_addr, Ordering::Release);
+        }
+    }
+}
+
+pub(super) fn ensure_search_wndproc_installed() -> usize {
+    unsafe {
+        let mut hwnd = GetActiveWindow();
+        if hwnd.is_null() {
+            hwnd = GetForegroundWindow();
+        }
+        if hwnd.is_null() {
+            return 0;
+        }
+        let hwnd_addr = hwnd as usize;
+        let stored = SEARCH_SUBCLASS_HWND.load(Ordering::Acquire);
+        if stored == hwnd_addr {
+            return hwnd_addr;
+        }
+        if stored != 0 {
+            // The active window changed (e.g. a new Discord window). Restore the
+            // old window procedure and move the subclass/timer to the new HWND.
+            let timer_hwnd = ANIM_TIMER_HWND.swap(0, Ordering::AcqRel);
+            if timer_hwnd != 0 {
+                KillTimer(timer_hwnd as *mut std::ffi::c_void, ANIM_TIMER_ID);
+                timeEndPeriod(1);
+            }
+            let old_orig = SEARCH_ORIG_WNDPROC.load(Ordering::Acquire);
+            if old_orig != 0 {
+                SetWindowLongPtrW(stored as *mut std::ffi::c_void, GWLP_WNDPROC, old_orig);
+            }
+            SEARCH_ORIG_WNDPROC.store(0, Ordering::Release);
+            SEARCH_SUBCLASS_HWND.store(0, Ordering::Release);
+        }
+        let prev = SetWindowLongPtrW(
+            hwnd,
+            GWLP_WNDPROC,
+            search_wnd_proc as *const () as usize as isize,
+        );
+        if prev != 0 {
+            SEARCH_ORIG_WNDPROC.store(prev, Ordering::Release);
+            SEARCH_SUBCLASS_HWND.store(hwnd_addr, Ordering::Release);
+            hwnd_addr
+        } else {
+            SEARCH_SUBCLASS_HWND.store(0, Ordering::Release);
+            0
+        }
+    }
+}
