@@ -85,6 +85,16 @@ impl VencordPage {
         }
     }
 
+    /// Fixed Discord `menu_icon` enum index when no standard client sidebar row
+    /// carries the right icon (`icons/PuzzlePiece.svg` = `513` on `2.0.101652`,
+    /// `2.0.101989`, and `2.0.102170`).
+    pub const fn fixed_icon(self) -> Option<u16> {
+        match self {
+            VencordPage::Plugins => Some(513),
+            _ => None,
+        }
+    }
+
     /// Preferred client page numbers whose sidebar icon best matches each entry.
     pub const fn icon_priorities(self) -> &'static [u8] {
         match self {

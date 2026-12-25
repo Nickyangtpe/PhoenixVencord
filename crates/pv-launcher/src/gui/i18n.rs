@@ -1966,4 +1966,94 @@ impl Lang {
             Self::En => "custom",
         }
     }
+
+    pub fn toast_removed_from_list(self) -> &'static str {
+        match self {
+            Self::ZhTw => "已從安裝列表移除",
+            Self::ZhCn => "已从安装列表移除",
+            Self::Ja => "一覧から削除しました",
+            Self::Ko => "목록에서 제거했습니다",
+            Self::De => "Aus der Liste entfernt",
+            Self::Fr => "Retiré de la liste",
+            Self::Es => "Eliminado de la lista",
+            Self::PtBr => "Removido da lista",
+            Self::Ru => "Удалено из списка",
+            Self::En => "Removed from list",
+        }
+    }
+
+    pub fn dlg_pick_install_title(self) -> &'static str {
+        match self {
+            Self::ZhTw => "新增安裝路徑",
+            Self::ZhCn => "添加安装路径",
+            Self::Ja => "インストールパスを追加",
+            Self::Ko => "설치 위치 추가",
+            Self::De => "Installationspfad hinzufügen",
+            Self::Fr => "Ajouter un emplacement d'installation",
+            Self::Es => "Añadir ubicación de instalación",
+            Self::PtBr => "Adicionar local de instalação",
+            Self::Ru => "Добавить путь установки",
+            Self::En => "Add Installation Path",
+        }
+    }
+
+    pub fn dlg_pick_install_msg(self) -> &'static str {
+        match self {
+            Self::ZhTw => "可從以下自動掃描到的路徑直接加入，或手動瀏覽選擇其他資料夾。",
+            Self::ZhCn => "可从以下自动扫描到的路径直接添加，或手动浏览选择其他文件夹。",
+            Self::Ja => "自動検出されたパスから選択するか、手動でフォルダーを参照できます。",
+            Self::Ko => "자동으로 감지된 경로를 선택하거나 직접 폴더를 찾아 추가하세요.",
+            Self::De => "Wählen Sie einen automatisch erkannten Pfad oder durchsuchen Sie manuell nach einem Ordner.",
+            Self::Fr => "Sélectionnez un chemin détecté automatiquement ou parcourez manuellement un dossier.",
+            Self::Es => "Selecciona una ruta detectada automáticamente o busca manualmente una carpeta.",
+            Self::PtBr => "Selecione um caminho detectado automaticamente ou procure manualmente uma pasta.",
+            Self::Ru => "Выберите автоматически найденный путь или укажите папку вручную.",
+            Self::En => "Pick a detected installation below or browse manually for another path.",
+        }
+    }
+
+    pub fn browse_manual_btn(self) -> &'static str {
+        match self {
+            Self::ZhTw => "手動瀏覽…",
+            Self::ZhCn => "手动浏览…",
+            Self::Ja => "手動で参照…",
+            Self::Ko => "직접 찾기…",
+            Self::De => "Manuell suchen…",
+            Self::Fr => "Parcourir…",
+            Self::Es => "Examinar…",
+            Self::PtBr => "Procurar…",
+            Self::Ru => "Обзор…",
+            Self::En => "Browse manually…",
+        }
+    }
+
+    pub fn show_all_hidden_btn(self) -> &'static str {
+        match self {
+            Self::ZhTw => "顯示已隱藏項目",
+            Self::ZhCn => "显示已隐藏项",
+            Self::Ja => "非表示項目を表示",
+            Self::Ko => "숨긴 항목 표시",
+            Self::De => "Ausgeblendete zeigen",
+            Self::Fr => "Afficher masqués",
+            Self::Es => "Mostrar ocultos",
+            Self::PtBr => "Mostrar ocultos",
+            Self::Ru => "Показать скрытые",
+            Self::En => "Show hidden",
+        }
+    }
+
+    pub fn picker_empty_scanned(self) -> &'static str {
+        match self {
+            Self::ZhTw => "沒有未加入的已掃描路徑，請使用「手動瀏覽…」選擇。",
+            Self::ZhCn => "没有未添加的已扫描路径，请使用“手动浏览…”选择。",
+            Self::Ja => "追加可能な検出済みパスはありません。「手動で参照…」を使用してください。",
+            Self::Ko => "추가할 수 있는 감지된 경로가 없습니다. '직접 찾기…'를 사용하세요.",
+            Self::De => "Keine weiteren erkannten Pfade verfügbar. Bitte „Manuell suchen…“ verwenden.",
+            Self::Fr => "Aucun autre chemin détecté. Utilisez « Parcourir… ».",
+            Self::Es => "No hay más rutas detectadas. Usa «Examinar…».",
+            Self::PtBr => "Nenhum outro caminho detectado. Use «Procurar…».",
+            Self::Ru => "Нет других найденных путей. Используйте «Обзор…».",
+            Self::En => "No additional scanned paths available. Use \"Browse manually…\".",
+        }
+    }
 }

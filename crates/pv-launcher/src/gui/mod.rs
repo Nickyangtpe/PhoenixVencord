@@ -22,11 +22,12 @@ use crate::discovery::{
     discover_isolated_under, discover_official_discord_roots, normalize_discord_root,
 };
 use crate::{
-    check_bundle_status, create_isolated_copy, create_isolated_standalone, default_discord_dir,
-    default_installed_dir, delete_isolated_copy, discover_phoenix_under, install_bundle,
-    install_installed_edition, is_allowed_phoenix_exe, is_dir_empty, is_isolated_local_exe,
-    load_custom_paths, load_registered_isolated_paths, repair_installed_edition,
-    repair_isolated_bundle, resolve_isolated_root, restore_non_phoenix_default, save_custom_path,
+    check_bundle_status, clear_hidden_paths, create_isolated_copy, create_isolated_standalone,
+    default_discord_dir, default_installed_dir, delete_isolated_copy, discover_phoenix_under,
+    install_bundle, install_installed_edition, is_allowed_phoenix_exe, is_dir_empty,
+    is_isolated_local_exe, load_custom_paths, load_hidden_paths, load_registered_isolated_paths,
+    remove_custom_path, remove_hidden_path, repair_installed_edition, repair_isolated_bundle,
+    resolve_isolated_root, restore_non_phoenix_default, save_custom_path, save_hidden_path,
     uninstall_bundle, BundleStatus, ISOLATED_MARKER,
 };
 use gfx::{Canvas, GdiPlus, RectF, ALIGN_CENTER, ALIGN_FAR, ALIGN_NEAR};
@@ -351,6 +352,7 @@ enum HitId {
     AddCustom,
     Refresh,
     InstallRow(usize),
+    InstallRemove(usize),
     ActionPrimary,
     ActionUpdate,
     ActionRepair,
@@ -372,6 +374,9 @@ enum HitId {
     DialogCreateIsoDefault,
     DialogCreateIsoCustom,
     DialogDeleteIsolatedConfirm,
+    DialogPickScanned(usize),
+    DialogBrowseManual,
+    DialogShowHidden,
     DialogCancel,
     DialogCopyError,
 }
@@ -390,6 +395,13 @@ enum DialogKind {
     ConfirmRestoreNonPhoenix,
     ConfirmCreateIsolated,
     ConfirmDeleteIsolated,
+    PickInstallPath,
+}
+
+#[derive(Clone)]
+struct ScannedCandidate {
+    name: String,
+    exe: PathBuf,
 }
 
 struct HitBox {
@@ -435,7 +447,9 @@ struct AppState {
     op_log_start: usize,
     spinner_angle: f32,
     installs: Vec<InstallEntry>,
+    scanned_candidates: Vec<ScannedCandidate>,
     custom_paths: Vec<PathBuf>,
+    hidden_paths: Vec<PathBuf>,
     selected: usize,
     scroll_y: f32,
     log_scroll_y: f32,
@@ -588,7 +602,9 @@ impl AppState {
             op_log_start: 0,
             spinner_angle: 0.0,
             installs: Vec::new(),
+            scanned_candidates: Vec::new(),
             custom_paths: load_custom_paths(),
+            hidden_paths: load_hidden_paths(),
             selected: 0,
             scroll_y: 0.0,
             log_scroll_y: 0.0,
@@ -623,8 +639,10 @@ impl AppState {
         let running = query_running_exes();
 
         let mut entries = Vec::new();
+        let mut scanned = Vec::new();
         let mut seen = Vec::<String>::new();
         let lang = self.lang;
+        let hidden = self.hidden_paths.clone();
         let mut push_entry = |exe: PathBuf, version: String, is_local: bool, root_override: Option<PathBuf>| {
             let key = exe.to_string_lossy().to_ascii_lowercase();
             if seen.contains(&key) {
@@ -632,6 +650,16 @@ impl AppState {
             }
             seen.push(key.clone());
             let name = lang.install_display_name(&version, is_local);
+            scanned.push(ScannedCandidate {
+                name: name.clone(),
+                exe: exe.clone(),
+            });
+            if hidden
+                .iter()
+                .any(|h| h.to_string_lossy().to_ascii_lowercase() == key)
+            {
+                return;
+            }
             let bundle_status = if is_local {
                 resolve_isolated_root(&exe)
                     .map(|r| check_bundle_status(&src, &r.join("pv-bundle"), None, true))
@@ -698,6 +726,7 @@ impl AppState {
 
         let count = entries.len();
         self.installs = entries;
+        self.scanned_candidates = scanned;
         if let Some(prev) = prev_exe {
             if let Some(idx) = self.installs.iter().position(|e| e.exe == prev) {
                 self.selected = idx;
@@ -1200,66 +1229,131 @@ impl AppState {
     }
 
     fn launch_selected(&mut self) {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
         if let Some(entry) = self.installs.get(self.selected).cloned() {
             if entry.is_local {
-                // Isolated copy: look for Launch-Isolated.cmd in parent or grandparent
-                let iso_cmd = entry
-                    .exe
-                    .parent()
-                    .and_then(|p| p.parent())
-                    .map(|p| p.join("Launch-Isolated.cmd"))
-                    .filter(|p| p.is_file());
-                if let Some(cmd) = iso_cmd {
-                    let work_dir = cmd.parent().unwrap_or_else(|| Path::new("."));
-                    match std::process::Command::new("cmd.exe")
-                        .arg("/C")
-                        .arg(&cmd)
-                        .current_dir(work_dir)
-                        .spawn()
-                    {
-                        Ok(child) => {
-                            log_store::push(
-                                LogLevel::Info,
-                                "launch",
-                                self.lang.log_launched_isolated(child.id()),
-                            );
-                            self.show_toast(self.lang.toast_launched_pid(child.id(), true));
-                            return;
+                let iso_root = resolve_isolated_root(&entry.exe).or_else(|| {
+                    entry
+                        .exe
+                        .parent()
+                        .and_then(|p| p.parent())
+                        .map(Path::to_path_buf)
+                });
+                if let Some(root) = iso_root {
+                    let bundle_dir = root.join("pv-bundle");
+                    let inject_exe = bundle_dir.join("pv-inject.exe");
+                    let loader_dll = bundle_dir.join("pv_loader.dll");
+                    let target_exe = entry
+                        .exe
+                        .parent()
+                        .and_then(pv_shim::phoenix_runtime_exe)
+                        .unwrap_or_else(|| entry.exe.clone());
+                    let spawned = if inject_exe.is_file() && loader_dll.is_file() {
+                        Some(
+                            std::process::Command::new(&inject_exe)
+                                .arg(&target_exe)
+                                .arg(&loader_dll)
+                                .args(["--", "--no-store", "--secrets", "file"])
+                                .env("PV_MODE", "net-active")
+                                .env("PV_CONFIG", bundle_dir.join("config.toml"))
+                                .env("PV_LOG", bundle_dir.join("pv-loader.log"))
+                                .current_dir(&root)
+                                .creation_flags(CREATE_NO_WINDOW)
+                                .spawn(),
+                        )
+                    } else {
+                        let iso_cmd = root.join("Launch-Isolated.cmd");
+                        if iso_cmd.is_file() {
+                            Some(
+                                std::process::Command::new("cmd.exe")
+                                    .arg("/C")
+                                    .arg(&iso_cmd)
+                                    .current_dir(&root)
+                                    .creation_flags(CREATE_NO_WINDOW)
+                                    .spawn(),
+                            )
+                        } else {
+                            None
                         }
-                        Err(e) => {
-                            log_store::push(
-                                LogLevel::Error,
-                                "launch",
-                                self.lang.log_isolated_launch_failed(&e.to_string()),
-                            );
-                            self.dialog = Some(DialogState {
-                                title: self.lang.err_launch_title().into(),
-                                message: self.lang.err_launch_msg().into(),
-                                details: e.to_string(),
-                                is_error: true,
-                                is_success: false,
-                                kind: DialogKind::Info,
-                                pending_op: None,
-                            });
-                            return;
+                    };
+                    if let Some(res) = spawned {
+                        match res {
+                            Ok(child) => {
+                                log_store::push(
+                                    LogLevel::Info,
+                                    "launch",
+                                    self.lang.log_launched_isolated(child.id()),
+                                );
+                                self.show_toast(self.lang.toast_launched_pid(child.id(), true));
+                                return;
+                            }
+                            Err(e) => {
+                                log_store::push(
+                                    LogLevel::Error,
+                                    "launch",
+                                    self.lang.log_isolated_launch_failed(&e.to_string()),
+                                );
+                                self.dialog = Some(DialogState {
+                                    title: self.lang.err_launch_title().into(),
+                                    message: self.lang.err_launch_msg().into(),
+                                    details: e.to_string(),
+                                    is_error: true,
+                                    is_success: false,
+                                    kind: DialogKind::Info,
+                                    pending_op: None,
+                                });
+                                return;
+                            }
                         }
                     }
                 }
             }
         }
+
         let Some(dest) = default_installed_dir() else {
             self.show_toast(self.lang.err_localappdata_missing());
             return;
         };
-        let cmd = dest.join("Launch-PhoenixVencord.cmd");
-        if !cmd.is_file() {
+        let inject_exe = dest.join("pv-inject.exe");
+        let loader_dll = dest.join("pv_loader.dll");
+        if !inject_exe.is_file() || !loader_dll.is_file() {
             self.show_toast(self.lang.toast_not_installed_yet());
             return;
         }
-        match std::process::Command::new("cmd.exe")
-            .arg("/C")
-            .arg(&cmd)
+        let target_exe = self
+            .installs
+            .get(self.selected)
+            .filter(|e| !e.is_local)
+            .map(|e| {
+                e.exe
+                    .parent()
+                    .and_then(pv_shim::phoenix_runtime_exe)
+                    .unwrap_or_else(|| e.exe.clone())
+            })
+            .or_else(|| {
+                default_discord_dir().and_then(|d| {
+                    discover_phoenix_under(&d)
+                        .into_iter()
+                        .rev()
+                        .map(|i| i.exe)
+                        .next()
+                })
+            });
+        let Some(phoenix_exe) = target_exe else {
+            self.show_toast(self.lang.toast_not_installed_yet());
+            return;
+        };
+        match std::process::Command::new(&inject_exe)
+            .arg(&phoenix_exe)
+            .arg(&loader_dll)
+            .arg("--")
+            .env("PV_MODE", "net-active")
+            .env("PV_CONFIG", dest.join("config.toml"))
+            .env("PV_LOG", dest.join("pv-loader.log"))
             .current_dir(&dest)
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
         {
             Ok(child) => {
@@ -1347,6 +1441,10 @@ impl AppState {
             });
             return;
         }
+        let key = candidate.to_string_lossy().to_ascii_lowercase();
+        self.hidden_paths
+            .retain(|p| p.to_string_lossy().to_ascii_lowercase() != key);
+        remove_hidden_path(&candidate);
         if !self.custom_paths.contains(&candidate) {
             self.custom_paths.push(candidate.clone());
         }
@@ -1356,6 +1454,58 @@ impl AppState {
             self.selected = idx;
         }
         self.show_toast(self.lang.toast_added_custom());
+    }
+
+    fn available_scanned_candidates(&self) -> Vec<ScannedCandidate> {
+        self.scanned_candidates
+            .iter()
+            .filter(|cand| {
+                let key = cand.exe.to_string_lossy().to_ascii_lowercase();
+                !self
+                    .installs
+                    .iter()
+                    .any(|e| e.exe.to_string_lossy().to_ascii_lowercase() == key)
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn open_pick_install_dialog(&mut self) {
+        if self.busy() {
+            return;
+        }
+        self.dialog = Some(DialogState {
+            title: self.lang.dlg_pick_install_title().into(),
+            message: self.lang.dlg_pick_install_msg().into(),
+            details: String::new(),
+            is_error: false,
+            is_success: false,
+            kind: DialogKind::PickInstallPath,
+            pending_op: None,
+        });
+    }
+
+    fn remove_install_at(&mut self, idx: usize) {
+        if self.busy() {
+            return;
+        }
+        let Some(entry) = self.installs.get(idx).cloned() else {
+            return;
+        };
+        let key = entry.exe.to_string_lossy().to_ascii_lowercase();
+        self.custom_paths
+            .retain(|p| p.to_string_lossy().to_ascii_lowercase() != key);
+        remove_custom_path(&entry.exe);
+        if !self
+            .hidden_paths
+            .iter()
+            .any(|p| p.to_string_lossy().to_ascii_lowercase() == key)
+        {
+            self.hidden_paths.push(entry.exe.clone());
+        }
+        save_hidden_path(&entry.exe);
+        self.refresh_installs();
+        self.show_toast(self.lang.toast_removed_from_list());
     }
 
     fn is_hovered(&self, id: &HitId) -> bool {
@@ -1612,7 +1762,8 @@ impl AppState {
                         continue;
                     }
                     let selected = idx == self.selected;
-                    let hovered = self.is_hovered(&HitId::InstallRow(idx));
+                    let hovered = self.is_hovered(&HitId::InstallRow(idx))
+                        || self.is_hovered(&HitId::InstallRemove(idx));
                     if selected {
                         canvas.fill_round_rect(r_rc, 7.0, p.purple.with_alpha(0.11));
                     } else if hovered {
@@ -1627,9 +1778,10 @@ impl AppState {
                         discord_bmp,
                         RectF::new(r_rc.x + 22.0, r_rc.y + (row_h - 38.0) * 0.5, 38.0, 38.0),
                     );
+                    let right_pad = 46.0;
                     let tx = r_rc.x + 74.0;
-                    let status_w = 222.0;
-                    let tw = (r_rc.w - 74.0 - status_w - 16.0).max(80.0);
+                    let status_w = 210.0;
+                    let tw = (r_rc.w - 74.0 - status_w - right_pad - 6.0).max(80.0);
                     let name_w = canvas.measure_text_width(&entry.name, 16.5, true);
                     let running_reserve = if entry.is_running { 76.0 } else { 0.0 };
                     let title_max_w = (tw - running_reserve).max(80.0);
@@ -1670,7 +1822,8 @@ impl AppState {
                     );
 
                     // Status badge on right
-                    let sx = r_rc.x + r_rc.w - status_w - 14.0;
+                    let status_right = r_rc.x + r_rc.w - right_pad;
+                    let sx = status_right - status_w;
                     match &entry.bundle_status {
                         BundleStatus::UpToDate { .. } => {
                             let lbl = if entry.is_local {
@@ -1679,11 +1832,11 @@ impl AppState {
                                 lang.status_up_to_date()
                             };
                             let lbl_w = canvas.measure_text_width(lbl, 13.5, false);
-                            let icon_x = (r_rc.x + r_rc.w - 14.0 - lbl_w - 24.0).max(sx);
+                            let icon_x = (status_right - lbl_w - 24.0).max(sx);
                             canvas.draw_icon("check_circle", icon_x, r_rc.y + 27.0, 18.0, p.green);
                             canvas.draw_text(
                                 lbl,
-                                RectF::new(icon_x + 24.0, r_rc.y, r_rc.x + r_rc.w - 14.0 - (icon_x + 24.0), row_h),
+                                RectF::new(icon_x + 24.0, r_rc.y, status_right - (icon_x + 24.0), row_h),
                                 13.5,
                                 false,
                                 p.green,
@@ -1695,11 +1848,11 @@ impl AppState {
                         BundleStatus::UpdateAvailable { .. } => {
                             let lbl = lang.status_update_available();
                             let lbl_w = canvas.measure_text_width(lbl, 13.5, false);
-                            let icon_x = (r_rc.x + r_rc.w - 14.0 - lbl_w - 24.0).max(sx);
+                            let icon_x = (status_right - lbl_w - 24.0).max(sx);
                             canvas.draw_icon("file_download", icon_x, r_rc.y + 27.0, 18.0, p.blue);
                             canvas.draw_text(
                                 lbl,
-                                RectF::new(icon_x + 24.0, r_rc.y, r_rc.x + r_rc.w - 14.0 - (icon_x + 24.0), row_h),
+                                RectF::new(icon_x + 24.0, r_rc.y, status_right - (icon_x + 24.0), row_h),
                                 13.5,
                                 false,
                                 p.blue,
@@ -1711,11 +1864,11 @@ impl AppState {
                         BundleStatus::NeedsRepair { .. } => {
                             let lbl = lang.status_needs_repair();
                             let lbl_w = canvas.measure_text_width(lbl, 13.5, false);
-                            let icon_x = (r_rc.x + r_rc.w - 14.0 - lbl_w - 24.0).max(sx);
+                            let icon_x = (status_right - lbl_w - 24.0).max(sx);
                             canvas.draw_icon("warning", icon_x, r_rc.y + 27.0, 18.0, p.yellow);
                             canvas.draw_text(
                                 lbl,
-                                RectF::new(icon_x + 24.0, r_rc.y, r_rc.x + r_rc.w - 14.0 - (icon_x + 24.0), row_h),
+                                RectF::new(icon_x + 24.0, r_rc.y, status_right - (icon_x + 24.0), row_h),
                                 13.5,
                                 false,
                                 p.yellow,
@@ -1751,8 +1904,28 @@ impl AppState {
                         }
                     }
 
+                    let rm_sz = 28.0;
+                    let rm_rc = RectF::new(
+                        r_rc.x + r_rc.w - 10.0 - rm_sz,
+                        r_rc.y + (row_h - rm_sz) * 0.5,
+                        rm_sz,
+                        rm_sz,
+                    );
+                    let rm_hovered = self.is_hovered(&HitId::InstallRemove(idx));
+                    if rm_hovered {
+                        canvas.fill_round_rect(rm_rc, 6.0, p.red.with_alpha(0.18));
+                    }
+                    canvas.draw_icon(
+                        "close",
+                        rm_rc.x + (rm_sz - 15.0) * 0.5,
+                        rm_rc.y + (rm_sz - 15.0) * 0.5,
+                        15.0,
+                        if rm_hovered { p.red } else { p.grey2 },
+                    );
+
                     if !self.busy() && self.dialog.is_none() {
                         row_hits.push((HitId::InstallRow(idx), r_rc));
+                        row_hits.push((HitId::InstallRemove(idx), rm_rc));
                     }
                 }
                 for (id, rc) in row_hits {
@@ -2235,6 +2408,8 @@ impl AppState {
                 Some("error")
             } else if dlg.is_success {
                 Some("check_circle")
+            } else if dlg.kind == DialogKind::PickInstallPath {
+                Some("folder_open")
             } else if dlg.kind != DialogKind::Info {
                 Some("warning")
             } else {
@@ -2243,6 +2418,11 @@ impl AppState {
             let title_w = canvas.measure_text_width(&dlg.title, 22.0, true)
                 + if title_icon.is_some() { 36.0 } else { 0.0 }
                 + 52.0;
+            let pick_cands = if dlg.kind == DialogKind::PickInstallPath {
+                self.available_scanned_candidates()
+            } else {
+                Vec::new()
+            };
             let btn_row_w = match dlg.kind {
                 DialogKind::ConfirmCloseDiscord => {
                     Self::measure_filled_button_w(&canvas, lang.close_discord_continue_btn(), false, 180.0)
@@ -2272,6 +2452,16 @@ impl AppState {
                         + Self::measure_icon_button_w(&canvas, lang.cancel(), 96.0)
                         + 52.0
                 }
+                DialogKind::PickInstallPath => {
+                    let mut w_sum = Self::measure_filled_button_w(&canvas, lang.browse_manual_btn(), false, 140.0)
+                        + 10.0
+                        + Self::measure_icon_button_w(&canvas, lang.cancel(), 96.0)
+                        + 52.0;
+                    if !self.hidden_paths.is_empty() {
+                        w_sum += Self::measure_icon_button_w(&canvas, lang.show_all_hidden_btn(), 120.0) + 10.0;
+                    }
+                    w_sum
+                }
                 DialogKind::Info => {
                     let ok_w = Self::measure_filled_button_w(&canvas, lang.ok(), false, 100.0);
                     if dlg.details.is_empty() {
@@ -2281,8 +2471,20 @@ impl AppState {
                     }
                 }
             };
-            let dw = (w - 80.0).clamp(360.0, 680.0).max(title_w.min(w - 40.0)).max(btn_row_w.min(w - 40.0));
-            let dh = if dlg.details.is_empty() { 226.0 } else { 324.0 };
+            let dw = if dlg.kind == DialogKind::PickInstallPath {
+                (w - 80.0).clamp(520.0, 680.0).max(title_w.min(w - 40.0)).max(btn_row_w.min(w - 40.0))
+            } else {
+                (w - 80.0).clamp(360.0, 680.0).max(title_w.min(w - 40.0)).max(btn_row_w.min(w - 40.0))
+            };
+            let dh = if dlg.kind == DialogKind::PickInstallPath {
+                let shown = pick_cands.len().min(5);
+                let list_h = if shown == 0 { 68.0 } else { (shown as f32) * 56.0 + 12.0 };
+                (170.0 + list_h).min(h - 48.0)
+            } else if dlg.details.is_empty() {
+                226.0
+            } else {
+                324.0
+            };
             let dx = (w - dw) * 0.5;
             let dy = (h - dh) * 0.5;
             let drc = RectF::new(dx, dy, dw, dh);
@@ -2293,10 +2495,10 @@ impl AppState {
                 p.red
             } else if dlg.is_success {
                 p.green
-            } else if dlg.kind != DialogKind::Info {
-                p.yellow
-            } else {
+            } else if dlg.kind == DialogKind::PickInstallPath || dlg.kind == DialogKind::Info {
                 p.purple
+            } else {
+                p.yellow
             };
             let mut tx = dx + 26.0;
             if let Some(ic) = title_icon {
@@ -2457,6 +2659,99 @@ impl AppState {
                     let cancel_lbl = lang.cancel();
                     let cancel_w = Self::measure_icon_button_w(&canvas, cancel_lbl, 96.0);
                     let cancel_rc = RectF::new(del_rc.x + del_rc.w + 10.0, del_rc.y, cancel_w, 40.0);
+                    self.draw_icon_button(
+                        &canvas,
+                        &p,
+                        cancel_rc,
+                        "close",
+                        cancel_lbl,
+                        &HitId::DialogCancel,
+                        false,
+                    );
+                }
+                DialogKind::PickInstallPath => {
+                    let list_x = dx + 26.0;
+                    let list_y = dy + 114.0;
+                    let list_w = dw - 52.0;
+                    if pick_cands.is_empty() {
+                        let empty_box = RectF::new(list_x, list_y, list_w, 56.0);
+                        canvas.fill_round_rect(empty_box, 8.0, p.bg0);
+                        canvas.draw_text(
+                            lang.picker_empty_scanned(),
+                            RectF::new(empty_box.x + 12.0, empty_box.y, empty_box.w - 24.0, empty_box.h),
+                            13.0,
+                            false,
+                            p.grey2,
+                            ALIGN_NEAR,
+                            ALIGN_CENTER,
+                            false,
+                        );
+                    } else {
+                        for (i, cand) in pick_cands.iter().take(5).enumerate() {
+                            let row_rc = RectF::new(list_x, list_y + (i as f32) * 56.0, list_w, 50.0);
+                            let id = HitId::DialogPickScanned(i);
+                            let hovered = self.is_hovered(&id);
+                            canvas.fill_round_rect(
+                                row_rc,
+                                8.0,
+                                if hovered { p.bg3 } else { p.bg0 },
+                            );
+                            canvas.stroke_round_rect(row_rc, 8.0, p.border, 1.0);
+                            canvas.draw_icon("add", row_rc.x + 12.0, row_rc.y + 16.0, 18.0, p.green);
+                            canvas.draw_text(
+                                &cand.name,
+                                RectF::new(row_rc.x + 38.0, row_rc.y + 6.0, row_rc.w - 50.0, 20.0),
+                                13.5,
+                                true,
+                                p.fg1,
+                                ALIGN_NEAR,
+                                ALIGN_CENTER,
+                                true,
+                            );
+                            canvas.draw_text(
+                                &cand.exe.to_string_lossy(),
+                                RectF::new(row_rc.x + 38.0, row_rc.y + 26.0, row_rc.w - 50.0, 18.0),
+                                11.5,
+                                false,
+                                p.grey2,
+                                ALIGN_NEAR,
+                                ALIGN_CENTER,
+                                true,
+                            );
+                            self.add_hit(id, row_rc);
+                        }
+                    }
+                    let browse_lbl = lang.browse_manual_btn();
+                    let browse_w = Self::measure_filled_button_w(&canvas, browse_lbl, false, 140.0);
+                    let browse_rc = RectF::new(dx + 26.0, dy + dh - 60.0, browse_w, 40.0);
+                    self.draw_filled_button(
+                        &canvas,
+                        &p,
+                        browse_rc,
+                        "",
+                        browse_lbl,
+                        p.purple,
+                        &HitId::DialogBrowseManual,
+                    );
+                    let mut next_x = browse_rc.x + browse_rc.w + 10.0;
+                    if !self.hidden_paths.is_empty() {
+                        let show_lbl = lang.show_all_hidden_btn();
+                        let show_w = Self::measure_icon_button_w(&canvas, show_lbl, 120.0);
+                        let show_rc = RectF::new(next_x, browse_rc.y, show_w, 40.0);
+                        self.draw_icon_button(
+                            &canvas,
+                            &p,
+                            show_rc,
+                            "refresh",
+                            show_lbl,
+                            &HitId::DialogShowHidden,
+                            false,
+                        );
+                        next_x = show_rc.x + show_rc.w + 10.0;
+                    }
+                    let cancel_lbl = lang.cancel();
+                    let cancel_w = Self::measure_icon_button_w(&canvas, cancel_lbl, 96.0);
+                    let cancel_rc = RectF::new(next_x, browse_rc.y, cancel_w, 40.0);
                     self.draw_icon_button(
                         &canvas,
                         &p,
@@ -2701,13 +2996,16 @@ impl AppState {
             HitId::NoticeToggle => {
                 self.notice_open = !self.notice_open;
             }
-            HitId::AddCustom => self.browse_custom(hwnd),
+            HitId::AddCustom => self.open_pick_install_dialog(),
             HitId::Refresh => {
                 self.refresh_installs();
                 self.show_toast(self.lang.toast_refreshed());
             }
             HitId::InstallRow(idx) => {
                 self.selected = idx;
+            }
+            HitId::InstallRemove(idx) => {
+                self.remove_install_at(idx);
             }
             HitId::ActionPrimary => self.request_install(hwnd, BundleOpMode::Install),
             HitId::ActionUpdate => self.request_install(hwnd, BundleOpMode::Update),
@@ -2762,6 +3060,36 @@ impl AppState {
             HitId::DialogDeleteIsolatedConfirm => {
                 self.dialog = None;
                 self.proceed_delete_isolated(hwnd);
+            }
+            HitId::DialogPickScanned(idx) => {
+                let picked = self.available_scanned_candidates().get(idx).cloned();
+                self.dialog = None;
+                if let Some(cand) = picked {
+                    let key = cand.exe.to_string_lossy().to_ascii_lowercase();
+                    self.hidden_paths
+                        .retain(|p| p.to_string_lossy().to_ascii_lowercase() != key);
+                    remove_hidden_path(&cand.exe);
+                    self.refresh_installs();
+                    if let Some(sel) = self
+                        .installs
+                        .iter()
+                        .position(|e| e.exe.to_string_lossy().to_ascii_lowercase() == key)
+                    {
+                        self.selected = sel;
+                    }
+                    self.show_toast(self.lang.toast_added_custom());
+                }
+            }
+            HitId::DialogBrowseManual => {
+                self.dialog = None;
+                self.browse_custom(hwnd);
+            }
+            HitId::DialogShowHidden => {
+                clear_hidden_paths();
+                self.hidden_paths.clear();
+                self.dialog = None;
+                self.refresh_installs();
+                self.show_toast(self.lang.toast_refreshed());
             }
             HitId::DialogConfirmClose => {
                 let pending = self.dialog.as_ref().and_then(|d| d.pending_op);

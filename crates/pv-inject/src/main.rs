@@ -192,8 +192,8 @@ fn is_isolated_local_exe(exe: &std::path::Path) -> bool {
 }
 
 /// Existing official Phoenix install at its original path:
-/// `...\AppData\Local\Discord\phoenix-<version>\Discord.exe`, or the renamed
-/// real Phoenix binary `Discord-original.exe` (or legacy `Discord.exe.pv-backup`)
+/// `...\AppData\Local\<Discord|DiscordPTB|DiscordCanary|DiscordDevelopment>\phoenix-<version>\Discord.exe`,
+/// or the renamed real Phoenix binary `Discord-original.exe` (or legacy `Discord.exe.pv-backup`)
 /// placed there by the auto-inject versioned shim.
 fn is_official_phoenix_exe(exe: &std::path::Path) -> bool {
     let stack = path_stack(exe);
@@ -201,7 +201,10 @@ fn is_official_phoenix_exe(exe: &std::path::Path) -> bool {
     n >= 5
         && stack[n - 5] == "appdata"
         && stack[n - 4] == "local"
-        && stack[n - 3] == "discord"
+        && matches!(
+            stack[n - 3].as_str(),
+            "discord" | "discordptb" | "discordcanary" | "discorddevelopment"
+        )
         && stack[n - 2].starts_with("phoenix-")
         && stack[n - 2].len() > "phoenix-".len()
         && matches!(
@@ -210,8 +213,83 @@ fn is_official_phoenix_exe(exe: &std::path::Path) -> bool {
         )
 }
 
+/// Custom-location Phoenix install sitting directly inside a `phoenix-<version>`
+/// directory (e.g. `C:\ProgramData\...\Discord\phoenix-2.0.102170\Discord-original.exe`
+/// or a custom-drive install).
+fn is_phoenix_dir_exe(exe: &std::path::Path) -> bool {
+    let stack = path_stack(exe);
+    let n = stack.len();
+    n >= 2
+        && stack[n - 2].starts_with("phoenix-")
+        && stack[n - 2].len() > "phoenix-".len()
+        && matches!(
+            stack[n - 1].as_str(),
+            "discord.exe" | "discord-original.exe" | "discord.exe.pv-backup"
+        )
+}
+
+#[allow(dead_code)]
 fn is_allowed_phoenix_exe(exe: &std::path::Path) -> bool {
-    is_isolated_local_exe(exe) || is_official_phoenix_exe(exe)
+    is_isolated_local_exe(exe) || is_official_phoenix_exe(exe) || is_phoenix_dir_exe(exe)
+}
+
+struct TargetGuardReport {
+    allowed: bool,
+    isolated: bool,
+    official: bool,
+    phoenix_dir: bool,
+    exists: bool,
+    stack: Vec<String>,
+    reasons: Vec<String>,
+}
+
+fn evaluate_target_exe(exe: &std::path::Path) -> TargetGuardReport {
+    let stack = path_stack(exe);
+    let n = stack.len();
+    let file_name = stack.last().map(String::as_str).unwrap_or("");
+    let parent_name = if n >= 2 { stack[n - 2].as_str() } else { "" };
+    let isolated = is_isolated_local_exe(exe);
+    let official = is_official_phoenix_exe(exe);
+    let phoenix_dir = is_phoenix_dir_exe(exe);
+    let exists = exe.is_file();
+    let allowed = isolated || official || phoenix_dir;
+    let mut reasons = Vec::new();
+    if !allowed {
+        if !matches!(
+            file_name,
+            "discord.exe" | "discord-original.exe" | "discord.exe.pv-backup"
+        ) {
+            reasons.push(format!(
+                "exe_name_not_supported(got='{file_name}', expected='discord.exe|discord-original.exe|discord.exe.pv-backup')"
+            ));
+        }
+        if !(parent_name.starts_with("phoenix-") && parent_name.len() > "phoenix-".len()) {
+            reasons.push(format!(
+                "parent_dir_not_phoenix_version(got='{parent_name}', expected='phoenix-<version>')"
+            ));
+        }
+        if !has_isolated_marker(exe) {
+            let dir_hint = exe
+                .parent()
+                .map(|p| p.join(ISOLATED_MARKER).display().to_string())
+                .unwrap_or_else(|| "<none>".to_string());
+            reasons.push(format!(
+                "not_isolated_and_missing_marker(checked='{dir_hint}')"
+            ));
+        }
+    }
+    if !exists {
+        reasons.push(format!("target_file_missing_on_disk('{}')", exe.display()));
+    }
+    TargetGuardReport {
+        allowed,
+        isolated,
+        official,
+        phoenix_dir,
+        exists,
+        stack,
+        reasons,
+    }
 }
 
 fn wide(s: &OsStr) -> Vec<u16> {
@@ -1071,7 +1149,7 @@ fn spawn_crash_watcher(pid: u32) {
     match cmd.spawn() {
         Ok(child) => pv_log!(
             LogCategory::Crash,
-            LogLevel::Debug,
+            LogLevel::Info,
             "pv-inject/main",
             "spawned crash watcher pid={} for target pid={pid} log={}",
             child.id(),
@@ -1091,13 +1169,27 @@ pub(crate) fn run_windows_main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let is_watcher = args.first().map(String::as_str) == Some("--crash-watch");
     init_inject_logging(is_watcher);
+    let cwd = env::current_dir()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|e| format!("<err:{e}>"));
+    let self_exe = env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|e| format!("<err:{e}>"));
     pv_log!(
         LogCategory::Inject,
         LogLevel::Info,
         "pv-inject/main",
-        "started watcher={is_watcher} args={} pid={}",
+        "started version={} self_exe={} watcher={is_watcher} args_len={} args={:?} pid={} cwd={} pv_mode={:?} pv_config={:?} pv_log={:?} pv_phoenix={:?}",
+        env!("CARGO_PKG_VERSION"),
+        self_exe,
         args.len(),
-        std::process::id()
+        args,
+        std::process::id(),
+        cwd,
+        env::var("PV_MODE").ok(),
+        env::var("PV_CONFIG").ok(),
+        env::var("PV_LOG").ok(),
+        env::var("PV_PHOENIX").ok(),
     );
     if is_watcher {
         let pid = args
@@ -1123,19 +1215,54 @@ pub(crate) fn run_windows_main() {
     }
     let exe = &args[0];
     let dll = &args[1];
-    if !is_allowed_phoenix_exe(std::path::Path::new(exe)) {
+    let exe_path = std::path::Path::new(exe);
+    let report = evaluate_target_exe(exe_path);
+    pv_log!(
+        LogCategory::Inject,
+        LogLevel::Info,
+        "pv-inject/main",
+        "target_check exe={exe} allowed={} exists={} isolated={} official={} phoenix_dir={} stack={:?} reasons={:?}",
+        report.allowed,
+        report.exists,
+        report.isolated,
+        report.official,
+        report.phoenix_dir,
+        report.stack,
+        report.reasons
+    );
+    if !report.allowed {
+        let joined_reasons = if report.reasons.is_empty() {
+            "unknown_guard_rejection".to_string()
+        } else {
+            report.reasons.join("; ")
+        };
         eprintln!(
-            "refusing to inject unsupported executable: {exe}\nExpected an existing %LOCALAPPDATA%\\Discord\\phoenix-*\\Discord.exe (or Discord-original.exe) install or an isolated PhoenixVencord\\local\\ copy."
+            "refusing to inject unsupported executable: {exe}\nreasons: {joined_reasons}"
         );
         pv_log!(
             LogCategory::Inject,
             LogLevel::Error,
             "pv-inject/main",
-            "refused unsupported executable path={exe}"
+            "refused unsupported executable path={exe} reasons=[{joined_reasons}] isolated={} official={} phoenix_dir={} exists={} stack={:?}",
+            report.isolated,
+            report.official,
+            report.phoenix_dir,
+            report.exists,
+            report.stack
         );
         std::process::exit(1);
     }
-    if !std::path::Path::new(dll).is_file() {
+    let dll_path = std::path::Path::new(dll);
+    let dll_meta = std::fs::metadata(dll_path);
+    pv_log!(
+        LogCategory::Inject,
+        LogLevel::Info,
+        "pv-inject/main",
+        "dll_check path={dll} exists={} size_bytes={}",
+        dll_path.is_file(),
+        dll_meta.as_ref().map(|m| m.len()).unwrap_or(0)
+    );
+    if !dll_path.is_file() {
         eprintln!("loader DLL not found: {dll}");
         pv_log!(
             LogCategory::Inject,
@@ -1149,13 +1276,6 @@ pub(crate) fn run_windows_main() {
         Some(i) => args[i + 1..].to_vec(),
         None => Vec::new(),
     };
-    pv_log!(
-        LogCategory::Inject,
-        LogLevel::Info,
-        "pv-inject/main",
-        "launching exe={exe} dll={dll} child_args={}",
-        child_args.len()
-    );
 
     let exe_wide = wide(OsStr::new(exe));
     let dll_wide = wide(OsStr::new(dll));
@@ -1165,6 +1285,13 @@ pub(crate) fn run_windows_main() {
         cmdline.push(' ');
         cmdline.push_str(&quote_arg(a));
     }
+    pv_log!(
+        LogCategory::Inject,
+        LogLevel::Info,
+        "pv-inject/main",
+        "launching exe={exe} dll={dll} child_args={:?} cmdline={cmdline}",
+        child_args
+    );
     let mut cmdline_wide: Vec<u16> = cmdline.encode_utf16().chain(std::iter::once(0)).collect();
 
     // Log path can be carried to the DLL through the inherited environment.
@@ -1236,7 +1363,7 @@ pub(crate) fn run_windows_main() {
     }
     pv_log!(
         LogCategory::Inject,
-        LogLevel::Debug,
+        LogLevel::Info,
         "pv-inject/main",
         "allocated remote dll path buffer remote={remote:p} bytes={dll_bytes}"
     );
@@ -1263,6 +1390,12 @@ pub(crate) fn run_windows_main() {
         cleanup(&pi, true);
         std::process::exit(1);
     }
+    pv_log!(
+        LogCategory::Inject,
+        LogLevel::Info,
+        "pv-inject/main",
+        "wrote remote dll path bytes={written}/{dll_bytes} remote={remote:p}"
+    );
 
     let kernel32 = unsafe { GetModuleHandleW(wide(OsStr::new("kernel32.dll")).as_ptr()) };
     let load_library_w = unsafe { GetProcAddress(kernel32, b"LoadLibraryW\0".as_ptr()) };
@@ -1272,12 +1405,18 @@ pub(crate) fn run_windows_main() {
             LogCategory::Inject,
             LogLevel::Error,
             "pv-inject/main",
-            "GetProcAddress(LoadLibraryW) failed error={}",
+            "GetProcAddress(LoadLibraryW) failed kernel32={kernel32:p} error={}",
             last_error("GetProcAddress")
         );
         cleanup(&pi, true);
         std::process::exit(1);
     }
+    pv_log!(
+        LogCategory::Inject,
+        LogLevel::Info,
+        "pv-inject/main",
+        "resolved LoadLibraryW kernel32={kernel32:p} proc={load_library_w:p}"
+    );
     let apc: ApcCallback = unsafe { std::mem::transmute(load_library_w) };
 
     let queued = unsafe { QueueUserAPC(apc, pi.h_thread, remote as usize) };
@@ -1295,13 +1434,14 @@ pub(crate) fn run_windows_main() {
     }
     pv_log!(
         LogCategory::Inject,
-        LogLevel::Debug,
+        LogLevel::Info,
         "pv-inject/main",
-        "queued LoadLibraryW APC tid={} remote={remote:p}",
+        "queued LoadLibraryW APC tid={} remote={remote:p} queued={queued}",
         pi.dw_thread_id
     );
 
-    if unsafe { ResumeThread(pi.h_thread) } == u32::MAX {
+    let prev_suspend = unsafe { ResumeThread(pi.h_thread) };
+    if prev_suspend == u32::MAX {
         eprintln!("ResumeThread failed: {}", last_error("ResumeThread"));
         pv_log!(
             LogCategory::Inject,
@@ -1319,8 +1459,9 @@ pub(crate) fn run_windows_main() {
         LogCategory::Inject,
         LogLevel::Info,
         "pv-inject/main",
-        "resumed target pid={} injection queued",
-        pi.dw_process_id
+        "resumed target pid={} tid={} prev_suspend_count={prev_suspend} injection queued",
+        pi.dw_process_id,
+        pi.dw_thread_id
     );
     spawn_crash_watcher(pi.dw_process_id);
     unsafe {
@@ -1401,6 +1542,12 @@ mod tests {
         )));
         assert!(!is_allowed_phoenix_exe(Path::new(
             r"C:\Users\Test\AppData\Local\Discord\Discord.exe"
+        )));
+        assert!(is_allowed_phoenix_exe(Path::new(
+            r"C:\ProgramData\user\Discord\phoenix-2.0.102170\Discord-original.exe"
+        )));
+        assert!(is_allowed_phoenix_exe(Path::new(
+            r"D:\Apps\DiscordPTB\phoenix-2.0.102170\Discord.exe"
         )));
         assert!(!is_allowed_phoenix_exe(Path::new(
             r"C:\Users\Test\Downloads\other\Discord.exe"

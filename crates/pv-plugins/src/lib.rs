@@ -101,20 +101,22 @@ pub fn builtin_plugins() -> Vec<Box<dyn Plugin>> {
 }
 
 /// Shared default configuration used by both the launcher-generated
-/// `config.toml` and the loader fallback. Keeps Beta defaults identical.
+/// `config.toml` and the loader fallback. Starts with no optional plugins enabled.
 pub fn default_config() -> pv_core::Config {
-    let mut cfg = pv_core::Config::default();
-    for id in [
-        "noTrack",
-        "silentTyping",
-        "unindent",
-        "noReplyMention",
-        "clearURLs",
-        "sendTimestamps",
-        "anonymiseFileNames",
-        "textReplace",
-    ] {
-        cfg.set_enabled(id, true);
+    pv_core::Config::default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_enables_no_plugins() {
+        let cfg = default_config();
+        assert!(cfg.plugins.is_empty());
+        for p in builtin_plugins() {
+            let meta = p.meta();
+            assert_eq!(cfg.is_enabled(meta.id, meta.required), meta.required);
+        }
     }
-    cfg
 }

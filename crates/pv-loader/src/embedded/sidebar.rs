@@ -556,6 +556,9 @@ fn pick_and_cache_icon(
     icons: &[(u8, u16)],
     fallback: u16,
 ) -> u16 {
+    if let Some(fixed) = page.fixed_icon() {
+        return fixed;
+    }
     let slot_idx = (page.number() as usize).saturating_sub(1);
     let Some(slot) = CACHED_ICONS.get(slot_idx) else {
         return pick_icon(icons, page.icon_priorities(), fallback);
@@ -1469,6 +1472,13 @@ mod tests {
         let icons = [(21, 50), (11, 60)];
         assert_eq!(pick_icon(&icons, &[23, 21], 9), 50);
         assert_eq!(pick_icon(&icons, &[1], 9), 9);
+    }
+
+    #[test]
+    fn plugins_uses_fixed_puzzle_piece_icon() {
+        let icons = [(21, 702), (23, 531)];
+        assert_eq!(pick_and_cache_icon(VencordPage::Plugins, &icons, 659), 513);
+        assert_eq!(pick_and_cache_icon(VencordPage::Plugins, &[], 659), 513);
     }
 
     #[test]

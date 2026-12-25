@@ -615,6 +615,9 @@ fn resolve_launch_phoenix_in(
 }
 
 fn launch_in_process(dest_dir: &Path, phoenix_exe: &Path, passthrough: &[String]) -> Result<(), String> {
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
+
     let injector = dest_dir.join("pv-inject.exe");
     let loader = dest_dir.join("pv_loader.dll");
     if !injector.is_file() {
@@ -623,12 +626,15 @@ fn launch_in_process(dest_dir: &Path, phoenix_exe: &Path, passthrough: &[String]
     if !loader.is_file() {
         return Err(format!("missing loader: {}", loader.display()));
     }
-    let status = std::process::Command::new(&injector)
-        .args(inject_args(dest_dir, phoenix_exe, passthrough))
+    let mut cmd = std::process::Command::new(&injector);
+    cmd.args(inject_args(dest_dir, phoenix_exe, passthrough))
         .current_dir(dest_dir)
         .env("PV_MODE", "net-active")
         .env("PV_CONFIG", dest_dir.join("config.toml"))
-        .env("PV_LOG", dest_dir.join("pv-loader.log"))
+        .env("PV_LOG", dest_dir.join("pv-loader.log"));
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let status = cmd
         .status()
         .map_err(|e| format!("launch {}: {e}", injector.display()))?;
     if !status.success() {
@@ -1081,6 +1087,105 @@ pub fn save_custom_path(exe: &Path) {
         .collect::<Vec<_>>()
         .join("\n");
     let _ = fs::write(&reg, format!("{body}\n"));
+}
+
+pub fn remove_custom_path(exe: &Path) {
+    let Some(reg) = custom_registry_path() else {
+        return;
+    };
+    let target = exe.to_string_lossy().to_ascii_lowercase();
+    let kept: Vec<PathBuf> = load_custom_paths()
+        .into_iter()
+        .filter(|p| p.to_string_lossy().to_ascii_lowercase() != target)
+        .collect();
+    let body = kept
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let _ = fs::write(
+        &reg,
+        if body.is_empty() {
+            String::new()
+        } else {
+            format!("{body}\n")
+        },
+    );
+}
+
+fn hidden_registry_path() -> Option<PathBuf> {
+    default_installed_dir().map(|d| d.join("hidden-paths.txt"))
+}
+
+pub fn load_hidden_paths() -> Vec<PathBuf> {
+    let Some(reg) = hidden_registry_path() else {
+        return Vec::new();
+    };
+    let Ok(raw) = fs::read_to_string(&reg) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let p = PathBuf::from(trimmed);
+        if !out
+            .iter()
+            .any(|x: &PathBuf| x.to_string_lossy().eq_ignore_ascii_case(trimmed))
+        {
+            out.push(p);
+        }
+    }
+    out
+}
+
+fn write_hidden_paths(list: &[PathBuf]) {
+    let Some(reg) = hidden_registry_path() else {
+        return;
+    };
+    if let Some(parent) = reg.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let body = list
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let _ = fs::write(
+        &reg,
+        if body.is_empty() {
+            String::new()
+        } else {
+            format!("{body}\n")
+        },
+    );
+}
+
+pub fn save_hidden_path(exe: &Path) {
+    let mut list = load_hidden_paths();
+    let target = exe.to_string_lossy().to_ascii_lowercase();
+    if !list
+        .iter()
+        .any(|p| p.to_string_lossy().to_ascii_lowercase() == target)
+    {
+        list.push(exe.to_path_buf());
+        write_hidden_paths(&list);
+    }
+}
+
+pub fn remove_hidden_path(exe: &Path) {
+    let target = exe.to_string_lossy().to_ascii_lowercase();
+    let list: Vec<PathBuf> = load_hidden_paths()
+        .into_iter()
+        .filter(|p| p.to_string_lossy().to_ascii_lowercase() != target)
+        .collect();
+    write_hidden_paths(&list);
+}
+
+pub fn clear_hidden_paths() {
+    write_hidden_paths(&[]);
 }
 
 /// Resolves the root directory of a user-created isolated copy (must carry `.pv-isolated`
