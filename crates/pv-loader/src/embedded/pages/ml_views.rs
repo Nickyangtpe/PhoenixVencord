@@ -185,7 +185,7 @@ fn collect_logged_items(filter: Option<MlLogFilter>, max_items: usize, include_h
 
 fn short_ts(ts: &str) -> String {
     if ts.is_empty() {
-        return "unknown time".to_string();
+        return crate::embedded::i18n::tr_ml_unknown_time().to_string();
     }
     // Trim ISO8601 fractional seconds / timezone for clean display: "2026-12-25T02:14:09" -> "2026-12-25 02:14:09"
     let core = ts.split('.').next().unwrap_or(ts);
@@ -200,14 +200,14 @@ unsafe fn build_nav_bar(b: &Builders, active_tab: u8) -> AnySlot {
     let tabs = [
         crate::embedded::widgets::SegmentedTab {
             icon_path: "icons/ClipboardList.svg",
-            label: "Message Log",
+            label: crate::embedded::i18n::tr_message_log(),
             active: active_tab == 0,
             key: KEY_ML_VIEW_TAB_LOG,
             elem_id: "pv_ml_tab_log",
         },
         crate::embedded::widgets::SegmentedTab {
             icon_path: "icons/Clock.svg",
-            label: "Edit History",
+            label: crate::embedded::i18n::tr_edit_history(),
             active: active_tab == 1,
             key: KEY_ML_VIEW_TAB_HISTORY,
             elem_id: "pv_ml_tab_hist",
@@ -215,13 +215,13 @@ unsafe fn build_nav_bar(b: &Builders, active_tab: u8) -> AnySlot {
     ];
     crate::embedded::widgets::subview_nav_bar(
         b,
-        "Back to Plugins",
+        crate::embedded::i18n::tr_back_to_plugins(),
         KEY_ML_VIEW_BACK,
         "pv_ml_back_plugins",
         if active_tab == 0 {
-            "MessageLogger / Session Log"
+            crate::embedded::i18n::tr_message_log()
         } else {
-            "MessageLogger / Edit History"
+            crate::embedded::i18n::tr_edit_history()
         },
         &tabs,
         0.0,
@@ -257,19 +257,19 @@ pub(super) unsafe fn build_ml_log_view(b: &Builders) -> AnySlot {
         None,
         vec![
             filter_btn(
-                format!("All ({total_count})"),
+                format!("{} ({total_count})", crate::embedded::i18n::tr_all()),
                 filter == MlLogFilter::All,
                 KEY_ML_LOG_FILTER_ALL,
                 "pv_ml_f_all",
             ),
             filter_btn(
-                format!("Deleted ({del_count})"),
+                format!("{} ({del_count})", crate::embedded::i18n::tr_deleted()),
                 filter == MlLogFilter::Deleted,
                 KEY_ML_LOG_FILTER_DELETED,
                 "pv_ml_f_del",
             ),
             filter_btn(
-                format!("Edited ({edit_count})"),
+                format!("{} ({edit_count})", crate::embedded::i18n::tr_edited()),
                 filter == MlLogFilter::Edited,
                 KEY_ML_LOG_FILTER_EDITED,
                 "pv_ml_f_edit",
@@ -280,7 +280,7 @@ pub(super) unsafe fn build_ml_log_view(b: &Builders) -> AnySlot {
     let clear_btn = build_icon_button(
         b,
         "icons/Trash.svg",
-        "Clear All Logs",
+        crate::embedded::i18n::tr_clear_all_logs(),
         KEY_ML_LOG_CLEAR_ALL,
         "pv_ml_clear_all",
         BG_DANGER,
@@ -326,10 +326,10 @@ pub(super) unsafe fn build_ml_log_view(b: &Builders) -> AnySlot {
             Some(&empty_st),
             None,
             vec![
-                label_text_semibold(b, "No logged messages yet", 14.0, TEXT_PRIMARY),
+                label_text_semibold(b, crate::embedded::i18n::tr_no_logged_msgs(), 14.0, TEXT_PRIMARY),
                 label_text(
                     b,
-                    "Deleted and edited messages observed during this session will appear here.",
+                    crate::embedded::i18n::tr_ml_empty_log(),
                     12.5,
                     TEXT_MUTED,
                 ),
@@ -341,7 +341,7 @@ pub(super) unsafe fn build_ml_log_view(b: &Builders) -> AnySlot {
             if m.deleted {
                 tags.push(build_status_tag(
                     b,
-                    "DELETED",
+                    crate::embedded::i18n::tr_deleted(),
                     Hsla { h: 0.99, s: 0.65, l: 0.45, a: 0.25 },
                     Hsla { h: 0.99, s: 0.85, l: 0.72, a: 1.0 },
                 ));
@@ -349,7 +349,7 @@ pub(super) unsafe fn build_ml_log_view(b: &Builders) -> AnySlot {
             if !m.edit_history.is_empty() {
                 tags.push(build_status_tag(
                     b,
-                    "EDITED",
+                    crate::embedded::i18n::tr_edited(),
                     Hsla { h: 0.65, s: 0.75, l: 0.55, a: 0.25 },
                     Hsla { h: 0.65, s: 0.90, l: 0.78, a: 1.0 },
                 ));
@@ -386,7 +386,7 @@ pub(super) unsafe fn build_ml_log_view(b: &Builders) -> AnySlot {
                 row_btns.push(build_icon_button(
                     b,
                     "icons/Clock.svg",
-                    "Edit History",
+                    crate::embedded::i18n::tr_edit_history(),
                     KEY_ML_LOG_OPEN_HIST_BASE + slot_idx as u64,
                     "pv_ml_open_hist",
                     BG_ACCENT,
@@ -396,7 +396,7 @@ pub(super) unsafe fn build_ml_log_view(b: &Builders) -> AnySlot {
                 row_btns.push(build_icon_button(
                     b,
                     "icons/Trash.svg",
-                    "Remove",
+                    crate::embedded::i18n::tr_remove(),
                     KEY_ML_LOG_CLEAR_MSG_BASE + slot_idx as u64,
                     "pv_ml_rem_msg",
                     BG_PILL,
@@ -413,7 +413,7 @@ pub(super) unsafe fn build_ml_log_view(b: &Builders) -> AnySlot {
             let hdr = b.div_box(Some(false), Some(&hdr_st), None, vec![meta_left, btn_row]);
 
             let body_text = if m.content.is_empty() {
-                "(no text content / attachment only)".to_string()
+                crate::embedded::i18n::tr_ml_attachment_only().to_string()
             } else {
                 clip_chars(&m.content, 280)
             };
@@ -442,10 +442,9 @@ pub(super) unsafe fn build_ml_log_view(b: &Builders) -> AnySlot {
             if !m.edit_history.is_empty() {
                 card_children.push(styled_text(
                     b,
-                    SharedString::from_owned(format!(
-                        "{} previous edit(s) recorded  ·  ID {}",
+                    SharedString::from_owned(crate::embedded::i18n::tr_ml_previous_edits(
                         m.edit_history.len(),
-                        m.id
+                        &m.id,
                     )),
                     11.5,
                     TEXT_MUTED,
@@ -487,10 +486,10 @@ pub(super) unsafe fn build_ml_history_view(b: &Builders) -> AnySlot {
             Some(&empty_st),
             None,
             vec![
-                label_text_semibold(b, "No edited messages recorded yet", 14.0, TEXT_PRIMARY),
+                label_text_semibold(b, crate::embedded::i18n::tr_no_edited_msgs(), 14.0, TEXT_PRIMARY),
                 label_text(
                     b,
-                    "When a message is edited, its version timeline will appear here for inspection.",
+                    crate::embedded::i18n::tr_ml_empty_edits(),
                     12.5,
                     TEXT_MUTED,
                 ),
@@ -520,7 +519,7 @@ pub(super) unsafe fn build_ml_history_view(b: &Builders) -> AnySlot {
         let is_sel = idx == selected_idx;
         msg_pills.push(build_owned_button(
             b,
-            format!("@{} ({} edits)", m.author, m.edit_history.len()),
+            crate::embedded::i18n::tr_ml_author_edits(&m.author, m.edit_history.len()),
             KEY_ML_HIST_SELECT_MSG_BASE + idx as u64,
             "pv_ml_hist_msg",
             if is_sel { BG_ACCENT } else { BG_PILL },
@@ -542,7 +541,7 @@ pub(super) unsafe fn build_ml_history_view(b: &Builders) -> AnySlot {
             Some(&st),
             None,
             vec![
-                label_text_semibold(b, "Edited Messages", 12.5, TEXT_MUTED),
+                label_text_semibold(b, crate::embedded::i18n::tr_ml_edited_messages(), 12.5, TEXT_MUTED),
                 b.div_box(Some(false), Some(&selector_row_st), None, msg_pills),
             ],
         )
@@ -552,16 +551,16 @@ pub(super) unsafe fn build_ml_history_view(b: &Builders) -> AnySlot {
     let mut versions: Vec<(String, String, String)> = Vec::new();
     for (i, (ts, content)) in active_msg.edit_history.iter().enumerate() {
         let label = if i == 0 {
-            "Original".to_string()
+            crate::embedded::i18n::tr_ml_version_original().to_string()
         } else {
-            format!("Edit {i}")
+            crate::embedded::i18n::tr_ml_version_edit(i)
         };
         versions.push((label, short_ts(ts), content.clone()));
     }
     let cur_label = if active_msg.deleted {
-        "Final (Deleted)".to_string()
+        crate::embedded::i18n::tr_ml_version_deleted().to_string()
     } else {
-        "Current".to_string()
+        crate::embedded::i18n::tr_ml_version_current().to_string()
     };
     let cur_ts = if active_msg.edited_timestamp.is_empty() {
         short_ts(&active_msg.timestamp)
@@ -591,9 +590,10 @@ pub(super) unsafe fn build_ml_history_view(b: &Builders) -> AnySlot {
     let mut detail_children = vec![
         styled_text_weighted(
             b,
-            SharedString::from_owned(format!(
-                "@{} in #{}  ·  Message ID {}",
-                active_msg.author, active_msg.channel_id, active_msg.id
+            SharedString::from_owned(crate::embedded::i18n::tr_ml_msg_location(
+                &active_msg.author,
+                &active_msg.channel_id,
+                &active_msg.id,
             )),
             13.0,
             TEXT_MUTED,
@@ -623,7 +623,7 @@ pub(super) unsafe fn build_ml_history_view(b: &Builders) -> AnySlot {
         vec![styled_text(
             b,
             SharedString::from_owned(if sel_ver_content.is_empty() {
-                "(empty)".to_string()
+                crate::embedded::i18n::tr_ml_empty().to_string()
             } else {
                 sel_ver_content.clone()
             }),
@@ -655,7 +655,7 @@ pub(super) unsafe fn build_ml_history_view(b: &Builders) -> AnySlot {
             vec![styled_text(
                 b,
                 SharedString::from_owned(if cur_c.is_empty() {
-                    "(empty)".to_string()
+                    crate::embedded::i18n::tr_ml_empty().to_string()
                 } else {
                     cur_c.clone()
                 }),

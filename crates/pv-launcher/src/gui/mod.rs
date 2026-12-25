@@ -19,10 +19,11 @@ mod log_store;
 mod theme;
 
 use crate::{
-    create_isolated_copy, default_discord_dir, default_installed_dir, delete_isolated_copy,
-    discover_phoenix_under, install_installed_edition, is_allowed_phoenix_exe, is_dir_empty,
-    is_isolated_local_exe, load_registered_isolated_paths, resolve_isolated_root,
-    restore_non_phoenix_default, uninstall_bundle,
+    check_bundle_status, create_isolated_copy, default_discord_dir, default_installed_dir,
+    delete_isolated_copy, discover_phoenix_under, install_bundle, install_installed_edition,
+    is_allowed_phoenix_exe, is_dir_empty, is_isolated_local_exe, load_registered_isolated_paths,
+    repair_installed_edition, repair_isolated_bundle, resolve_isolated_root,
+    restore_non_phoenix_default, uninstall_bundle, BundleStatus,
 };
 use gfx::{Canvas, GdiPlus, RectF, ALIGN_CENTER, ALIGN_FAR, ALIGN_NEAR};
 use i18n::Lang;
@@ -326,18 +327,29 @@ struct InstallEntry {
     exe: PathBuf,
     is_local: bool,
     is_installed: bool,
+    bundle_status: BundleStatus,
     is_running: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BundleOpMode {
+    Install,
+    Update,
+    Repair,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum HitId {
     ThemeSwitcher,
     LangSwitcher,
+    LangOption(Lang),
     NoticeToggle,
     AddCustom,
     Refresh,
     InstallRow(usize),
     ActionPrimary,
+    ActionUpdate,
+    ActionRepair,
     ActionUninstall,
     ActionCreateIsolated,
     ActionDeleteIsolated,
@@ -362,7 +374,7 @@ enum HitId {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PendingOp {
-    Install,
+    Install(BundleOpMode),
     Uninstall { restore_non_phoenix: bool },
     DeleteIsolated,
 }
@@ -410,6 +422,7 @@ fn worker_done_slot() -> &'static Mutex<Option<WorkerOutcome>> {
 struct AppState {
     gdi: Option<GdiPlus>,
     lang: Lang,
+    lang_menu_open: bool,
     theme_source: ThemeSource,
     active_tab: usize, // 0 = Installs, 1 = Logs
     notice_open: bool,
@@ -435,10 +448,6 @@ struct AppState {
 }
 
 static mut APP_PTR: *mut AppState = std::ptr::null_mut();
-
-fn is_exe_installed_in_dest(dest: &Path) -> bool {
-    dest.join("pv_loader.dll").is_file() && dest.join("pv-inject.exe").is_file()
-}
 
 fn discover_local_installs() -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -499,7 +508,7 @@ fn stop_running_discord_exes() -> Result<usize, String> {
     }
     let out = cmd
         .output()
-        .map_err(|e| format!("failed to close Discord processes: {e}"))?;
+        .map_err(|e| Lang::detect().close_discord_error(&e.to_string()))?;
     let count = String::from_utf8_lossy(&out.stdout)
         .trim()
         .parse::<usize>()
@@ -542,6 +551,7 @@ impl AppState {
         let mut s = Self {
             gdi,
             lang,
+            lang_menu_open: false,
             theme_source: ThemeSource::Dark,
             active_tab: 0,
             notice_open: false,
@@ -565,11 +575,7 @@ impl AppState {
             height: WINDOW_H as f32,
             scale: 1.0,
         };
-        log_store::push(
-            LogLevel::Info,
-            "app",
-            format!("PhoenixVencord Installer started (lang={})", lang.code()),
-        );
+        log_store::push(LogLevel::Info, "app", lang.log_started(lang.code()));
         s.refresh_installs();
         s
     }
@@ -584,29 +590,40 @@ impl AppState {
 
     fn refresh_installs(&mut self) {
         let prev_exe = self.installs.get(self.selected).map(|i| i.exe.clone());
+        let src = src_dir();
         let dest = default_installed_dir();
-        let pv_installed = dest.as_deref().is_some_and(is_exe_installed_in_dest);
+        let discord_dir = default_discord_dir();
+        let official_status = dest
+            .as_deref()
+            .map(|d| check_bundle_status(&src, d, discord_dir.as_deref(), false))
+            .unwrap_or(BundleStatus::NotInstalled);
         let running = query_running_exes();
 
         let mut entries = Vec::new();
         let mut seen = Vec::<String>::new();
+        let lang = self.lang;
         let mut push_entry = |exe: PathBuf, version: String, is_local: bool| {
             let key = exe.to_string_lossy().to_ascii_lowercase();
             if seen.contains(&key) {
                 return;
             }
             seen.push(key.clone());
-            let name = if is_local {
-                format!("Discord Phoenix ({version}, Local)")
+            let name = lang.install_display_name(&version, is_local);
+            let bundle_status = if is_local {
+                resolve_isolated_root(&exe)
+                    .map(|r| check_bundle_status(&src, &r.join("pv-bundle"), None, true))
+                    .unwrap_or(BundleStatus::NotInstalled)
             } else {
-                format!("Discord Phoenix ({version})")
+                official_status.clone()
             };
+            let is_installed = !matches!(bundle_status, BundleStatus::NotInstalled);
             let is_running = running.iter().any(|r| r == &key);
             entries.push(InstallEntry {
                 name,
                 exe,
                 is_local,
-                is_installed: !is_local && pv_installed,
+                is_installed,
+                bundle_status,
                 is_running,
             });
         };
@@ -623,7 +640,7 @@ impl AppState {
                 .parent()
                 .and_then(|p| p.file_name())
                 .and_then(|n| n.to_str())
-                .unwrap_or("local")
+                .unwrap_or(lang.fallback_version_local())
                 .trim_start_matches("phoenix-")
                 .to_string();
             push_entry(local_exe, ver, true);
@@ -633,7 +650,7 @@ impl AppState {
                 .parent()
                 .and_then(|p| p.file_name())
                 .and_then(|n| n.to_str())
-                .unwrap_or("custom")
+                .unwrap_or(lang.fallback_version_custom())
                 .trim_start_matches("phoenix-")
                 .to_string();
             let is_local = is_isolated_local_exe(&custom);
@@ -654,7 +671,7 @@ impl AppState {
         log_store::push(
             LogLevel::Info,
             "scan",
-            format!("Found {count} Discord Phoenix install(s)"),
+            self.lang.log_found_installs(count),
         );
     }
 
@@ -666,7 +683,7 @@ impl AppState {
         self.installs.iter().any(|e| e.is_running) || !query_running_exes().is_empty()
     }
 
-    fn request_install(&mut self, hwnd: Hwnd) {
+    fn request_install(&mut self, hwnd: Hwnd, mode: BundleOpMode) {
         if self.busy() {
             return;
         }
@@ -678,11 +695,11 @@ impl AppState {
                 is_error: false,
                 is_success: false,
                 kind: DialogKind::ConfirmCloseDiscord,
-                pending_op: Some(PendingOp::Install),
+                pending_op: Some(PendingOp::Install(mode)),
             });
             return;
         }
-        self.start_install(hwnd);
+        self.start_install(hwnd, mode);
     }
 
     fn request_uninstall(&mut self, _hwnd: Hwnd) {
@@ -716,7 +733,7 @@ impl AppState {
         self.start_uninstall(hwnd, restore_non_phoenix);
     }
 
-    fn start_install(&mut self, hwnd: Hwnd) {
+    fn start_install(&mut self, hwnd: Hwnd, mode: BundleOpMode) {
         if self.busy() {
             return;
         }
@@ -732,10 +749,17 @@ impl AppState {
             });
             return;
         };
-        let Some(dest) = default_installed_dir() else {
+        let target_dest = if entry.is_local {
+            resolve_isolated_root(&entry.exe)
+                .map(|r| r.join("pv-bundle"))
+                .or_else(default_installed_dir)
+        } else {
+            default_installed_dir()
+        };
+        let Some(dest) = target_dest else {
             self.dialog = Some(DialogState {
-                title: "Environment error".into(),
-                message: "LOCALAPPDATA is not set.".into(),
+                title: self.lang.err_env_title().into(),
+                message: self.lang.err_localappdata_missing().into(),
                 details: String::new(),
                 is_error: true,
                 is_success: false,
@@ -750,15 +774,16 @@ impl AppState {
         } else {
             default_discord_dir()
         };
-        let stage = if entry.is_installed {
-            self.lang.stage_repairing().to_string()
-        } else {
-            self.lang.stage_installing().to_string()
+        let lang = self.lang;
+        let stage = match mode {
+            BundleOpMode::Install => lang.stage_installing().to_string(),
+            BundleOpMode::Update => lang.stage_updating().to_string(),
+            BundleOpMode::Repair => lang.stage_repairing().to_string(),
         };
         self.op_log_start = log_store::last_id();
         self.op_stage = Some(stage.clone());
         self.op_details_open = false;
-        log_store::push(LogLevel::Info, "install", format!("Starting: {stage}"));
+        log_store::push(LogLevel::Info, "install", lang.log_starting(&stage));
         let hwnd_addr = hwnd as usize;
         unsafe { SetTimer(hwnd, TIMER_SPINNER_ID, 33, std::ptr::null()) };
         std::thread::spawn(move || {
@@ -769,26 +794,80 @@ impl AppState {
                 }
                 unsafe { PostMessageW(hwnd_addr as Hwnd, WM_APP_WORKER_STATUS, 0, 0) };
             };
-            report("Installing PhoenixVencord files...");
-            let res = install_installed_edition(
-                &src,
-                &dest,
-                &entry.exe,
-                discord_dir.as_deref(),
-                true,
-            )
-            .map(|out| {
-                let auto = out
-                    .auto_inject
-                    .as_ref()
-                    .map(|a| format!("\nAuto-inject: {}", a.label()))
-                    .unwrap_or_default();
-                format!(
-                    "Installed/updated {} files in {}.{auto}\nIn Discord, press Ctrl+Shift+V for PhoenixVencord settings.",
-                    out.files.len(),
-                    out.dest_dir.display()
-                )
-            });
+            let action_verb = match mode {
+                BundleOpMode::Repair => lang.action_verb_repaired(),
+                BundleOpMode::Update => lang.action_verb_updated(),
+                BundleOpMode::Install => lang.action_verb_installed(),
+            };
+            let res = if entry.is_local {
+                match mode {
+                    BundleOpMode::Repair => {
+                        report(lang.status_msg_repairing_iso());
+                        repair_isolated_bundle(&src, &dest, &entry.exe)
+                    }
+                    BundleOpMode::Update | BundleOpMode::Install => {
+                        report(lang.status_msg_updating_iso());
+                        install_bundle(&src, &dest, &entry.exe)
+                    }
+                }
+                .map(|files| {
+                    lang.done_bundle_msg(
+                        action_verb,
+                        files.len(),
+                        &dest.display().to_string(),
+                        "",
+                        "",
+                    )
+                })
+            } else {
+                match mode {
+                    BundleOpMode::Repair => {
+                        report(lang.status_msg_repairing());
+                        repair_installed_edition(
+                            &src,
+                            &dest,
+                            &entry.exe,
+                            discord_dir.as_deref(),
+                            true,
+                        )
+                    }
+                    BundleOpMode::Update => {
+                        report(lang.status_msg_updating());
+                        install_installed_edition(
+                            &src,
+                            &dest,
+                            &entry.exe,
+                            discord_dir.as_deref(),
+                            true,
+                        )
+                    }
+                    BundleOpMode::Install => {
+                        report(lang.status_msg_installing());
+                        install_installed_edition(
+                            &src,
+                            &dest,
+                            &entry.exe,
+                            discord_dir.as_deref(),
+                            true,
+                        )
+                    }
+                }
+                .map(|out| {
+                    let auto = out
+                        .auto_inject
+                        .as_ref()
+                        .map(|a| lang.auto_inject_line(a.label()))
+                        .unwrap_or_default();
+                    let ver_suffix = format!(" (v{})", env!("CARGO_PKG_VERSION"));
+                    lang.done_bundle_msg(
+                        action_verb,
+                        out.files.len(),
+                        &out.dest_dir.display().to_string(),
+                        &ver_suffix,
+                        &auto,
+                    )
+                })
+            };
             if let Ok(mut slot) = worker_done_slot().lock() {
                 *slot = Some(WorkerOutcome { stage, result: res });
             }
@@ -804,13 +883,14 @@ impl AppState {
             return;
         };
         let discord_dir = default_discord_dir();
-        let stage = self.lang.stage_uninstalling().to_string();
+        let lang = self.lang;
+        let stage = lang.stage_uninstalling().to_string();
         self.op_log_start = log_store::last_id();
         self.op_stage = Some(stage.clone());
         log_store::push(
             LogLevel::Info,
             "install",
-            format!("{stage} (restore_non_phoenix={restore_non_phoenix})"),
+            lang.log_uninstall_started(&stage, restore_non_phoenix),
         );
         let hwnd_addr = hwnd as usize;
         unsafe { SetTimer(hwnd, TIMER_SPINNER_ID, 33, std::ptr::null()) };
@@ -819,19 +899,17 @@ impl AppState {
                 let restored_note = if restore_non_phoenix {
                     if let Some(dir) = discord_dir.as_deref() {
                         if restore_non_phoenix_default(dir)? {
-                            "\nRestored Discord launcher_settings.toml to the non-Phoenix standard edition."
+                            lang.uninstall_note_restored()
                         } else {
-                            "\nDiscord launcher_settings.toml was already on the standard edition."
+                            lang.uninstall_note_already_std()
                         }
                     } else {
                         ""
                     }
                 } else {
-                    "\nKept Discord on Phoenix edition."
+                    lang.uninstall_note_kept_phoenix()
                 };
-                Ok(format!(
-                    "Removed {n} PhoenixVencord files.\nOfficial Discord.exe and config.toml were preserved/restored.{restored_note}"
-                ))
+                Ok(lang.done_uninstall_msg(n, restored_note))
             });
             if let Ok(mut slot) = worker_done_slot().lock() {
                 *slot = Some(WorkerOutcome { stage, result: res });
@@ -929,7 +1007,7 @@ impl AppState {
             picked
         } else {
             let Some(installed_root) = default_installed_dir() else {
-                self.show_toast("LOCALAPPDATA is not set");
+                self.show_toast(self.lang.err_localappdata_missing());
                 return;
             };
             let ver_tag = entry
@@ -986,14 +1064,18 @@ impl AppState {
             .or_else(default_installed_dir)
             .unwrap_or_else(|| PathBuf::from("."));
 
-        let stage = self.lang.stage_isolating().to_string();
+        let lang = self.lang;
+        let stage = lang.stage_isolating().to_string();
         self.op_log_start = log_store::last_id();
         self.op_stage = Some(stage.clone());
         self.op_details_open = false;
         log_store::push(
             LogLevel::Info,
             "isolated",
-            format!("Creating isolated copy from {} -> {}", entry.exe.display(), iso_dest.display()),
+            lang.log_creating_isolated(
+                &entry.exe.display().to_string(),
+                &iso_dest.display().to_string(),
+            ),
         );
         let hwnd_addr = hwnd as usize;
         unsafe { SetTimer(hwnd, TIMER_SPINNER_ID, 33, std::ptr::null()) };
@@ -1006,11 +1088,10 @@ impl AppState {
                 unsafe { PostMessageW(hwnd_addr as Hwnd, WM_APP_WORKER_STATUS, 0, 0) };
             };
             let res = create_isolated_copy(&src, &entry.exe, &iso_dest, &mut report).map(|out| {
-                format!(
-                    "Created isolated Phoenix copy ({} files) at:\n{}\n\nLauncher: {}\nSelect the isolated entry and click Launch to run without modifying official Discord.",
+                lang.done_created_isolated(
                     out.files_copied,
-                    out.dest_dir.display(),
-                    out.dest_dir.join("Launch-Isolated.cmd").display()
+                    &out.dest_dir.display().to_string(),
+                    &out.dest_dir.join("Launch-Isolated.cmd").display().to_string(),
                 )
             });
             if let Ok(mut slot) = worker_done_slot().lock() {
@@ -1069,20 +1150,21 @@ impl AppState {
         let Some(entry) = self.installs.get(self.selected).cloned() else {
             return;
         };
-        let stage = self.lang.stage_deleting_isolated().to_string();
+        let lang = self.lang;
+        let stage = lang.stage_deleting_isolated().to_string();
         self.op_log_start = log_store::last_id();
         self.op_stage = Some(stage.clone());
         log_store::push(
             LogLevel::Info,
             "isolated",
-            format!("Deleting isolated copy for {}", entry.exe.display()),
+            lang.log_deleting_isolated(&entry.exe.display().to_string()),
         );
         let exe_path = entry.exe.clone();
         let hwnd_addr = hwnd as usize;
         unsafe { SetTimer(hwnd, TIMER_SPINNER_ID, 33, std::ptr::null()) };
         std::thread::spawn(move || {
             let res = delete_isolated_copy(&exe_path)
-                .map(|root| format!("Deleted isolated Phoenix folder:\n{}", root.display()));
+                .map(|root| lang.done_deleted_isolated(&root.display().to_string()));
             if let Ok(mut slot) = worker_done_slot().lock() {
                 *slot = Some(WorkerOutcome { stage, result: res });
             }
@@ -1112,13 +1194,17 @@ impl AppState {
                             log_store::push(
                                 LogLevel::Info,
                                 "launch",
-                                format!("Launched isolated Phoenix (pid {})", child.id()),
+                                self.lang.log_launched_isolated(child.id()),
                             );
-                            self.show_toast(format!("Launched isolated Phoenix (pid {})", child.id()));
+                            self.show_toast(self.lang.toast_launched_pid(child.id(), true));
                             return;
                         }
                         Err(e) => {
-                            log_store::push(LogLevel::Error, "launch", format!("Isolated launch failed: {e}"));
+                            log_store::push(
+                                LogLevel::Error,
+                                "launch",
+                                self.lang.log_isolated_launch_failed(&e.to_string()),
+                            );
                             self.dialog = Some(DialogState {
                                 title: self.lang.err_launch_title().into(),
                                 message: self.lang.err_launch_msg().into(),
@@ -1135,12 +1221,12 @@ impl AppState {
             }
         }
         let Some(dest) = default_installed_dir() else {
-            self.show_toast("LOCALAPPDATA is not set");
+            self.show_toast(self.lang.err_localappdata_missing());
             return;
         };
         let cmd = dest.join("Launch-PhoenixVencord.cmd");
         if !cmd.is_file() {
-            self.show_toast("Not installed yet. Click Install first.");
+            self.show_toast(self.lang.toast_not_installed_yet());
             return;
         }
         match std::process::Command::new("cmd.exe")
@@ -1153,12 +1239,16 @@ impl AppState {
                 log_store::push(
                     LogLevel::Info,
                     "launch",
-                    format!("Launched PhoenixVencord (pid {})", child.id()),
+                    self.lang.log_launched(child.id()),
                 );
-                self.show_toast(format!("Launched Phoenix (pid {})", child.id()));
+                self.show_toast(self.lang.toast_launched_pid(child.id(), false));
             }
             Err(e) => {
-                log_store::push(LogLevel::Error, "launch", format!("Launch failed: {e}"));
+                log_store::push(
+                    LogLevel::Error,
+                    "launch",
+                    self.lang.log_launch_failed(&e.to_string()),
+                );
                 self.dialog = Some(DialogState {
                     title: self.lang.err_launch_title().into(),
                     message: self.lang.err_launch_msg().into(),
@@ -1174,11 +1264,12 @@ impl AppState {
 
     fn browse_custom(&mut self, hwnd: Hwnd) {
         let mut buf = [0u16; 1024];
-        let filter: Vec<u16> =
-            "Phoenix Discord.exe (Discord.exe)\0Discord.exe\0All files (*.*)\0*.*\0\0"
-                .encode_utf16()
-                .collect();
-        let title = wide("Select an existing Phoenix Discord.exe or isolated local copy");
+        let filter_text = format!(
+            "Phoenix Discord.exe (Discord.exe)\0Discord.exe\0{}\0*.*\0\0",
+            self.lang.file_dialog_all_files()
+        );
+        let filter: Vec<u16> = filter_text.encode_utf16().collect();
+        let title = wide(self.lang.browse_discord_exe_title());
         let mut ofn = OpenFileNameW {
             l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
             hwnd_owner: hwnd,
@@ -1220,7 +1311,7 @@ impl AppState {
         if !is_allowed_phoenix_exe(&candidate) {
             self.dialog = Some(DialogState {
                 title: self.lang.err_invalid_loc_title().into(),
-                message: "Select %LOCALAPPDATA%\\Discord\\phoenix-*\\Discord.exe or a PhoenixVencord\\local\\ copy.".into(),
+                message: self.lang.err_invalid_loc_msg().into(),
                 details: candidate.display().to_string(),
                 is_error: true,
                 is_success: false,
@@ -1279,8 +1370,8 @@ impl AppState {
         let title_text = lang.window_title();
         let badge_text = lang.unofficial_badge();
         let badge_w = (canvas.measure_text_width(badge_text, 11.0, true) + 22.0).max(96.0);
-        let lang_lbl = lang.short_label();
-        let lang_w = (canvas.measure_text_width(lang_lbl, 12.0, true) + 20.0).max(46.0);
+        let lang_lbl = lang.native_name();
+        let lang_w = (canvas.measure_text_width(lang_lbl, 12.0, true) + 38.0).max(88.0);
         let right_controls_w = 34.0 + 8.0 + lang_w + 12.0;
 
         canvas.draw_text(
@@ -1343,19 +1434,35 @@ impl AppState {
 
         let lang_rc = RectF::new(sw_rc.x - 8.0 - lang_w, y + 7.0, lang_w, 32.0);
         let lang_hover = self.is_hovered(&HitId::LangSwitcher);
-        if lang_hover {
+        if lang_hover || self.lang_menu_open {
             canvas.fill_round_rect(lang_rc, 8.0, p.bg3);
         }
-        canvas.stroke_round_rect(lang_rc, 8.0, p.border, 1.0);
+        canvas.stroke_round_rect(
+            lang_rc,
+            8.0,
+            if self.lang_menu_open { p.purple } else { p.border },
+            1.0,
+        );
         canvas.draw_text(
             lang_lbl,
-            lang_rc,
+            RectF::new(lang_rc.x + 10.0, lang_rc.y, lang_rc.w - 30.0, lang_rc.h),
             12.0,
             true,
-            if lang_hover { p.fg1 } else { p.grey2 },
-            ALIGN_CENTER,
+            if lang_hover || self.lang_menu_open { p.fg1 } else { p.grey2 },
+            ALIGN_NEAR,
             ALIGN_CENTER,
             true,
+        );
+        canvas.draw_icon(
+            if self.lang_menu_open {
+                "expand_less"
+            } else {
+                "expand_more"
+            },
+            lang_rc.x + lang_rc.w - 22.0,
+            lang_rc.y + 8.0,
+            16.0,
+            if lang_hover || self.lang_menu_open { p.fg1 } else { p.grey2 },
         );
         self.add_hit(HitId::LangSwitcher, lang_rc);
 
@@ -1536,43 +1643,84 @@ impl AppState {
 
                     // Status badge on right
                     let sx = r_rc.x + r_rc.w - status_w - 14.0;
-                    if entry.is_installed {
-                        let lbl = lang.status_installed();
-                        let lbl_w = canvas.measure_text_width(lbl, 13.5, false);
-                        let icon_x = (r_rc.x + r_rc.w - 14.0 - lbl_w - 24.0).max(sx);
-                        canvas.draw_icon("check_circle", icon_x, r_rc.y + 27.0, 18.0, p.green);
-                        canvas.draw_text(
-                            lbl,
-                            RectF::new(icon_x + 24.0, r_rc.y, r_rc.x + r_rc.w - 14.0 - (icon_x + 24.0), row_h),
-                            13.5,
-                            false,
-                            p.green,
-                            ALIGN_NEAR,
-                            ALIGN_CENTER,
-                            true,
-                        );
-                    } else if entry.is_local {
-                        canvas.draw_text(
-                            lang.status_isolated(),
-                            RectF::new(sx, r_rc.y, status_w, row_h),
-                            13.5,
-                            false,
-                            p.blue,
-                            ALIGN_FAR,
-                            ALIGN_CENTER,
-                            true,
-                        );
-                    } else {
-                        canvas.draw_text(
-                            lang.status_not_installed(),
-                            RectF::new(sx, r_rc.y, status_w, row_h),
-                            13.5,
-                            false,
-                            p.grey2,
-                            ALIGN_FAR,
-                            ALIGN_CENTER,
-                            true,
-                        );
+                    match &entry.bundle_status {
+                        BundleStatus::UpToDate { .. } => {
+                            let lbl = if entry.is_local {
+                                lang.status_isolated()
+                            } else {
+                                lang.status_up_to_date()
+                            };
+                            let lbl_w = canvas.measure_text_width(lbl, 13.5, false);
+                            let icon_x = (r_rc.x + r_rc.w - 14.0 - lbl_w - 24.0).max(sx);
+                            canvas.draw_icon("check_circle", icon_x, r_rc.y + 27.0, 18.0, p.green);
+                            canvas.draw_text(
+                                lbl,
+                                RectF::new(icon_x + 24.0, r_rc.y, r_rc.x + r_rc.w - 14.0 - (icon_x + 24.0), row_h),
+                                13.5,
+                                false,
+                                p.green,
+                                ALIGN_NEAR,
+                                ALIGN_CENTER,
+                                true,
+                            );
+                        }
+                        BundleStatus::UpdateAvailable { .. } => {
+                            let lbl = lang.status_update_available();
+                            let lbl_w = canvas.measure_text_width(lbl, 13.5, false);
+                            let icon_x = (r_rc.x + r_rc.w - 14.0 - lbl_w - 24.0).max(sx);
+                            canvas.draw_icon("file_download", icon_x, r_rc.y + 27.0, 18.0, p.blue);
+                            canvas.draw_text(
+                                lbl,
+                                RectF::new(icon_x + 24.0, r_rc.y, r_rc.x + r_rc.w - 14.0 - (icon_x + 24.0), row_h),
+                                13.5,
+                                false,
+                                p.blue,
+                                ALIGN_NEAR,
+                                ALIGN_CENTER,
+                                true,
+                            );
+                        }
+                        BundleStatus::NeedsRepair { .. } => {
+                            let lbl = lang.status_needs_repair();
+                            let lbl_w = canvas.measure_text_width(lbl, 13.5, false);
+                            let icon_x = (r_rc.x + r_rc.w - 14.0 - lbl_w - 24.0).max(sx);
+                            canvas.draw_icon("warning", icon_x, r_rc.y + 27.0, 18.0, p.yellow);
+                            canvas.draw_text(
+                                lbl,
+                                RectF::new(icon_x + 24.0, r_rc.y, r_rc.x + r_rc.w - 14.0 - (icon_x + 24.0), row_h),
+                                13.5,
+                                false,
+                                p.yellow,
+                                ALIGN_NEAR,
+                                ALIGN_CENTER,
+                                true,
+                            );
+                        }
+                        BundleStatus::NotInstalled => {
+                            if entry.is_local {
+                                canvas.draw_text(
+                                    lang.status_isolated(),
+                                    RectF::new(sx, r_rc.y, status_w, row_h),
+                                    13.5,
+                                    false,
+                                    p.blue,
+                                    ALIGN_FAR,
+                                    ALIGN_CENTER,
+                                    true,
+                                );
+                            } else {
+                                canvas.draw_text(
+                                    lang.status_not_installed(),
+                                    RectF::new(sx, r_rc.y, status_w, row_h),
+                                    13.5,
+                                    false,
+                                    p.grey2,
+                                    ALIGN_FAR,
+                                    ALIGN_CENTER,
+                                    true,
+                                );
+                            }
+                        }
                     }
 
                     if !self.busy() && self.dialog.is_none() {
@@ -1756,35 +1904,119 @@ impl AppState {
             let sel_entry = self.installs.get(self.selected);
             let sel_installed = sel_entry.is_some_and(|e| e.is_installed);
             let sel_local = sel_entry.is_some_and(|e| e.is_local);
+            let sel_status = sel_entry.map(|e| e.bundle_status.clone()).unwrap_or(BundleStatus::NotInstalled);
             let sel_deletable_isolated = sel_entry
                 .filter(|e| e.is_local)
                 .and_then(|e| resolve_isolated_root(&e.exe))
                 .is_some();
-            let primary_label = if sel_installed {
-                lang.repair_btn()
-            } else {
-                lang.install_btn()
-            };
-            let primary_icon = if sel_installed {
-                "build"
-            } else {
-                "file_download"
-            };
-            let primary_w = Self::measure_filled_button_w(&canvas, primary_label, true, 200.0);
-            let primary_rc = RectF::new(pad_x, ay, primary_w, 48.0);
-            self.draw_filled_button(
-                &canvas,
-                &p,
-                primary_rc,
-                primary_icon,
-                primary_label,
-                p.green,
-                &HitId::ActionPrimary,
-            );
-            let mut ax = primary_rc.x + primary_rc.w + 10.0;
-            if sel_installed {
+            let mut ax = pad_x;
+            match sel_status {
+                BundleStatus::NotInstalled => {
+                    let lbl = lang.install_btn();
+                    let w = Self::measure_filled_button_w(&canvas, lbl, true, 180.0);
+                    let rc = RectF::new(ax, ay, w, 48.0);
+                    self.draw_filled_button(
+                        &canvas,
+                        &p,
+                        rc,
+                        "file_download",
+                        lbl,
+                        p.green,
+                        &HitId::ActionPrimary,
+                    );
+                    ax += rc.w + 10.0;
+                }
+                BundleStatus::UpdateAvailable { .. } => {
+                    let upd_lbl = lang.update_btn();
+                    let upd_w = Self::measure_filled_button_w(&canvas, upd_lbl, true, 118.0);
+                    let upd_rc = RectF::new(ax, ay, upd_w, 48.0);
+                    self.draw_filled_button(
+                        &canvas,
+                        &p,
+                        upd_rc,
+                        "file_download",
+                        upd_lbl,
+                        p.blue,
+                        &HitId::ActionUpdate,
+                    );
+                    ax += upd_rc.w + 10.0;
+
+                    let rep_lbl = lang.repair_short_btn();
+                    let rep_w = Self::measure_icon_button_w(&canvas, rep_lbl, 108.0);
+                    let rep_rc = RectF::new(ax, ay, rep_w, 48.0);
+                    self.draw_icon_button(
+                        &canvas,
+                        &p,
+                        rep_rc,
+                        "build",
+                        rep_lbl,
+                        &HitId::ActionRepair,
+                        false,
+                    );
+                    ax += rep_rc.w + 10.0;
+                }
+                BundleStatus::NeedsRepair { .. } => {
+                    let rep_lbl = lang.repair_short_btn();
+                    let rep_w = Self::measure_filled_button_w(&canvas, rep_lbl, true, 118.0);
+                    let rep_rc = RectF::new(ax, ay, rep_w, 48.0);
+                    self.draw_filled_button(
+                        &canvas,
+                        &p,
+                        rep_rc,
+                        "build",
+                        rep_lbl,
+                        p.yellow,
+                        &HitId::ActionRepair,
+                    );
+                    ax += rep_rc.w + 10.0;
+
+                    let upd_lbl = lang.update_btn();
+                    let upd_w = Self::measure_icon_button_w(&canvas, upd_lbl, 108.0);
+                    let upd_rc = RectF::new(ax, ay, upd_w, 48.0);
+                    self.draw_icon_button(
+                        &canvas,
+                        &p,
+                        upd_rc,
+                        "file_download",
+                        upd_lbl,
+                        &HitId::ActionUpdate,
+                        false,
+                    );
+                    ax += upd_rc.w + 10.0;
+                }
+                BundleStatus::UpToDate { .. } => {
+                    let rep_lbl = lang.repair_short_btn();
+                    let rep_w = Self::measure_filled_button_w(&canvas, rep_lbl, true, 112.0);
+                    let rep_rc = RectF::new(ax, ay, rep_w, 48.0);
+                    self.draw_filled_button(
+                        &canvas,
+                        &p,
+                        rep_rc,
+                        "build",
+                        rep_lbl,
+                        p.green,
+                        &HitId::ActionRepair,
+                    );
+                    ax += rep_rc.w + 10.0;
+
+                    let upd_lbl = lang.update_btn();
+                    let upd_w = Self::measure_icon_button_w(&canvas, upd_lbl, 108.0);
+                    let upd_rc = RectF::new(ax, ay, upd_w, 48.0);
+                    self.draw_icon_button(
+                        &canvas,
+                        &p,
+                        upd_rc,
+                        "file_download",
+                        upd_lbl,
+                        &HitId::ActionUpdate,
+                        false,
+                    );
+                    ax += upd_rc.w + 10.0;
+                }
+            }
+            if sel_installed && !sel_local {
                 let un_lbl = lang.uninstall_btn();
-                let un_w = (canvas.measure_text_width(un_lbl, 15.0, true) + 60.0).max(120.0);
+                let un_w = (canvas.measure_text_width(un_lbl, 15.0, true) + 56.0).max(114.0);
                 let un_rc = RectF::new(ax, ay, un_w, 48.0);
                 self.draw_danger_button(
                     &canvas,
@@ -1798,7 +2030,7 @@ impl AppState {
             }
             if !sel_local {
                 let iso_lbl = lang.create_isolated_btn();
-                let iso_w = Self::measure_icon_button_w(&canvas, iso_lbl, 130.0);
+                let iso_w = Self::measure_icon_button_w(&canvas, iso_lbl, 126.0);
                 let iso_rc = RectF::new(ax, ay, iso_w, 48.0);
                 self.draw_icon_button(
                     &canvas,
@@ -1812,7 +2044,7 @@ impl AppState {
                 ax += iso_rc.w + 10.0;
             } else if sel_deletable_isolated {
                 let del_lbl = lang.delete_isolated_btn();
-                let del_w = (canvas.measure_text_width(del_lbl, 15.0, true) + 60.0).max(130.0);
+                let del_w = (canvas.measure_text_width(del_lbl, 15.0, true) + 56.0).max(126.0);
                 let del_rc = RectF::new(ax, ay, del_w, 48.0);
                 self.draw_danger_button(
                     &canvas,
@@ -1918,6 +2150,55 @@ impl AppState {
                 ALIGN_CENTER,
                 true,
             );
+        }
+
+        // Language dropdown menu overlay
+        if self.lang_menu_open && self.dialog.is_none() {
+            let item_h = 30.0;
+            let menu_pad = 6.0;
+            let max_item_w = Lang::ALL
+                .iter()
+                .map(|l| canvas.measure_text_width(l.native_name(), 12.5, *l == lang))
+                .fold(0.0f32, f32::max);
+            let menu_w = (max_item_w + 46.0).max(lang_w).max(148.0);
+            let menu_h = menu_pad * 2.0 + (Lang::ALL.len() as f32) * item_h;
+            let menu_x = (lang_rc.x + lang_rc.w - menu_w).max(pad_x);
+            let menu_y = lang_rc.y + lang_rc.h + 4.0;
+            let menu_rc = RectF::new(menu_x, menu_y, menu_w, menu_h);
+            canvas.fill_round_rect(menu_rc, 10.0, p.bg_current);
+            canvas.stroke_round_rect(menu_rc, 10.0, p.border, 1.0);
+            for (idx, &opt) in Lang::ALL.iter().enumerate() {
+                let iy = menu_y + menu_pad + (idx as f32) * item_h;
+                let item_rc = RectF::new(menu_x + 4.0, iy, menu_w - 8.0, item_h);
+                let opt_id = HitId::LangOption(opt);
+                let active = opt == lang;
+                let hovered = self.is_hovered(&opt_id);
+                if active {
+                    canvas.fill_round_rect(item_rc, 6.0, p.purple.with_alpha(0.18));
+                } else if hovered {
+                    canvas.fill_round_rect(item_rc, 6.0, p.bg3);
+                }
+                canvas.draw_text(
+                    opt.native_name(),
+                    RectF::new(item_rc.x + 10.0, item_rc.y, item_rc.w - 32.0, item_rc.h),
+                    12.5,
+                    active,
+                    if active { p.purple } else { p.fg1 },
+                    ALIGN_NEAR,
+                    ALIGN_CENTER,
+                    true,
+                );
+                if active {
+                    canvas.draw_icon(
+                        "check_circle",
+                        item_rc.x + item_rc.w - 22.0,
+                        item_rc.y + (item_h - 14.0) * 0.5,
+                        14.0,
+                        p.purple,
+                    );
+                }
+                self.add_hit(opt_id, item_rc);
+            }
         }
 
         // Modal dialog overlay (translated from gui/dialogs.go showDialog())
@@ -2370,12 +2651,20 @@ impl AppState {
     fn handle_click(&mut self, hwnd: Hwnd, id: HitId) {
         match id {
             HitId::ThemeSwitcher => {
+                self.lang_menu_open = false;
                 self.theme_source = self.theme_source.next();
                 theme::apply_window_theme(hwnd, self.theme_source.is_dark());
-                self.show_toast(format!("Theme: {}", self.theme_source.label()));
+                self.show_toast(
+            self.lang
+                .toast_theme_changed(self.lang.theme_label(self.theme_source.label())),
+        );
             }
             HitId::LangSwitcher => {
-                self.lang = self.lang.next();
+                self.lang_menu_open = !self.lang_menu_open;
+            }
+            HitId::LangOption(chosen) => {
+                self.lang_menu_open = false;
+                self.lang = chosen;
                 if let Some(ref mut gdi) = self.gdi {
                     gdi.set_lang(self.lang);
                 }
@@ -2394,7 +2683,9 @@ impl AppState {
             HitId::InstallRow(idx) => {
                 self.selected = idx;
             }
-            HitId::ActionPrimary => self.request_install(hwnd),
+            HitId::ActionPrimary => self.request_install(hwnd, BundleOpMode::Install),
+            HitId::ActionUpdate => self.request_install(hwnd, BundleOpMode::Update),
+            HitId::ActionRepair => self.request_install(hwnd, BundleOpMode::Repair),
             HitId::ActionUninstall => self.request_uninstall(hwnd),
             HitId::ActionCreateIsolated => self.request_create_isolated(hwnd),
             HitId::ActionDeleteIsolated => self.request_delete_isolated(hwnd),
@@ -2454,11 +2745,11 @@ impl AppState {
                         log_store::push(
                             LogLevel::Info,
                             "process",
-                            format!("Closed {n} running Discord process(es)"),
+                            self.lang.log_closed_processes(n),
                         );
                         self.refresh_installs();
                         match pending {
-                            Some(PendingOp::Install) => self.start_install(hwnd),
+                            Some(PendingOp::Install(mode)) => self.start_install(hwnd, mode),
                             Some(PendingOp::Uninstall { restore_non_phoenix }) => {
                                 self.start_uninstall(hwnd, restore_non_phoenix);
                             }
@@ -2596,7 +2887,15 @@ unsafe extern "system" fn wnd_proc(
                 let x = (l_param & 0xFFFF) as i16 as f32;
                 let y = ((l_param >> 16) & 0xFFFF) as i16 as f32;
                 if let Some(id) = a.hit_test(x, y) {
+                    if a.lang_menu_open
+                        && !matches!(id, HitId::LangSwitcher | HitId::LangOption(_))
+                    {
+                        a.lang_menu_open = false;
+                    }
                     a.handle_click(hwnd, id);
+                } else if a.lang_menu_open {
+                    a.lang_menu_open = false;
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
                 }
             }
             0
@@ -2671,7 +2970,7 @@ unsafe extern "system" fn wnd_proc(
                 if let Some(out) = outcome {
                     match out.result {
                         Ok(msg) => {
-                            log_store::push(LogLevel::Info, "install", format!("{} succeeded", out.stage));
+                            log_store::push(LogLevel::Info, "install", a.lang.log_succeeded(&out.stage));
                             a.dialog = Some(DialogState {
                                 title: a.lang.success_title().into(),
                                 message: msg,
@@ -2703,7 +3002,7 @@ unsafe extern "system" fn wnd_proc(
         WM_CLOSE => {
             if let Some(a) = app {
                 if a.busy() {
-                    a.show_toast("Operation in progress...");
+                    a.show_toast(a.lang.toast_op_in_progress());
                     InvalidateRect(hwnd, std::ptr::null(), 0);
                     return 0;
                 }
@@ -2762,7 +3061,7 @@ pub fn run_gui() {
             std::ptr::null_mut(),
         );
         if hwnd.is_null() {
-            eprintln!("failed to create installer window");
+            eprintln!("{}", state.lang.window_create_failed());
             APP_PTR = std::ptr::null_mut();
             return;
         }

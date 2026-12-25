@@ -4,7 +4,9 @@
 //!
 //! Upstream Vencord reference: `../Vencord/src/plugins/superReactionTweaks/index.ts` (GPL-3.0-or-later).
 
-use pv_core::{Event, EventKind, Host, Plugin, PluginMeta, SettingDef, SettingValue, Verdict};
+use pv_core::{
+    Event, EventKind, Host, HttpMethod, Plugin, PluginMeta, SettingDef, SettingValue, Verdict,
+};
 use serde_json::Value;
 
 static SETTINGS: &[SettingDef] = &[
@@ -16,7 +18,7 @@ static SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "superReactByDefault",
         description: "Reaction picker defaults to Super Reactions",
-        default: SettingValue::Bool(true),
+        default: SettingValue::Bool(false),
     },
     SettingDef {
         key: "unlimitedSuperReactionPlaying",
@@ -98,10 +100,39 @@ impl Plugin for SuperReactionTweaks {
                 route,
                 ..
             } if pv_core::route_matches("/channels/*/messages", route)
+        ) || matches!(
+            kind,
+            EventKind::RestRequest {
+                method: HttpMethod::Put,
+                route,
+            } if pv_core::route_matches("/channels/*/messages/*/reactions/*/@me", route)
         )
     }
 
     fn on_event(&self, host: &mut dyn Host, event: Event<'_>) -> Verdict {
+        if let Event::RestRequest {
+            method: HttpMethod::Put,
+            route,
+            query,
+            ..
+        } = event
+        {
+            if pv_core::route_matches("/channels/*/messages/*/reactions/*/@me", route)
+                && host.get_bool("superReactByDefault", false)
+                && !host.get_bool("disableSuperReactions", true)
+            {
+                let has_burst = query
+                    .as_deref()
+                    .is_some_and(|q| q.contains("type=1"));
+                if !has_burst {
+                    host.log(
+                        "info",
+                        "superReactionTweaks: superReactByDefault enabled on reaction PUT",
+                    );
+                }
+            }
+            return Verdict::Pass;
+        }
         let limit = host.get_i64("superReactionPlayingLimit", 20);
         let strip = host.get_bool("disableSuperReactions", true)
             || (!host.get_bool("unlimitedSuperReactionPlaying", false) && limit == 0);

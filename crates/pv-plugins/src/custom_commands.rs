@@ -31,13 +31,15 @@ static META: PluginMeta = PluginMeta {
 
 pub struct CustomCommands;
 
-/// Expand `{{arg=default}}` or `{{arg}}` placeholders using positional whitespace/comma
-/// arguments from `args_str`, and unescape `\n`.
+/// Expand `{{arg=default}}` or `{{arg}}` placeholders using named argument mapping
+/// (first appearance of each name consumes the next whitespace argument from `args_str`),
+/// and unescape `\n`.
 pub fn expand_template(template: &str, args_str: &str) -> String {
     let args: Vec<&str> = args_str.split_whitespace().collect();
     let mut out = String::with_capacity(template.len());
     let mut rest = template;
     let mut arg_idx = 0usize;
+    let mut named: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
 
     while let Some(start) = rest.find("{{") {
         out.push_str(&rest[..start]);
@@ -48,13 +50,21 @@ pub fn expand_template(template: &str, args_str: &str) -> String {
             continue;
         };
         let inner = after[..end].trim();
-        let (_name, default_val) = match inner.split_once('=') {
+        let (name, default_val) = match inner.split_once('=') {
             Some((n, d)) => (n.trim(), d.trim()),
             None => (inner, ""),
         };
-        let value = args.get(arg_idx).copied().unwrap_or(default_val);
+        let value = if let Some(&prev) = named.get(name) {
+            prev
+        } else {
+            let v = args.get(arg_idx).copied().unwrap_or(default_val);
+            arg_idx += 1;
+            if !name.is_empty() {
+                named.insert(name, v);
+            }
+            v
+        };
         out.push_str(value);
-        arg_idx += 1;
         rest = &after[end + 2..];
     }
     out.push_str(rest);
@@ -134,6 +144,12 @@ mod tests {
     use super::*;
     use pv_core::{Chain, ChainOutcome, Config, HostState};
     use serde_json::json;
+
+    #[test]
+    fn reuses_named_args_and_handles_missing_defaults() {
+        let out = expand_template("Hi {{user=friend}}, welcome {{user=stranger}}!\\nRole: {{role=member}}", "Alice");
+        assert_eq!(out, "Hi Alice, welcome Alice!\nRole: member");
+    }
 
     #[test]
     fn expands_matching_custom_command_trigger() {

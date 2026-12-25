@@ -795,7 +795,7 @@ fn show_crash_dialog(state: &WatcherState, snapshot: &str, code: u32) {
         .log_path
         .as_ref()
         .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "(none)".to_string());
+        .unwrap_or_else(|| pv_core::i18n::tr_crash_no_log().to_string());
 
     let log_tail = state
         .log_path
@@ -808,20 +808,15 @@ fn show_crash_dialog(state: &WatcherState, snapshot: &str, code: u32) {
         })
         .unwrap_or_default();
 
-    let report = format!(
-        "Discord Phoenix crashed unexpectedly (0x{code:08X})\r\n\
-         PID: {}\r\n\
-         Log: {log_display}\r\n\r\n\
-         === Crash Summary ===\r\n\
-         {snapshot}\r\n\r\n\
-         === Recent Log ===\r\n\
-         {log_tail}",
+    let report = pv_core::i18n::tr_crash_report(
+        code,
         state.pid,
+        &log_display,
+        snapshot,
+        &log_tail,
     );
 
-    let subtitle = format!(
-        "Discord Phoenix crashed unexpectedly (0x{code:08X}).\r\nFull report saved to: {log_display}"
-    );
+    let subtitle = pv_core::i18n::tr_crash_subtitle(code, &log_display);
 
     match crash_dialog::show(&subtitle, &report, copy_to_clipboard) {
         crash_dialog::DialogAction::Restart => {

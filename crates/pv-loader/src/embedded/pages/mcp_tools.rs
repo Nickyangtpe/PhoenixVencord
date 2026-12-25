@@ -38,35 +38,35 @@ pub(super) unsafe fn build_tools_tab(
                 vec![
                     build_styled_button(
                         b,
-                        "Enable All",
+                        crate::embedded::i18n::tr_enable_all(),
                         KEY_MCP_TOOLS_ENABLE_ALL,
                         "pv_mcp_tl_en_all",
                         BG_SUCCESS,
                     ),
                     build_styled_button(
                         b,
-                        "Disable All",
+                        crate::embedded::i18n::tr_disable_all(),
                         KEY_MCP_TOOLS_DISABLE_ALL,
                         "pv_mcp_tl_dis_all",
                         BG_DANGER,
                     ),
                     build_styled_button(
                         b,
-                        "Reset Defaults",
+                        crate::embedded::i18n::tr_reset_to_defaults(),
                         KEY_MCP_TOOLS_RESET_DEFAULTS,
                         "pv_mcp_tl_reset",
                         BG_WARN_BTN,
                     ),
                     build_styled_button(
                         b,
-                        "Expand All",
+                        crate::embedded::i18n::tr_expand_all(),
                         KEY_MCP_TOOLS_EXPAND_ALL,
                         "pv_mcp_tl_exp_all",
                         BG_CARD_ALT,
                     ),
                     build_styled_button(
                         b,
-                        "Collapse All",
+                        crate::embedded::i18n::tr_collapse_all(),
                         KEY_MCP_TOOLS_COLLAPSE_ALL,
                         "pv_mcp_tl_col_all",
                         BG_CARD_ALT,
@@ -117,9 +117,8 @@ pub(super) unsafe fn build_tools_tab(
                 vec![
                     styled_text_weighted(
                         b,
-                        SharedString::from_owned(format!(
-                            "{} UI Interaction (Beta)",
-                            if ui_expanded { "▾" } else { "▸" }
+                        SharedString::from_owned(crate::embedded::i18n::tr_mcp_ui_group_header(
+                            if ui_expanded { "▾" } else { "▸" },
                         )),
                         13.5,
                         TEXT_PRIMARY,
@@ -498,9 +497,8 @@ pub(super) unsafe fn build_tools_tab(
                 vec![
                     styled_text_weighted(
                         b,
-                        SharedString::from_owned(format!(
-                            "{} API Requests (Default)",
-                            if api_expanded { "▾" } else { "▸" }
+                        SharedString::from_owned(crate::embedded::i18n::tr_mcp_api_group_header(
+                            if api_expanded { "▾" } else { "▸" },
                         )),
                         13.5,
                         TEXT_PRIMARY,
@@ -558,10 +556,10 @@ pub(super) unsafe fn build_tools_tab(
                 vec![
                     build_mcp_section(
                         b,
-                        "Tool Permissions",
-                        Some(SharedString::from_owned(format!(
-                            "{enabled_tools}/{total_tools} enabled · Sensitive & destructive tools default off",
-                        ))),
+                        crate::embedded::i18n::tr_mcp_tool_perms_title(),
+                        Some(SharedString::from_owned(
+                            crate::embedded::i18n::tr_mcp_tool_perms_desc(enabled_tools, total_tools),
+                        )),
                         vec![toolbar_row, ui_card, api_card],
                     ),
                 ],

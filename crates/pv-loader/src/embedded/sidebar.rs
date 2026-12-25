@@ -147,11 +147,8 @@ pub enum SidebarCategory {
 }
 
 impl SidebarCategory {
-    pub const fn label(self) -> &'static str {
-        match self {
-            SidebarCategory::Appearance => "Appearance",
-            SidebarCategory::Other => "Other",
-        }
+    pub fn label(self) -> &'static str {
+        crate::embedded::i18n::tr_sidebar_category(self as u8)
     }
 
     pub const fn id(self) -> &'static str {
@@ -882,7 +879,7 @@ fn extend_sidebar_list(list_ptr: usize) {
     let divider = make_divider();
     push_item(base, list_ptr, &divider);
 
-    let heading = make_heading("Vencord Settings");
+    let heading = make_heading(super::i18n::tr_vencord_settings_heading());
     push_item(base, list_ptr, &heading);
 
     let mut need_anim_redraw = false;
@@ -1157,7 +1154,11 @@ fn vencord_extra_children(
     VENCORD_EXTRA_PAGES
         .iter()
         .map(|page| SidebarChildEntry {
-            label: page.label,
+            label: match page.subview {
+                1 => crate::embedded::i18n::tr_notif_settings(),
+                2 => crate::embedded::i18n::tr_notif_log(),
+                _ => page.label,
+            },
             id: page.id,
             click_key: KEY_VENCORD_SUBVIEW_BASE + page.subview as u64,
             selected: vencord_active && active_subview != 0 && page.subview == active_subview,
@@ -1477,14 +1478,14 @@ mod tests {
             Some(VencordPage::Cloud),
         );
         assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].label, "Logging");
+        assert_eq!(entries[0].label, VencordPage::Logging.label());
         assert_eq!(entries[0].id, VencordPage::Logging.id());
         assert_eq!(
             entries[0].click_key,
             KEY_TAB_BASE + VencordPage::Logging.number() as u64
         );
         assert!(!entries[0].selected);
-        assert_eq!(entries[1].label, "Cloud");
+        assert_eq!(entries[1].label, VencordPage::Cloud.label());
         assert_eq!(entries[1].id, VencordPage::Cloud.id());
         assert_eq!(
             entries[1].click_key,
@@ -1565,10 +1566,10 @@ mod tests {
 
         let entries = vencord_extra_children(Some(VencordPage::Vencord), 2);
         assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].label, "Notification Settings");
+        assert_eq!(entries[0].label, crate::embedded::i18n::tr_notif_settings());
         assert_eq!(entries[0].click_key, KEY_VENCORD_SUBVIEW_BASE + 1);
         assert!(!entries[0].selected);
-        assert_eq!(entries[1].label, "View Notification Log");
+        assert_eq!(entries[1].label, crate::embedded::i18n::tr_notif_log());
         assert_eq!(entries[1].click_key, KEY_VENCORD_SUBVIEW_BASE + 2);
         assert!(entries[1].selected);
         for entry in vencord_extra_children(Some(VencordPage::Plugins), 2) {

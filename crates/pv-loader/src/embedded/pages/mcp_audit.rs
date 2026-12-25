@@ -19,7 +19,7 @@ pub(super) unsafe fn build_audit_tab(
 ) -> AnySlot {
             let mut log_rows: Vec<AnySlot> = Vec::new();
             if audit_rows.is_empty() {
-                log_rows.push(label_text(b, "No audit entries recorded yet.", 12.0, TEXT_MUTED));
+                log_rows.push(label_text(b, crate::embedded::i18n::tr_mcp_no_audit_entries(), 12.0, TEXT_MUTED));
             } else {
                 for row in audit_rows.iter().rev() {
                     let ts = row.get("ts").and_then(Value::as_str).unwrap_or("");
@@ -50,13 +50,13 @@ pub(super) unsafe fn build_audit_tab(
             let log_box = b.div_box(Some(true), Some(&log_box_st), None, log_rows);
             let audit_card = build_mcp_section(
                 b,
-                "Audit Log (Redacted, Newest First)",
+                crate::embedded::i18n::tr_mcp_audit_log_title(),
                 None,
                 vec![
                     log_box,
                     build_styled_button(
                         b,
-                        "Clear Audit Log",
+                        crate::embedded::i18n::tr_clear(),
                         KEY_MCP_CLEAR_AUDIT,
                         "pv_mcp_clr_aud",
                         BG_CARD_ALT,
@@ -82,16 +82,14 @@ pub(super) unsafe fn build_audit_tab(
                 Some(&risk_row_st),
                 None,
                 vec![
-                    muted_pill(format!("Read {}", by_risk["read"].as_u64().unwrap_or(0))),
-                    muted_pill(format!("Write {}", by_risk["write"].as_u64().unwrap_or(0))),
-                    muted_pill(format!("Admin {}", by_risk["admin"].as_u64().unwrap_or(0))),
-                    muted_pill(format!(
-                        "Destructive {}",
-                        by_risk["destructive"].as_u64().unwrap_or(0)
+                    muted_pill(crate::embedded::i18n::tr_mcp_risk_read(by_risk["read"].as_u64().unwrap_or(0))),
+                    muted_pill(crate::embedded::i18n::tr_mcp_risk_write(by_risk["write"].as_u64().unwrap_or(0))),
+                    muted_pill(crate::embedded::i18n::tr_mcp_risk_admin(by_risk["admin"].as_u64().unwrap_or(0))),
+                    muted_pill(crate::embedded::i18n::tr_mcp_risk_destructive(
+                        by_risk["destructive"].as_u64().unwrap_or(0),
                     )),
-                    muted_pill(format!(
-                        "Sensitive {}",
-                        by_risk["sensitive"].as_u64().unwrap_or(0)
+                    muted_pill(crate::embedded::i18n::tr_mcp_risk_sensitive(
+                        by_risk["sensitive"].as_u64().unwrap_or(0),
                     )),
                 ],
             );
@@ -104,30 +102,27 @@ pub(super) unsafe fn build_audit_tab(
                         .collect()
                 })
                 .unwrap_or_default();
+            let top_cats = if categories.is_empty() { crate::embedded::i18n::tr_mcp_none().to_string() } else { categories.join(" · ") };
             let catalog_card = build_mcp_section(
                 b,
-                "Catalog & Registry Breakdown",
+                crate::embedded::i18n::tr_mcp_catalog_breakdown(),
                 None,
                 vec![
                     risk_pills,
                     styled_text(
                         b,
-                        SharedString::from_owned(format!(
-                            "Registry ({} total): {} implemented · {} documented · {} unsupported",
-                            reg["total"].as_u64().unwrap_or(0),
-                            reg_status["implemented"].as_u64().unwrap_or(0),
-                            reg_status["documented"].as_u64().unwrap_or(0),
-                            reg_status["unsupported"].as_u64().unwrap_or(0),
+                        SharedString::from_owned(crate::embedded::i18n::tr_mcp_registry_stats(
+                            reg["total"].as_u64().unwrap_or(0) as usize,
+                            reg_status["implemented"].as_u64().unwrap_or(0) as usize,
+                            reg_status["documented"].as_u64().unwrap_or(0) as usize,
+                            reg_status["unsupported"].as_u64().unwrap_or(0) as usize,
                         )),
                         12.0,
                         TEXT_PRIMARY,
                     ),
                     styled_text(
                         b,
-                        SharedString::from_owned(format!(
-                            "Top categories: {}",
-                            if categories.is_empty() { "none".to_string() } else { categories.join(" · ") }
-                        )),
+                        SharedString::from_owned(crate::embedded::i18n::tr_mcp_top_categories(&top_cats)),
                         11.0,
                         TEXT_MUTED,
                     ),

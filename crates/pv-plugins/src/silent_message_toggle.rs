@@ -19,7 +19,7 @@ const SUPPRESS_NOTIFICATIONS: u64 = 1 << 12; // 4096
 static SETTINGS: &[SettingDef] = &[SettingDef {
     key: "autoDisable",
     description: "Automatically disable silent mode after sending one message",
-    default: SettingValue::Bool(true),
+    default: SettingValue::Bool(false),
 }];
 
 static META: PluginMeta = PluginMeta {
@@ -61,7 +61,7 @@ impl Plugin for SilentMessageToggle {
             return Verdict::Pass;
         }
 
-        let auto_disable = host.get_bool("autoDisable", true);
+        let auto_disable = host.get_bool("autoDisable", false);
         if auto_disable && host.kv_get("auto_disabled").and_then(Value::as_bool) == Some(true) {
             return Verdict::Pass;
         } else if !auto_disable {

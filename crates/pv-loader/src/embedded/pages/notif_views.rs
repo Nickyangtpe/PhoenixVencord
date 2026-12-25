@@ -23,14 +23,14 @@ unsafe fn build_nav_bar(b: &Builders, active_tab: u8) -> AnySlot {
     let tabs = [
         crate::embedded::widgets::SegmentedTab {
             icon_path: "icons/Bell.svg",
-            label: "Settings",
+            label: crate::embedded::i18n::tr_settings_heading(),
             active: active_tab == 0,
             key: KEY_NOTIF_VIEW_TAB_SETTINGS,
             elem_id: "pv_notif_tab_settings",
         },
         crate::embedded::widgets::SegmentedTab {
             icon_path: "icons/ClipboardList.svg",
-            label: "Log",
+            label: crate::embedded::i18n::tr_log_tab(),
             active: active_tab == 1,
             key: KEY_NOTIF_VIEW_TAB_LOG,
             elem_id: "pv_notif_tab_log",
@@ -38,13 +38,13 @@ unsafe fn build_nav_bar(b: &Builders, active_tab: u8) -> AnySlot {
     ];
     crate::embedded::widgets::subview_nav_bar(
         b,
-        "Back to Vencord",
+        crate::embedded::i18n::tr_back_to_vencord(),
         KEY_NOTIF_VIEW_BACK,
         "pv_notif_back_vencord",
         if active_tab == 0 {
-            "Vencord / Notification Settings"
+            crate::embedded::i18n::tr_notif_settings()
         } else {
-            "Vencord / Notification Log"
+            crate::embedded::i18n::tr_notif_log()
         },
         &tabs,
         10.0,
@@ -94,7 +94,7 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
             vec![
                 build_option_row(
                     b,
-                    "Only use Desktop notifications when Discord is not focused",
+                    crate::embedded::i18n::tr_notif_opt_not_focused(),
                     cfg.style == "not-focused",
                     false,
                     KEY_NOTIF_STYLE_NOT_FOCUSED,
@@ -102,7 +102,7 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
                 ),
                 build_option_row(
                     b,
-                    "Always use Desktop notifications",
+                    crate::embedded::i18n::tr_notif_opt_always(),
                     cfg.style == "always",
                     false,
                     KEY_NOTIF_STYLE_ALWAYS,
@@ -110,7 +110,7 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
                 ),
                 build_option_row(
                     b,
-                    "Always use Vencord in-app notifications",
+                    crate::embedded::i18n::tr_notif_opt_never(),
                     cfg.style == "never",
                     false,
                     KEY_NOTIF_STYLE_NEVER,
@@ -130,10 +130,10 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
             Some(&card_st),
             None,
             vec![
-                label_text_semibold(b, "Notification Style", 15.0, TEXT_PRIMARY),
+                label_text_semibold(b, crate::embedded::i18n::tr_notif_style(), 15.0, TEXT_PRIMARY),
                 label_text(
                     b,
-                    "Choose between Vencord in-app notifications and native OS Desktop notifications.",
+                    crate::embedded::i18n::tr_notif_style_desc(),
                     12.5,
                     TEXT_MUTED,
                 ),
@@ -156,7 +156,7 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
             None,
             vec![build_option_row(
                 b,
-                "Bottom Right",
+                crate::embedded::i18n::tr_bottom_right(),
                 cfg.position != "top-right",
                 desktop_only,
                 KEY_NOTIF_POS_BOTTOM_RIGHT,
@@ -169,7 +169,7 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
             None,
             vec![build_option_row(
                 b,
-                "Top Right",
+                crate::embedded::i18n::tr_top_right(),
                 cfg.position == "top-right",
                 desktop_only,
                 KEY_NOTIF_POS_TOP_RIGHT,
@@ -178,11 +178,7 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
         );
         let pos_row = b.div_box(Some(false), Some(&row_st), None, vec![br_wrap, tr_wrap]);
 
-        let desc = if desktop_only {
-            "Position is managed by Windows when Always use Desktop notifications is selected."
-        } else {
-            "Corner of the Discord window where Vencord in-app notifications appear."
-        };
+        let desc = crate::embedded::i18n::tr_notif_pos_desc(desktop_only);
         let mut card_st = Style::column();
         card_st.gap = Some(10.0);
         card_st.padding = Some([16.0, 18.0, 16.0, 18.0]);
@@ -194,7 +190,7 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
             Some(&card_st),
             None,
             vec![
-                label_text_semibold(b, "Notification Position", 15.0, TEXT_PRIMARY),
+                label_text_semibold(b, crate::embedded::i18n::tr_notif_position(), 15.0, TEXT_PRIMARY),
                 label_text(b, desc, 12.5, TEXT_MUTED),
                 pos_row,
             ],
@@ -204,7 +200,7 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
     // 3. Notification Timeout
     let timeout_card = {
         let timeout_text = if cfg.timeout_ms == 0 {
-            "Never (0s)".to_string()
+            crate::embedded::i18n::tr_notif_timeout_never().to_string()
         } else {
             format!("{:.1}s", cfg.timeout_ms as f32 / 1000.0)
         };
@@ -247,7 +243,7 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
         let mut presets = Vec::with_capacity(TIMEOUT_PRESETS_MS.len());
         for (i, &ms) in TIMEOUT_PRESETS_MS.iter().enumerate() {
             let lbl = if ms == 0 {
-                "0s (Never)".to_string()
+                crate::embedded::i18n::tr_notif_timeout_never().to_string()
             } else if ms % 1000 == 0 {
                 format!("{}s", ms / 1000)
             } else {
@@ -275,7 +271,7 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
             Some(&hdr_st),
             None,
             vec![
-                label_text_semibold(b, "Notification Timeout", 15.0, TEXT_PRIMARY),
+                label_text_semibold(b, crate::embedded::i18n::tr_notif_timeout(), 15.0, TEXT_PRIMARY),
                 stepper,
             ],
         );
@@ -294,7 +290,7 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
                 hdr,
                 label_text(
                     b,
-                    "Set to 0s to never automatically dismiss in-app notifications.",
+                    crate::embedded::i18n::tr_notif_dismiss_desc(),
                     12.5,
                     TEXT_MUTED,
                 ),
@@ -306,11 +302,11 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
     // 4. Notification Log Limit
     let limit_card = {
         let limit_text = if cfg.log_limit == 0 {
-            "Disabled (0)".to_string()
+            crate::embedded::i18n::tr_notif_limit_disabled().to_string()
         } else if cfg.log_limit >= 200 {
-            "Unlimited (200+)".to_string()
+            crate::embedded::i18n::tr_notif_limit_unlimited().to_string()
         } else {
-            format!("{} entries", cfg.log_limit)
+            crate::embedded::i18n::tr_notif_entries(cfg.log_limit)
         };
         let mut stepper_st = Style::row();
         stepper_st.align = Some(ALIGN_CENTER);
@@ -351,8 +347,8 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
         let mut presets = Vec::with_capacity(LIMIT_PRESETS.len());
         for (i, &lim) in LIMIT_PRESETS.iter().enumerate() {
             let lbl = match lim {
-                0 => "Off (0)".to_string(),
-                200 => "Unlimited".to_string(),
+                0 => crate::embedded::i18n::tr_off().to_string(),
+                200 => crate::embedded::i18n::tr_notif_unlimited_badge().to_string(),
                 n => n.to_string(),
             };
             presets.push(build_preset_pill(
@@ -377,7 +373,7 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
             Some(&hdr_st),
             None,
             vec![
-                label_text_semibold(b, "Notification Log Limit", 15.0, TEXT_PRIMARY),
+                label_text_semibold(b, crate::embedded::i18n::tr_notif_log_limit(), 15.0, TEXT_PRIMARY),
                 stepper,
             ],
         );
@@ -396,7 +392,7 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
                 hdr,
                 label_text(
                     b,
-                    "Maximum notifications retained in the Notification Log. Set to 0 to disable or Unlimited to keep all.",
+                    crate::embedded::i18n::tr_notif_limit_desc(),
                     12.5,
                     TEXT_MUTED,
                 ),
@@ -417,7 +413,7 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
             build_icon_button(
                 b,
                 "icons/Bell.svg",
-                "Send Test Notification",
+                crate::embedded::i18n::tr_send_test_notif(),
                 KEY_NOTIF_TEST_SEND,
                 "pv_notif_test_send",
                 BG_ACCENT,
@@ -425,7 +421,7 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
             build_icon_button(
                 b,
                 "icons/ClipboardList.svg",
-                "Open Notification Log",
+                crate::embedded::i18n::tr_open_notif_log(),
                 KEY_NOTIF_VIEW_TAB_LOG,
                 "pv_notif_open_log",
                 BG_PILL,
@@ -597,19 +593,19 @@ pub(super) unsafe fn build_notif_log_view(b: &Builders) -> AnySlot {
         None,
         vec![
             filter_pill(
-                format!("All ({total_count})"),
+                format!("{} ({total_count})", crate::embedded::i18n::tr_all()),
                 filter == NotifLogFilter::All,
                 KEY_NOTIF_LOG_FILTER_ALL,
                 "pv_notif_filter_all",
             ),
             filter_pill(
-                format!("Plugins ({plugin_count})"),
+                format!("{} ({plugin_count})", crate::embedded::i18n::tr_page_label(crate::embedded::selection::VencordPage::Plugins.number())),
                 filter == NotifLogFilter::Plugin,
                 KEY_NOTIF_LOG_FILTER_PLUGIN,
                 "pv_notif_filter_plugin",
             ),
             filter_pill(
-                format!("System ({system_count})"),
+                format!("{} ({system_count})", crate::embedded::i18n::tr_system()),
                 filter == NotifLogFilter::System,
                 KEY_NOTIF_LOG_FILTER_SYSTEM,
                 "pv_notif_filter_sys",
@@ -617,9 +613,12 @@ pub(super) unsafe fn build_notif_log_view(b: &Builders) -> AnySlot {
         ],
     );
 
-    let mut right_acts_st = Style::row();
-    right_acts_st.gap = Some(8.0);
-    right_acts_st.align = Some(ALIGN_CENTER);
+    let right_acts_st = {
+        let mut s = Style::row();
+        s.gap = Some(8.0);
+        s.align = Some(ALIGN_CENTER);
+        s
+    };
     let right_acts = b.div_box(
         Some(false),
         Some(&right_acts_st),
@@ -628,7 +627,7 @@ pub(super) unsafe fn build_notif_log_view(b: &Builders) -> AnySlot {
             build_icon_button(
                 b,
                 "icons/Bell.svg",
-                "Test",
+                crate::embedded::i18n::tr_notif_test(),
                 KEY_NOTIF_TEST_SEND,
                 "pv_notif_log_test",
                 BG_PILL,
@@ -636,7 +635,7 @@ pub(super) unsafe fn build_notif_log_view(b: &Builders) -> AnySlot {
             build_icon_button(
                 b,
                 "icons/Trash.svg",
-                "Clear All",
+                crate::embedded::i18n::tr_clear_all(),
                 KEY_NOTIF_LOG_CLEAR_ALL,
                 "pv_notif_log_clear",
                 BG_DANGER,
@@ -674,20 +673,16 @@ pub(super) unsafe fn build_notif_log_view(b: &Builders) -> AnySlot {
         empty_children.push(label_text_semibold(
             b,
             if log_limit == 0 {
-                "Notification Log is Disabled"
+                crate::embedded::i18n::tr_notif_log_disabled()
             } else {
-                "No Notifications Yet"
+                crate::embedded::i18n::tr_no_notifications_yet()
             },
             15.0,
             TEXT_PRIMARY,
         ));
         empty_children.push(label_text(
             b,
-            if log_limit == 0 {
-                "Notification Log Limit is set to 0 in Notification Settings. Increase it to record notifications."
-            } else {
-                "Notifications sent by PhoenixVencord plugins and system events will appear here."
-            },
+            crate::embedded::i18n::tr_notif_empty_desc(log_limit == 0),
             13.0,
             TEXT_MUTED,
         ));
@@ -699,9 +694,9 @@ pub(super) unsafe fn build_notif_log_view(b: &Builders) -> AnySlot {
                 "icons/Bell.svg"
             },
             if log_limit == 0 {
-                "Open Notification Settings"
+                crate::embedded::i18n::tr_notif_settings()
             } else {
-                "Send Test Notification"
+                crate::embedded::i18n::tr_send_test_notif()
             },
             if log_limit == 0 {
                 KEY_NOTIF_VIEW_TAB_SETTINGS

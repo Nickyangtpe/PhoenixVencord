@@ -1,6 +1,7 @@
 //! Plugin trait, metadata, settings schema, and host interface.
 
-use crate::event::{Event, EventKind, Verdict};
+use crate::chain::NotificationKind;
+use crate::event::{Event, EventKind, HttpMethod, Verdict};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -76,6 +77,7 @@ pub trait Host {
     fn get_str(&self, key: &str, default: &str) -> String {
         self.get_setting(key)
             .and_then(|v| v.as_str().map(str::to_owned))
+            .filter(|s| !s.is_empty())
             .unwrap_or_else(|| default.to_string())
     }
     fn get_i64(&self, key: &str, default: i64) -> i64 {
@@ -85,6 +87,8 @@ pub trait Host {
     fn kv_set(&mut self, key: String, value: Value);
     fn kv_remove(&mut self, key: &str) -> Option<Value>;
     fn log(&mut self, level: &str, msg: &str);
+    fn notify(&mut self, _title: &str, _body: &str, _kind: NotificationKind) {}
+    fn queue_rest(&mut self, _method: HttpMethod, _route: &str, _body: Option<Value>) {}
 }
 
 pub trait Plugin: Send + Sync {

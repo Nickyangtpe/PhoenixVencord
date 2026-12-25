@@ -316,7 +316,7 @@ unsafe fn draw_button(st: &DialogState, dis: &DrawItemStruct) {
     let focused = (dis.item_state & ODS_FOCUS) != 0;
     let (label, brush) = match dis.ctl_id as usize {
         ID_RESTART => (
-            "Restart",
+            pv_core::i18n::tr_crash_restart(),
             if pressed {
                 st.brush_blurple_dark
             } else {
@@ -324,7 +324,11 @@ unsafe fn draw_button(st: &DialogState, dis: &DrawItemStruct) {
             },
         ),
         ID_COPY => (
-            if st.copied { "Copied!" } else { "Copy" },
+            if st.copied {
+                pv_core::i18n::tr_crash_copied()
+            } else {
+                pv_core::i18n::tr_crash_copy()
+            },
             if pressed {
                 st.brush_btn_sec_dark
             } else {
@@ -332,7 +336,7 @@ unsafe fn draw_button(st: &DialogState, dis: &DrawItemStruct) {
             },
         ),
         _ => (
-            "OK",
+            pv_core::i18n::tr_crash_ok(),
             if pressed {
                 st.brush_btn_sec_dark
             } else {
@@ -409,7 +413,7 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w_param: Wparam, l_para
                 SetBkMode(hdc, TRANSPARENT);
                 SetTextColor(hdc, COLOR_TEXT);
                 let old_font = SelectObject(hdc, st.font_title);
-                let title = wide("Well, this is awkward.");
+                let title = wide(pv_core::i18n::tr_crash_heading());
                 let mut trc = Rect {
                     left: 28,
                     top: 24,
@@ -561,7 +565,7 @@ pub fn show(subtitle: &str, report: &str, copy_fn: fn(&str)) -> DialogAction {
         let x = (screen_w - win_w) / 2;
         let y = (screen_h - win_h) / 2;
 
-        let title = wide("Discord Phoenix Crash Reporter");
+        let title = wide(pv_core::i18n::tr_crash_window_title());
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_APPWINDOW,
             class_name.as_ptr(),
@@ -626,7 +630,7 @@ pub fn show(subtitle: &str, report: &str, copy_fn: fn(&str)) -> DialogAction {
         let btn_restart = CreateWindowExW(
             0,
             btn_class.as_ptr(),
-            wide("Restart").as_ptr(),
+            wide(pv_core::i18n::tr_crash_restart()).as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
             292,
             btn_y,
@@ -640,7 +644,7 @@ pub fn show(subtitle: &str, report: &str, copy_fn: fn(&str)) -> DialogAction {
         let btn_copy = CreateWindowExW(
             0,
             btn_class.as_ptr(),
-            wide("Copy").as_ptr(),
+            wide(pv_core::i18n::tr_crash_copy()).as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
             420,
             btn_y,
@@ -654,7 +658,7 @@ pub fn show(subtitle: &str, report: &str, copy_fn: fn(&str)) -> DialogAction {
         let btn_ok = CreateWindowExW(
             0,
             btn_class.as_ptr(),
-            wide("OK").as_ptr(),
+            wide(pv_core::i18n::tr_crash_ok()).as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
             548,
             btn_y,

@@ -36,8 +36,10 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
     title_wrap_st.grow = Some(1.0);
     title_wrap_st.shrink = Some(1.0);
     title_wrap_st.min_width = Some(Length::Px(0.0));
-    let title_text = label_text_bold(b, meta.name, 20.0, TEXT_PRIMARY);
-    let title_switch = b.switch_only(meta.name, is_enabled, KEY_PLUGIN_MODAL_TOGGLE);
+    let p_name = pv_plugins::i18n::plugin_name(meta.id, meta.name);
+    let p_desc = pv_plugins::i18n::plugin_desc(meta.id, meta.description);
+    let title_text = label_text_bold(b, p_name, 20.0, TEXT_PRIMARY);
+    let title_switch = b.switch_only(p_name, is_enabled, KEY_PLUGIN_MODAL_TOGGLE);
     let title = b.div_box(
         Some(false),
         Some(&title_wrap_st),
@@ -120,7 +122,7 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
             Some(false),
             Some(&req_tag_st),
             None,
-            vec![label_text_bold(b, "Required", 11.5, TEXT_PRIMARY)],
+            vec![label_text_bold(b, crate::embedded::i18n::tr_required_badge(), 11.5, TEXT_PRIMARY)],
         ));
     }
     for &tag in tags {
@@ -134,14 +136,14 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
             Some(false),
             Some(&tag_st),
             None,
-            vec![label_text(b, tag, 11.5, TEXT_PRIMARY)],
+            vec![label_text(b, crate::embedded::i18n::tr_plugin_tag(tag), 11.5, TEXT_PRIMARY)],
         ));
     }
 
     let mut sub_st = Style::column();
     sub_st.gap = Some(8.0);
     sub_st.width = Some(Length::Fraction(1.0));
-    let mut sub_children = vec![label_text(b, meta.description, 14.0, TEXT_MUTED)];
+    let mut sub_children = vec![label_text(b, p_desc, 14.0, TEXT_MUTED)];
     if !tag_items.is_empty() {
         let mut tags_row_st = Style::row();
         tags_row_st.wrap = true;
@@ -179,7 +181,12 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
         if let Some(user_ic) = b.icon("icons/UserCircle.svg", 14.0, TEXT_MUTED) {
             pill_children.push(user_ic);
         }
-        pill_children.push(styled_text(b, SharedString::of("Vencord Team"), 12.0, TEXT_PRIMARY));
+        pill_children.push(styled_text(
+            b,
+            SharedString::of(crate::embedded::i18n::tr_vencord_team()),
+            12.0,
+            TEXT_PRIMARY,
+        ));
         author_pills.push(b.div_box(Some(false), Some(&pill_st), None, pill_children));
     }
     let mut authors_row_st = Style::row();
@@ -194,18 +201,18 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
         Some(true),
         Some(&authors_sec_st),
         None,
-        vec![label_text_bold(b, "Authors", 15.0, TEXT_PRIMARY), authors_row],
+        vec![label_text_bold(b, crate::embedded::i18n::tr_authors(), 15.0, TEXT_PRIMARY), authors_row],
     );
 
     let mut settings_items = vec![
         authors_sec,
         build_divider(b),
-        label_text_bold(b, "Settings", 15.0, TEXT_PRIMARY),
+        label_text_bold(b, crate::embedded::i18n::tr_settings_heading(), 15.0, TEXT_PRIMARY),
     ];
     if meta.settings.is_empty() {
         settings_items.push(label_text(
             b,
-            "There are no settings for this plugin.",
+            crate::embedded::i18n::tr_no_plugin_settings(),
             13.5,
             TEXT_MUTED,
         ));
@@ -215,25 +222,27 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
                 .plugins
                 .get(meta.id)
                 .and_then(|p| p.settings.get(def.key));
+            let s_label = pv_plugins::i18n::setting_label(meta.id, def.key, def.key);
+            let s_desc = pv_plugins::i18n::setting_desc(meta.id, def.key, def.description);
             let restart_note = if plugin.setting_restart_needed(def.key) {
-                format!("{} (Restart needed)", def.description)
+                crate::embedded::i18n::tr_plugin_restart_needed_suffix(s_desc)
             } else {
-                def.description.to_string()
+                s_desc.to_string()
             };
             match &def.default {
                 SettingValue::Bool(default_b) => {
                     let cur = stored.and_then(|v| v.as_bool()).unwrap_or(*default_b);
                     settings_items.push(b.switch_row(
                         def.key,
-                        def.key,
-                        Some(def.description),
+                        s_label,
+                        Some(s_desc),
                         cur,
                         KEY_SETTING_TOGGLE_BASE + s_idx as u64,
                     ));
                     if plugin.setting_restart_needed(def.key) {
                         settings_items.push(label_text(
                             b,
-                            "Restart needed for this setting",
+                            crate::embedded::i18n::tr_restart_needed_for_setting(),
                             11.5,
                             TEXT_FAVORITE,
                         ));
@@ -250,7 +259,7 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
                         Some(&left_col),
                         None,
                         vec![
-                            label_text(b, def.key, 13.5, TEXT_PRIMARY),
+                            label_text(b, s_label, 13.5, TEXT_PRIMARY),
                             styled_text(
                                 b,
                                 SharedString::from_owned(restart_note.clone()),
@@ -314,7 +323,7 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
                     let mut box_st = Style::column();
                     box_st.gap = Some(6.0);
                     let mut inner = vec![
-                        label_text(b, def.key, 13.5, TEXT_PRIMARY),
+                        label_text(b, s_label, 13.5, TEXT_PRIMARY),
                         styled_text(
                             b,
                             SharedString::from_owned(restart_note.clone()),
@@ -331,7 +340,10 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
                         for (c_idx, &choice) in choices.iter().take(16).enumerate() {
                             let active = effective.eq_ignore_ascii_case(choice);
                             let bg = if active { BG_ACCENT } else { BG_PILL };
-                            let label = choice_labels.get(c_idx).copied().unwrap_or(choice);
+                            let raw_label = choice_labels.get(c_idx).copied().unwrap_or(choice);
+                            let label = pv_plugins::i18n::setting_choice_label(
+                                meta.id, def.key, c_idx, raw_label,
+                            );
                             pills.push(build_styled_button(
                                 b,
                                 label,
@@ -347,7 +359,7 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
                             if is_focused {
                                 "|".to_string()
                             } else {
-                                "Click to type value...".to_string()
+                                crate::embedded::i18n::tr_click_to_type().to_string()
                             }
                         } else if is_focused {
                             format!("{cur}|")
@@ -417,9 +429,10 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
         let mut act_btns = Vec::new();
         for (a_idx, act) in plugin_actions.iter().take(32).enumerate() {
             let bg = if act.danger { BG_DANGER } else { BG_ACCENT };
+            let act_label = pv_plugins::i18n::action_label(meta.id, act.id, act.label);
             act_btns.push(build_styled_button(
                 b,
-                act.label,
+                act_label,
                 KEY_PLUGIN_ACTION_BASE + a_idx as u64,
                 "pv_plugin_action",
                 bg,
@@ -449,7 +462,7 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
     } else {
         build_styled_button(
             b,
-            "Reset to Defaults",
+            crate::embedded::i18n::tr_reset_to_defaults(),
             KEY_PLUGIN_MODAL_RESET,
             "pv_plugin_modal_reset",
             BG_PILL,
@@ -457,7 +470,7 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
     };
     let footer_close = build_styled_button(
         b,
-        "Close",
+        crate::embedded::i18n::tr_close(),
         KEY_PLUGIN_MODAL_CLOSE,
         "pv_plugin_modal_done",
         BG_ACCENT,

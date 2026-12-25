@@ -37,19 +37,12 @@ pub(super) fn cycle_level_override(current: Option<&str>) -> Option<&'static str
 fn override_display(current: Option<&str>, inherited: LogLevel) -> String {
     match current.and_then(LogLevel::parse) {
         Some(level) => level.as_str().to_string(),
-        None => format!("inherit ({})", inherited.as_str()),
+        None => crate::embedded::i18n::tr_log_inherit(inherited.as_str()),
     }
 }
 
 fn level_title(level: LogLevel) -> &'static str {
-    match level {
-        LogLevel::Off => "Off",
-        LogLevel::Error => "Error",
-        LogLevel::Warn => "Warn",
-        LogLevel::Info => "Info",
-        LogLevel::Debug => "Debug",
-        LogLevel::Trace => "Trace",
-    }
+    crate::embedded::i18n::tr_log_level_title(level.as_str())
 }
 
 unsafe fn build_section(
@@ -76,23 +69,23 @@ pub(super) unsafe fn build_logging_tab(b: &Builders) -> AnySlot {
     // --- Master controls -------------------------------------------------
     let sw_enabled = b.switch_row(
         "pv_log_enabled",
-        "Enable File Logging",
-        Some("Master switch for structured project-wide logs written to pv-loader.log."),
+        crate::embedded::i18n::tr_enable_file_logging(),
+        Some(crate::embedded::i18n::tr_log_sw_enabled_desc()),
         logging_cfg.enabled,
         KEY_LOG_TOGGLE_ENABLED,
     );
     let sw_payloads = b.switch_row(
         "pv_log_payloads",
-        "Include Redacted Payload Previews",
-        Some("Adds up to 512 chars of redacted REST/Gateway bodies at Trace level. Tokens, Authorization and Cookie values are always redacted."),
+        crate::embedded::i18n::tr_include_payload_previews(),
+        Some(crate::embedded::i18n::tr_log_sw_payloads_desc()),
         logging_cfg.log_payloads,
         KEY_LOG_PAYLOADS,
     );
     let master_section = build_section(
         b,
-        "Detailed Project-Wide Logging",
+        crate::embedded::i18n::tr_detailed_logging(),
         Some(SharedString::of(
-            "Covers startup, config, hooks, REST, Gateway, plugins, UI/settings, context menus, modals, MessageLogger, MCP, themes, access gate, memory and crash diagnostics. Verbose categories are opt-in.",
+            crate::embedded::i18n::tr_log_master_desc(),
         )),
         vec![sw_enabled, sw_payloads],
     );
@@ -134,10 +127,10 @@ pub(super) unsafe fn build_logging_tab(b: &Builders) -> AnySlot {
             Some(&col_st),
             None,
             vec![
-                label_text(b, "Global Log Level", 14.0, TEXT_PRIMARY),
+                label_text(b, crate::embedded::i18n::tr_global_log_level(), 14.0, TEXT_PRIMARY),
                 label_text(
                     b,
-                    "Error < Warn < Info < Debug < Trace. Info is the default; Debug/Trace enable per-event hook, chain and UI detail.",
+                    crate::embedded::i18n::tr_log_level_desc(),
                     12.0,
                     TEXT_MUTED,
                 ),
@@ -157,21 +150,21 @@ pub(super) unsafe fn build_logging_tab(b: &Builders) -> AnySlot {
             vec![
                 build_styled_button(
                     b,
-                    "Open Settings Folder",
+                    crate::embedded::i18n::tr_open_settings_folder(),
                     KEY_LOG_OPEN_FOLDER,
                     "pv_log_open_folder",
                     BG_PILL,
                 ),
                 build_styled_button(
                     b,
-                    "Show Log Paths",
+                    crate::embedded::i18n::tr_show_log_paths(),
                     KEY_LOG_SHOW_PATH,
                     "pv_log_show_paths",
                     BG_PILL,
                 ),
                 build_styled_button(
                     b,
-                    "Reset Logging Defaults",
+                    crate::embedded::i18n::tr_reset_logging_defaults(),
                     KEY_LOG_RESET,
                     "pv_log_reset",
                     BG_PILL,
@@ -180,9 +173,9 @@ pub(super) unsafe fn build_logging_tab(b: &Builders) -> AnySlot {
         );
         build_section(
             b,
-            "Log Controls",
+            crate::embedded::i18n::tr_log_controls(),
             Some(SharedString::of(
-                "Logs are appended to PV_LOG (default: %LOCALAPPDATA%\\PhoenixVencord\\pv-loader.log). Injector and crash-watcher lines use the same file and format.",
+                crate::embedded::i18n::tr_log_actions_desc(),
             )),
             vec![level_row, inner],
         )
@@ -240,9 +233,9 @@ pub(super) unsafe fn build_logging_tab(b: &Builders) -> AnySlot {
     }
     let categories_section = build_section(
         b,
-        "Categories (click to cycle Inherit / Off / Error / Warn / Info / Debug / Trace)",
+        crate::embedded::i18n::tr_log_categories_header(),
         Some(SharedString::of(
-            "Inherit uses the global level. Off disables the category even when the global level is Trace. Defaults keep verbose categories quiet unless the global level or an override enables them.",
+            crate::embedded::i18n::tr_log_master_desc(),
         )),
         cat_rows,
     );
@@ -253,7 +246,7 @@ pub(super) unsafe fn build_logging_tab(b: &Builders) -> AnySlot {
         .iter()
         .map(|p| {
             let meta = p.meta();
-            (meta.id, meta.name)
+            (meta.id, pv_plugins::i18n::plugin_name(meta.id, meta.name))
         })
         .collect();
     let mut plugin_rows: Vec<AnySlot> = Vec::new();
@@ -278,9 +271,9 @@ pub(super) unsafe fn build_logging_tab(b: &Builders) -> AnySlot {
     };
     let plugins_section = build_section(
         b,
-        "Per-Plugin Log Levels (click to cycle Inherit / Off / Error / Warn / Info / Debug / Trace)",
+        crate::embedded::i18n::tr_log_plugin_levels_title(),
         Some(SharedString::of(
-            "Overrides the plugin chain log level for one plugin id. Inherit uses the global level for plugin events.",
+            crate::embedded::i18n::tr_log_plugin_levels_desc(),
         )),
         vec![plugin_wrap],
     );

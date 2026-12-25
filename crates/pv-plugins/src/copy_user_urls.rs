@@ -3,8 +3,8 @@
 //! Upstream Vencord reference: `../Vencord/src/plugins/copyUserURLs/index.tsx` (GPL-3.0-or-later).
 
 use pv_core::{
-    copy_to_clipboard, show_message_box, ContextMenuItem, ContextMenuKind, ContextMenuTarget,
-    Event, EventKind, Host, Plugin, PluginMeta, SettingDef, Verdict,
+    copy_to_clipboard, ContextMenuItem, ContextMenuKind, ContextMenuTarget, Event, EventKind, Host,
+    NotificationKind, Plugin, PluginMeta, SettingDef, Verdict,
 };
 use std::sync::Arc;
 
@@ -21,6 +21,15 @@ static META: PluginMeta = PluginMeta {
 
 pub struct CopyUserUrls;
 
+fn build_user_url(target: &ContextMenuTarget) -> String {
+    let id = target.id.unwrap_or(0);
+    if id != 0 {
+        format!("<https://discord.com/users/{id}>")
+    } else {
+        "<https://discord.com/users/@me>".to_string()
+    }
+}
+
 impl Plugin for CopyUserUrls {
     fn meta(&self) -> &PluginMeta {
         &META
@@ -36,25 +45,37 @@ impl Plugin for CopyUserUrls {
 
     fn context_menu_items(&self, target: &ContextMenuTarget) -> Vec<ContextMenuItem> {
         if target.kind == ContextMenuKind::User {
-            let user_id = target.id;
             vec![ContextMenuItem {
                 id: "vc_copy_user_url",
-                label: "Copy User URL".to_string(),
+                label: crate::i18n::tr_ctx_copy_user_url().to_string(),
                 danger: false,
                 on_click: Arc::new(move |t| {
-                    let id = t.id.or(user_id).unwrap_or(0);
-                    let url = if id != 0 {
-                        format!("<https://discord.com/users/{id}>")
-                    } else {
-                        "<https://discord.com/users/@me>".to_string()
-                    };
+                    let url = build_user_url(&t);
                     copy_to_clipboard(&url);
-                    show_message_box("PhoenixVencord", &format!("Copied user URL to clipboard:\n{url}"));
                 }),
             }]
         } else {
             Vec::new()
         }
+    }
+
+    fn on_context_menu_action(
+        &self,
+        host: &mut dyn Host,
+        action_id: &str,
+        target: &ContextMenuTarget,
+    ) -> bool {
+        if action_id != "vc_copy_user_url" || target.kind != ContextMenuKind::User {
+            return false;
+        }
+        let url = build_user_url(target);
+        copy_to_clipboard(&url);
+        host.notify(
+            crate::i18n::plugin_name("copyUserUrls", "CopyUserURLs"),
+            &crate::i18n::tr_copy_user_urls_copied(&url),
+            NotificationKind::Success,
+        );
+        true
     }
 }
 
@@ -64,6 +85,7 @@ mod tests {
 
     #[test]
     fn adds_item_for_user_context_menu_only() {
+        pv_core::i18n::set_manual_language(Some("en"));
         let plugin = CopyUserUrls;
         let user_items = plugin.context_menu_items(&ContextMenuTarget {
             kind: ContextMenuKind::User,

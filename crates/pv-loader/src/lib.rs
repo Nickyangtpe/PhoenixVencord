@@ -768,6 +768,7 @@ fn load_config_from_env() -> Config {
 fn host_state() -> &'static Mutex<HostState> {
     HOST_STATE.get_or_init(|| {
         let cfg = load_config_from_env();
+        pv_core::set_manual_language(cfg.language.as_deref());
         pvlog::apply_config(&cfg.logging);
         pv_log!(
             LogCategory::Config,
@@ -841,6 +842,55 @@ pub(crate) fn list_local_themes() -> Vec<std::path::PathBuf> {
     }
     out.sort();
     out
+}
+
+pub(crate) fn dispatch_pending_rest(pending: Vec<pv_core::PendingRestRequest>) {
+    if pending.is_empty() {
+        return;
+    }
+    std::thread::Builder::new()
+        .name("pv-pending-rest".into())
+        .spawn(move || {
+            for req in pending {
+                let path = if req.route.starts_with('/') {
+                    req.route.clone()
+                } else {
+                    format!("/{}", req.route)
+                };
+                let dreq = embedded::mcp::http::DiscordRequest {
+                    method: req.method.as_str(),
+                    path: &path,
+                    query: Vec::new(),
+                    body: req.body,
+                    audit_reason: None,
+                    idempotent: None,
+                };
+                match embedded::mcp::http::send_discord(dreq) {
+                    Ok(_) => {
+                        pv_log!(
+                            LogCategory::Rest,
+                            LogLevel::Info,
+                            "pv-loader/pending_rest",
+                            "dispatched plugin={} method={} path={path}",
+                            req.plugin_id,
+                            req.method.as_str()
+                        );
+                    }
+                    Err(e) => {
+                        pv_log!(
+                            LogCategory::Rest,
+                            LogLevel::Warn,
+                            "pv-loader/pending_rest",
+                            "failed plugin={} method={} path={path} err={:?}",
+                            req.plugin_id,
+                            req.method.as_str(),
+                            e
+                        );
+                    }
+                }
+            }
+        })
+        .ok();
 }
 
 /// Ensure `quickCss.css` exists and return its path.
@@ -1485,13 +1535,30 @@ extern "C" fn observe_http_send(_self_ptr: usize, req_ptr: usize, _r8: usize, _r
                 None
             };
             let outcome = match host_state().try_lock() {
-                Ok(mut hs) => plugin_chain().run_rest_request(
-                    &mut hs,
-                    method,
-                    &route,
-                    split_query(&raw),
-                    &mut body_json,
-                ),
+                Ok(mut hs) => {
+                    if method == HttpMethod::Patch
+                        && pv_core::route_matches("/users/@me/settings", &route)
+                    {
+                        if let Some(loc) = body_json
+                            .as_ref()
+                            .and_then(|b| b.get("locale"))
+                            .and_then(|v| v.as_str())
+                        {
+                            pv_core::set_discord_locale(loc);
+                        }
+                    }
+                    let out = plugin_chain().run_rest_request(
+                        &mut hs,
+                        method,
+                        &route,
+                        split_query(&raw),
+                        &mut body_json,
+                    );
+                    let pending = hs.drain_pending_rest();
+                    drop(hs);
+                    dispatch_pending_rest(pending);
+                    out
+                }
                 Err(_) => {
                     pv_log!(
                         LogCategory::Rest,
@@ -1565,7 +1632,13 @@ extern "C" fn observe_gateway_send_text(_sret: usize, _self_ptr: usize, str_ptr:
         if let Ok(mut json_val) = serde_json::from_str::<serde_json::Value>(&raw) {
             let op = json_val.get("op").and_then(|o| o.as_u64()).unwrap_or(255) as u8;
             let outcome = match host_state().try_lock() {
-                Ok(mut hs) => plugin_chain().run_send(&mut hs, op, &mut json_val),
+                Ok(mut hs) => {
+                    let out = plugin_chain().run_send(&mut hs, op, &mut json_val);
+                    let pending = hs.drain_pending_rest();
+                    drop(hs);
+                    dispatch_pending_rest(pending);
+                    out
+                }
                 Err(_) => {
                     pv_log!(
                         LogCategory::Gateway,
@@ -2043,7 +2116,25 @@ extern "C" fn observe_gateway_frame(_sret: usize, _state: usize, payload_ptr: us
     if op == Some(0) {
         let mut rewrite_t: Option<String> = None;
         if let (Some(ref ev_name), Some(d_val)) = (t_owned.as_deref(), v.get_mut("d")) {
+            match *ev_name {
+                "READY" => {
+                    if let Some(loc) = d_val
+                        .pointer("/user_settings/locale")
+                        .or_else(|| d_val.get("locale"))
+                        .and_then(|x| x.as_str())
+                    {
+                        pv_core::set_discord_locale(loc);
+                    }
+                }
+                "USER_SETTINGS_UPDATE" => {
+                    if let Some(loc) = d_val.get("locale").and_then(|x| x.as_str()) {
+                        pv_core::set_discord_locale(loc);
+                    }
+                }
+                _ => {}
+            }
             embedded::ui_accesskit::ingest_gateway_dispatch(ev_name, d_val);
+            pv_plugins::entity_cache::ingest_dispatch(ev_name, d_val);
             let native_ui = embedded::message_logger_ui::is_native_ui_installed();
             let pre_ev = ev_name.to_string();
             let pre_msg_id = d_val
@@ -2177,6 +2268,9 @@ extern "C" fn observe_gateway_frame(_sret: usize, _state: usize, payload_ptr: us
                 if !hs.logs.is_empty() {
                     plugin_logs.append(&mut hs.logs);
                 }
+                let pending = hs.drain_pending_rest();
+                drop(hs);
+                dispatch_pending_rest(pending);
             } else {
                 pv_log!(
                     LogCategory::Gateway,

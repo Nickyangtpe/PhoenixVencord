@@ -38,8 +38,8 @@ static SETTINGS: &[SettingDef] = &[
     },
     SettingDef {
         key: "transformCompoundSentence",
-        description: "Transform emojis even inside compound sentences",
-        default: SettingValue::Bool(false),
+        description: "Transform emojis/stickers even inside compound sentences",
+        default: SettingValue::Bool(true),
     },
     SettingDef {
         key: "useHyperLinks",
@@ -147,6 +147,86 @@ fn parse_emoji_token(
     }
 }
 
+fn is_compound_sentence(input: &str) -> bool {
+    let mut rest = input;
+    let mut has_non_ws_outside = false;
+    while let Some(start) = rest.find('<') {
+        if !rest[..start].trim().is_empty() {
+            has_non_ws_outside = true;
+            break;
+        }
+        let after = &rest[start..];
+        let Some(end) = after.find('>') else {
+            has_non_ws_outside = true;
+            break;
+        };
+        let token = &after[1..end];
+        let is_emoji = (token.starts_with("a:") || token.starts_with(':'))
+            && token.trim_start_matches('a').trim_start_matches(':').contains(':');
+        if !is_emoji {
+            has_non_ws_outside = true;
+            break;
+        }
+        rest = &after[end + 1..];
+    }
+    has_non_ws_outside || !rest.trim().is_empty()
+}
+
+fn sticker_cdn_url(id: &str, format_type: u64, size: i64) -> String {
+    match format_type {
+        2 => format!("https://media.discordapp.net/stickers/{id}.png?size={size}&passthrough=true"),
+        4 => format!("https://media.discordapp.net/stickers/{id}.gif?size={size}"),
+        _ => format!("https://media.discordapp.net/stickers/{id}.webp?size={size}&quality=lossless"),
+    }
+}
+
+fn rewrite_fake_stickers(
+    map: &mut serde_json::Map<String, Value>,
+    sticker_size: i64,
+    use_hyperlinks: bool,
+    hyperlink_tpl: &str,
+) -> bool {
+    let Some(ids) = map.get("sticker_ids").and_then(Value::as_array).cloned() else {
+        return false;
+    };
+    if ids.is_empty() {
+        return false;
+    }
+    let mut links = Vec::new();
+    for id_val in &ids {
+        let Some(sid) = id_val.as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let url = sticker_cdn_url(sid, 1, sticker_size);
+        if use_hyperlinks {
+            let label = if hyperlink_tpl.trim().is_empty() {
+                "sticker".to_string()
+            } else {
+                hyperlink_tpl.replace("{{NAME}}", "sticker")
+            };
+            links.push(format!("[{label}]({url})"));
+        } else {
+            links.push(url);
+        }
+    }
+    if links.is_empty() {
+        return false;
+    }
+    map.remove("sticker_ids");
+    let existing = map
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim_end();
+    let new_content = if existing.is_empty() {
+        links.join(" ")
+    } else {
+        format!("{existing} {}", links.join(" "))
+    };
+    map.insert("content".to_string(), Value::String(new_content));
+    true
+}
+
 impl Plugin for FakeNitro {
     fn meta(&self) -> &PluginMeta {
         &META
@@ -179,23 +259,47 @@ impl Plugin for FakeNitro {
     fn on_event(&self, host: &mut dyn Host, event: Event<'_>) -> Verdict {
         match event {
             Event::RestRequest { body, .. } => {
-                if !host.get_bool("enableEmojiBypass", true) || !host.get_bool("transformEmojis", true) {
-                    return Verdict::Pass;
-                }
                 let Some(Value::Object(map)) = body.as_mut() else {
                     return Verdict::Pass;
                 };
-                let Some(content) = map.get("content").and_then(Value::as_str) else {
-                    return Verdict::Pass;
-                };
-                let size = host.get_i64("emojiSize", 48).clamp(16, 1024);
                 let hyperlinks = host.get_bool("useHyperLinks", true);
                 let tpl = host.get_str("hyperLinkText", "");
-                let Some(rewritten) = rewrite_custom_emojis(content, size, hyperlinks, &tpl) else {
-                    return Verdict::Pass;
-                };
-                map.insert("content".to_string(), Value::String(rewritten));
-                Verdict::Changed
+                let compound = host.get_bool("transformCompoundSentence", true);
+                let mut changed = false;
+
+                if host.get_bool("enableStickerBypass", true) {
+                    let has_text = map
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty());
+                    if compound || !has_text {
+                        let ssize = host.get_i64("stickerSize", 160).clamp(16, 1024);
+                        if rewrite_fake_stickers(map, ssize, hyperlinks, &tpl) {
+                            changed = true;
+                        }
+                    }
+                }
+
+                if host.get_bool("enableEmojiBypass", true) && host.get_bool("transformEmojis", true)
+                {
+                    if let Some(content) = map.get("content").and_then(Value::as_str) {
+                        if compound || !is_compound_sentence(content) {
+                            let size = host.get_i64("emojiSize", 48).clamp(16, 1024);
+                            if let Some(rewritten) =
+                                rewrite_custom_emojis(content, size, hyperlinks, &tpl)
+                            {
+                                map.insert("content".to_string(), Value::String(rewritten));
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+
+                if changed {
+                    Verdict::Changed
+                } else {
+                    Verdict::Pass
+                }
             }
             Event::GatewayDispatch {
                 event_name: "READY",
@@ -245,6 +349,30 @@ mod tests {
             body.unwrap()["content"],
             "hi [dance](https://cdn.discordapp.com/emojis/123456.gif?size=48&name=dance&lossless=true) and [ok](https://cdn.discordapp.com/emojis/789.webp?size=48&name=ok&lossless=true) \\<:esc:111>"
         );
+    }
+
+    #[test]
+    fn sticker_bypass_and_compound_sentence_settings() {
+        let mut cfg = Config::default();
+        cfg.set_enabled("fakeNitro", true);
+        cfg.set_setting("fakeNitro", "transformCompoundSentence", SettingValue::Bool(false));
+        let mut host = HostState::new(cfg);
+        let chain = Chain::new(vec![Box::new(FakeNitro)]);
+
+        // Compound sentence with text + emoji is left untouched when transformCompoundSentence=false
+        let mut compound = Some(json!({ "content": "hello <:ok:789>" }));
+        assert_eq!(
+            chain.run_rest_request(&mut host, HttpMethod::Post, "/channels/1/messages", None, &mut compound),
+            ChainOutcome::Pass
+        );
+
+        // Standalone sticker_ids is converted into CDN link
+        let mut sticker = Some(json!({ "content": "", "sticker_ids": ["999888"] }));
+        let out = chain.run_rest_request(&mut host, HttpMethod::Post, "/channels/1/messages", None, &mut sticker);
+        assert_eq!(out, ChainOutcome::Changed);
+        let body = sticker.unwrap();
+        assert!(body.get("sticker_ids").is_none());
+        assert!(body["content"].as_str().unwrap().contains("stickers/999888.webp?size=160"));
     }
 
     #[test]

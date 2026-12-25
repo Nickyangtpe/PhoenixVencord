@@ -15,7 +15,7 @@ const SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "messageContextMenu",
         description: "Show 'View Raw' in message context menu",
-        default: SettingValue::Bool(false),
+        default: SettingValue::Bool(true),
     },
     SettingDef {
         key: "sortKeys",
@@ -55,6 +55,150 @@ pub fn strip_message_logger_fields(msg: &mut serde_json::Value) {
     }
 }
 
+fn strip_sensitive_fields(val: &mut serde_json::Value) {
+    match val {
+        serde_json::Value::Object(map) => {
+            map.remove("email");
+            map.remove("phone");
+            for v in map.values_mut() {
+                strip_sensitive_fields(v);
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for v in arr {
+                strip_sensitive_fields(v);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn sort_json_keys(val: serde_json::Value) -> serde_json::Value {
+    match val {
+        serde_json::Value::Object(map) => {
+            let mut btree = std::collections::BTreeMap::new();
+            for (k, v) in map {
+                btree.insert(k, sort_json_keys(v));
+            }
+            let mut sorted = serde_json::Map::new();
+            for (k, v) in btree {
+                sorted.insert(k, v);
+            }
+            serde_json::Value::Object(sorted)
+        }
+        serde_json::Value::Array(arr) => {
+            serde_json::Value::Array(arr.into_iter().map(sort_json_keys).collect())
+        }
+        other => other,
+    }
+}
+
+fn resolve_raw_data(
+    target: &ContextMenuTarget,
+    sort_keys: bool,
+    strip_sensitive: bool,
+) -> serde_json::Value {
+    let id_val = target.id.unwrap_or(0);
+    let secondary_val = target.secondary_id.unwrap_or(0);
+    let cached = match target.kind {
+        ContextMenuKind::Message => crate::entity_cache::get_message(id_val).map(|mut m| {
+            strip_message_logger_fields(&mut m);
+            m
+        }),
+        ContextMenuKind::User => crate::entity_cache::get_user(id_val),
+        ContextMenuKind::Channel => crate::entity_cache::get_channel(id_val),
+        ContextMenuKind::Guild => crate::entity_cache::get_guild(id_val),
+        _ => None,
+    };
+
+    let mut data = cached.unwrap_or_else(|| {
+        let type_name = match target.kind {
+            ContextMenuKind::Message => "Message",
+            ContextMenuKind::User => "User",
+            ContextMenuKind::Channel => "Channel",
+            ContextMenuKind::Guild => "Server",
+            ContextMenuKind::Attachment => "Attachment",
+            ContextMenuKind::Unknown(_) => "Object",
+        };
+        json!({
+            "target_type": type_name,
+            "target_id": id_val.to_string(),
+            "secondary_id": secondary_val.to_string(),
+            "cached": false,
+            "note": crate::i18n::tr_raw_note_not_cached(),
+        })
+    });
+
+    if strip_sensitive {
+        strip_sensitive_fields(&mut data);
+    }
+    if sort_keys {
+        data = sort_json_keys(data);
+    }
+    data
+}
+
+fn localized_type_name(kind: &ContextMenuKind) -> &'static str {
+    match kind {
+        ContextMenuKind::Message => crate::i18n::tr_raw_type_message(),
+        ContextMenuKind::User => crate::i18n::tr_raw_type_user(),
+        ContextMenuKind::Channel => crate::i18n::tr_raw_type_channel(),
+        ContextMenuKind::Guild => crate::i18n::tr_raw_type_guild(),
+        ContextMenuKind::Attachment => crate::i18n::tr_raw_type_attachment(),
+        ContextMenuKind::Unknown(_) => crate::i18n::tr_raw_type_object(),
+    }
+}
+
+fn open_raw_modal(target: &ContextMenuTarget, sort_keys: bool, strip_sensitive: bool) {
+    let type_name = localized_type_name(&target.kind);
+    let id_val = target.id.unwrap_or(0);
+    let secondary_val = target.secondary_id.unwrap_or(0);
+    pv_plugin_log!(
+        "viewRaw",
+        LogLevel::Info,
+        "pv-plugins/view_raw",
+        "open view raw target_type={type_name} id={id_val} secondary_id={secondary_val}"
+    );
+    let data = resolve_raw_data(target, sort_keys, strip_sensitive);
+    let pretty_json = serde_json::to_string_pretty(&data).unwrap_or_default();
+    let copy_data = pretty_json.clone();
+
+    let modal = ModalDef {
+        id: format!("view_raw_{id_val}"),
+        title: crate::i18n::tr_raw_title(type_name),
+        content: pretty_json,
+        actions: vec![
+            ModalAction {
+                id: "copy".to_string(),
+                label: crate::i18n::tr_common_copy_raw_data().to_string(),
+                variant: ModalActionVariant::Primary,
+            },
+            ModalAction {
+                id: "close".to_string(),
+                label: crate::i18n::tr_common_close().to_string(),
+                variant: ModalActionVariant::Secondary,
+            },
+        ],
+        checkbox_label: None,
+        tabs: Vec::new(),
+    };
+
+    open_modal(
+        modal,
+        Some(Arc::new(move |res| {
+            if res.action_id.as_deref() == Some("copy") {
+                copy_to_clipboard(&copy_data);
+                pv_plugin_log!(
+                    "viewRaw",
+                    LogLevel::Debug,
+                    "pv-plugins/view_raw",
+                    "view raw copy action id={id_val}"
+                );
+            }
+        })),
+    );
+}
+
 pub struct ViewRaw;
 
 impl Plugin for ViewRaw {
@@ -71,78 +215,33 @@ impl Plugin for ViewRaw {
     }
 
     fn context_menu_items(&self, target: &ContextMenuTarget) -> Vec<ContextMenuItem> {
-        let type_name = match target.kind {
-            ContextMenuKind::Message => "Message",
-            ContextMenuKind::User => "User",
-            ContextMenuKind::Channel => "Channel",
-            ContextMenuKind::Guild => "Server",
-            ContextMenuKind::Attachment => "Attachment",
-            ContextMenuKind::Unknown(_) => "Object",
-        };
-
-        let label = format!("View Raw {type_name}");
+        let type_name = localized_type_name(&target.kind);
+        let label = crate::i18n::tr_ctx_view_raw(type_name);
         let target_clone = target.clone();
-        let type_name_str = type_name.to_string();
 
         vec![ContextMenuItem {
             id: "vc_view_raw",
             label,
             danger: false,
             on_click: Arc::new(move |_t| {
-                let id_val = target_clone.id.unwrap_or(0);
-                let secondary_val = target_clone.secondary_id.unwrap_or(0);
-                pv_plugin_log!(
-                    "viewRaw",
-                    LogLevel::Info,
-                    "pv-plugins/view_raw",
-                    "open view raw target_type={type_name_str} id={id_val} secondary_id={secondary_val}"
-                );
-                let data = json!({
-                    "target_type": type_name_str,
-                    "target_id": id_val.to_string(),
-                    "secondary_id": secondary_val.to_string(),
-                    "source": "PhoenixVencord ViewRaw plugin",
-                });
-
-                let pretty_json = serde_json::to_string_pretty(&data).unwrap_or_default();
-                let copy_data = pretty_json.clone();
-
-                let modal = ModalDef {
-                    id: format!("view_raw_{id_val}"),
-                    title: format!("Raw {type_name_str} Data"),
-                    content: pretty_json,
-                    actions: vec![
-                        ModalAction {
-                            id: "copy".to_string(),
-                            label: "Copy Raw Data".to_string(),
-                            variant: ModalActionVariant::Primary,
-                        },
-                        ModalAction {
-                            id: "close".to_string(),
-                            label: "Close".to_string(),
-                            variant: ModalActionVariant::Secondary,
-                        },
-                    ],
-                    checkbox_label: None,
-                    tabs: Vec::new(),
-                };
-
-                open_modal(
-                    modal,
-                    Some(Arc::new(move |res| {
-                        if res.action_id.as_deref() == Some("copy") {
-                            copy_to_clipboard(&copy_data);
-                            pv_plugin_log!(
-                                "viewRaw",
-                                LogLevel::Debug,
-                                "pv-plugins/view_raw",
-                                "view raw copy action id={id_val}"
-                            );
-                        }
-                    })),
-                );
+                open_raw_modal(&target_clone, true, true);
             }),
         }]
+    }
+
+    fn on_context_menu_action(
+        &self,
+        host: &mut dyn Host,
+        action_id: &str,
+        target: &ContextMenuTarget,
+    ) -> bool {
+        if action_id != "vc_view_raw" {
+            return false;
+        }
+        let sort_keys = host.get_bool("sortKeys", true);
+        let strip_sensitive = host.get_bool("stripSensitiveData", true);
+        open_raw_modal(target, sort_keys, strip_sensitive);
+        true
     }
 }
 
@@ -153,6 +252,7 @@ mod tests {
 
     #[test]
     fn adds_item_for_context_menu_targets() {
+        pv_core::i18n::set_manual_language(Some("en"));
         let plugin = ViewRaw;
         let msg_items = plugin.context_menu_items(&ContextMenuTarget {
             kind: ContextMenuKind::Message,
@@ -173,6 +273,7 @@ mod tests {
 
     #[test]
     fn clicking_item_opens_view_raw_modal() {
+        pv_core::i18n::set_manual_language(Some("en"));
         let plugin = ViewRaw;
         let items = plugin.context_menu_items(&ContextMenuTarget {
             kind: ContextMenuKind::Message,

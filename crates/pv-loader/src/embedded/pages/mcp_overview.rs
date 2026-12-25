@@ -23,9 +23,9 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
                 vec![
                     build_mcp_mode_card(
                         b,
-                        "UI Interaction (Beta)",
-                        "Experimental",
-                        "Controls native Discord UI in-process.",
+                        crate::embedded::i18n::tr_mcp_mode_ui_label(),
+                        crate::embedded::i18n::tr_mcp_experimental(),
+                        crate::embedded::i18n::tr_mcp_ui_tools_desc(),
                         cfg.mode == McpMode::UiInteraction,
                         BG_WARN_BTN,
                         KEY_MCP_MODE_UI,
@@ -33,9 +33,9 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
                     ),
                     build_mcp_mode_card(
                         b,
-                        "API Requests (Default)",
-                        "Recommended",
-                        "REST API with approval gate & audit log.",
+                        crate::embedded::i18n::tr_mcp_mode_api_label(),
+                        crate::embedded::i18n::tr_mcp_recommended(),
+                        crate::embedded::i18n::tr_mcp_mode_api_desc(),
                         cfg.mode == McpMode::ApiRequest,
                         BG_ACCENT,
                         KEY_MCP_MODE_API,
@@ -43,26 +43,26 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
                     ),
                 ],
             );
-            let mode_card = build_mcp_section(b, "Mode", None, vec![mode_cards]);
+            let mode_card = build_mcp_section(b, crate::embedded::i18n::tr_mcp_mode(), None, vec![mode_cards]);
 
             let sw_ro = b.switch_row(
                 "pv_mcp_ro_sw",
-                "Read-Only Mode",
-                Some("Block all mutating tools (POST/PUT/PATCH/DELETE)."),
+                crate::embedded::i18n::tr_mcp_read_only(),
+                Some(crate::embedded::i18n::tr_mcp_read_only_desc()),
                 cfg.read_only,
                 KEY_MCP_TOGGLE_READONLY,
             );
             let sw_ra = b.switch_row(
                 "pv_mcp_ra_sw",
-                "Require Approval",
-                Some("Hold mutating calls until approved here."),
+                crate::embedded::i18n::tr_mcp_require_approval(),
+                Some(crate::embedded::i18n::tr_mcp_approval_desc()),
                 cfg.require_approval,
                 KEY_MCP_TOGGLE_APPROVAL,
             );
             let sw_au = b.switch_row(
                 "pv_mcp_au_sw",
-                "Audit Log",
-                Some("Record redacted JSONL events."),
+                crate::embedded::i18n::tr_mcp_audit_log(),
+                Some(crate::embedded::i18n::tr_mcp_audit_desc()),
                 cfg.audit_enabled,
                 KEY_MCP_TOGGLE_AUDIT,
             );
@@ -79,7 +79,7 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
                 Some(&knob_st),
                 None,
                 vec![
-                    label_text(b, "Approval TTL:", 12.0, TEXT_MUTED),
+                    label_text(b, crate::embedded::i18n::tr_mcp_ttl_label(), 12.0, TEXT_MUTED),
                     build_styled_button(b, "-30s", KEY_MCP_TTL_DEC, "pv_mcp_ttl_dec", BG_PILL),
                     styled_text_weighted(
                         b,
@@ -89,7 +89,7 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
                         Some(WEIGHT_SEMIBOLD),
                     ),
                     build_styled_button(b, "+30s", KEY_MCP_TTL_INC, "pv_mcp_ttl_inc", BG_PILL),
-                    label_text(b, "   Loopback Port:", 12.0, TEXT_MUTED),
+                    label_text(b, crate::embedded::i18n::tr_mcp_loopback_port(), 12.0, TEXT_MUTED),
                     build_icon_only_button(
                         b,
                         "icons/Minus.svg",
@@ -119,7 +119,7 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
             );
             let safety_card = build_mcp_section(
                 b,
-                "Safety & Runtime Controls",
+                crate::embedded::i18n::tr_mcp_safety_controls(),
                 None,
                 vec![sw_ro, sw_ra, sw_au, knobs_row],
             );
@@ -158,19 +158,19 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
                 None,
                 vec![
                     scope_tab_btn(
-                        format!("Users ({})", cfg.allowed_users.len()),
+                        crate::embedded::i18n::tr_mcp_scope_users_tab(cfg.allowed_users.len()),
                         scope_tab == 0,
                         KEY_MCP_SCOPE_USERS_TAB,
                         "pv_mcp_sc_tab_u",
                     ),
                     scope_tab_btn(
-                        format!("Channels ({})", cfg.allowed_channels.len()),
+                        crate::embedded::i18n::tr_mcp_scope_channels_tab(cfg.allowed_channels.len()),
                         scope_tab == 1,
                         KEY_MCP_SCOPE_CHANNELS_TAB,
                         "pv_mcp_sc_tab_c",
                     ),
                     scope_tab_btn(
-                        format!("Guilds ({})", cfg.allowed_guilds.len()),
+                        crate::embedded::i18n::tr_mcp_scope_guilds_tab(cfg.allowed_guilds.len()),
                         scope_tab == 2,
                         KEY_MCP_SCOPE_GUILDS_TAB,
                         "pv_mcp_sc_tab_g",
@@ -183,19 +183,19 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
                     &cfg.allowed_users,
                     KEY_MCP_SCOPE_REM_USER_BASE,
                     "pv_mcp_sc_ru",
-                    "User",
+                    crate::embedded::i18n::tr_mcp_scope_user_singular(),
                 ),
                 1 => (
                     &cfg.allowed_channels,
                     KEY_MCP_SCOPE_REM_CHAN_BASE,
                     "pv_mcp_sc_rc",
-                    "Channel",
+                    crate::embedded::i18n::tr_mcp_scope_channel_singular(),
                 ),
                 _ => (
                     &cfg.allowed_guilds,
                     KEY_MCP_SCOPE_REM_GUILD_BASE,
                     "pv_mcp_sc_rg",
-                    "Guild",
+                    crate::embedded::i18n::tr_mcp_scope_guild_singular(),
                 ),
             };
 
@@ -214,9 +214,7 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
                 } else {
                     styled_text(
                         b,
-                        SharedString::from_owned(format!(
-                            "Click and enter numeric {active_label} ID (Ctrl+V supported)"
-                        )),
+                        SharedString::from_owned(crate::embedded::i18n::tr_mcp_scope_input_hint(active_label)),
                         11.5,
                         TEXT_MUTED,
                     )
@@ -249,10 +247,10 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
                 None,
                 vec![
                     scope_inp_box,
-                    build_styled_button(b, "Add", KEY_MCP_SCOPE_ADD, "pv_mcp_sc_add", BG_SUCCESS),
+                    build_styled_button(b, crate::embedded::i18n::tr_add(), KEY_MCP_SCOPE_ADD, "pv_mcp_sc_add", BG_SUCCESS),
                     build_styled_button(
                         b,
-                        "Clear",
+                        crate::embedded::i18n::tr_clear(),
                         KEY_MCP_SCOPE_CLEAR_LIST,
                         "pv_mcp_sc_clr",
                         BG_CARD_ALT,
@@ -266,9 +264,7 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
             let scope_list_view = if active_list.is_empty() {
                 styled_text(
                     b,
-                    SharedString::from_owned(format!(
-                        "Unrestricted — all {active_label}s allowed. Add IDs above to restrict."
-                    )),
+                    SharedString::from_owned(crate::embedded::i18n::tr_mcp_scope_empty_hint(active_label)),
                     11.5,
                     TEXT_MUTED,
                 )
@@ -304,9 +300,9 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
 
             let scope_card = build_mcp_section(
                 b,
-                "Scope Allow-List",
+                crate::embedded::i18n::tr_mcp_scope_title(),
                 Some(SharedString::of(
-                    "Empty list allows all targets.",
+                    crate::embedded::i18n::tr_mcp_scope_desc(),
                 )),
                 vec![
                     scope_tabs,

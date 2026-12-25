@@ -172,7 +172,9 @@ unsafe fn build_plugin_card(
     name_row_st.shrink = Some(1.0);
     name_row_st.min_width = Some(Length::Px(0.0));
     let title_color = if is_required { TEXT_MUTED } else { TEXT_PRIMARY };
-    let mut name_items = vec![label_text_bold(b, meta.name, 14.5, title_color)];
+    let p_name = pv_plugins::i18n::plugin_name(meta.id, meta.name);
+    let p_desc = pv_plugins::i18n::plugin_desc(meta.id, meta.description);
+    let mut name_items = vec![label_text_bold(b, p_name, 14.5, title_color)];
     if is_favorite {
         if let Some(ic) = b.icon("icons/Star.svg", 14.0, TEXT_FAVORITE) {
             name_items.push(ic);
@@ -198,11 +200,11 @@ unsafe fn build_plugin_card(
     let info_btn = b.div_box(
         Some(false),
         Some(&info_btn_st),
-        Some((KEY_PLUGIN_SELECT_BASE + idx as u64, meta.name)),
+        Some((KEY_PLUGIN_SELECT_BASE + idx as u64, p_name)),
         info_children,
     );
 
-    let sw = b.switch_only(meta.name, enabled, KEY_PLUGIN_TOGGLE_BASE + idx as u64);
+    let sw = b.switch_only(p_name, enabled, KEY_PLUGIN_TOGGLE_BASE + idx as u64);
 
     let mut right_st = Style::row();
     right_st.align = Some(ALIGN_CENTER);
@@ -234,7 +236,7 @@ unsafe fn build_plugin_card(
         Some(true),
         Some(&note_st),
         None,
-        vec![styled_text(b, truncate_card_desc(meta.description), 13.8, desc_color)],
+        vec![styled_text(b, truncate_card_desc(p_desc), 13.8, desc_color)],
     );
 
     // .vc-addon-card { background: --card-background-default; border: 1px solid --border-subtle;
@@ -444,10 +446,11 @@ fn cached_filtered_plugin_indices(
         if !plugin_matches_query(meta, search_query_lower) {
             continue;
         }
+        let disp_name = pv_plugins::i18n::plugin_name(meta.id, meta.name);
         if meta.required {
-            required_entries.push((is_fav, meta.name, idx, enabled));
+            required_entries.push((is_fav, disp_name, idx, enabled));
         } else {
-            optional_entries.push((is_fav, meta.name, idx, enabled));
+            optional_entries.push((is_fav, disp_name, idx, enabled));
         }
     }
     optional_entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
@@ -521,16 +524,16 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
                 Some(&st),
                 None,
                 vec![
-                    label_text_bold(b, "Restart required!", 16.0, TEXT_PRIMARY),
+                    label_text_bold(b, crate::embedded::i18n::tr_restart_required(), 16.0, TEXT_PRIMARY),
                     label_text(
                         b,
-                        "Restart now to apply new plugins and their settings",
+                        crate::embedded::i18n::tr_restart_required_desc(),
                         13.5,
                         TEXT_PRIMARY,
                     ),
                     build_styled_button(
                         b,
-                        "Restart",
+                        crate::embedded::i18n::tr_restart(),
                         KEY_PLUGIN_RESTART_NOTICE,
                         "pv_plugins_restart",
                         BG_WARN_BTN,
@@ -545,16 +548,16 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
                 Some(&st),
                 None,
                 vec![
-                    label_text_bold(b, "Plugin Management", 16.0, TEXT_PRIMARY),
+                    label_text_bold(b, crate::embedded::i18n::tr_plugin_management(), 16.0, TEXT_PRIMARY),
                     label_text(
                         b,
-                        "Press the cog wheel or info icon to get more info on a plugin",
+                        crate::embedded::i18n::tr_plugin_mgmt_tip1(),
                         13.5,
                         TEXT_PRIMARY,
                     ),
                     label_text(
                         b,
-                        "Plugins with a cog wheel have settings you can modify!",
+                        crate::embedded::i18n::tr_plugin_mgmt_tip2(),
                         13.5,
                         TEXT_PRIMARY,
                     ),
@@ -573,10 +576,10 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             Some(&left_st),
             None,
             vec![
-                label_text_semibold(b, "Manage plugin UI elements", 14.0, TEXT_PRIMARY),
+                label_text_semibold(b, crate::embedded::i18n::tr_manage_ui_elements(), 14.0, TEXT_PRIMARY),
                 label_text(
                     b,
-                    "Allows you to hide buttons you don't like",
+                    crate::embedded::i18n::tr_manage_ui_elements_desc(),
                     12.0,
                     TEXT_MUTED,
                 ),
@@ -634,7 +637,7 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             if search_focused {
                 styled_text(b, SharedString::of("|"), 14.0, TEXT_PRIMARY)
             } else {
-                label_text(b, "Search for a plugin...", 14.0, TEXT_MUTED)
+                label_text(b, crate::embedded::i18n::tr_search_plugins(), 14.0, TEXT_MUTED)
             }
         } else {
             let display = if search_focused {
@@ -863,7 +866,7 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             b.div_box(Some(false), Some(&ctrl_row_st), None, vec![left_col, right_col]);
 
         let sec_items = vec![
-            label_text_bold(b, "Filters", 16.0, TEXT_PRIMARY),
+            label_text_bold(b, crate::embedded::i18n::tr_filters(), 16.0, TEXT_PRIMARY),
             search_box,
             ctrl_row,
         ];
@@ -906,12 +909,12 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
     let mut children = vec![
         top_cards,
         filter_section,
-        label_text_bold(b, "Plugins", 16.0, TEXT_PRIMARY),
+        label_text_bold(b, crate::embedded::i18n::tr_page_label(crate::embedded::selection::VencordPage::Plugins.number()), 16.0, TEXT_PRIMARY),
     ];
     if optional_cards.is_empty() {
         children.push(label_text(
             b,
-            "No plugins meet the search criteria.",
+            crate::embedded::i18n::tr_no_plugins_match(),
             13.5,
             TEXT_MUTED,
         ));
@@ -921,11 +924,11 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
 
     // 5. Divider + Required Plugins section matching upstream.
     children.push(build_divider(b));
-    children.push(label_text_bold(b, "Required Plugins", 16.0, TEXT_PRIMARY));
+    children.push(label_text_bold(b, crate::embedded::i18n::tr_required_plugins(), 16.0, TEXT_PRIMARY));
     if required_cards.is_empty() {
         children.push(label_text(
             b,
-            "No plugins meet the search criteria.",
+            crate::embedded::i18n::tr_no_plugins_match(),
             13.5,
             TEXT_MUTED,
         ));

@@ -44,6 +44,21 @@ static META: PluginMeta = PluginMeta {
 
 pub struct NoReplyMention;
 
+fn cache_member_roles(host: &mut dyn Host, gid: &str, uid: &str, roles: &[Value]) {
+    let mut rcache = host
+        .kv_get("member_roles")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if rcache.len() >= 512 {
+        if let Some(first) = rcache.keys().next().cloned() {
+            rcache.remove(&first);
+        }
+    }
+    rcache.insert(format!("{gid}:{uid}"), Value::Array(roles.to_vec()));
+    host.kv_set("member_roles".to_string(), Value::Object(rcache));
+}
+
 fn cache_msg_author(host: &mut dyn Host, msg: &Value) {
     if let (Some(mid), Some(aid)) = (
         msg.get("id").and_then(Value::as_str),
@@ -67,18 +82,7 @@ fn cache_msg_author(host: &mut dyn Host, msg: &Value) {
         msg.pointer("/author/id").and_then(Value::as_str),
         msg.pointer("/member/roles").and_then(Value::as_array),
     ) {
-        let mut rcache = host
-            .kv_get("member_roles")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        if rcache.len() >= 512 {
-            if let Some(first) = rcache.keys().next().cloned() {
-                rcache.remove(&first);
-            }
-        }
-        rcache.insert(format!("{gid}:{aid}"), Value::Array(roles.clone()));
-        host.kv_set("member_roles".to_string(), Value::Object(rcache));
+        cache_member_roles(host, gid, aid, roles);
     }
 }
 
@@ -105,6 +109,9 @@ impl Plugin for NoReplyMention {
             kind,
             EventKind::GatewayDispatch {
                 event_name: "MESSAGE_CREATE"
+                    | "GUILD_CREATE"
+                    | "GUILD_MEMBER_ADD"
+                    | "GUILD_MEMBER_UPDATE"
             }
         )
     }
@@ -116,6 +123,38 @@ impl Plugin for NoReplyMention {
                 d,
             } => {
                 cache_msg_author(host, d);
+                return Verdict::Pass;
+            }
+            Event::GatewayDispatch {
+                event_name: "GUILD_CREATE",
+                d,
+            } => {
+                if let (Some(gid), Some(members)) = (
+                    d.get("id").and_then(Value::as_str),
+                    d.get("members").and_then(Value::as_array),
+                ) {
+                    for m in members {
+                        if let (Some(uid), Some(roles)) = (
+                            m.pointer("/user/id").and_then(Value::as_str),
+                            m.get("roles").and_then(Value::as_array),
+                        ) {
+                            cache_member_roles(host, gid, uid, roles);
+                        }
+                    }
+                }
+                return Verdict::Pass;
+            }
+            Event::GatewayDispatch {
+                event_name: "GUILD_MEMBER_ADD" | "GUILD_MEMBER_UPDATE",
+                d,
+            } => {
+                if let (Some(gid), Some(uid), Some(roles)) = (
+                    d.get("guild_id").and_then(Value::as_str),
+                    d.pointer("/user/id").and_then(Value::as_str),
+                    d.get("roles").and_then(Value::as_array),
+                ) {
+                    cache_member_roles(host, gid, uid, roles);
+                }
                 return Verdict::Pass;
             }
             Event::RestResponse {

@@ -7,8 +7,8 @@ pub(super) fn handle_mcp_click(key: u64) -> bool {
         KEY_MCP_TOGGLE_SERVER => {
             if crate::embedded::mcp::is_server_running() {
                 crate::embedded::mcp::stop_server();
-                set_status("MCP server stopped.");
-                set_mcp_feedback("MCP server stopped.");
+                set_status(crate::embedded::i18n::tr_mcp_stopped());
+                set_mcp_feedback(crate::embedded::i18n::tr_mcp_stopped());
             } else {
                 let skip_warning = crate::embedded::mcp::mcp_state()
                     .lock()
@@ -28,7 +28,7 @@ pub(super) fn handle_mcp_click(key: u64) -> bool {
                 s.push_audit("mode_changed", serde_json::json!({"mode": "ui_interaction"}));
                 let _ = crate::embedded::mcp::save_mcp_config(&s.config);
             }
-            set_mcp_feedback("Interaction method set to UI Interaction (Beta).");
+            set_mcp_feedback(crate::embedded::i18n::tr_mcp_mode_set_ui());
             notify_redraw();
         }
         KEY_MCP_MODE_API => {
@@ -37,7 +37,7 @@ pub(super) fn handle_mcp_click(key: u64) -> bool {
                 s.push_audit("mode_changed", serde_json::json!({"mode": "api_request"}));
                 let _ = crate::embedded::mcp::save_mcp_config(&s.config);
             }
-            set_mcp_feedback("Interaction method set to API Requests (Default). Mutating actions still require approval.");
+            set_mcp_feedback(crate::embedded::i18n::tr_mcp_mode_set_api());
             notify_redraw();
         }
         KEY_MCP_TOGGLE_READONLY => {
@@ -51,10 +51,7 @@ pub(super) fn handle_mcp_click(key: u64) -> bool {
                 );
                 let _ = crate::embedded::mcp::save_mcp_config(&s.config);
             }
-            set_mcp_feedback(format!(
-                "Read-Only mode {}.",
-                if ro { "ON (mutating tools blocked)" } else { "OFF (mutating tools need approval)" }
-            ));
+            set_mcp_feedback(crate::embedded::i18n::tr_mcp_readonly_status(ro));
             notify_redraw();
         }
         KEY_MCP_TOGGLE_APPROVAL => {
@@ -68,10 +65,7 @@ pub(super) fn handle_mcp_click(key: u64) -> bool {
                 );
                 let _ = crate::embedded::mcp::save_mcp_config(&s.config);
             }
-            set_mcp_feedback(format!(
-                "Require Approval {}.",
-                if ra { "ON (recommended)" } else { "OFF (mutating tools execute immediately)" }
-            ));
+            set_mcp_feedback(crate::embedded::i18n::tr_mcp_approval_status(ra));
             notify_redraw();
         }
         KEY_MCP_TOGGLE_AUDIT => {
@@ -85,7 +79,7 @@ pub(super) fn handle_mcp_click(key: u64) -> bool {
                 );
                 let _ = crate::embedded::mcp::save_mcp_config(&s.config);
             }
-            set_mcp_feedback(format!("Audit Log {}.", if ae { "ON" } else { "OFF" }));
+            set_mcp_feedback(crate::embedded::i18n::tr_mcp_audit_status(ae));
             notify_redraw();
         }
         KEY_MCP_TTL_DEC => {
@@ -138,21 +132,21 @@ pub(super) fn handle_mcp_click(key: u64) -> bool {
                     "POST",
                     "/channels/{channel_id}/messages",
                     crate::embedded::mcp::RiskLevel::Write,
-                    "synthetic test approval (no channel_id; cannot send)".to_string(),
+                    crate::embedded::i18n::tr_mcp_synthetic_desc().to_string(),
                     serde_json::json!({ "content": "[test] approval gate check", "dry_run": true }),
                     now,
                 );
                 queued_id = Some(req.id);
             }
             set_mcp_feedback(match queued_id {
-                Some(id) => format!("Queued synthetic test approval {id}. Approving it only produces a validation error."),
-                None => "Unable to queue test approval (state lock unavailable).".to_string(),
+                Some(id) => crate::embedded::i18n::tr_mcp_synthetic_queued(&id),
+                None => crate::embedded::i18n::tr_mcp_synthetic_unavailable().to_string(),
             });
             notify_redraw();
         }
         KEY_MCP_CLEAR_AUDIT => {
             crate::embedded::mcp::clear_audit_log();
-            set_mcp_feedback("Audit log cleared.");
+            set_mcp_feedback(crate::embedded::i18n::tr_mcp_audit_cleared());
             notify_redraw();
         }
         KEY_MCP_PHRASE_FOCUS => {
@@ -192,7 +186,7 @@ pub(super) fn handle_mcp_click(key: u64) -> bool {
                 s.push_audit("tools_bulk_changed", serde_json::json!({"action": "enable_all"}));
                 let _ = crate::embedded::mcp::save_mcp_config(&s.config);
             }
-            set_mcp_feedback("All MCP tools enabled.");
+            set_mcp_feedback(crate::embedded::i18n::tr_mcp_all_tools_enabled());
             notify_redraw();
         }
         KEY_MCP_TOOLS_DISABLE_ALL => {
@@ -205,7 +199,7 @@ pub(super) fn handle_mcp_click(key: u64) -> bool {
                 s.push_audit("tools_bulk_changed", serde_json::json!({"action": "disable_all"}));
                 let _ = crate::embedded::mcp::save_mcp_config(&s.config);
             }
-            set_mcp_feedback("All MCP tools disabled.");
+            set_mcp_feedback(crate::embedded::i18n::tr_mcp_all_tools_disabled());
             notify_redraw();
         }
         KEY_MCP_TOOLS_RESET_DEFAULTS => {
@@ -219,9 +213,7 @@ pub(super) fn handle_mcp_click(key: u64) -> bool {
                 );
                 let _ = crate::embedded::mcp::save_mcp_config(&s.config);
             }
-            set_mcp_feedback(format!(
-                "Reset to defaults: {disabled_count} sensitive/destructive tools disabled."
-            ));
+            set_mcp_feedback(crate::embedded::i18n::tr_mcp_reset_defaults(disabled_count));
             notify_redraw();
         }
         KEY_MCP_TOOLS_EXPAND_ALL => {
@@ -291,10 +283,9 @@ pub(super) fn handle_mcp_click(key: u64) -> bool {
                 );
                 let _ = crate::embedded::mcp::save_mcp_config(&s.config);
             }
-            set_mcp_feedback(format!(
-                "UI Interaction tools {} ({} tools).",
-                if next_on { "enabled" } else { "disabled" },
-                ui_names.len()
+            set_mcp_feedback(crate::embedded::i18n::tr_mcp_ui_tools_toggled(
+                next_on,
+                ui_names.len(),
             ));
             notify_redraw();
         }
@@ -319,10 +310,9 @@ pub(super) fn handle_mcp_click(key: u64) -> bool {
                 );
                 let _ = crate::embedded::mcp::save_mcp_config(&s.config);
             }
-            set_mcp_feedback(format!(
-                "API Request tools {} ({} tools).",
-                if next_on { "enabled" } else { "disabled" },
-                all_names.len()
+            set_mcp_feedback(crate::embedded::i18n::tr_mcp_api_tools_toggled(
+                next_on,
+                all_names.len(),
             ));
             notify_redraw();
         }
@@ -363,10 +353,10 @@ pub(super) fn handle_mcp_click(key: u64) -> bool {
                     );
                     let _ = crate::embedded::mcp::save_mcp_config(&s.config);
                 }
-                set_mcp_feedback(format!(
-                    "UI '{sub_name}' {} ({} tools).",
-                    if next_on { "enabled" } else { "disabled" },
-                    names.len()
+                set_mcp_feedback(crate::embedded::i18n::tr_mcp_ui_sub_toggled(
+                    sub_name,
+                    next_on,
+                    names.len(),
                 ));
             }
             notify_redraw();
@@ -394,10 +384,7 @@ pub(super) fn handle_mcp_click(key: u64) -> bool {
                     );
                     let _ = crate::embedded::mcp::save_mcp_config(&s.config);
                 }
-                set_mcp_feedback(format!(
-                    "Tool '{name}' {}.",
-                    if next_on { "enabled" } else { "disabled" }
-                ));
+                set_mcp_feedback(crate::embedded::i18n::tr_mcp_tool_toggled(&name, next_on));
             }
             notify_redraw();
         }
@@ -423,10 +410,10 @@ pub(super) fn handle_mcp_click(key: u64) -> bool {
                     );
                     let _ = crate::embedded::mcp::save_mcp_config(&s.config);
                 }
-                set_mcp_feedback(format!(
-                    "Category '{cat_name}' {} ({} tools).",
-                    if next_on { "enabled" } else { "disabled" },
-                    tools.len()
+                set_mcp_feedback(crate::embedded::i18n::tr_mcp_category_toggled(
+                    cat_name,
+                    next_on,
+                    tools.len(),
                 ));
             }
             notify_redraw();
@@ -454,10 +441,7 @@ pub(super) fn handle_mcp_click(key: u64) -> bool {
                     );
                     let _ = crate::embedded::mcp::save_mcp_config(&s.config);
                 }
-                set_mcp_feedback(format!(
-                    "Tool '{name}' {}.",
-                    if next_on { "enabled" } else { "disabled" }
-                ));
+                set_mcp_feedback(crate::embedded::i18n::tr_mcp_tool_toggled(&name, next_on));
             }
             notify_redraw();
         }
@@ -503,7 +487,7 @@ pub(super) fn handle_mcp_click(key: u64) -> bool {
         KEY_MCP_SCOPE_ADD => {
             let id = current_mcp_scope_input().trim().to_string();
             if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
-                set_mcp_feedback("Enter a numeric Discord ID first.");
+                set_mcp_feedback(crate::embedded::i18n::tr_mcp_enter_id_first());
             } else {
                 let tab = MCP_SCOPE_TAB.load(Ordering::Acquire);
                 let mut added = false;
@@ -527,9 +511,9 @@ pub(super) fn handle_mcp_click(key: u64) -> bool {
                     inp.clear();
                 }
                 set_mcp_feedback(if added {
-                    format!("Added {id} to allow-list.")
+                    crate::embedded::i18n::tr_mcp_added_allow_list(&id)
                 } else {
-                    format!("{id} is already in allow-list.")
+                    crate::embedded::i18n::tr_mcp_already_allow_list(&id)
                 });
             }
             notify_redraw();
@@ -540,6 +524,11 @@ pub(super) fn handle_mcp_click(key: u64) -> bool {
                 0 => "Users",
                 1 => "Channels",
                 _ => "Guilds",
+            };
+            let localized_label = match tab {
+                0 => crate::embedded::i18n::tr_mcp_scope_users(),
+                1 => crate::embedded::i18n::tr_mcp_scope_channels(),
+                _ => crate::embedded::i18n::tr_mcp_scope_guilds(),
             };
             if let Ok(mut s) = crate::embedded::mcp::mcp_state().lock() {
                 match tab {
@@ -553,7 +542,9 @@ pub(super) fn handle_mcp_click(key: u64) -> bool {
                 );
                 let _ = crate::embedded::mcp::save_mcp_config(&s.config);
             }
-            set_mcp_feedback(format!("{label} allow-list cleared (unrestricted)."));
+            set_mcp_feedback(crate::embedded::i18n::tr_mcp_allow_list_cleared(
+                localized_label,
+            ));
             notify_redraw();
         }
         k if (KEY_MCP_SCOPE_REM_USER_BASE..KEY_MCP_SCOPE_REM_USER_BASE + 64).contains(&k) => {
@@ -624,14 +615,15 @@ pub(super) fn handle_mcp_click(key: u64) -> bool {
                         if let Ok(mut p) = MCP_APPROVE_PHRASE.lock() {
                             p.clear();
                         }
-                        set_mcp_feedback(format!(
-                            "Approved {} ({}). Executing in the background; see history below.",
-                            req.id, req.tool
+                        set_mcp_feedback(crate::embedded::i18n::tr_mcp_approved(
+                            &req.id, &req.tool,
                         ));
                     }
                     Err(code) => {
                         let msg = crate::embedded::mcp::approval_error_message(&code);
-                        set_mcp_feedback(format!("Cannot approve {id}: {msg}"));
+                        set_mcp_feedback(crate::embedded::i18n::tr_mcp_cannot_approve(
+                            &id, &msg,
+                        ));
                     }
                 }
             }
@@ -645,10 +637,12 @@ pub(super) fn handle_mcp_click(key: u64) -> bool {
                 .and_then(|s| mcp_pending_ids(&s).get(idx).cloned());
             if let Some(id) = target {
                 match crate::embedded::mcp::ui_deny(&id) {
-                    Ok(req) => set_mcp_feedback(format!("Denied {} ({}).", req.id, req.tool)),
+                    Ok(req) => {
+                        set_mcp_feedback(crate::embedded::i18n::tr_mcp_denied(&req.id, &req.tool))
+                    }
                     Err(code) => {
                         let msg = crate::embedded::mcp::approval_error_message(&code);
-                        set_mcp_feedback(format!("Cannot deny {id}: {msg}"));
+                        set_mcp_feedback(crate::embedded::i18n::tr_mcp_cannot_deny(&id, &msg));
                     }
                 }
             }

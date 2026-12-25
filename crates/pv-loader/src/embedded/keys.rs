@@ -165,6 +165,10 @@ pub const KEY_NOTIF_LOG_DELETE_BASE: u64 = 6650; // + slot idx (max 100)
 pub const KEY_PLUGIN_MODAL_WEBSITE: u64 = 4302;
 pub const KEY_PLUGIN_EXTRA_SUBVIEW_BASE: u64 = 6760; // + subview id (max 32)
 pub const KEY_VENCORD_SUBVIEW_BASE: u64 = 6800; // + subview id (max 16)
+pub const KEY_LANG_CYCLE: u64 = 6820;
+pub const KEY_LANG_DROPDOWN_TOGGLE: u64 = 6821;
+pub const KEY_LANG_OPTION_AUTO: u64 = 6822;
+pub const KEY_LANG_OPTION_BASE: u64 = 6823; // + idx (10 langs -> 6823..=6832)
 
 #[cfg(test)]
 mod tests {
@@ -217,6 +221,7 @@ mod tests {
             ("notif_log_delete", KEY_NOTIF_LOG_DELETE_BASE, 6749),
             ("plugin_extra_subview", KEY_PLUGIN_EXTRA_SUBVIEW_BASE, 6792),
             ("vencord_subview", KEY_VENCORD_SUBVIEW_BASE, 6816),
+            ("lang_controls", KEY_LANG_CYCLE, 6835),
         ];
         for i in 0..ranges.len() {
             for j in (i + 1)..ranges.len() {

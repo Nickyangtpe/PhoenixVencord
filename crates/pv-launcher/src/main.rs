@@ -19,6 +19,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 use pv_plugins::builtin_plugins;
+use sha2::{Digest, Sha256};
 use std::env;
 use std::fs;
 use std::os::windows::ffi::OsStringExt;
@@ -32,6 +33,265 @@ mod embedded_bundle {
 }
 
 pub const EDITION_MARKER: &str = "pv-edition.txt";
+pub const VERSION_MARKER: &str = ".pv-version";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BundleStatus {
+    NotInstalled,
+    UpdateAvailable {
+        installed_version: Option<String>,
+        available_version: String,
+    },
+    NeedsRepair {
+        reason: String,
+    },
+    UpToDate {
+        version: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct BundleManifest {
+    version: String,
+    files: std::collections::BTreeMap<String, String>,
+}
+
+fn sha256_bytes_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+fn sha256_file_hex(path: &Path) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    Some(sha256_bytes_hex(&bytes))
+}
+
+fn source_artifact_sha256(src_dir: &Path, bin: &str) -> Option<String> {
+    let from = src_dir.join(bin);
+    if from.is_file() {
+        return sha256_file_hex(&from);
+    }
+    let embedded = match bin {
+        "pv-inject.exe" => embedded_bundle::EMBED_PV_INJECT,
+        "pv_loader.dll" => embedded_bundle::EMBED_PV_LOADER,
+        "pv-shim.exe" => embedded_bundle::EMBED_PV_SHIM,
+        _ => None,
+    };
+    if let Some(bytes) = embedded {
+        return Some(sha256_bytes_hex(bytes));
+    }
+    if bin == "pv-launcher.exe" {
+        if let Ok(cur) = env::current_exe() {
+            if cur.is_file() {
+                return sha256_file_hex(&cur);
+            }
+        }
+    }
+    None
+}
+
+fn write_version_marker(dest_dir: &Path) -> Result<PathBuf, String> {
+    let mut files = serde_json::Map::new();
+    for bin in ["pv-inject.exe", "pv_loader.dll", "pv-launcher.exe", "pv-shim.exe"] {
+        let p = dest_dir.join(bin);
+        if p.is_file() {
+            if let Some(hash) = sha256_file_hex(&p) {
+                files.insert(bin.to_string(), serde_json::Value::String(hash));
+            }
+        }
+    }
+    let obj = serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "files": files,
+    });
+    let json = serde_json::to_string_pretty(&obj)
+        .map_err(|e| format!("serialize version marker: {e}"))?;
+    let marker = dest_dir.join(VERSION_MARKER);
+    fs::write(&marker, format!("{json}\n")).map_err(|e| format!("write version marker: {e}"))?;
+    Ok(marker)
+}
+
+fn read_version_marker(dest_dir: &Path) -> Option<BundleManifest> {
+    let raw = fs::read_to_string(dest_dir.join(VERSION_MARKER)).ok()?;
+    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let version = val.get("version")?.as_str()?.to_string();
+    let mut files = std::collections::BTreeMap::new();
+    if let Some(map) = val.get("files").and_then(|v| v.as_object()) {
+        for (k, v) in map {
+            if let Some(s) = v.as_str() {
+                files.insert(k.clone(), s.to_string());
+            }
+        }
+    }
+    Some(BundleManifest { version, files })
+}
+
+pub fn check_bundle_status(
+    src_dir: &Path,
+    dest_dir: &Path,
+    discord_dir: Option<&Path>,
+    is_local: bool,
+) -> BundleStatus {
+    let has_loader = dest_dir.join("pv_loader.dll").is_file();
+    let has_inject = dest_dir.join("pv-inject.exe").is_file();
+    if !has_loader && !has_inject {
+        return BundleStatus::NotInstalled;
+    }
+
+    let available_version = env!("CARGO_PKG_VERSION").to_string();
+    let required_bins: &[&str] = if is_local {
+        &["pv-inject.exe", "pv_loader.dll", "pv-launcher.exe", "pv-shim.exe"]
+    } else {
+        &["pv-inject.exe", "pv_loader.dll", "pv-launcher.exe", "pv-shim.exe"]
+    };
+    for bin in required_bins {
+        if !dest_dir.join(bin).is_file() {
+            return BundleStatus::NeedsRepair {
+                reason: format!("missing {bin}"),
+            };
+        }
+    }
+
+    let cfg_path = dest_dir.join("config.toml");
+    if !cfg_path.is_file() {
+        return BundleStatus::NeedsRepair {
+            reason: "missing config.toml".into(),
+        };
+    }
+    match fs::read_to_string(&cfg_path) {
+        Ok(raw) => {
+            if pv_core::Config::from_toml(&raw).is_err() {
+                return BundleStatus::NeedsRepair {
+                    reason: "invalid config.toml".into(),
+                };
+            }
+        }
+        Err(_) => {
+            return BundleStatus::NeedsRepair {
+                reason: "unreadable config.toml".into(),
+            };
+        }
+    }
+
+    if !is_local {
+        if detect_edition(dest_dir) != Edition::Installed {
+            return BundleStatus::NeedsRepair {
+                reason: "missing pv-edition.txt".into(),
+            };
+        }
+        match pv_shim::auto_inject_status(dest_dir) {
+            pv_shim::AutoInjectStatus::Active => {}
+            other => {
+                return BundleStatus::NeedsRepair {
+                    reason: format!("auto-inject: {}", other.label()),
+                };
+            }
+        }
+        if let Some(d_dir) = discord_dir {
+            let settings_path = d_dir.join("launcher_settings.toml");
+            let ok = fs::read_to_string(&settings_path)
+                .map(|s| s.lines().any(|l| {
+                    let t = l.trim();
+                    !t.starts_with('#') && t.starts_with("distribution") && t.contains("\"phoenix\"")
+                }))
+                .unwrap_or(false);
+            if !ok {
+                return BundleStatus::NeedsRepair {
+                    reason: "launcher_settings.toml not set to phoenix".into(),
+                };
+            }
+        }
+    }
+
+    let marker = read_version_marker(dest_dir);
+    if let Some(ref m) = marker {
+        // Check if installed binaries were corrupted (don't match recorded hashes)
+        for (bin, recorded_hash) in &m.files {
+            if let Some(actual) = sha256_file_hex(&dest_dir.join(bin)) {
+                if &actual != recorded_hash {
+                    return BundleStatus::NeedsRepair {
+                        reason: format!("corrupted {bin}"),
+                    };
+                }
+            }
+        }
+        // Check version bump
+        if compare_versions(&available_version, &m.version) == std::cmp::Ordering::Greater {
+            return BundleStatus::UpdateAvailable {
+                installed_version: Some(m.version.clone()),
+                available_version,
+            };
+        }
+    }
+
+    // Even when version string matches (or legacy install lacks .pv-version),
+    // compare bundled pv_loader.dll / pv-inject.exe / pv-shim.exe hashes.
+    let mut binary_differs = false;
+    for bin in ["pv_loader.dll", "pv-inject.exe", "pv-shim.exe"] {
+        if let (Some(src_h), Some(dst_h)) =
+            (source_artifact_sha256(src_dir, bin), sha256_file_hex(&dest_dir.join(bin)))
+        {
+            if src_h != dst_h {
+                binary_differs = true;
+                break;
+            }
+        }
+    }
+    if binary_differs || marker.is_none() {
+        return BundleStatus::UpdateAvailable {
+            installed_version: marker.map(|m| m.version),
+            available_version,
+        };
+    }
+
+    BundleStatus::UpToDate {
+        version: available_version,
+    }
+}
+
+pub fn repair_installed_edition(
+    src_dir: &Path,
+    dest_dir: &Path,
+    phoenix_exe: &Path,
+    discord_dir: Option<&Path>,
+    create_shortcuts: bool,
+) -> Result<InstalledOutcome, String> {
+    let cfg_path = dest_dir.join("config.toml");
+    if cfg_path.is_file() {
+        let invalid = fs::read_to_string(&cfg_path)
+            .map(|raw| pv_core::Config::from_toml(&raw).is_err())
+            .unwrap_or(true);
+        if invalid {
+            let backup = dest_dir.join("config.toml.pv-corrupt-backup");
+            let _ = fs::copy(&cfg_path, &backup);
+            let _ = fs::remove_file(&cfg_path);
+        }
+    }
+    install_installed_edition(src_dir, dest_dir, phoenix_exe, discord_dir, create_shortcuts)
+}
+
+pub fn repair_isolated_bundle(
+    src_dir: &Path,
+    dest_dir: &Path,
+    phoenix_exe: &Path,
+) -> Result<Vec<PathBuf>, String> {
+    let cfg_path = dest_dir.join("config.toml");
+    if cfg_path.is_file() {
+        let invalid = fs::read_to_string(&cfg_path)
+            .map(|raw| pv_core::Config::from_toml(&raw).is_err())
+            .unwrap_or(true);
+        if invalid {
+            let backup = dest_dir.join("config.toml.pv-corrupt-backup");
+            let _ = fs::copy(&cfg_path, &backup);
+            let _ = fs::remove_file(&cfg_path);
+        }
+    }
+    install_bundle(src_dir, dest_dir, phoenix_exe)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edition {
@@ -292,6 +552,8 @@ pub fn install_bundle(
     );
     fs::write(&launcher_cmd, script).map_err(|e| format!("write launcher cmd: {e}"))?;
     copied.push(launcher_cmd);
+    let version_marker = write_version_marker(dest_dir)?;
+    copied.push(version_marker);
     Ok(copied)
 }
 
@@ -945,6 +1207,7 @@ fn uninstall_bundle_with_shortcuts(
         "pv-shim.exe",
         pv_shim::STATE_FILENAME,
         EDITION_MARKER,
+        VERSION_MARKER,
     ] {
         let p = dest_dir.join(name);
         if p.is_file() && !is_current_exe(&p) {
@@ -1446,8 +1709,9 @@ mod tests {
 
         assert_eq!(detect_edition(&dst), Edition::Portable);
         let files = install_bundle(&src, &dst, &phoenix_exe).unwrap();
-        assert_eq!(files.len(), 6);
+        assert_eq!(files.len(), 7);
         assert!(dst.join("config.toml").is_file());
+        assert!(dst.join(VERSION_MARKER).is_file());
         let generated_cmd = fs::read_to_string(dst.join("Launch-PhoenixVencord.cmd")).unwrap();
         assert!(generated_cmd.contains("set \"PV_MODE=net-active\""));
         assert!(generated_cmd.contains("pv-launcher.exe\" launch"));
@@ -1489,10 +1753,10 @@ mod tests {
         assert!(is_allowed_phoenix_exe(&official_exe));
         let dst2 = base.join("dst2");
         let accepted = install_bundle(&src, &dst2, &official_exe).unwrap();
-        assert_eq!(accepted.len(), 6);
+        assert_eq!(accepted.len(), 7);
 
         let removed = uninstall_bundle_with_shortcuts(&dst, &[]).unwrap();
-        assert_eq!(removed, 5);
+        assert_eq!(removed, 6);
         assert!(dst.join("config.toml").is_file());
         assert!(!dst.join("pv-inject.exe").exists());
         assert!(!dst.join("pv-shim.exe").exists());
@@ -1521,7 +1785,7 @@ mod tests {
         assert!(embedded_bundle::EMBED_PV_SHIM.is_some());
 
         let files = install_bundle(&empty_src, &dst, &phoenix_exe).unwrap();
-        assert_eq!(files.len(), 6);
+        assert_eq!(files.len(), 7);
         assert!(dst.join("pv-inject.exe").is_file());
         assert!(dst.join("pv_loader.dll").is_file());
         assert!(dst.join("pv-shim.exe").is_file());
@@ -1633,7 +1897,7 @@ mod tests {
         );
 
         let removed = uninstall_bundle_with_shortcuts(&dst, &[]).unwrap();
-        assert_eq!(removed, 6);
+        assert_eq!(removed, 7);
         assert!(dst.join("config.toml").is_file());
         assert!(!dst.join("pv-shim.exe").exists());
         assert!(!dst.join(pv_shim::STATE_FILENAME).exists());
@@ -1680,7 +1944,7 @@ mod tests {
         );
 
         let removed = uninstall_bundle_with_shortcuts(&dst, &[]).unwrap();
-        assert_eq!(removed, 6);
+        assert_eq!(removed, 7);
         assert_eq!(
             fs::read(discord_dir.join("Discord.exe")).unwrap(),
             official_v2
@@ -1801,5 +2065,87 @@ mod tests {
         assert!(!iso_dest.exists());
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn check_bundle_status_detects_not_installed_up_to_date_update_and_repair() {
+        let base = std::env::temp_dir()
+            .join("PhoenixVencord")
+            .join("local")
+            .join("pv_launcher_test_bundle_status");
+        let _ = fs::remove_dir_all(&base);
+        let src = base.join("src");
+        let dst = base.join("installed");
+        let phoenix_dir = base.join("phoenix-2.0.102170");
+        let discord_dir = base.join("discord-config");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::create_dir_all(&phoenix_dir).unwrap();
+        fs::create_dir_all(&discord_dir).unwrap();
+
+        fs::write(src.join("pv-inject.exe"), b"MZinject1").unwrap();
+        fs::write(src.join("pv_loader.dll"), b"MZloader1").unwrap();
+        fs::write(src.join("pv-launcher.exe"), b"MZlauncher1").unwrap();
+        fs::write(src.join("pv-shim.exe"), test_shim_bytes()).unwrap();
+        let phoenix_exe = phoenix_dir.join("Discord.exe");
+        fs::write(&phoenix_exe, b"MZphoenix").unwrap();
+        fs::write(discord_dir.join("Discord.exe"), b"MZofficial").unwrap();
+
+        // 1. NotInstalled before install
+        assert_eq!(
+            check_bundle_status(&src, &dst, Some(&discord_dir), false),
+            BundleStatus::NotInstalled
+        );
+
+        // 2. UpToDate after install
+        install_installed_edition(&src, &dst, &phoenix_exe, Some(&discord_dir), false).unwrap();
+        assert_eq!(
+            check_bundle_status(&src, &dst, Some(&discord_dir), false),
+            BundleStatus::UpToDate {
+                version: env!("CARGO_PKG_VERSION").to_string()
+            }
+        );
+
+        // 3. NeedsRepair when config.toml is corrupted
+        fs::write(dst.join("config.toml"), "not = [valid toml").unwrap();
+        assert!(matches!(
+            check_bundle_status(&src, &dst, Some(&discord_dir), false),
+            BundleStatus::NeedsRepair { .. }
+        ));
+
+        // 4. repair_installed_edition backs up corrupted config and restores UpToDate
+        repair_installed_edition(&src, &dst, &phoenix_exe, Some(&discord_dir), false).unwrap();
+        assert!(dst.join("config.toml.pv-corrupt-backup").is_file());
+        assert_eq!(
+            check_bundle_status(&src, &dst, Some(&discord_dir), false),
+            BundleStatus::UpToDate {
+                version: env!("CARGO_PKG_VERSION").to_string()
+            }
+        );
+
+        // 5. NeedsRepair when installed pv_loader.dll is corrupted on disk
+        fs::write(dst.join("pv_loader.dll"), b"corrupted").unwrap();
+        assert!(matches!(
+            check_bundle_status(&src, &dst, Some(&discord_dir), false),
+            BundleStatus::NeedsRepair { .. }
+        ));
+        repair_installed_edition(&src, &dst, &phoenix_exe, Some(&discord_dir), false).unwrap();
+
+        // 6. UpdateAvailable when src has a newer pv_loader.dll
+        fs::write(src.join("pv_loader.dll"), b"MZloader2").unwrap();
+        assert!(matches!(
+            check_bundle_status(&src, &dst, Some(&discord_dir), false),
+            BundleStatus::UpdateAvailable { .. }
+        ));
+
+        // 7. NeedsRepair when official Discord update overwrites shim
+        fs::write(src.join("pv_loader.dll"), b"MZloader1").unwrap();
+        fs::write(discord_dir.join("Discord.exe"), b"MZofficial_v2").unwrap();
+        assert!(matches!(
+            check_bundle_status(&src, &dst, Some(&discord_dir), false),
+            BundleStatus::NeedsRepair { .. }
+        ));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

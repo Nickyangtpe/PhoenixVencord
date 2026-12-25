@@ -27,6 +27,14 @@ pub struct NotificationEntry {
     pub kind: NotificationKind,
 }
 
+#[derive(Debug, Clone)]
+pub struct PendingRestRequest {
+    pub plugin_id: String,
+    pub method: HttpMethod,
+    pub route: String,
+    pub body: Option<Value>,
+}
+
 #[derive(Debug, Default)]
 pub struct HostState {
     pub config: Config,
@@ -34,6 +42,7 @@ pub struct HostState {
     pub logs: Vec<String>,
     pub notifications: Vec<NotificationEntry>,
     pub next_notification_id: u64,
+    pub pending_rest: Vec<PendingRestRequest>,
 }
 
 impl HostState {
@@ -44,7 +53,12 @@ impl HostState {
             logs: Vec::new(),
             notifications: Vec::new(),
             next_notification_id: 1,
+            pending_rest: Vec::new(),
         }
+    }
+
+    pub fn drain_pending_rest(&mut self) -> Vec<PendingRestRequest> {
+        std::mem::take(&mut self.pending_rest)
     }
 
     pub fn push_notification(
@@ -194,6 +208,23 @@ impl<'a> Host for ScopedHost<'a> {
                 msg.to_string(),
             );
         }
+    }
+
+    fn notify(&mut self, title: &str, body: &str, kind: NotificationKind) {
+        self.state
+            .push_notification(title, body, self.plugin_id, kind);
+    }
+
+    fn queue_rest(&mut self, method: HttpMethod, route: &str, body: Option<Value>) {
+        if self.state.pending_rest.len() >= 64 {
+            self.state.pending_rest.remove(0);
+        }
+        self.state.pending_rest.push(PendingRestRequest {
+            plugin_id: self.plugin_id.to_string(),
+            method,
+            route: route.to_string(),
+            body,
+        });
     }
 }
 

@@ -10,18 +10,14 @@ pub(super) fn handle_switch(key: u64, on: bool) {
         "handle_switch key={key} on={on}"
     );
     if key == KEY_LOG_TOGGLE_ENABLED {
-        update_logging_config(
-            format!("File logging {}", if on { "enabled" } else { "disabled" }),
-            |cfg| cfg.enabled = on,
-        );
+        update_logging_config(crate::embedded::i18n::tr_log_file_logging(on), |cfg| {
+            cfg.enabled = on
+        });
         return;
     }
     if key == KEY_LOG_PAYLOADS {
         update_logging_config(
-            format!(
-                "Log payload previews {}",
-                if on { "enabled (redacted)" } else { "disabled" }
-            ),
+            crate::embedded::i18n::tr_log_payload_previews(on),
             |cfg| cfg.log_payloads = on,
         );
         return;
@@ -48,8 +44,8 @@ pub(super) fn handle_switch(key: u64, on: bool) {
     }
     if key == KEY_CLOUD_INFO {
         show_message_box(
-            "Cloud Integrations",
-            "Vencord Cloud sync is not yet active on native Discord Phoenix builds.\n\nUse 'Backup & Restore' to export or import your settings as JSON locally.",
+            crate::embedded::i18n::tr_cloud_inactive_title(),
+            crate::embedded::i18n::tr_cloud_inactive_body(),
         );
         notify_redraw();
         return;
@@ -81,10 +77,7 @@ pub(super) fn handle_switch(key: u64, on: bool) {
             );
             let _ = crate::embedded::mcp::save_mcp_config(&s.config);
         }
-        set_mcp_feedback(format!(
-            "Read-Only mode {}.",
-            if on { "ON (mutating tools blocked)" } else { "OFF (mutating tools require approval)" }
-        ));
+        set_mcp_feedback(crate::embedded::i18n::tr_mcp_readonly_status(on));
         notify_redraw();
         return;
     }
@@ -97,10 +90,7 @@ pub(super) fn handle_switch(key: u64, on: bool) {
             );
             let _ = crate::embedded::mcp::save_mcp_config(&s.config);
         }
-        set_mcp_feedback(format!(
-            "Require Approval {}.",
-            if on { "ON (recommended)" } else { "OFF (mutating tools execute immediately)" }
-        ));
+        set_mcp_feedback(crate::embedded::i18n::tr_mcp_approval_status(on));
         notify_redraw();
         return;
     }
@@ -113,7 +103,7 @@ pub(super) fn handle_switch(key: u64, on: bool) {
             );
             let _ = crate::embedded::mcp::save_mcp_config(&s.config);
         }
-        set_mcp_feedback(format!("Audit Log {}.", if on { "ON" } else { "OFF" }));
+        set_mcp_feedback(crate::embedded::i18n::tr_mcp_audit_status(on));
         notify_redraw();
         return;
     }
@@ -134,10 +124,9 @@ pub(super) fn handle_switch(key: u64, on: bool) {
             );
             let _ = crate::embedded::mcp::save_mcp_config(&s.config);
         }
-        set_mcp_feedback(format!(
-            "API Request tools {} ({} tools).",
-            if on { "enabled" } else { "disabled" },
-            all_names.len()
+        set_mcp_feedback(crate::embedded::i18n::tr_mcp_api_tools_toggled(
+            on,
+            all_names.len(),
         ));
         notify_redraw();
         return;
@@ -175,10 +164,10 @@ pub(super) fn handle_switch(key: u64, on: bool) {
                 );
                 let _ = crate::embedded::mcp::save_mcp_config(&s.config);
             }
-            set_mcp_feedback(format!(
-                "UI '{sub_name}' {} ({} tools).",
-                if on { "enabled" } else { "disabled" },
-                names.len()
+            set_mcp_feedback(crate::embedded::i18n::tr_mcp_ui_sub_toggled(
+                sub_name,
+                on,
+                names.len(),
             ));
         }
         notify_redraw();
@@ -205,10 +194,9 @@ pub(super) fn handle_switch(key: u64, on: bool) {
             );
             let _ = crate::embedded::mcp::save_mcp_config(&s.config);
         }
-        set_mcp_feedback(format!(
-            "UI Interaction tools {} ({} tools).",
-            if on { "enabled" } else { "disabled" },
-            ui_names.len()
+        set_mcp_feedback(crate::embedded::i18n::tr_mcp_ui_tools_toggled(
+            on,
+            ui_names.len(),
         ));
         notify_redraw();
         return;
@@ -234,10 +222,7 @@ pub(super) fn handle_switch(key: u64, on: bool) {
                 );
                 let _ = crate::embedded::mcp::save_mcp_config(&s.config);
             }
-            set_mcp_feedback(format!(
-                "Tool '{name}' {}.",
-                if on { "enabled" } else { "disabled" }
-            ));
+            set_mcp_feedback(crate::embedded::i18n::tr_mcp_tool_toggled(&name, on));
         }
         notify_redraw();
         return;
@@ -260,10 +245,10 @@ pub(super) fn handle_switch(key: u64, on: bool) {
                 );
                 let _ = crate::embedded::mcp::save_mcp_config(&s.config);
             }
-            set_mcp_feedback(format!(
-                "Category '{cat_name}' {} ({} tools).",
-                if on { "enabled" } else { "disabled" },
-                tools.len()
+            set_mcp_feedback(crate::embedded::i18n::tr_mcp_category_toggled(
+                cat_name,
+                on,
+                tools.len(),
             ));
         }
         notify_redraw();
@@ -290,10 +275,7 @@ pub(super) fn handle_switch(key: u64, on: bool) {
                 );
                 let _ = crate::embedded::mcp::save_mcp_config(&s.config);
             }
-            set_mcp_feedback(format!(
-                "Tool '{name}' {}.",
-                if on { "enabled" } else { "disabled" }
-            ));
+            set_mcp_feedback(crate::embedded::i18n::tr_mcp_tool_toggled(&name, on));
         }
         notify_redraw();
         return;
@@ -319,7 +301,11 @@ pub(super) fn handle_switch(key: u64, on: bool) {
             set_status(format!(
                 "{} {}",
                 name,
-                if on { "enabled" } else { "disabled" }
+                if on {
+                    crate::embedded::i18n::tr_state_enabled()
+                } else {
+                    crate::embedded::i18n::tr_state_disabled()
+                }
             ));
             notify_redraw();
         }

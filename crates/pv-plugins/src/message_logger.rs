@@ -391,10 +391,11 @@ fn handle_update_attachments(old_atts: &[Value], new_atts: &[Value]) -> Vec<Valu
 }
 
 fn format_inline_edits(history: &[Value], current_content: &str) -> String {
+    let edited_suffix = crate::i18n::tr_ml_edited_suffix();
     let mut parts: Vec<String> = history
         .iter()
         .filter_map(|e| e.get("content").and_then(Value::as_str))
-        .map(|c| format!("{c} *(edited)*"))
+        .map(|c| format!("{c} {edited_suffix}"))
         .collect();
     parts.push(current_content.to_string());
     parts.join("\n")
@@ -406,9 +407,9 @@ fn format_deleted_content(content: &str, delete_style: &str, collapse_deleted: b
     let trimmed = content.trim();
     if trimmed.is_empty() {
         return if collapse_deleted {
-            "||*(deleted message)*||".to_string()
+            crate::i18n::tr_ml_deleted_collapsed_placeholder().to_string()
         } else {
-            "*(deleted message)*".to_string()
+            crate::i18n::tr_ml_deleted_placeholder().to_string()
         };
     }
     if collapse_deleted {
@@ -418,11 +419,11 @@ fn format_deleted_content(content: &str, delete_style: &str, collapse_deleted: b
         } else {
             trimmed.to_string()
         };
-        return format!("||~~{preview}~~|| *(deleted)*");
+        return crate::i18n::tr_ml_deleted_collapsed_suffix(&preview);
     }
     match delete_style {
-        "overlay" => format!("> ~~{content}~~ *(deleted)*"),
-        _ => format!("~~{content}~~ *(deleted)*"),
+        "overlay" => crate::i18n::tr_ml_deleted_overlay(content),
+        _ => crate::i18n::tr_ml_deleted_strike(content),
     }
 }
 
@@ -461,7 +462,7 @@ fn build_deleted_embeds(
     let mut desc = if delete_style == "overlay" {
         let trimmed = cur_content.trim();
         if trimmed.is_empty() {
-            "*(empty message)*".to_string()
+            crate::i18n::tr_ml_empty_message().to_string()
         } else if collapse_deleted {
             let preview = if trimmed.chars().count() > 60 {
                 let head: String = trimmed.chars().take(60).collect();
@@ -474,9 +475,9 @@ fn build_deleted_embeds(
             format!("~~{cur_content}~~")
         }
     } else if collapse_deleted {
-        "🗑️ **Deleted message (collapsed)**".to_string()
+        crate::i18n::tr_ml_deleted_embed_collapsed().to_string()
     } else {
-        "🗑️ **Deleted message**".to_string()
+        crate::i18n::tr_ml_deleted_embed().to_string()
     };
 
     if !att_names.is_empty() {
@@ -493,7 +494,7 @@ fn build_deleted_embeds(
         if let Some(obj) = marker.as_object_mut() {
             obj.insert(
                 "footer".to_string(),
-                json!({ "text": "🗑️ Deleted message • MessageLogger" }),
+                json!({ "text": crate::i18n::tr_ml_deleted_embed_footer() }),
             );
         }
     }
@@ -528,7 +529,7 @@ pub fn build_history_modal(msg: &Value) -> ModalDef {
     if !orig_ts.is_empty() && orig_ts != first_edit_ts {
         tabs.push(ModalTab {
             label: orig_ts.to_string(),
-            content: "This edit state was not logged so it can't be displayed.".to_string(),
+            content: crate::i18n::tr_ml_edit_state_not_logged().to_string(),
             disabled: true,
         });
     }
@@ -537,7 +538,7 @@ pub fn build_history_modal(msg: &Value) -> ModalDef {
         let label = if !first_edit_ts.is_empty() {
             first_edit_ts
         } else {
-            "Current"
+            crate::i18n::tr_ml_current()
         };
         tabs.push(ModalTab {
             label: label.to_string(),
@@ -554,7 +555,7 @@ pub fn build_history_modal(msg: &Value) -> ModalDef {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string)
-                    .unwrap_or_else(|| format!("Edit #{}", idx + 1))
+                    .unwrap_or_else(|| crate::i18n::tr_ml_edit_number(idx + 1))
             };
             tabs.push(ModalTab {
                 label,
@@ -566,9 +567,9 @@ pub fn build_history_modal(msg: &Value) -> ModalDef {
             .last()
             .and_then(|e| e.get("timestamp").and_then(Value::as_str))
             .filter(|s| !s.is_empty())
-            .unwrap_or("Latest");
+            .unwrap_or_else(|| crate::i18n::tr_ml_latest());
         tabs.push(ModalTab {
-            label: format!("{latest_label} (Latest)"),
+            label: crate::i18n::tr_ml_latest_suffix(latest_label),
             content: current_content.to_string(),
             disabled: false,
         });
@@ -576,11 +577,11 @@ pub fn build_history_modal(msg: &Value) -> ModalDef {
 
     ModalDef {
         id: format!("ml_history_{msg_id}"),
-        title: "Message Edit History".to_string(),
+        title: crate::i18n::tr_ml_edit_history_title().to_string(),
         content: current_content.to_string(),
         actions: vec![ModalAction {
             id: "close".to_string(),
-            label: "Close".to_string(),
+            label: crate::i18n::tr_common_close().to_string(),
             variant: ModalActionVariant::Secondary,
         }],
         checkbox_label: None,
@@ -720,8 +721,7 @@ impl Plugin for MessageLogger {
             "view_log" => {
                 let logged = collect_logged_messages(host);
                 let body = if logged.is_empty() {
-                    "No deleted or edited messages have been logged in this session yet."
-                        .to_string()
+                    crate::i18n::tr_ml_no_logged_messages().to_string()
                 } else {
                     let mut lines = Vec::new();
                     for msg in logged.iter().take(15) {
@@ -731,27 +731,25 @@ impl Plugin for MessageLogger {
                             .and_then(Value::as_array)
                             .map_or(0, Vec::len);
                         let tag = if deleted {
-                            "[DELETED]"
+                            crate::i18n::tr_ml_log_tag_deleted()
                         } else {
-                            "[EDITED]"
+                            crate::i18n::tr_ml_log_tag_edited()
                         };
                         let author = msg
                             .pointer("/author/username")
                             .and_then(Value::as_str)
-                            .unwrap_or("unknown");
+                            .unwrap_or_else(|| crate::i18n::tr_ml_unknown_author());
                         let ch = msg.get("channel_id").and_then(Value::as_str).unwrap_or("?");
                         let content = msg.get("content").and_then(Value::as_str).unwrap_or("");
                         let preview: String = content.chars().take(80).collect();
-                        lines.push(format!(
-                            "{tag} (edits: {edits}) @{author} in #{ch}: {preview}"
-                        ));
+                        lines.push(crate::i18n::tr_ml_log_entry(tag, edits, author, ch, &preview));
                     }
                     if logged.len() > 15 {
-                        lines.push(format!("...and {} more logged messages.", logged.len() - 15));
+                        lines.push(crate::i18n::tr_ml_more_logged(logged.len() - 15));
                     }
                     lines.join("\n")
                 };
-                show_message_box("MessageLogger — Session Log", &body);
+                show_message_box(crate::i18n::tr_ml_session_log_title(), &body);
             }
             "view_latest_history" => {
                 let logged = collect_logged_messages(host);
@@ -763,8 +761,8 @@ impl Plugin for MessageLogger {
                     open_modal(build_history_modal(&msg), None);
                 } else {
                     show_message_box(
-                        "Message Edit History",
-                        "No edited messages with edit history have been logged yet.",
+                        crate::i18n::tr_ml_edit_history_title(),
+                        crate::i18n::tr_ml_no_edited_history(),
                     );
                 }
             }
@@ -1236,30 +1234,28 @@ impl Plugin for MessageLogger {
                 vec![
                     ContextMenuItem {
                         id: "ml-toggle-style",
-                        label: "Toggle Deleted Highlight".to_string(),
+                        label: crate::i18n::tr_ctx_ml_toggle_deleted_highlight().to_string(),
                         danger: false,
                         on_click: Arc::new(move |_t| {
                             show_message_box(
-                                "MessageLogger",
-                                &format!("Toggled deleted highlight for message {msg_id}."),
+                                crate::i18n::plugin_name("messageLogger", "MessageLogger"),
+                                &crate::i18n::tr_ml_toggled_highlight(msg_id),
                             );
                         }),
                     },
                     ContextMenuItem {
                         id: "ml-view-history",
-                        label: "View Edit History".to_string(),
+                        label: crate::i18n::tr_ctx_ml_view_history().to_string(),
                         danger: false,
                         on_click: Arc::new(move |_t| {
                             open_modal(
                                 ModalDef {
                                     id: format!("ml_history_{msg_id}"),
-                                    title: "Message Edit History".to_string(),
-                                    content: format!(
-                                        "Edit history for message {msg_id} (open Plugin Settings -> MessageLogger -> View Edit History for full session tabs)."
-                                    ),
+                                    title: crate::i18n::tr_ml_edit_history_title().to_string(),
+                                    content: crate::i18n::tr_ml_history_summary_modal(msg_id),
                                     actions: vec![ModalAction {
                                         id: "close".to_string(),
-                                        label: "Close".to_string(),
+                                        label: crate::i18n::tr_common_close().to_string(),
                                         variant: ModalActionVariant::Secondary,
                                     }],
                                     checkbox_label: None,
@@ -1271,12 +1267,12 @@ impl Plugin for MessageLogger {
                     },
                     ContextMenuItem {
                         id: "ml-remove-history",
-                        label: "Clear Message History".to_string(),
+                        label: crate::i18n::tr_ctx_ml_clear_message_history().to_string(),
                         danger: true,
                         on_click: Arc::new(move |_t| {
                             show_message_box(
-                                "MessageLogger",
-                                &format!("Cleared history for message {msg_id}."),
+                                crate::i18n::plugin_name("messageLogger", "MessageLogger"),
+                                &crate::i18n::tr_ml_cleared_history(msg_id),
                             );
                         }),
                     },
@@ -1286,21 +1282,19 @@ impl Plugin for MessageLogger {
                 let ch_id = target.id.unwrap_or(0);
                 vec![ContextMenuItem {
                     id: "vc-ml-clear-channel",
-                    label: "Clear Message Log".to_string(),
+                    label: crate::i18n::tr_ctx_ml_clear_message_log().to_string(),
                     danger: true,
                     on_click: Arc::new(move |_t| {
                         show_confirm_dialog(
-                            "Clear Message Log",
-                            &format!(
-                                "Are you sure you want to clear all logged messages in channel {ch_id}?"
-                            ),
-                            "Clear Log",
-                            "Cancel",
+                            crate::i18n::tr_ctx_ml_clear_message_log(),
+                            &crate::i18n::tr_ml_confirm_clear_channel(ch_id),
+                            crate::i18n::tr_common_clear_log(),
+                            crate::i18n::tr_common_cancel(),
                             ModalActionVariant::Critical,
                             Arc::new(move || {
                                 show_message_box(
-                                    "MessageLogger",
-                                    &format!("Cleared message log for channel {ch_id}."),
+                                    crate::i18n::plugin_name("messageLogger", "MessageLogger"),
+                                    &crate::i18n::tr_ml_cleared_channel_log(ch_id),
                                 );
                             }),
                         );
@@ -1382,11 +1376,12 @@ impl Plugin for MessageLogger {
                         "pv-plugins/message_logger",
                         "ml-view-history no logged message found"
                     );
-                    let msg = "No edited or deleted messages have been logged in this session yet.";
-                    show_message_box("MessageLogger", msg);
+                    let title = crate::i18n::plugin_name("messageLogger", "MessageLogger");
+                    let msg = crate::i18n::tr_ml_no_history();
+                    show_message_box(title, msg);
                     host.kv_set(
                         "_pv_ml_history_fallback".to_string(),
-                        json!({ "title": "MessageLogger", "body": msg }),
+                        json!({ "title": title, "body": msg }),
                     );
                 }
                 true
@@ -1546,6 +1541,7 @@ mod tests {
 
     #[test]
     fn preserves_multi_edits_deleted_attachments_and_history_modal() {
+        pv_core::i18n::set_manual_language(Some("en"));
         let mut cfg = Config::default();
         cfg.set_enabled("messageLogger", true);
         let mut state = HostState::new(cfg);
@@ -1617,6 +1613,7 @@ mod tests {
 
     #[test]
     fn formats_deleted_message_styles_and_collapse() {
+        pv_core::i18n::set_manual_language(Some("en"));
         let mut cfg = Config::default();
         cfg.set_enabled("messageLogger", true);
         cfg.set_setting("messageLogger", "deleteStyle", SettingValue::String("overlay".into()));
@@ -1811,6 +1808,7 @@ mod tests {
 
     #[test]
     fn provides_context_menu_items_for_message_and_channel() {
+        pv_core::i18n::set_manual_language(Some("en"));
         let plugin = MessageLogger;
         let msg_items = plugin.context_menu_items(&ContextMenuTarget {
             kind: ContextMenuKind::Message,

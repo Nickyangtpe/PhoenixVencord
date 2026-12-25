@@ -67,18 +67,8 @@ impl VencordPage {
         }
     }
 
-    pub const fn label(self) -> &'static str {
-        match self {
-            VencordPage::Vencord => "Vencord",
-            VencordPage::Plugins => "Plugins",
-            VencordPage::Mcp => "MCP",
-            VencordPage::Logging => "Logging",
-            VencordPage::Themes => "Themes",
-            VencordPage::Updater => "Updater",
-            VencordPage::Cloud => "Cloud",
-            VencordPage::Backup => "Backup & Restore",
-            VencordPage::PatchHelper => "Patch Helper",
-        }
+    pub fn label(self) -> &'static str {
+        crate::embedded::i18n::tr_page_label(self.number())
     }
 
     pub const fn id(self) -> &'static str {

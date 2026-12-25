@@ -101,6 +101,8 @@ impl Default for NotificationsConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
     pub plugins: BTreeMap<String, PluginConfig>,
     #[serde(default)]
     pub theme: ThemeConfig,

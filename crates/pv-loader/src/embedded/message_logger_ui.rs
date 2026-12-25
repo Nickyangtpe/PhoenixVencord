@@ -610,7 +610,7 @@ pub fn drain_host_ui_signals(hs: &mut pv_core::HostState) {
             let title = val
                 .get("title")
                 .and_then(|v| v.as_str())
-                .unwrap_or("Message Edit History")
+                .unwrap_or(crate::embedded::i18n::tr_ml_edit_history_title())
                 .to_string();
             let body = val
                 .get("body")
@@ -698,8 +698,13 @@ unsafe fn build_inline_edits_column(
 
         let edit_click_key = alloc_edit_click_key(msg_id);
         let content_txt = build_text(b, &edit.content, edit_color, 14.0);
-        // Localized "(edited)" tag using Unicode escapes to keep source files ASCII/English-only.
-        let edited_tag = build_text(b, "(\u{5df2}\u{7de8}\u{8f2f})", tag_color, 10.5);
+        // Localized "(edited)" tag from the shared i18n module.
+        let edited_tag = build_text(
+            b,
+            crate::embedded::i18n::tr_ml_edited_tag(),
+            tag_color,
+            10.5,
+        );
         // Keep `content_txt` in its own container and make the `(edited)` tag clickable
         // via `KEY_ML_EDIT_HISTORY_BASE` (dispatched in `message_logger_ui::handle_click_key`).
         let clickable_tag = b.div_box(
@@ -729,7 +734,12 @@ unsafe fn build_hover_clear_button(b: &Builders, msg_id: u64) -> AnySlot {
     btn_st.radius = Some(4.0);
     btn_st.background = Some(Hsla::rgb(0x2B2D31, 0.96));
     btn_st.border = Some((1.0, Hsla::rgb(DELETED_TEXT_RGB, 0.45)));
-    let label = build_text(b, "Clear history", Hsla::rgb(DELETED_TEXT_RGB, 0.98), 12.0);
+    let label = build_text(
+        b,
+        crate::embedded::i18n::tr_ml_clear_history(),
+        Hsla::rgb(DELETED_TEXT_RGB, 0.98),
+        12.0,
+    );
     let click_key = alloc_hover_clear_key(msg_id);
     b.div_box(
         Some(false),
@@ -1411,7 +1421,7 @@ unsafe fn build_arc_inline_edits_column(
         tag_st.text_color = Some(tag_color);
         tag_st.text_size = Some(10.5);
         apply_arc_div_style(style_mut_fn, &mut tag_div, &tag_st);
-        let tag_ss = SharedString::of("(\u{5df2}\u{7de8}\u{8f2f})");
+        let tag_ss = SharedString::of(crate::embedded::i18n::tr_ml_edited_tag());
         tag_div = push_text(tag_div, &tag_ss as *const SharedString);
 
         line_div = push_div(line_div, content_div);
@@ -1602,7 +1612,12 @@ unsafe fn build_collapsed_deleted_row(b: &Builders, use_overlay: bool) -> AnySlo
     if use_overlay {
         row_st.background = Some(Hsla::rgb(DELETED_TEXT_RGB, DELETED_OVERLAY_ALPHA));
     }
-    let txt = build_text(b, "1 deleted message", Hsla::rgb(DELETED_TEXT_RGB, 0.9), 13.0);
+    let txt = build_text(
+        b,
+        crate::embedded::i18n::tr_ml_one_deleted_message(),
+        Hsla::rgb(DELETED_TEXT_RGB, 0.9),
+        13.0,
+    );
     b.div_box(Some(false), Some(&row_st), None, vec![txt])
 }
 

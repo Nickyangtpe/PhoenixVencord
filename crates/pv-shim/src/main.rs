@@ -21,10 +21,61 @@ fn main() {
         pv_shim::run_shim_for_exe(&exe, &args)
     };
     if let Err(e) = result {
-        pv_shim::show_error_dialog(&format!(
-            "PhoenixVencord could not start Discord.\n\n{e}\n\nRun `pv-launcher.exe setup` or restore `Discord-original.exe` in the Discord folder."
-        ));
+        pv_shim::show_error_dialog(&startup_error_message(&e));
         std::process::exit(1);
     }
     let _ = Path::new("");
+}
+
+#[cfg(windows)]
+fn os_lang_id() -> u16 {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+    }
+    unsafe { GetUserDefaultUILanguage() }
+}
+
+#[cfg(not(windows))]
+fn os_lang_id() -> u16 {
+    0x0409
+}
+
+fn startup_error_message(error: &str) -> String {
+    let lang_id = os_lang_id();
+    let primary = lang_id & 0x03FF;
+    let sub = (lang_id >> 10) & 0x003F;
+    let template = match primary {
+        0x04 if sub == 0x02 || sub == 0x04 => {
+            "PhoenixVencord 無法啟動 Discord。\n\n{error}\n\n請執行 `pv-launcher.exe setup`，或在 Discord 資料夾中還原 `Discord-original.exe`。"
+        }
+        0x04 => {
+            "PhoenixVencord 無法啟動 Discord。\n\n{error}\n\n請執行 `pv-launcher.exe setup`，或在 Discord 資料夾中還原 `Discord-original.exe`。"
+        }
+        0x11 => {
+            "PhoenixVencord は Discord を起動できませんでした。\n\n{error}\n\n`pv-launcher.exe setup` を実行するか、Discord フォルダー内の `Discord-original.exe` を復元してください。"
+        }
+        0x12 => {
+            "PhoenixVencord가 Discord를 시작하지 못했습니다.\n\n{error}\n\n`pv-launcher.exe setup`를 실행하거나 Discord 폴더에서 `Discord-original.exe`를 복원하세요."
+        }
+        0x07 => {
+            "PhoenixVencord konnte Discord nicht starten.\n\n{error}\n\nFühren Sie `pv-launcher.exe setup` aus oder stellen Sie `Discord-original.exe` im Discord-Ordner wieder her."
+        }
+        0x0C => {
+            "PhoenixVencord n'a pas pu démarrer Discord.\n\n{error}\n\nExécutez `pv-launcher.exe setup` ou restaurez `Discord-original.exe` dans le dossier Discord."
+        }
+        0x0A => {
+            "PhoenixVencord no pudo iniciar Discord.\n\n{error}\n\nEjecuta `pv-launcher.exe setup` o restaura `Discord-original.exe` en la carpeta de Discord."
+        }
+        0x16 => {
+            "O PhoenixVencord não conseguiu iniciar o Discord.\n\n{error}\n\nExecute `pv-launcher.exe setup` ou restaure `Discord-original.exe` na pasta do Discord."
+        }
+        0x19 => {
+            "PhoenixVencord не удалось запустить Discord.\n\n{error}\n\nЗапустите `pv-launcher.exe setup` или восстановите `Discord-original.exe` в папке Discord."
+        }
+        _ => {
+            "PhoenixVencord could not start Discord.\n\n{error}\n\nRun `pv-launcher.exe setup` or restore `Discord-original.exe` in the Discord folder."
+        }
+    };
+    template.replace("{error}", error)
 }

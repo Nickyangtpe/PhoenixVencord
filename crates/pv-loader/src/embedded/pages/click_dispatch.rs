@@ -73,23 +73,24 @@ pub(super) fn handle_click(key: u64) {
             let dir = settings_dir();
             let _ = std::fs::create_dir_all(&dir);
             open_path_in_shell(&dir);
-            set_status(format!("Opened settings/log folder: {}", dir.display()));
+            set_status(crate::embedded::i18n::tr_opened_settings_log_folder(
+                &dir.display().to_string(),
+            ));
             notify_redraw();
         }
         KEY_LOG_SHOW_PATH => {
             let log_path = pv_core::logging::default_log_file();
             let cfg_path = crate::config_file_path();
-            let body = format!(
-                "Loader log file:\n{}\n\nConfig file:\n{}\n\nInjector/crash watcher use PV_LOG when set; otherwise the loader log path above.\n\nEdit [logging] in config.toml or use this Logging tab to change the master switch, global level, categories, and per-plugin levels.",
-                log_path.display(),
-                cfg_path.display()
+            let body = crate::embedded::i18n::tr_logging_paths_body(
+                &log_path.display().to_string(),
+                &cfg_path.display().to_string(),
             );
-            show_message_box("Logging Paths", &body);
+            show_message_box(crate::embedded::i18n::tr_logging_paths_title(), &body);
             notify_redraw();
         }
         KEY_LOG_RESET => {
             update_logging_config(
-                "Logging configuration reset to defaults.".to_string(),
+                crate::embedded::i18n::tr_logging_reset_done().to_string(),
                 |cfg| *cfg = LoggingConfig::default(),
             );
         }
@@ -102,7 +103,7 @@ pub(super) fn handle_click(key: u64) {
             let idx = levels.iter().position(|&l| l == cur).unwrap_or(2);
             let next = levels[(idx + levels.len() - 1) % levels.len()];
             update_logging_config(
-                format!("Global log level: {}", next.as_str()),
+                crate::embedded::i18n::tr_log_global_level(next.as_str()),
                 |cfg| cfg.level = next.as_str().to_string(),
             );
         }
@@ -115,7 +116,7 @@ pub(super) fn handle_click(key: u64) {
             let idx = levels.iter().position(|&l| l == cur).unwrap_or(2);
             let next = levels[(idx + 1) % levels.len()];
             update_logging_config(
-                format!("Global log level: {}", next.as_str()),
+                crate::embedded::i18n::tr_log_global_level(next.as_str()),
                 |cfg| cfg.level = next.as_str().to_string(),
             );
         }
@@ -128,8 +129,8 @@ pub(super) fn handle_click(key: u64) {
                     .and_then(|h| h.config.logging.categories.get(cat.as_str()).cloned());
                 let next = logging::cycle_level_override(current.as_deref());
                 let msg = match next {
-                    Some(level) => format!("Category {} log level: {level}", cat.as_str()),
-                    None => format!("Category {} log level: inherit global", cat.as_str()),
+                    Some(level) => crate::embedded::i18n::tr_log_category_level(cat.as_str(), level),
+                    None => crate::embedded::i18n::tr_log_category_inherit(cat.as_str()),
                 };
                 update_logging_config(msg, move |cfg| match next {
                     Some(level) => {
@@ -155,8 +156,8 @@ pub(super) fn handle_click(key: u64) {
                     .and_then(|h| h.config.logging.plugins.get(&plugin_id).cloned());
                 let next = logging::cycle_level_override(current.as_deref());
                 let msg = match next {
-                    Some(level) => format!("Plugin {plugin_id} log level: {level}"),
-                    None => format!("Plugin {plugin_id} log level: inherit global"),
+                    Some(level) => crate::embedded::i18n::tr_log_plugin_level(&plugin_id, level),
+                    None => crate::embedded::i18n::tr_log_plugin_inherit(&plugin_id),
                 };
                 update_logging_config(msg, move |cfg| match next {
                     Some(level) => {
@@ -170,7 +171,7 @@ pub(super) fn handle_click(key: u64) {
         }
         KEY_QUICK_WIN32_UI => {
             crate::ui::spawn_settings_ui_thread();
-            set_status("Opened standalone Vencord Settings window (Ctrl+Shift+V).");
+            set_status(crate::embedded::i18n::tr_opened_standalone_settings());
             notify_redraw();
         }
         KEY_QUICK_LOG => {
@@ -180,20 +181,96 @@ pub(super) fn handle_click(key: u64) {
         }
         KEY_DONATE_INFO => {
             show_message_box(
-                "Support Vencord / PhoenixVencord",
-                "PhoenixVencord is an independent native Rust + GPUI port inspired by upstream Vencord (GPL-3.0-or-later).\n\nUpstream Vencord: https://github.com/Vendicated/Vencord\nPhoenixVencord: https://github.com/Nickyangtpe/PhoenixVencord",
+                crate::embedded::i18n::tr_donate_title(),
+                crate::embedded::i18n::tr_donate_body(),
             );
             notify_redraw();
         }
         KEY_OPEN_SOURCE => {
             let url = std::path::Path::new("https://github.com/Nickyangtpe/PhoenixVencord");
             open_path_in_shell(url);
-            set_status("Opened PhoenixVencord GitHub repository.");
+            set_status(crate::embedded::i18n::tr_opened_github());
             notify_redraw();
         }
         KEY_NOTIF_SETTINGS => {
             VENCORD_SUBVIEW.store(1, Ordering::Release);
             crate::embedded::sidebar::expand_vencord_extra();
+            notify_redraw();
+        }
+        KEY_LANG_DROPDOWN_TOGGLE => {
+            let cur = LANG_DROPDOWN_OPEN.load(Ordering::Acquire);
+            LANG_DROPDOWN_OPEN.store(!cur, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_LANG_OPTION_AUTO => {
+            LANG_DROPDOWN_OPEN.store(false, Ordering::Release);
+            if let Ok(mut hs) = host_state().lock() {
+                hs.config.language = None;
+                pv_core::set_manual_language(None);
+            }
+            save_config_to_env();
+            let label = format!(
+                "{} ({})",
+                crate::embedded::i18n::tr_auto_label(),
+                pv_core::current_lang().native_name()
+            );
+            set_status(crate::embedded::i18n::tr_language_status(&label));
+            notify_redraw();
+        }
+        k if (KEY_LANG_OPTION_BASE..KEY_LANG_OPTION_BASE + pv_core::Lang::ALL.len() as u64).contains(&k) => {
+            LANG_DROPDOWN_OPEN.store(false, Ordering::Release);
+            let idx = (k - KEY_LANG_OPTION_BASE) as usize;
+            let chosen = pv_core::Lang::ALL[idx];
+            if let Ok(mut hs) = host_state().lock() {
+                hs.config.language = Some(chosen.code().to_string());
+                pv_core::set_manual_language(Some(chosen.code()));
+            }
+            save_config_to_env();
+            set_status(crate::embedded::i18n::tr_language_status(
+                chosen.native_name(),
+            ));
+            notify_redraw();
+        }
+        KEY_LANG_CYCLE => {
+            let next_lang_code: Option<String> = if let Ok(mut hs) = host_state().lock() {
+                let current_manual = hs
+                    .config
+                    .language
+                    .as_deref()
+                    .and_then(pv_core::Lang::from_locale_str);
+                let next_opt = match current_manual {
+                    None => Some(pv_core::Lang::ALL[0]),
+                    Some(cur) => {
+                        let pos = pv_core::Lang::ALL
+                            .iter()
+                            .position(|&l| l == cur)
+                            .unwrap_or(0);
+                        if pos + 1 >= pv_core::Lang::ALL.len() {
+                            None
+                        } else {
+                            Some(pv_core::Lang::ALL[pos + 1])
+                        }
+                    }
+                };
+                hs.config.language = next_opt.map(|l| l.code().to_string());
+                pv_core::set_manual_language(hs.config.language.as_deref());
+                hs.config.language.clone()
+            } else {
+                None
+            };
+            save_config_to_env();
+            let label = next_lang_code
+                .as_deref()
+                .and_then(pv_core::Lang::from_locale_str)
+                .map(|l| l.native_name().to_string())
+                .unwrap_or_else(|| {
+                    format!(
+                        "{} ({})",
+                        crate::embedded::i18n::tr_auto_label(),
+                        pv_core::current_lang().native_name()
+                    )
+                });
+            set_status(crate::embedded::i18n::tr_language_status(&label));
             notify_redraw();
         }
         KEY_UPDATER_BUILD_INFO => {
@@ -210,24 +287,23 @@ pub(super) fn handle_click(key: u64) {
                 })
                 .unwrap_or((0, 0));
             show_message_box(
-                "Build Information",
-                &format!(
-                    "PhoenixVencord Native (pv-loader)\nTarget Client: Discord Phoenix {}\nPE TimeDateStamp: {:#010x}\nPE SizeOfImage: {:#010x}\nEnabled Plugins: {}/{}\nSidebar Hook RVA: {:#x}\nSettings Section RVA: {:#x}",
+                crate::embedded::i18n::tr_build_info_title(),
+                &crate::embedded::i18n::tr_build_info_body(
                     prof.build.as_str(),
-                    prof.timestamp,
-                    prof.size_of_image,
-                    en,
-                    total,
-                    prof.rva_list_call,
-                    prof.rva_settings_section
+                    &format!("{:#010x}", prof.timestamp),
+                    &format!("{:#010x}", prof.size_of_image),
+                    &en.to_string(),
+                    &total.to_string(),
+                    &format!("{:#x}", prof.rva_list_call),
+                    &format!("{:#x}", prof.rva_settings_section),
                 ),
             );
             notify_redraw();
         }
         KEY_CLOUD_INFO => {
             show_message_box(
-                "Cloud Integrations",
-                "Vencord Cloud sync is not yet active on native Discord Phoenix builds.\n\nUse 'Backup & Restore' to export or import your settings as JSON locally.",
+                crate::embedded::i18n::tr_cloud_inactive_title(),
+                crate::embedded::i18n::tr_cloud_inactive_body(),
             );
             notify_redraw();
         }
@@ -325,7 +401,9 @@ pub(super) fn handle_click(key: u64) {
                         *f = None;
                     }
                     save_config_to_env();
-                    set_status(format!("Reset {} settings to defaults.", meta.name));
+                    set_status(crate::embedded::i18n::tr_reset_plugin_settings(
+                        pv_plugins::i18n::plugin_name(meta.id, meta.name),
+                    ));
                     notify_redraw();
                 }
             }
@@ -377,16 +455,16 @@ pub(super) fn handle_click(key: u64) {
         }
         KEY_PLUGIN_UI_ELEMENTS => {
             show_message_box(
-                "Manage plugin UI elements",
-                "Chatbar Buttons & Message Popover Buttons\n\nOn Discord Phoenix (native Rust + GPUI), plugin UI actions are integrated directly into native context menus and the Plugins tab.\n\nNo extra chatbar or hover popover buttons are currently registered.",
+                crate::embedded::i18n::tr_plugin_ui_elements_title(),
+                crate::embedded::i18n::tr_plugin_ui_elements_body(),
             );
             notify_redraw();
         }
         KEY_PLUGIN_RESTART_NOTICE => {
             RESTART_REQUIRED.store(false, Ordering::Release);
             show_message_box(
-                "Restart Required",
-                "One or more changed plugin settings require restarting Discord Phoenix to take full effect.\n\nPlease close and reopen Discord Phoenix when ready.",
+                crate::embedded::i18n::tr_restart_required_title(),
+                crate::embedded::i18n::tr_restart_required_body(),
             );
             notify_redraw();
         }
@@ -402,67 +480,77 @@ pub(super) fn handle_click(key: u64) {
             let dir = settings_dir();
             let _ = std::fs::create_dir_all(&dir);
             open_path_in_shell(&dir);
-            set_status(format!("Opened settings folder: {}", dir.display()));
+            set_status(crate::embedded::i18n::tr_opened_settings_folder(
+                &dir.display().to_string(),
+            ));
             notify_redraw();
         }
         KEY_OPEN_THEMES_DIR => {
             let dir = themes_dir();
             let _ = std::fs::create_dir_all(&dir);
             open_path_in_shell(&dir);
-            set_status(format!("Opened themes folder: {}", dir.display()));
+            set_status(crate::embedded::i18n::tr_opened_themes_folder(
+                &dir.display().to_string(),
+            ));
             notify_redraw();
         }
         KEY_EDIT_QUICKCSS => {
             let p = ensure_quickcss_file();
             open_path_in_shell(&p);
-            set_status(format!("Opened QuickCSS: {}", p.display()));
+            set_status(crate::embedded::i18n::tr_opened_quickcss(
+                &p.display().to_string(),
+            ));
             notify_redraw();
         }
         KEY_RELOAD_THEMES => {
             let css_len = reload_quickcss();
             let count = list_local_themes().len();
-            set_status(format!(
-                "Reloaded {count} local theme(s) & QuickCSS ({css_len} bytes)."
-            ));
+            set_status(crate::embedded::i18n::tr_reloaded_themes(count, css_len));
             notify_redraw();
         }
         KEY_BACKUP_EXPORT => {
             match export_settings_json() {
                 Ok(p) => {
-                    set_status(format!("Exported settings JSON to {}", p.display()));
+                    let p_str = p.display().to_string();
+                    set_status(crate::embedded::i18n::tr_exported_status(&p_str));
                     show_message_box(
-                        "Backup Exported",
-                        &format!("Settings successfully exported to:\n{}", p.display()),
+                        crate::embedded::i18n::tr_backup_exported_title(),
+                        &crate::embedded::i18n::tr_backup_exported_body(&p_str),
                     );
                 }
                 Err(e) => {
-                    set_status(format!("Export failed: {e}"));
-                    show_message_box("Export Failed", &format!("Failed to export settings:\n{e}"));
+                    set_status(crate::embedded::i18n::tr_export_failed_status(&e.to_string()));
+                    show_message_box(
+                        crate::embedded::i18n::tr_export_failed_title(),
+                        &crate::embedded::i18n::tr_export_failed_body(&e.to_string()),
+                    );
                 }
             }
             notify_redraw();
         }
         KEY_BACKUP_IMPORT => {
             show_confirm_dialog(
-                "Restore Settings Backup",
-                "Are you sure you want to restore settings from vencord-backup.json? Current settings will be overwritten.",
-                "Restore",
-                "Cancel",
+                crate::embedded::i18n::tr_restore_backup_title(),
+                crate::embedded::i18n::tr_restore_backup_body(),
+                crate::embedded::i18n::tr_restore(),
+                crate::embedded::i18n::tr_cancel(),
                 ModalActionVariant::Critical,
                 Arc::new(|| {
                     match import_settings_json() {
                         Ok(p) => {
-                            set_status(format!("Imported settings JSON from {}", p.display()));
+                            let p_str = p.display().to_string();
+                            set_status(crate::embedded::i18n::tr_imported_status(&p_str));
                             show_message_box(
-                                "Settings Restored",
-                                &format!("Settings successfully restored from:\n{}", p.display()),
+                                crate::embedded::i18n::tr_settings_restored_title(),
+                                &crate::embedded::i18n::tr_settings_restored_body(&p_str),
                             );
                         }
                         Err(e) => {
-                            set_status(format!("Import failed: {e}"));
+                            let e_str = e.to_string();
+                            set_status(crate::embedded::i18n::tr_import_failed_status(&e_str));
                             show_message_box(
-                                "Restore Failed",
-                                &format!("Failed to restore settings:\n{e}"),
+                                crate::embedded::i18n::tr_restore_failed_title(),
+                                &crate::embedded::i18n::tr_restore_failed_body(&e_str),
                             );
                         }
                     }
@@ -482,7 +570,7 @@ pub(super) fn handle_click(key: u64) {
             save_config_to_env();
             refresh_theme_overlay_from_host();
             mark_theme_dirty();
-            set_status("Cleared active theme overrides.");
+            set_status(crate::embedded::i18n::tr_cleared_theme_overrides());
             notify_redraw();
         }
         k if (KEY_THEME_PRESET_BASE..KEY_THEME_PRESET_BASE + 4).contains(&k) => {
@@ -499,7 +587,9 @@ pub(super) fn handle_click(key: u64) {
             save_config_to_env();
             refresh_theme_overlay_from_host();
             mark_theme_dirty();
-            set_status(format!("ManaTheme preset set to {}", THEME_PRESETS[idx]));
+            set_status(crate::embedded::i18n::tr_manatheme_preset_status(
+                crate::embedded::i18n::tr_theme_preset(idx),
+            ));
             notify_redraw();
         }
         k if (KEY_THEME_FILE_BASE..KEY_THEME_FILE_BASE + 128).contains(&k) => {
@@ -524,9 +614,8 @@ pub(super) fn handle_click(key: u64) {
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("theme");
-                set_status(format!(
-                    "{} local theme: {name}",
-                    if active_now { "Enabled" } else { "Disabled" }
+                set_status(crate::embedded::i18n::tr_local_theme_status(
+                    active_now, name,
                 ));
                 notify_redraw();
             }
@@ -651,7 +740,17 @@ pub(super) fn handle_click(key: u64) {
                                 RESTART_REQUIRED.store(true, Ordering::Release);
                             }
                             save_config_to_env();
-                            set_status(format!("{}.{}: {choice}", meta.name, def.key));
+                            let p_name = pv_plugins::i18n::plugin_name(meta.id, meta.name);
+                            let s_lbl = pv_plugins::i18n::setting_label(meta.id, def.key, def.key);
+                            let c_raw = plugin
+                                .setting_choice_labels(def.key)
+                                .get(c_idx)
+                                .copied()
+                                .unwrap_or(choice);
+                            let c_lbl = pv_plugins::i18n::setting_choice_label(
+                                meta.id, def.key, c_idx, c_raw,
+                            );
+                            set_status(format!("{p_name}.{s_lbl}: {c_lbl}"));
                             notify_redraw();
                         }
                     }

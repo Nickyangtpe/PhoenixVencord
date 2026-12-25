@@ -30,7 +30,7 @@ mod catalog;
 pub mod debug_tools;
 pub mod ui_tools;
 mod exec;
-mod http;
+pub(crate) mod http;
 mod redact;
 mod sha256;
 #[cfg(test)]
@@ -91,15 +91,15 @@ impl McpMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::UiInteraction => "UI Interaction (Beta)",
-            Self::ApiRequest => "API Requests (Default)",
+            Self::UiInteraction => crate::embedded::i18n::tr_mcp_mode_ui_label(),
+            Self::ApiRequest => crate::embedded::i18n::tr_mcp_mode_api_label(),
         }
     }
 
     pub fn short_label(self) -> &'static str {
         match self {
-            Self::UiInteraction => "UI Interaction",
-            Self::ApiRequest => "API Requests",
+            Self::UiInteraction => crate::embedded::i18n::tr_mcp_mode_ui_short(),
+            Self::ApiRequest => crate::embedded::i18n::tr_mcp_mode_api_short(),
         }
     }
 }
@@ -125,13 +125,7 @@ impl RiskLevel {
     }
 
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Read => "read-only",
-            Self::Write => "writes to Discord",
-            Self::Admin => "guild administration",
-            Self::Destructive => "destructive",
-            Self::Sensitive => "account / relationship change",
-        }
+        crate::embedded::i18n::tr_mcp_risk_label(self.as_str())
     }
 
     /// Unknown risk names are coerced to `sensitive` (fail closed).
@@ -1769,8 +1763,14 @@ mod tests {
         assert_eq!(McpMode::default(), McpMode::ApiRequest);
         assert_eq!(McpMode::from_str("unknown"), McpMode::ApiRequest);
         assert_eq!(McpMode::from_str("ui_interaction"), McpMode::UiInteraction);
-        assert_eq!(McpMode::UiInteraction.label(), "UI Interaction (Beta)");
-        assert_eq!(McpMode::ApiRequest.label(), "API Requests (Default)");
+        assert_eq!(
+            McpMode::UiInteraction.label(),
+            crate::embedded::i18n::tr_mcp_mode_ui_label()
+        );
+        assert_eq!(
+            McpMode::ApiRequest.label(),
+            crate::embedded::i18n::tr_mcp_mode_api_label()
+        );
         assert!(!cfg.skip_enable_warning);
     }
 }

@@ -114,6 +114,9 @@ unsafe extern "C-unwind" fn on_menu_item_click(
                             if pid == "messageLogger" {
                                 crate::embedded::message_logger_ui::drain_host_ui_signals(&mut hs);
                             }
+                            let pending = hs.drain_pending_rest();
+                            drop(hs);
+                            crate::dispatch_pending_rest(pending);
                             ok
                         }
                         Err(e) => {
@@ -515,33 +518,50 @@ pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
     // Also collect context menu items from enabled plugins.
     // Avoid `try_lock()` silently falling back to `meta.required` (`false` for
     // `messageLogger`) when another thread briefly holds `host_state()`.
-    let enabled_flags: Vec<bool> = {
+    let (enabled_flags, view_raw_msg_menu): (Vec<bool>, bool) = {
         let plugins = crate::plugin_chain().plugins();
         match crate::host_state().lock() {
-            Ok(h) => plugins
-                .iter()
-                .map(|p| {
-                    let meta = p.meta();
-                    h.config.is_enabled(meta.id, meta.required)
-                })
-                .collect(),
-            Err(_) => plugins
-                .iter()
-                .map(|p| {
-                    let meta = p.meta();
-                    if meta.id == "messageLogger" {
-                        crate::embedded::message_logger_ui::is_enabled()
-                    } else {
-                        meta.required
-                    }
-                })
-                .collect(),
+            Ok(h) => (
+                plugins
+                    .iter()
+                    .map(|p| {
+                        let meta = p.meta();
+                        h.config.is_enabled(meta.id, meta.required)
+                    })
+                    .collect(),
+                h.config
+                    .plugins
+                    .get("viewRaw")
+                    .and_then(|p| p.settings.get("messageContextMenu"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true),
+            ),
+            Err(_) => (
+                plugins
+                    .iter()
+                    .map(|p| {
+                        let meta = p.meta();
+                        if meta.id == "messageLogger" {
+                            crate::embedded::message_logger_ui::is_enabled()
+                        } else {
+                            meta.required
+                        }
+                    })
+                    .collect(),
+                true,
+            ),
         }
     };
     for (plugin, enabled) in crate::plugin_chain().plugins().iter().zip(enabled_flags) {
         if enabled {
             let meta = plugin.meta();
             for item in plugin.context_menu_items(&target) {
+                if meta.id == "viewRaw"
+                    && target.kind == ContextMenuKind::Message
+                    && !view_raw_msg_menu
+                {
+                    continue;
+                }
                 if meta.id == "messageLogger" {
                     if target.kind == ContextMenuKind::Message && hovered_msg_id != 0 {
                         let keep = match item.id {

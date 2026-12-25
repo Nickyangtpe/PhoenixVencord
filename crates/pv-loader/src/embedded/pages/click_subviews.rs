@@ -65,7 +65,12 @@ pub(super) fn handle_subview_click(key: u64) -> bool {
                 h.config.notifications.style = val.to_string();
             }
             save_config_to_env();
-            set_status(format!("Notification style: {val}"));
+            let label = match val {
+                "always" => crate::embedded::i18n::tr_notif_opt_always(),
+                "never" => crate::embedded::i18n::tr_notif_opt_never(),
+                _ => crate::embedded::i18n::tr_notif_opt_not_focused(),
+            };
+            set_status(crate::embedded::i18n::tr_notif_style_status(label));
             notify_redraw();
         }
         KEY_NOTIF_POS_BOTTOM_RIGHT | KEY_NOTIF_POS_TOP_RIGHT => {
@@ -78,7 +83,12 @@ pub(super) fn handle_subview_click(key: u64) -> bool {
                 h.config.notifications.position = val.to_string();
             }
             save_config_to_env();
-            set_status(format!("Notification position: {val}"));
+            let label = if key == KEY_NOTIF_POS_TOP_RIGHT {
+                crate::embedded::i18n::tr_top_right()
+            } else {
+                crate::embedded::i18n::tr_bottom_right()
+            };
+            set_status(crate::embedded::i18n::tr_notif_position_status(label));
             notify_redraw();
         }
         KEY_NOTIF_TIMEOUT_DEC => {
@@ -140,25 +150,26 @@ pub(super) fn handle_subview_click(key: u64) -> bool {
                     .iter()
                     .filter(|p| h.config.is_enabled(p.meta().id, p.meta().required))
                     .count();
-                let msg = format!(
-                    "Test notification delivered ({} plugins active, style={}, pos={}).",
-                    enabled_cnt, h.config.notifications.style, h.config.notifications.position
+                let msg = crate::embedded::i18n::tr_notif_test_delivered(
+                    enabled_cnt,
+                    h.config.notifications.style.as_str(),
+                    h.config.notifications.position.as_str(),
                 );
                 h.push_notification(
-                    "PhoenixVencord Notification",
+                    crate::embedded::i18n::tr_notif_title(),
                     msg,
                     "Vencord",
                     pv_core::NotificationKind::Info,
                 );
             }
-            set_status("Sent test notification to Notification Log.");
+            set_status(crate::embedded::i18n::tr_notif_sent_to_log());
             notify_redraw();
         }
         KEY_NOTIF_LOG_CLEAR_ALL => {
             if let Ok(mut h) = host_state().lock() {
                 h.clear_notifications();
             }
-            set_status("Cleared Notification Log.");
+            set_status(crate::embedded::i18n::tr_notif_log_cleared());
             notify_redraw();
         }
         KEY_NOTIF_LOG_FILTER_ALL => {

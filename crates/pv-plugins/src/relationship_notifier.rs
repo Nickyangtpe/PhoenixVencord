@@ -5,8 +5,8 @@
 //! Upstream Vencord reference: `../Vencord/src/plugins/relationshipNotifier/index.ts` (GPL-3.0-or-later).
 
 use pv_core::{
-    route_matches, Event, EventKind, Host, HttpMethod, Plugin, PluginMeta, SettingDef,
-    SettingValue, Verdict,
+    route_matches, Event, EventKind, Host, HttpMethod, NotificationKind, Plugin, PluginMeta,
+    SettingDef, SettingValue, Verdict,
 };
 use serde_json::Value;
 
@@ -14,6 +14,16 @@ const KEY_FRIENDS: &str = "friends";
 const KEY_REQUESTS: &str = "requests";
 const KEY_GUILDS: &str = "guilds";
 const KEY_GROUPS: &str = "groups";
+
+fn emit_removal(host: &mut dyn Host, title: &str, body: &str) {
+    let kind = if host.get_bool("notices", false) {
+        NotificationKind::Warning
+    } else {
+        NotificationKind::Info
+    };
+    host.log("info", &format!("relationshipNotifier: {body}"));
+    host.notify(title, body, kind);
+}
 
 static SETTINGS: &[SettingDef] = &[
     SettingDef {
@@ -151,11 +161,10 @@ impl Plugin for RelationshipNotifier {
                             for (id, name_val) in prev {
                                 if !map.contains_key(&id) {
                                     let name = name_val.as_str().unwrap_or(&id);
-                                    host.log(
-                                        "info",
-                                        &format!(
-                                            "relationshipNotifier: removed from guild '{name}' ({id}) while offline"
-                                        ),
+                                    emit_removal(
+                                        host,
+                                        crate::i18n::tr_relationship_title_removed_server(),
+                                        &crate::i18n::tr_relationship_body_removed_server_offline(name, &id),
                                     );
                                 }
                             }
@@ -185,11 +194,10 @@ impl Plugin for RelationshipNotifier {
                             for (id, name_val) in prev {
                                 if !f_map.contains_key(&id) {
                                     let name = name_val.as_str().unwrap_or(&id);
-                                    host.log(
-                                        "info",
-                                        &format!(
-                                            "relationshipNotifier: unfriended by '{name}' ({id}) while offline"
-                                        ),
+                                    emit_removal(
+                                        host,
+                                        crate::i18n::tr_relationship_title_friend_removed(),
+                                        &crate::i18n::tr_relationship_body_friend_removed_offline(name, &id),
                                     );
                                 }
                             }
@@ -206,7 +214,7 @@ impl Plugin for RelationshipNotifier {
                                 let name = ch
                                     .get("name")
                                     .and_then(Value::as_str)
-                                    .unwrap_or("Group DM");
+                                    .unwrap_or_else(|| crate::i18n::tr_relationship_group_dm_fallback());
                                 map.insert(id.to_string(), Value::String(name.to_string()));
                             }
                         }
@@ -226,9 +234,10 @@ impl Plugin for RelationshipNotifier {
                 if data.get("unavailable").and_then(Value::as_bool) != Some(true) {
                     if let Some(id) = data.get("id").and_then(Value::as_str) {
                         if let Some(name) = take_name(host, KEY_GUILDS, id) {
-                            host.log(
-                                "info",
-                                &format!("relationshipNotifier: removed from guild '{name}' ({id})"),
+                            emit_removal(
+                                host,
+                                crate::i18n::tr_relationship_title_removed_server(),
+                                &crate::i18n::tr_relationship_body_removed_server(&name, id),
                             );
                         }
                     }
@@ -240,7 +249,7 @@ impl Plugin for RelationshipNotifier {
                         let name = data
                             .get("name")
                             .and_then(Value::as_str)
-                            .unwrap_or("Group DM");
+                            .unwrap_or_else(|| crate::i18n::tr_relationship_group_dm_fallback());
                         record_name(host, KEY_GROUPS, id, name);
                     }
                 }
@@ -248,9 +257,10 @@ impl Plugin for RelationshipNotifier {
             "CHANNEL_DELETE" if host.get_bool("groups", true) => {
                 if let Some(id) = data.get("id").and_then(Value::as_str) {
                     if let Some(name) = take_name(host, KEY_GROUPS, id) {
-                        host.log(
-                            "info",
-                            &format!("relationshipNotifier: removed from group '{name}' ({id})"),
+                        emit_removal(
+                            host,
+                            crate::i18n::tr_relationship_title_removed_group(),
+                            &crate::i18n::tr_relationship_body_removed_group(&name, id),
                         );
                     }
                 }
@@ -273,9 +283,10 @@ impl Plugin for RelationshipNotifier {
                     if let Some(id) = data.get("id").and_then(Value::as_str) {
                         let name =
                             take_name(host, KEY_FRIENDS, id).unwrap_or_else(|| id.to_string());
-                        host.log(
-                            "info",
-                            &format!("relationshipNotifier: unfriended by '{name}' ({id})"),
+                        emit_removal(
+                            host,
+                            crate::i18n::tr_relationship_title_friend_removed(),
+                            &crate::i18n::tr_relationship_body_friend_removed(&name, id),
                         );
                     }
                 } else if (rtype == Some(3) || rtype == Some(4))
@@ -284,9 +295,10 @@ impl Plugin for RelationshipNotifier {
                     if let Some(id) = data.get("id").and_then(Value::as_str) {
                         let name =
                             take_name(host, KEY_REQUESTS, id).unwrap_or_else(|| id.to_string());
-                        host.log(
-                            "info",
-                            &format!("relationshipNotifier: friend request from '{name}' ({id}) cancelled"),
+                        emit_removal(
+                            host,
+                            crate::i18n::tr_relationship_title_request_cancelled(),
+                            &crate::i18n::tr_relationship_body_request_cancelled(&name, id),
                         );
                     }
                 }
@@ -336,8 +348,9 @@ mod tests {
         chain.run_dispatch(&mut state, "GUILD_DELETE", &mut del_guild);
 
         let logs = &state.logs;
-        assert!(logs.iter().any(|l| l.contains("unfriended by 'alice'")));
-        assert!(logs.iter().any(|l| l.contains("friend request from 'bob'")));
-        assert!(logs.iter().any(|l| l.contains("removed from guild 'TestGuild'")));
+        assert!(logs.iter().any(|l| l.contains("Unfriended by 'alice'")));
+        assert!(logs.iter().any(|l| l.contains("Friend request from 'bob'")));
+        assert!(logs.iter().any(|l| l.contains("Removed from guild 'TestGuild'")));
+        assert_eq!(state.notifications.len(), 3);
     }
 }

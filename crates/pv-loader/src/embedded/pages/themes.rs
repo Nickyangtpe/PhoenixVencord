@@ -23,14 +23,14 @@ pub(super) unsafe fn build_themes_tab(b: &Builders) -> AnySlot {
         st.border = Some((1.0, BORDER_SUBTLE));
         let b_local = build_styled_button(
             b,
-            "Local Themes",
+            crate::embedded::i18n::tr_local_themes(),
             KEY_THEME_TAB_LOCAL,
             "pv_theme_local",
             if subtab == 0 { BG_ACCENT } else { super::BG_INPUT },
         );
         let b_online = build_styled_button(
             b,
-            "Online Themes",
+            crate::embedded::i18n::tr_online_themes(),
             KEY_THEME_TAB_ONLINE,
             "pv_theme_online",
             if subtab == 1 { BG_ACCENT } else { super::BG_INPUT },
@@ -40,10 +40,8 @@ pub(super) unsafe fn build_themes_tab(b: &Builders) -> AnySlot {
 
     let warn_card = build_colored_card(
         b,
-        "Theme Performance",
-        Some(SharedString::of(
-            "Themes and custom CSS have the potential to cause major lag! If you experience performance issues, try disabling your themes and CSS to see if they're the cause.",
-        )),
+        crate::embedded::i18n::tr_theme_perf_title(),
+        Some(SharedString::of(crate::embedded::i18n::tr_theme_perf_desc())),
         BG_INFO_GREEN,
         BORDER_INFO_GREEN,
         Vec::new(),
@@ -52,19 +50,15 @@ pub(super) unsafe fn build_themes_tab(b: &Builders) -> AnySlot {
     if subtab == 0 {
         let find_card = build_card(
             b,
-            "Find Themes:",
-            Some(SharedString::of(
-                "— BetterDiscord theme list\n— GitHub\n\nIf using the BD site, click on \"Download\" and place the downloaded .theme.css file into your themes folder.",
-            )),
+            crate::embedded::i18n::tr_find_themes(),
+            Some(SharedString::of(crate::embedded::i18n::tr_find_themes_desc())),
             Vec::new(),
         );
 
         let ext_card = build_card(
             b,
-            "External Resources",
-            Some(SharedString::of(
-                "For security reasons, loading resources (styles, fonts, images, ...) from most sites is blocked.\nMake sure all your assets are hosted on GitHub, GitLab, Codeberg, Imgur, Discord or Google Fonts.",
-            )),
+            crate::embedded::i18n::tr_external_resources(),
+            Some(SharedString::of(crate::embedded::i18n::tr_external_resources_desc())),
             Vec::new(),
         );
 
@@ -76,17 +70,17 @@ pub(super) unsafe fn build_themes_tab(b: &Builders) -> AnySlot {
                         .theme
                         .css_file
                         .clone()
-                        .unwrap_or_else(|| "none".to_string()),
+                        .unwrap_or_else(|| crate::embedded::i18n::tr_none().to_string()),
                     h.config
                         .theme
                         .base_theme
                         .clone()
-                        .unwrap_or_else(|| "none".to_string()),
+                        .unwrap_or_else(|| crate::embedded::i18n::tr_none().to_string()),
                     h.config
                         .theme
                         .accent_hex
                         .clone()
-                        .unwrap_or_else(|| "none".to_string()),
+                        .unwrap_or_else(|| crate::embedded::i18n::tr_none().to_string()),
                 )
             })
             .unwrap_or_default();
@@ -102,21 +96,21 @@ pub(super) unsafe fn build_themes_tab(b: &Builders) -> AnySlot {
                 vec![
                     build_styled_button(
                         b,
-                        "Open Themes Folder",
+                        crate::embedded::i18n::tr_open_themes_folder(),
                         KEY_OPEN_THEMES_DIR,
                         "pv_open_themes_dir",
                         BG_PILL,
                     ),
                     build_styled_button(
                         b,
-                        "Load missing Themes",
+                        crate::embedded::i18n::tr_load_missing_themes(),
                         KEY_RELOAD_THEMES,
                         "pv_reload_themes",
                         BG_PILL,
                     ),
                     build_styled_button(
                         b,
-                        "Edit QuickCSS",
+                        crate::embedded::i18n::tr_edit_quickcss(),
                         KEY_EDIT_QUICKCSS,
                         "pv_themes_quickcss",
                         BG_PILL,
@@ -136,7 +130,7 @@ pub(super) unsafe fn build_themes_tab(b: &Builders) -> AnySlot {
                 Some(true),
                 Some(&sec_st),
                 None,
-                vec![label_text_semibold(b, "Local Themes", 14.5, TEXT_PRIMARY), bar],
+                vec![label_text_semibold(b, crate::embedded::i18n::tr_local_themes(), 14.5, TEXT_PRIMARY), bar],
             )
         };
 
@@ -147,7 +141,8 @@ pub(super) unsafe fn build_themes_tab(b: &Builders) -> AnySlot {
             _ => 0,
         };
         let mut preset_btns = Vec::new();
-        for (idx, name) in THEME_PRESETS.iter().enumerate() {
+        for idx in 0..THEME_PRESETS.len() {
+            let name = crate::embedded::i18n::tr_theme_preset(idx);
             preset_btns.push(build_styled_button(
                 b,
                 name,
@@ -158,7 +153,7 @@ pub(super) unsafe fn build_themes_tab(b: &Builders) -> AnySlot {
         }
         preset_btns.push(build_styled_button(
             b,
-            "Clear Theme Overrides",
+            crate::embedded::i18n::tr_clear_theme_overrides(),
             KEY_CLEAR_THEME,
             "pv_clear_theme",
             BG_PILL,
@@ -185,24 +180,21 @@ pub(super) unsafe fn build_themes_tab(b: &Builders) -> AnySlot {
         }
         let local_files_card = build_card(
             b,
-            "Installed .theme.css Files",
+            crate::embedded::i18n::tr_installed_themes_title(),
             Some(SharedString::from_owned(if local_files.is_empty() {
-                format!(
-                    "No .theme.css files found yet. Place files in {} and click \"Load missing Themes\".",
-                    themes_dir().display()
-                )
+                crate::embedded::i18n::tr_themes_empty(&themes_dir().display().to_string())
             } else {
-                format!("Found {} theme file(s). Click one to toggle it active.", local_files.len())
+                crate::embedded::i18n::tr_themes_found(local_files.len())
             })),
             theme_file_btns,
         );
 
         let overrides_card = build_card(
             b,
-            "ManaTheme Overrides (Phoenix)",
-            Some(SharedString::from_owned(format!(
-                "Theme CSS file: {css_file} | Base theme: {base_theme} | Accent: {accent}"
-            ))),
+            crate::embedded::i18n::tr_manatheme_overrides(),
+            Some(SharedString::from_owned(
+                crate::embedded::i18n::tr_theme_overrides_summary(&css_file, &base_theme, &accent),
+            )),
             preset_btns,
         );
 
@@ -225,10 +217,8 @@ pub(super) unsafe fn build_themes_tab(b: &Builders) -> AnySlot {
     } else {
         let online_card = build_card(
             b,
-            "Online Themes",
-            Some(SharedString::of(
-                "Remote @import / CSS theme links are not fetched inside the native GPUI sandbox. Download a .theme.css file locally and load it from the Local Themes tab or Win32 Settings window.",
-            )),
+            crate::embedded::i18n::tr_online_themes(),
+            Some(SharedString::of(crate::embedded::i18n::tr_online_themes_desc())),
             Vec::new(),
         );
         let mut col_st = Style::column();

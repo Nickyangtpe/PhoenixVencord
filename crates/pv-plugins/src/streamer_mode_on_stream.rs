@@ -9,7 +9,7 @@
 //!   `STREAM_CREATE` / `STREAM_DELETE` whose `stream_key` ends with that user ID,
 //!   persisting `streamer_mode` in host KV and logging transitions.
 
-use pv_core::{Event, EventKind, Host, Plugin, PluginMeta, SettingDef, Verdict};
+use pv_core::{Event, EventKind, Host, NotificationKind, Plugin, PluginMeta, SettingDef, Verdict};
 use serde_json::Value;
 
 static SETTINGS: &[SettingDef] = &[];
@@ -73,6 +73,15 @@ impl Plugin for StreamerModeOnStream {
                     "streamerModeOnStream: streamer_mode={active} for stream_key={stream_key}"
                 );
                 host.log("info", &msg);
+                host.notify(
+                    crate::i18n::tr_streamer_mode_title(),
+                    if active {
+                        crate::i18n::tr_streamer_mode_started()
+                    } else {
+                        crate::i18n::tr_streamer_mode_ended()
+                    },
+                    NotificationKind::Info,
+                );
                 Verdict::Pass
             }
             _ => Verdict::Pass,

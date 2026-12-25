@@ -8,17 +8,21 @@
 pub mod chain;
 pub mod config;
 pub mod event;
+pub mod i18n;
 pub mod logging;
 pub mod plugin;
 pub mod route;
 pub mod ui;
 
-pub use chain::{Chain, ChainOutcome, HostState, NotificationEntry, NotificationKind};
+pub use chain::{
+    Chain, ChainOutcome, HostState, NotificationEntry, NotificationKind, PendingRestRequest,
+};
 pub use config::{
     parse_css_color_vars, parse_hex_rgba, Config, NotificationsConfig, PluginConfig, ThemeConfig,
 };
 pub use logging::{LogCategory, LogEvent, LogLevel, LoggingConfig};
 pub use event::{Event, EventKind, HttpMethod, Verdict};
+pub use i18n::{current_lang, detected_discord_lang, set_discord_locale, set_manual_language, Lang};
 pub use plugin::{Host, Plugin, PluginAction, PluginMeta, SettingDef, SettingKind, SettingValue};
 pub use route::{normalize_route, route_matches, split_query};
 pub use ui::{

@@ -17,22 +17,19 @@ pub(super) unsafe fn build_updater_tab(b: &Builders) -> AnySlot {
     let prof = build::current();
     let repo_card = build_card(
         b,
-        "Repo",
-        Some(SharedString::from_owned(format!(
-            "Nickyangtpe/PhoenixVencord — Native Rust/GPUI build (pv-loader / pv-proxy). Target client: Discord Phoenix {}.",
-            prof.build.as_str()
+        crate::embedded::i18n::tr_repo(),
+        Some(SharedString::from_owned(crate::embedded::i18n::tr_updater_repo_desc(
+            prof.build.as_str(),
         ))),
         Vec::new(),
     );
     let updates_card = build_card(
         b,
-        "Updates",
-        Some(SharedString::of(
-            "Automatic JS-bundle hot-updating from upstream Vencord is not applicable on native Phoenix builds. Update by rebuilding or replacing the Beta package.",
-        )),
+        crate::embedded::i18n::tr_updates(),
+        Some(SharedString::of(crate::embedded::i18n::tr_updates_desc())),
         vec![build_styled_button(
             b,
-            "Show Build Info",
+            crate::embedded::i18n::tr_show_build_info(),
             KEY_UPDATER_BUILD_INFO,
             "pv_updater_log",
             BG_ACCENT,
@@ -47,8 +44,8 @@ pub(super) unsafe fn build_cloud_tab(b: &Builders) -> AnySlot {
     let setup_section = {
         let sw_cloud = b.switch_row(
             "pv_cloud_enable",
-            "Enable Cloud Integrations",
-            Some("This will request authorization if you have not yet set up cloud integrations (not active in PhoenixVencord yet)."),
+            crate::embedded::i18n::tr_cloud_enable_title(),
+            Some(crate::embedded::i18n::tr_cloud_enable_desc()),
             false,
             KEY_CLOUD_INFO,
         );
@@ -78,19 +75,19 @@ pub(super) unsafe fn build_cloud_tab(b: &Builders) -> AnySlot {
             Some(&sec_st),
             None,
             vec![
-                label_text_semibold(b, "Cloud Integrations", 15.0, TEXT_PRIMARY),
+                label_text_semibold(b, crate::embedded::i18n::tr_cloud_integrations(), 15.0, TEXT_PRIMARY),
                 label_text(
                     b,
-                    "Vencord comes with a cloud integration that adds goodies like settings sync across devices. It respects your privacy, and the source code is AGPL 3.0 licensed so you can host it yourself.",
+                    crate::embedded::i18n::tr_cloud_desc(),
                     13.0,
                     TEXT_MUTED,
                 ),
                 sw_cloud,
-                label_text_semibold(b, "Backend URL", 13.0, TEXT_PRIMARY),
+                label_text_semibold(b, crate::embedded::i18n::tr_backend_url(), 13.0, TEXT_PRIMARY),
                 backend_box,
                 build_styled_button(
                     b,
-                    "Reauthorise (Not yet active on Phoenix)",
+                    crate::embedded::i18n::tr_cloud_reauth(),
                     KEY_CLOUD_INFO,
                     "pv_cloud_reauth",
                     BG_ACCENT,
@@ -102,8 +99,8 @@ pub(super) unsafe fn build_cloud_tab(b: &Builders) -> AnySlot {
     let sync_section = {
         let sw_sync = b.switch_row(
             "pv_cloud_sync",
-            "Enable Settings Sync",
-            Some("Save your Vencord settings to the cloud so you can easily keep them the same on all your devices."),
+            crate::embedded::i18n::tr_enable_settings_sync(),
+            Some(crate::embedded::i18n::tr_enable_settings_sync_desc()),
             false,
             KEY_CLOUD_INFO,
         );
@@ -116,14 +113,14 @@ pub(super) unsafe fn build_cloud_tab(b: &Builders) -> AnySlot {
             vec![
                 build_styled_button(
                     b,
-                    "Upload Settings",
+                    crate::embedded::i18n::tr_upload_settings(),
                     KEY_TAB_BASE + VencordPage::Backup.number() as u64,
                     "pv_cloud_upload",
                     BG_SUCCESS,
                 ),
                 build_styled_button(
                     b,
-                    "Download Settings",
+                    crate::embedded::i18n::tr_download_settings(),
                     KEY_TAB_BASE + VencordPage::Backup.number() as u64,
                     "pv_cloud_download",
                     BG_DANGER,
@@ -142,7 +139,7 @@ pub(super) unsafe fn build_cloud_tab(b: &Builders) -> AnySlot {
             Some(&sec_st),
             None,
             vec![
-                label_text_semibold(b, "Settings Sync", 15.0, TEXT_PRIMARY),
+                label_text_semibold(b, crate::embedded::i18n::tr_settings_sync(), 15.0, TEXT_PRIMARY),
                 sw_sync,
                 sync_btns,
             ],
@@ -159,14 +156,14 @@ pub(super) unsafe fn build_cloud_tab(b: &Builders) -> AnySlot {
             vec![
                 build_styled_button(
                     b,
-                    "Delete Settings from Cloud",
+                    crate::embedded::i18n::tr_delete_cloud_settings(),
                     KEY_CLOUD_INFO,
                     "pv_cloud_del_settings",
                     BG_DANGER,
                 ),
                 build_styled_button(
                     b,
-                    "Delete your Cloud Account",
+                    crate::embedded::i18n::tr_delete_cloud_account(),
                     KEY_CLOUD_INFO,
                     "pv_cloud_del_acct",
                     BG_DANGER,
@@ -184,7 +181,7 @@ pub(super) unsafe fn build_cloud_tab(b: &Builders) -> AnySlot {
             Some(&sec_st),
             None,
             vec![
-                label_text_semibold(b, "Reset Cloud Data", 15.0, TEXT_PRIMARY),
+                label_text_semibold(b, crate::embedded::i18n::tr_reset_cloud_data(), 15.0, TEXT_PRIMARY),
                 reset_btns,
             ],
         )
@@ -204,16 +201,16 @@ pub(super) unsafe fn build_patch_helper_tab(b: &Builders) -> AnySlot {
     let prof = build::current();
     let info_card = build_card(
         b,
-        "Patch Helper",
+        crate::embedded::i18n::tr_patch_helper(),
         Some(SharedString::of(
-            "Upstream Vencord webpack Patch Helper applies to JS bundles. On Discord Phoenix (native Rust + GPUI), PhoenixVencord uses RVA/prologue-verified native detours and REST/Gateway observers.",
+            crate::embedded::i18n::tr_patch_helper_desc(),
         )),
         Vec::new(),
     );
     let dev_rva_str = prof
         .rva_developer_render
         .map(|r| format!("{r:#x}"))
-        .unwrap_or_else(|| "none".to_string());
+        .unwrap_or_else(|| crate::embedded::i18n::tr_none().to_string());
     let hooks_body = format!(
         "— http_send ({:#x}) / gateway_send_text ({:#x}) / gateway_inflate ({:#x}) / gateway_frame ({:#x})\n— mana_set_global ({:#x}) / mana_theme_sync ({:#x})\n— settings_sidebar ({:#x})\n— settings_section ({:#x})\n— developer_render ({dev_rva_str})\n— settings_title ({:#x})",
         prof.http_send.rva,
@@ -228,10 +225,10 @@ pub(super) unsafe fn build_patch_helper_tab(b: &Builders) -> AnySlot {
     );
     let hooks_card = build_card(
         b,
-        "Active Native Hooks",
-        Some(SharedString::from_owned(format!(
-            "Target build: Discord Phoenix {}\n{hooks_body}",
-            prof.build.as_str()
+        crate::embedded::i18n::tr_active_hooks(),
+        Some(SharedString::from_owned(crate::embedded::i18n::tr_patch_helper_target(
+            prof.build.as_str(),
+            &hooks_body,
         ))),
         Vec::new(),
     );
@@ -249,18 +246,14 @@ pub(super) unsafe fn build_backup_tab(b: &Builders) -> AnySlot {
         .unwrap_or(0);
     let warn_card = build_colored_card(
         b,
-        "Warning",
-        Some(SharedString::of(
-            "Importing a settings file will overwrite your current settings.",
-        )),
+        crate::embedded::i18n::tr_warning(),
+        Some(SharedString::of(crate::embedded::i18n::tr_backup_warning_desc())),
         BG_INFO_GREEN,
         BORDER_INFO_GREEN,
         Vec::new(),
     );
-    let desc = format!(
-        "You can import and export your Vencord settings as a JSON file. This allows you to easily transfer your settings to another device, or recover your settings after reinstalling Vencord or Discord.\nCurrent serialized PV_CONFIG size: {json_len} bytes."
-    );
-    let list_text = "— Custom QuickCSS\n— Theme Links\n— Plugin Settings";
+    let desc = crate::embedded::i18n::tr_backup_desc(json_len);
+    let list_text = crate::embedded::i18n::tr_backup_list_text();
 
     let mut btn_row = Style::row();
     btn_row.gap = Some(10.0);
@@ -271,14 +264,14 @@ pub(super) unsafe fn build_backup_tab(b: &Builders) -> AnySlot {
         vec![
             build_styled_button(
                 b,
-                "Import Settings",
+                crate::embedded::i18n::tr_import_settings(),
                 KEY_BACKUP_IMPORT,
                 "pv_backup_import",
                 BG_ACCENT,
             ),
             build_styled_button(
                 b,
-                "Export Settings",
+                crate::embedded::i18n::tr_export_settings(),
                 KEY_BACKUP_EXPORT,
                 "pv_backup_export",
                 BG_ACCENT,
@@ -295,7 +288,7 @@ pub(super) unsafe fn build_backup_tab(b: &Builders) -> AnySlot {
         vec![
             warn_card,
             styled_text(b, SharedString::from_owned(desc), 13.0, TEXT_MUTED),
-            label_text(b, "Settings Export contains:", 13.0, TEXT_PRIMARY),
+            label_text(b, crate::embedded::i18n::tr_settings_export_contains(), 13.0, TEXT_PRIMARY),
             label_text(b, list_text, 13.0, TEXT_MUTED),
             btns,
         ],

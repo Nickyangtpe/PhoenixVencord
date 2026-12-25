@@ -513,7 +513,7 @@ fn local_tools_and_dispatch_guards_work() {
     let rec = &list["data"]["approvals"][0];
     assert_eq!(rec["approval_id"], aid.as_str());
     assert_eq!(rec["status"], "pending");
-    assert_eq!(rec["risk_label"], "writes to Discord");
+    assert_eq!(rec["risk_label"], RiskLevel::Write.label());
     assert_eq!(rec["approval_phrase"], Value::Null);
     assert_eq!(rec["created_at"].as_str().unwrap().len(), 25);
     assert!(rec["args_hash"].as_str().unwrap().starts_with("sha256:"));
@@ -805,7 +805,7 @@ fn approval_required_then_direct_execute_when_approval_disabled() {
     );
     assert_eq!(queued["status"], "approval_required");
     assert_eq!(queued["arguments"]["content"], "needs approval");
-    assert_eq!(queued["risk_label"], "writes to Discord");
+    assert_eq!(queued["risk_label"], RiskLevel::Write.label());
     assert!(queued["do_not"].as_str().unwrap().contains("Do not retry"));
     assert_eq!(posts.load(AtomicOrdering::SeqCst), 0);
     assert_eq!(server.recorded().len(), 0);

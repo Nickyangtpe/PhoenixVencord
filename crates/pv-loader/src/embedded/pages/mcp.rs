@@ -92,7 +92,11 @@ pub(super) unsafe fn build_mcp_mode_card(
             label_text_semibold(b, title, 13.0, TEXT_PRIMARY),
             build_badge(
                 b,
-                if active { format!("● {tag}") } else { "Select".to_string() },
+                if active {
+                    format!("● {tag}")
+                } else {
+                    crate::embedded::i18n::tr_mcp_select().to_string()
+                },
                 if active { accent } else { BG_PILL },
             ),
         ],
@@ -168,18 +172,18 @@ pub(super) unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
     };
     let mut meta_parts = vec![
         if running {
-            format!("● Online · {endpoint}")
+            crate::embedded::i18n::tr_mcp_online(&endpoint)
         } else {
-            format!("○ Offline · {endpoint}")
+            crate::embedded::i18n::tr_mcp_offline(&endpoint)
         },
         if token_configured {
-            format!("Token {}", clip_chars(token_fingerprint, 10))
+            crate::embedded::i18n::tr_mcp_token(&clip_chars(token_fingerprint, 10))
         } else {
-            "Token waiting".to_string()
+            crate::embedded::i18n::tr_mcp_token_waiting().to_string()
         },
     ];
     if !pending.is_empty() {
-        meta_parts.push(format!("{} pending", pending.len()));
+        meta_parts.push(crate::embedded::i18n::tr_mcp_pending(pending.len()));
     }
     let mut title_col_st = Style::column();
     title_col_st.gap = Some(2.0);
@@ -188,10 +192,14 @@ pub(super) unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
         Some(&left_hdr),
         None,
         vec![
-            label_text_bold(b, "MCP Server", 15.5, TEXT_PRIMARY),
+            label_text_bold(b, crate::embedded::i18n::tr_mcp_server(), 15.5, TEXT_PRIMARY),
             build_badge(
                 b,
-                if running { "ONLINE".to_string() } else { "OFFLINE".to_string() },
+                if running {
+                    crate::embedded::i18n::tr_mcp_badge_online().to_string()
+                } else {
+                    crate::embedded::i18n::tr_mcp_badge_offline().to_string()
+                },
                 if running { BG_SUCCESS } else { BG_DANGER },
             ),
         ],
@@ -212,7 +220,11 @@ pub(super) unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
     );
     let status_btn = build_owned_button(
         b,
-        if running { "Stop Server".to_string() } else { "Start Server".to_string() },
+        if running {
+            crate::embedded::i18n::tr_stop_server().to_string()
+        } else {
+            crate::embedded::i18n::tr_start_server().to_string()
+        },
         KEY_MCP_TOGGLE_SERVER,
         "pv_mcp_toggle_srv",
         if running { BG_DANGER } else { BG_SUCCESS },
@@ -227,7 +239,7 @@ pub(super) unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
     if let Some(err) = last_err {
         hdr_children.push(build_mcp_notice_banner(
             b,
-            format!("Error: {err}"),
+            crate::embedded::i18n::tr_mcp_error(&err),
             BG_DANGER,
             BG_CARD_ALT,
         ));
@@ -271,11 +283,11 @@ pub(super) unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
     };
     let total_tools = cat["total"].as_u64().unwrap_or(0) as usize;
     let enabled_tools = total_tools.saturating_sub(cfg.disabled_tools.len());
-    let tools_tab_label = format!("Tools ({enabled_tools}/{total_tools})");
+    let tools_tab_label = format!("{} ({enabled_tools}/{total_tools})", crate::embedded::i18n::tr_mcp_tools());
     let approvals_tab_label = if pending.is_empty() {
-        "Approvals".to_string()
+        crate::embedded::i18n::tr_mcp_approvals().to_string()
     } else {
-        format!("Approvals ({})", pending.len())
+        format!("{} ({})", crate::embedded::i18n::tr_mcp_approvals(), pending.len())
     };
     let mut seg_st = Style::row();
     seg_st.width = Some(Length::Fraction(1.0));
@@ -289,10 +301,10 @@ pub(super) unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
         Some(&seg_st),
         None,
         vec![
-            seg_btn("Overview & Safety".to_string(), 0, KEY_MCP_SUBTAB_OVERVIEW, "pv_mcp_tab_ov"),
+            seg_btn(crate::embedded::i18n::tr_mcp_overview().to_string(), 0, KEY_MCP_SUBTAB_OVERVIEW, "pv_mcp_tab_ov"),
             seg_btn(approvals_tab_label, 1, KEY_MCP_SUBTAB_APPROVALS, "pv_mcp_tab_ap"),
             seg_btn(tools_tab_label, 2, KEY_MCP_SUBTAB_TOOLS, "pv_mcp_tab_tl"),
-            seg_btn("Audit & Catalog".to_string(), 3, KEY_MCP_SUBTAB_AUDIT, "pv_mcp_tab_au"),
+            seg_btn(crate::embedded::i18n::tr_mcp_audit().to_string(), 3, KEY_MCP_SUBTAB_AUDIT, "pv_mcp_tab_au"),
         ],
     );
 

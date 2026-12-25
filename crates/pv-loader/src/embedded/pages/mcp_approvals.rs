@@ -39,7 +39,7 @@ pub(super) unsafe fn build_approvals_tab(
                 if phrase_focused {
                     styled_text(b, SharedString::of("|"), 13.0, TEXT_PRIMARY)
                 } else {
-                    label_text(b, "Click and type APPROVE for high-risk actions", 12.0, TEXT_MUTED)
+                    label_text(b, crate::embedded::i18n::tr_mcp_phrase_hint(), 12.0, TEXT_MUTED)
                 }
             } else {
                 let display = if phrase_focused { format!("{phrase}|") } else { phrase.clone() };
@@ -49,7 +49,7 @@ pub(super) unsafe fn build_approvals_tab(
             if !phrase.is_empty() {
                 phrase_children.push(build_styled_button(
                     b,
-                    "Clear",
+                    crate::embedded::i18n::tr_clear(),
                     KEY_MCP_PHRASE_CLEAR,
                     "pv_mcp_phrase_clr",
                     BG_CARD_ALT,
@@ -77,13 +77,13 @@ pub(super) unsafe fn build_approvals_tab(
                     vec![
                         label_text(
                             b,
-                            "No pending requests. Mutating tool calls pause here until reviewed.",
+                            crate::embedded::i18n::tr_mcp_pending_empty(),
                             12.0,
                             TEXT_MUTED,
                         ),
                         build_styled_button(
                             b,
-                            "Queue Synthetic Test",
+                            crate::embedded::i18n::tr_mcp_queue_synthetic_test(),
                             KEY_MCP_TEST_QUEUED_APPROVAL,
                             "pv_mcp_test_app",
                             BG_PILL,
@@ -112,13 +112,13 @@ pub(super) unsafe fn build_approvals_tab(
                             build_badge(b, format!("{} {}", req.method, req.tool), BG_PILL),
                             build_badge(
                                 b,
-                                format!("{remaining}s left"),
+                                crate::embedded::i18n::tr_mcp_left_seconds(remaining),
                                 if remaining <= 30 { BG_DANGER } else { BG_PILL },
                             ),
                             if req.requires_typed_confirmation {
-                                build_badge(b, "Needs APPROVE".to_string(), BG_DANGER)
+                                build_badge(b, crate::embedded::i18n::tr_mcp_needs_approve().to_string(), BG_DANGER)
                             } else {
-                                build_badge(b, "1-Click".to_string(), BG_PILL)
+                                build_badge(b, crate::embedded::i18n::tr_mcp_1click().to_string(), BG_PILL)
                             },
                         ],
                     );
@@ -136,14 +136,14 @@ pub(super) unsafe fn build_approvals_tab(
                         vec![
                             build_owned_button(
                                 b,
-                                "Approve".to_string(),
+                                crate::embedded::i18n::tr_approve().to_string(),
                                 KEY_MCP_APPROVE_BASE + idx as u64,
                                 "pv_mcp_app",
                                 if high { BG_WARN_BTN } else { BG_SUCCESS },
                             ),
                             build_owned_button(
                                 b,
-                                "Deny".to_string(),
+                                crate::embedded::i18n::tr_deny().to_string(),
                                 KEY_MCP_DENY_BASE + idx as u64,
                                 "pv_mcp_deny",
                                 BG_DANGER,
@@ -180,10 +180,9 @@ pub(super) unsafe fn build_approvals_tab(
                             ),
                             styled_text(
                                 b,
-                                SharedString::from_owned(format!(
-                                    "Target: {} · Args: {}",
-                                    clip_chars(&req.target, 70),
-                                    compact_json(&req.arguments, 120)
+                                SharedString::from_owned(crate::embedded::i18n::tr_mcp_target_args(
+                                    &clip_chars(&req.target, 70),
+                                    &compact_json(&req.arguments, 120),
                                 )),
                                 11.0,
                                 TEXT_MUTED,
@@ -195,27 +194,27 @@ pub(super) unsafe fn build_approvals_tab(
             }
             let pending_card = build_mcp_section(
                 b,
-                "Pending Queue",
+                crate::embedded::i18n::tr_mcp_pending_queue(),
                 Some(SharedString::of(
-                    "No MCP tool can approve its own request. High-risk requests require typing APPROVE.",
+                    crate::embedded::i18n::tr_mcp_approval_note(),
                 )),
                 pending_items,
             );
 
             let mut hist_items: Vec<AnySlot> = Vec::new();
             if history.is_empty() {
-                hist_items.push(label_text(b, "No decided approvals yet.", 12.0, TEXT_MUTED));
+                hist_items.push(label_text(b, crate::embedded::i18n::tr_mcp_no_decided_approvals(), 12.0, TEXT_MUTED));
             } else {
                 for req in history {
                     let (badge_bg, status_text) = match req.status {
-                        ApprovalStatus::Completed => (BG_SUCCESS, "completed"),
-                        ApprovalStatus::Failed => (BG_DANGER, "failed"),
-                        ApprovalStatus::Denied => (BG_DANGER, "denied"),
-                        ApprovalStatus::Cancelled => (BG_PILL, "cancelled"),
-                        ApprovalStatus::Expired => (BG_WARN_BTN, "expired"),
-                        ApprovalStatus::Approved => (BG_ACCENT, "approved"),
-                        ApprovalStatus::Executing => (BG_ACCENT, "executing"),
-                        ApprovalStatus::Pending => (BG_PILL, "pending"),
+                        ApprovalStatus::Completed => (BG_SUCCESS, crate::embedded::i18n::tr_mcp_status_text("completed")),
+                        ApprovalStatus::Failed => (BG_DANGER, crate::embedded::i18n::tr_mcp_status_text("failed")),
+                        ApprovalStatus::Denied => (BG_DANGER, crate::embedded::i18n::tr_mcp_status_text("denied")),
+                        ApprovalStatus::Cancelled => (BG_PILL, crate::embedded::i18n::tr_mcp_status_text("cancelled")),
+                        ApprovalStatus::Expired => (BG_WARN_BTN, crate::embedded::i18n::tr_mcp_status_text("expired")),
+                        ApprovalStatus::Approved => (BG_ACCENT, crate::embedded::i18n::tr_mcp_status_text("approved")),
+                        ApprovalStatus::Executing => (BG_ACCENT, crate::embedded::i18n::tr_mcp_status_text("executing")),
+                        ApprovalStatus::Pending => (BG_PILL, crate::embedded::i18n::tr_mcp_status_text("pending")),
                     };
                     let mut top = Style::row();
                     top.gap = Some(6.0);
@@ -258,16 +257,15 @@ pub(super) unsafe fn build_approvals_tab(
                     } else if let Some(res) = &req.result {
                         styled_text(
                             b,
-                            SharedString::from_owned(format!("Result: {}", compact_json(res, 160))),
+                            SharedString::from_owned(crate::embedded::i18n::tr_mcp_result(&compact_json(res, 160))),
                             11.0,
                             TEXT_MUTED,
                         )
                     } else {
                         styled_text(
                             b,
-                            SharedString::from_owned(format!(
-                                "Decided by {}",
-                                req.decided_by.as_deref().unwrap_or("unknown")
+                            SharedString::from_owned(crate::embedded::i18n::tr_mcp_decided_by(
+                                req.decided_by.as_deref().unwrap_or(crate::embedded::i18n::tr_mcp_unknown())
                             )),
                             11.0,
                             TEXT_MUTED,
@@ -284,8 +282,8 @@ pub(super) unsafe fn build_approvals_tab(
             }
             let history_card = build_mcp_section(
                 b,
-                "Recent Decisions",
-                Some(SharedString::of("Last 6 decided requests (newest first).")),
+                crate::embedded::i18n::tr_mcp_recent_decisions(),
+                Some(SharedString::of(crate::embedded::i18n::tr_mcp_recent_decisions_desc())),
                 hist_items,
             );
 

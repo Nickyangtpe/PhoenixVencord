@@ -66,11 +66,11 @@ enum PluginTagFilter {
 impl PluginTagFilter {
     fn label(self) -> &'static str {
         match self {
-            Self::All => "Filter by Tags",
-            Self::HasSettings => "Tag: Has Settings",
-            Self::Required => "Tag: Required",
-            Self::Optional => "Tag: Optional",
-            Self::Modified => "Tag: Modified",
+            Self::All => crate::embedded::i18n::tr_tag_filter_label(0),
+            Self::HasSettings => crate::embedded::i18n::tr_tag_filter_label(1),
+            Self::Required => crate::embedded::i18n::tr_tag_filter_label(2),
+            Self::Optional => crate::embedded::i18n::tr_tag_filter_label(3),
+            Self::Modified => crate::embedded::i18n::tr_tag_filter_label(4),
         }
     }
 }
@@ -78,10 +78,10 @@ impl PluginTagFilter {
 impl PluginFilter {
     fn label(self) -> &'static str {
         match self {
-            Self::All => "Show All",
-            Self::Favorites => "Show Favorites",
-            Self::Enabled => "Show Enabled",
-            Self::Disabled => "Show Disabled",
+            Self::All => crate::embedded::i18n::tr_filter_label(0),
+            Self::Favorites => crate::embedded::i18n::tr_filter_label(1),
+            Self::Enabled => crate::embedded::i18n::tr_filter_label(2),
+            Self::Disabled => crate::embedded::i18n::tr_filter_label(3),
         }
     }
 }
@@ -156,6 +156,7 @@ static ML_HIST_SELECTED_MSG_ID: Mutex<Option<String>> = Mutex::new(None);
 static ML_HIST_VER_IDX: AtomicUsize = AtomicUsize::new(0);
 static FILTER_DROPDOWN_OPEN: AtomicBool = AtomicBool::new(false);
 static TAG_DROPDOWN_OPEN: AtomicBool = AtomicBool::new(false);
+static LANG_DROPDOWN_OPEN: AtomicBool = AtomicBool::new(false);
 pub(super) static THEME_SUBTAB: AtomicU8 = AtomicU8::new(0); // 0 = Local, 1 = Online
 static RESTART_REQUIRED: AtomicBool = AtomicBool::new(false);
 static SELECTED_PLUGIN: Mutex<Option<usize>> = Mutex::new(None);
@@ -281,9 +282,13 @@ pub(crate) fn plugin_matches_query(meta: &pv_core::PluginMeta, query_lower: &str
     if query_lower.is_empty() {
         return true;
     }
+    let loc_name = pv_plugins::i18n::plugin_name(meta.id, meta.name);
+    let loc_desc = pv_plugins::i18n::plugin_desc(meta.id, meta.description);
     meta.name.to_lowercase().contains(query_lower)
+        || loc_name.to_lowercase().contains(query_lower)
         || meta.id.to_lowercase().contains(query_lower)
         || meta.description.to_lowercase().contains(query_lower)
+        || loc_desc.to_lowercase().contains(query_lower)
 }
 
 pub fn ensure_handlers_registered() {
@@ -482,19 +487,15 @@ fn is_plugin_favorite(config: &pv_core::Config, plugin_id: &str) -> bool {
 fn start_mcp_server_with_feedback() {
     match super::mcp::start_server() {
         Ok(port) => {
-            set_status(format!(
-                "MCP server listening on 127.0.0.1:{port}/mcp."
-            ));
-            set_mcp_feedback(format!(
-                "MCP server listening on http://127.0.0.1:{port}/mcp."
-            ));
+            set_status(crate::embedded::i18n::tr_mcp_listening(port));
+            set_mcp_feedback(crate::embedded::i18n::tr_mcp_listening_http(port));
         }
         Err(e) => {
             if let Ok(mut s) = super::mcp::mcp_state().lock() {
                 s.last_error = Some(e.clone());
             }
-            set_status(format!("MCP start failed: {e}"));
-            set_mcp_feedback(format!("MCP start failed: {e}"));
+            set_status(crate::embedded::i18n::tr_mcp_start_failed(&e));
+            set_mcp_feedback(crate::embedded::i18n::tr_mcp_start_failed(&e));
         }
     }
 }
@@ -503,25 +504,26 @@ fn open_mcp_risk_warning_modal() {
     use pv_core::{open_modal, ModalAction, ModalActionVariant, ModalDef};
     use std::sync::Arc;
 
+    use crate::embedded::i18n;
     super::modal::reset_checkbox_state();
     open_modal(
         ModalDef {
             id: "mcp_enable_risk_warning".to_string(),
-            title: "Enable Local MCP Server? (Self-Bot & Ban Risk)".to_string(),
-            content: "Automating a user account violates Discord's Terms of Service. Using the MCP server — especially in API Requests mode — may be detected as self-botting and can result in your account being suspended or permanently banned.\n\nIn addition, local AI/MCP clients connected to 127.0.0.1 will be able to read your Discord messages, channels, and account data (and perform actions if enabled).\n\nKeep Read-Only Mode, Require Approval, and Scope Allow-List enabled, and only enable MCP if you accept these risks.".to_string(),
+            title: i18n::tr_mcp_risk_title().to_string(),
+            content: i18n::tr_mcp_risk_body().to_string(),
             actions: vec![
                 ModalAction {
                     id: "cancel".to_string(),
-                    label: "Cancel".to_string(),
+                    label: i18n::tr_cancel().to_string(),
                     variant: ModalActionVariant::Secondary,
                 },
                 ModalAction {
                     id: "confirm".to_string(),
-                    label: "I Understand, Enable MCP".to_string(),
+                    label: i18n::tr_mcp_risk_confirm().to_string(),
                     variant: ModalActionVariant::Critical,
                 },
             ],
-            checkbox_label: Some("Don't show this warning again".to_string()),
+            checkbox_label: Some(i18n::tr_mcp_risk_checkbox().to_string()),
             tabs: Vec::new(),
         },
         Some(Arc::new(|res| {
