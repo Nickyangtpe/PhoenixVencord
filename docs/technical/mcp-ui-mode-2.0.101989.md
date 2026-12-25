@@ -196,3 +196,18 @@ Helper functions added to `crates/pv-loader/src/embedded/ui_accesskit.rs`:
 - **Layout hierarchy & bounds (Step 2)**: `accesskit::Node` `children` (`Vec<NodeId>`), `bounds` (`Rect`), and `read_only` are not yet parsed in `parse_node_direct()`; once verified via `local/ida/discord-2.0.101989.i64`, `ui_snapshot` will expose full layout coordinates and parent-child structure.
 - **`ComposerSendText` & `exit_code=0x65`**: Exact `cs_listener` capture layout (`0x5f66d10` → `0x5f15360`) and the cause of exit 101 remain open.
 - **2.0.102170 port**: Hardcoded RVAs in `ui_accesskit.rs` (`RVA_GPUI_HANDLE_A11Y_ACTION`, `RVA_GPUI_DISPATCH_ACTION`, `RVA_RICH_TEXT_REPLACE_RANGE`, `RVA_ENTITY_MAP_LEASE`, `RVA_ACTION_VT_*`) have not yet been moved into `BuildProfile` or located on `2.0.102170`.
+
+### 7. Step 2 Update — `children`, `bounds`, and Live Verification on `2.0.102170` (Observation)
+- **Static verification (`Discord.exe` `2.0.101989`, bounded Capstone disassembly)**:
+  - `0x11d76c98` (`get_node_id_vec`): checks `tag == 1`, returns `ptr` at `[entry + 0x10]` and `len` at `[entry + 0x18]`; 10 GPUI callers in `0xb872c40..0xb943a07` pass `r9b = 0x00` (`PROP_CHILDREN = 0x00`).
+  - `0x11d76a5a` (`get_rect`): checks `tag == 0x19`, reads 32 bytes (`[entry + 0x08..+0x28]`, 4× `f64`: `x0, y0, x1, y1`); GPUI caller at `0xb91bf84` passes `r9b = 0x53` (`PROP_BOUNDS = 0x53`).
+- **Code changes**:
+  - `crates/pv-loader/src/embedded/ui_accesskit.rs`: added `NodeBounds`, `read_prop_children()`, `read_prop_bounds()`, and relaxed `parse_node_direct()` to keep container nodes with non-empty `children` or `bounds`.
+  - `crates/pv-loader/src/embedded/mcp/ui_tools.rs`: outputs `bounds: {x, y, w, h}` (rounded to 0.1) and `children` hex ID array.
+- **Isolated `2.0.102170` test environment**:
+  - Copied `%LOCALAPPDATA%\Discord\phoenix-2.0.102170\` to `local/phoenix-iso-test-102170/` (`Discord-original.exe` copied as `Discord.exe`, PE `TimeDateStamp = 0xcd130163`, `SizeOfImage = 0x21f0d000`, `569,367,480` bytes), launched via `local/tools/launch_iso_102170.ps1`.
+- **Verification**:
+  - Unit tests: `cargo test -p pv-loader -- --test-threads=1` → **`106 passed, 0 failed`**.
+  - Release build: `pv_loader.dll` (`4,967,424` bytes) synced to `local/PhoenixVencord-Beta/` and `local/iso-bundle/`.
+  - Live `2.0.101989`: `total_cached: 746`, `bounds` present on `28/30` sampled nodes, `children` on `6/30`; `ui_action(click, rail-home)` returned `status: "ok"`, `changed: true` (`50 -> 51`).
+  - Live `2.0.102170`: `build=2.0.102170`, all hooks installed (`accesskit_update=0xf0a3d80`, `accesskit_adapter_new=0xda53da9`, `gpui_handle_a11y_action=0xb963fa0` auto-relocated), `ui_snapshot` returned `hook_installed: true`, `has_action_handler: true`, `update_count: 62`, `total_cached: 829`, `bounds` on `24/25`, `children` on `7/25`; `ui_action(click, rail-home)` returned `status: "ok"`, `changed: true` (`62 -> 63`), no crash.

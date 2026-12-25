@@ -163,6 +163,17 @@ fn node_to_json(n: &CachedNode, focus_id: u64) -> Value {
         if n.read_only {
             m.insert("read_only".to_string(), json!(true));
         }
+        if let Some(b) = n.bounds {
+            m.insert(
+                "bounds".to_string(),
+                json!({
+                    "x": (b.x0 * 10.0).round() / 10.0,
+                    "y": (b.y0 * 10.0).round() / 10.0,
+                    "w": (b.width() * 10.0).round() / 10.0,
+                    "h": (b.height() * 10.0).round() / 10.0,
+                }),
+            );
+        }
         if !n.children.is_empty() {
             let kids: Vec<String> = n.children.iter().map(|c| format!("{c:#x}")).collect();
             m.insert("children".to_string(), json!(kids));

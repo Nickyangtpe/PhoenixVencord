@@ -146,7 +146,27 @@ pub struct RawActionRequest {
 // Captured in-process node cache
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NodeBounds {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+}
+
+impl NodeBounds {
+    #[inline]
+    pub fn width(&self) -> f64 {
+        (self.x1 - self.x0).max(0.0)
+    }
+
+    #[inline]
+    pub fn height(&self) -> f64 {
+        (self.y1 - self.y0).max(0.0)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct CachedNode {
     pub id: u64,
     pub role: u8,
@@ -157,6 +177,7 @@ pub struct CachedNode {
     pub placeholder: String,
     pub read_only: bool,
     pub selected: bool,
+    pub bounds: Option<NodeBounds>,
     pub children: Vec<u64>,
 }
 
@@ -557,18 +578,78 @@ const PROP_UNSET: u8 = 0x57;
 /// - `0x11`: `Description` / secondary label (verified via `accesskit_windows` `0xda447be`)
 /// - `0x13`: `AuthorId` (`AutomationId`, e.g. `"rail-home"`, `"rail-guild"`)
 /// - `0x1c`: `Value` (verified via `accesskit_windows` `0xda45228`)
+const PROP_CHILDREN: usize = 0x00;
 const PROP_NAME: usize = 0x0f;
 const PROP_LABEL: usize = 0x11;
 const PROP_AUTHOR_ID: usize = 0x13;
 const PROP_VALUE: usize = 0x1c;
 const PROP_TOGGLED: usize = 0x44;
 const PROP_SELECTED_CANDIDATE: usize = 0x46;
+const PROP_BOUNDS: usize = 0x53;
 
 /// Offsets inside the `0x80`-byte `accesskit::Node` tail (`+0x70..+0x80`).
 /// Live `[ak-prop]` confirmed `node + 0x7c` holds `Role` (e.g. `0x09` = Button),
 /// and `node + 0x7d` holds flags (`0x01` observed on two rail guilds).
 const NODE_ROLE_OFFSET: usize = 0x7c;
 const NODE_FLAGS_OFFSET: usize = 0x7d;
+
+/// Reads a `PropertyValue::NodeIdVec` (`tag == 1`, `[entry+0x10]=ptr`, `[entry+0x18]=len`).
+/// Verified via `0x11d76c98` (`r9b = 0x00` callers in GPUI `0xb872c40..0xb943a07`).
+unsafe fn read_prop_children(
+    props_ptr: usize,
+    props_len: usize,
+    indices: &[u8; NODE_INDICES_LEN],
+) -> Vec<u64> {
+    let idx = indices[PROP_CHILDREN] as usize;
+    if idx == PROP_UNSET as usize || idx >= props_len {
+        return Vec::new();
+    }
+    let entry = props_ptr + idx * PROP_VALUE_STRIDE;
+    if !is_readable(entry, PROP_VALUE_STRIDE) {
+        return Vec::new();
+    }
+    if std::ptr::read_unaligned(entry as *const u8) != 1 {
+        return Vec::new();
+    }
+    let ptr = std::ptr::read_unaligned((entry + 0x10) as *const u64) as usize;
+    let len = std::ptr::read_unaligned((entry + 0x18) as *const u64) as usize;
+    if ptr == 0 || len == 0 || len > 512 || !is_readable(ptr, len * 8) {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(len);
+    for i in 0..len {
+        out.push(std::ptr::read_unaligned((ptr + i * 8) as *const u64));
+    }
+    out
+}
+
+/// Reads a `PropertyValue::Rect` (`tag == 0x19`, `[entry+0x08..+0x28]` = 4× `f64`).
+/// Verified via `0x11d76a5a` (`r9b = 0x53` caller at `0xb91bf84`).
+unsafe fn read_prop_bounds(
+    props_ptr: usize,
+    props_len: usize,
+    indices: &[u8; NODE_INDICES_LEN],
+) -> Option<NodeBounds> {
+    let idx = indices[PROP_BOUNDS] as usize;
+    if idx == PROP_UNSET as usize || idx >= props_len {
+        return None;
+    }
+    let entry = props_ptr + idx * PROP_VALUE_STRIDE;
+    if !is_readable(entry, PROP_VALUE_STRIDE) {
+        return None;
+    }
+    if std::ptr::read_unaligned(entry as *const u8) != 0x19 {
+        return None;
+    }
+    let x0 = std::ptr::read_unaligned((entry + 0x08) as *const f64);
+    let y0 = std::ptr::read_unaligned((entry + 0x10) as *const f64);
+    let x1 = std::ptr::read_unaligned((entry + 0x18) as *const f64);
+    let y1 = std::ptr::read_unaligned((entry + 0x20) as *const f64);
+    if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
+        return None;
+    }
+    Some(NodeBounds { x0, y0, x1, y1 })
+}
 
 /// Reads a single `PropertyValue` string (`tag == 3` or `tag == 10`) by `PropertyId`.
 unsafe fn read_prop_string(
@@ -649,6 +730,8 @@ unsafe fn parse_node_direct(node_id: u64, node_ptr: usize) -> Option<CachedNode>
     if let Some(val) = read_prop_string(props_ptr, props_len, &indices, PROP_VALUE) {
         node.value = val;
     }
+    node.children = read_prop_children(props_ptr, props_len, &indices);
+    node.bounds = read_prop_bounds(props_ptr, props_len, &indices);
 
     // Note: `PROP_TOGGLED` (0x44) and `PROP_SELECTED_CANDIDATE` (0x46) returned
     // positive for every `rail-guild` in live testing, so we leave `selected`
@@ -723,7 +806,12 @@ unsafe fn parse_node_direct(node_id: u64, node_ptr: usize) -> Option<CachedNode>
         }
     }
 
-    if node.author_id.is_empty() && node.name.is_empty() && node.value.is_empty() {
+    if node.author_id.is_empty()
+        && node.name.is_empty()
+        && node.value.is_empty()
+        && node.children.is_empty()
+        && node.bounds.is_none()
+    {
         return None;
     }
     Some(node)
