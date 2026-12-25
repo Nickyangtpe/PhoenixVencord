@@ -133,7 +133,9 @@ pub fn reset_backoff_scale() {
 mod rate_limit;
 #[cfg(windows)]
 mod winhttp;
-pub use rate_limit::{limiter, normalize_path, route_key};
+pub use rate_limit::{limiter, route_key};
+#[cfg(test)]
+pub use rate_limit::normalize_path;
 use rate_limit::unix_now_f64;
 
 #[derive(Debug, Clone)]
