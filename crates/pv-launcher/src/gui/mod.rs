@@ -2056,21 +2056,7 @@ impl AppState {
                 );
                 ax += un_rc.w + 10.0;
             }
-            if !sel_local {
-                let iso_lbl = lang.create_isolated_btn();
-                let iso_w = Self::measure_icon_button_w(&canvas, iso_lbl, 126.0);
-                let iso_rc = RectF::new(ax, ay, iso_w, 48.0);
-                self.draw_icon_button(
-                    &canvas,
-                    &p,
-                    iso_rc,
-                    "add",
-                    iso_lbl,
-                    &HitId::ActionCreateIsolated,
-                    false,
-                );
-                ax += iso_rc.w + 10.0;
-            } else if sel_deletable_isolated {
+            if sel_local && sel_deletable_isolated {
                 let del_lbl = lang.delete_isolated_btn();
                 let del_w = (canvas.measure_text_width(del_lbl, 15.0, true) + 56.0).max(126.0);
                 let del_rc = RectF::new(ax, ay, del_w, 48.0);
@@ -2088,6 +2074,18 @@ impl AppState {
             let launch_lbl = lang.launch_btn();
             let launch_w = Self::measure_icon_button_w(&canvas, launch_lbl, 110.0);
             let launch_rc = RectF::new(pad_x + content_w - launch_w, ay, launch_w, 48.0);
+            let iso_lbl = lang.create_isolated_btn();
+            let iso_w = Self::measure_icon_button_w(&canvas, iso_lbl, 126.0);
+            let iso_rc = RectF::new(launch_rc.x - 10.0 - iso_w, ay, iso_w, 48.0);
+            self.draw_icon_button(
+                &canvas,
+                &p,
+                iso_rc,
+                "add",
+                iso_lbl,
+                &HitId::ActionCreateIsolated,
+                false,
+            );
             self.draw_icon_button(
                 &canvas,
                 &p,
