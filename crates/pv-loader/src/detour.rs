@@ -185,6 +185,50 @@ pub fn install_observer_detour(
     Ok((page_addr, trampoline_addr))
 }
 
+/// Installs a full wrapper detour on `target` after verifying `expected_prologue`.
+/// Writes the stolen-prologue trampoline to an RWX page and patches `target` with
+/// an absolute jump to `wrapper`, which is responsible for invoking the returned
+/// trampoline address with the original arguments.
+pub fn install_wrapper_detour(
+    base: usize,
+    spec: &HookTarget,
+    wrapper: usize,
+) -> Result<(usize, usize), String> {
+    let target = resolve_hook_target(base, spec)?;
+
+    let page = unsafe {
+        VirtualAlloc(
+            std::ptr::null_mut(),
+            4096,
+            MEM_COMMIT | MEM_RESERVE,
+            PAGE_EXECUTE_READWRITE,
+        )
+    };
+    if page.is_null() {
+        return Err(format!(
+            "VirtualAlloc failed (Win32 error {})",
+            unsafe { GetLastError() }
+        ));
+    }
+
+    let page_addr = page as usize;
+    let trampoline = encode_trampoline(
+        spec.expected_prologue,
+        (target + spec.expected_prologue.len()) as u64,
+    );
+    if trampoline.len() > 4096 {
+        return Err("trampoline exceeds page".into());
+    }
+
+    unsafe {
+        std::ptr::copy_nonoverlapping(trampoline.as_ptr(), page as *mut u8, trampoline.len());
+    }
+
+    let patch = encode_abs_jmp_rax(wrapper as u64);
+    apply_patch(target, &patch)?;
+    Ok((page_addr, page_addr))
+}
+
 /// Builds the trampoline: stolen prologue bytes followed by an absolute jump
 /// back to `resume_addr` (`target + prologue.len()`).
 pub fn encode_trampoline(prologue: &[u8], resume_addr: u64) -> Vec<u8> {

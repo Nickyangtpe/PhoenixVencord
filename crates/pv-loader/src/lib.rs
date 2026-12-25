@@ -22,7 +22,10 @@ pub mod hook_registry;
 mod sigscan;
 mod ui;
 
-use detour::{apply_patch, install_counting_detour, install_observer_detour, HookTarget};
+use detour::{
+    apply_patch, install_counting_detour, install_observer_detour, install_wrapper_detour,
+    HookTarget,
+};
 use pv_core::pv_log;
 use pv_core::{
     logging as pvlog, normalize_route, parse_css_color_vars, parse_hex_rgba, split_query, Chain,
@@ -1626,6 +1629,219 @@ extern "C" fn observe_http_send(_self_ptr: usize, req_ptr: usize, _r8: usize, _r
     }
 }
 
+static HTTP_POLL_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
+static HTTP_POLL_FUTS: OnceLock<Mutex<std::collections::HashMap<usize, (HttpMethod, String)>>> =
+    OnceLock::new();
+
+fn http_poll_futs() -> &'static Mutex<std::collections::HashMap<usize, (HttpMethod, String)>> {
+    HTTP_POLL_FUTS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+unsafe fn extract_http_poll_meta(fut_ptr: usize) -> Option<(HttpMethod, String)> {
+    // At state == 0, `fut_ptr + 56..328` (0x110 bytes) holds the request data
+    // constructed in `http_send`. Scan aligned/unaligned qword pairs for the
+    // URL (`http://` / `https://`) and HTTP method slice.
+    const START: usize = 56;
+    const END: usize = 328;
+    if !memory_range_accessible(fut_ptr + START, END - START, false) {
+        return None;
+    }
+    let mut url: Option<String> = None;
+    let mut method: Option<HttpMethod> = None;
+    let mut off = START;
+    while off + 16 <= END {
+        let ptr = std::ptr::read_unaligned((fut_ptr + off) as *const usize);
+        let len = std::ptr::read_unaligned((fut_ptr + off + 8) as *const usize);
+        if looks_like_user_ptr(ptr) && len >= 3 && len <= 8192 {
+            if url.is_none()
+                && len >= 8
+                && memory_range_accessible(ptr, len, false)
+            {
+                let bytes = std::slice::from_raw_parts(ptr as *const u8, len);
+                if bytes.starts_with(b"https://") || bytes.starts_with(b"http://") {
+                    if let Ok(s) = std::str::from_utf8(bytes) {
+                        url = Some(s.to_string());
+                    }
+                }
+            } else if method.is_none()
+                && len <= 7
+                && memory_range_accessible(ptr, len, false)
+            {
+                let bytes = std::slice::from_raw_parts(ptr as *const u8, len);
+                method = match bytes {
+                    b"GET" => Some(HttpMethod::Get),
+                    b"POST" => Some(HttpMethod::Post),
+                    b"PUT" => Some(HttpMethod::Put),
+                    b"DELETE" => Some(HttpMethod::Delete),
+                    b"PATCH" => Some(HttpMethod::Patch),
+                    _ => None,
+                };
+            }
+        }
+        if url.is_some() && method.is_some() {
+            break;
+        }
+        off += 8;
+    }
+    url.map(|u| (method.unwrap_or(HttpMethod::Other), u))
+}
+
+unsafe fn rewrite_http_poll_body(sret: usize, cap: usize, ptr: usize, new_bytes: &[u8]) -> &'static str {
+    if new_bytes.len() <= cap
+        && cap > 0
+        && looks_like_user_ptr(ptr)
+        && memory_range_accessible(ptr, new_bytes.len(), true)
+    {
+        std::ptr::copy_nonoverlapping(new_bytes.as_ptr(), ptr as *mut u8, new_bytes.len());
+        std::ptr::write_unaligned((sret + 432) as *mut usize, new_bytes.len());
+        return " [resp-rewritten]";
+    }
+    if let Some((new_cap, new_ptr)) = rust_alloc_copy_cap(new_bytes) {
+        std::ptr::write_unaligned((sret + 416) as *mut usize, new_cap);
+        std::ptr::write_unaligned((sret + 424) as *mut usize, new_ptr);
+        std::ptr::write_unaligned((sret + 432) as *mut usize, new_bytes.len());
+        return " [resp-rewritten-alloc]";
+    }
+    ""
+}
+
+extern "C" fn detour_http_poll(sret: usize, fut_ptr: usize, cx_ptr: usize) -> usize {
+    let tramp = HTTP_POLL_TRAMPOLINE.load(Ordering::Acquire);
+    if tramp == 0 {
+        return sret;
+    }
+    if looks_like_user_ptr(fut_ptr)
+        && memory_range_accessible(fut_ptr, 456, false)
+    {
+        let state = unsafe { std::ptr::read_unaligned((fut_ptr + 442) as *const u8) };
+        if state == 0 {
+            if let Some(meta) = unsafe { extract_http_poll_meta(fut_ptr) } {
+                if let Ok(mut map) = http_poll_futs().lock() {
+                    if map.len() >= 4096 {
+                        map.clear();
+                    }
+                    map.insert(fut_ptr, meta);
+                }
+            }
+        }
+    }
+
+    let orig: extern "C" fn(usize, usize, usize) -> usize = unsafe { std::mem::transmute(tramp) };
+    let ret = orig(sret, fut_ptr, cx_ptr);
+
+    if !looks_like_user_ptr(sret) || !memory_range_accessible(sret, 456, true) {
+        return ret;
+    }
+    let disc = unsafe { std::ptr::read_unaligned(sret as *const u64) };
+    if disc == u64::MAX {
+        return ret;
+    }
+    let meta = http_poll_futs()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(&fut_ptr));
+    if disc == 2 {
+        return ret;
+    }
+    let n = HTTP_POLL_HITS.fetch_add(1, Ordering::Relaxed);
+    let Some((method, raw_url)) = meta else {
+        if n < 12 {
+            abi_log(format!("[abi] http_poll #{n}: Ready(Ok) missing fut meta disc={disc}"));
+        }
+        return ret;
+    };
+
+    let status = unsafe { std::ptr::read_unaligned((sret + 448) as *const u16) };
+    let cap = unsafe { std::ptr::read_unaligned((sret + 416) as *const usize) };
+    let ptr = unsafe { std::ptr::read_unaligned((sret + 424) as *const usize) };
+    let len = unsafe { std::ptr::read_unaligned((sret + 432) as *const usize) };
+    if len == 0
+        || len > cap
+        || len > 16 * 1024 * 1024
+        || !looks_like_user_ptr(ptr)
+        || !memory_range_accessible(ptr, len, true)
+    {
+        return ret;
+    }
+
+    let slice = unsafe { std::slice::from_raw_parts(ptr as *const u8, len) };
+    let mut body_json = serde_json::from_slice::<serde_json::Value>(slice).ok();
+    if body_json.is_none() {
+        return ret;
+    }
+    let route = normalize_route(&raw_url);
+    let safe_route = redact_route_ids(&route);
+    let mut plugin_logs = Vec::new();
+    let outcome = match host_state().try_lock() {
+        Ok(mut hs) => {
+            let out = plugin_chain().run_rest_response(
+                &mut hs,
+                method,
+                &route,
+                status,
+                &mut body_json,
+            );
+            if !hs.logs.is_empty() {
+                plugin_logs.append(&mut hs.logs);
+            }
+            let pending = hs.drain_pending_rest();
+            drop(hs);
+            dispatch_pending_rest(pending);
+            out
+        }
+        Err(_) => {
+            pv_log!(
+                LogCategory::Rest,
+                LogLevel::Warn,
+                "pv-loader/http_poll",
+                "host_state busy; response passed through method={} route={safe_route} status={status}",
+                method.as_str()
+            );
+            ChainOutcome::Pass
+        }
+    };
+    for line in plugin_logs {
+        abi_log(format!("[plugin] {line}"));
+    }
+
+    let active = NET_ACTIVE_MODE.lock().map(|g| *g).unwrap_or(false);
+    let mut acted = "";
+    if active && matches!(outcome, ChainOutcome::Changed) {
+        if let Some(ref val) = body_json {
+            if let Ok(new_bytes) = serde_json::to_vec(val) {
+                acted = unsafe { rewrite_http_poll_body(sret, cap, ptr, &new_bytes) };
+            }
+        }
+    }
+    let tag = match outcome {
+        ChainOutcome::Reply { status, .. } => format!("Reply({status})"),
+        ChainOutcome::Drop => "Drop".to_string(),
+        ChainOutcome::Changed => "Changed".to_string(),
+        ChainOutcome::Pass => "Pass".to_string(),
+    };
+    if n < 12 || !matches!(outcome, ChainOutcome::Pass) {
+        abi_log(format!(
+            "[abi] http_poll #{n}: m={} status={status} len={len} route={safe_route} chain={tag}{acted}",
+            method.as_str()
+        ));
+    }
+    pv_log!(
+        LogCategory::Rest,
+        LogLevel::Debug,
+        "pv-loader/http_poll",
+        "response #{n} method={} route={safe_route} status={status} len={len} outcome={tag}{acted}",
+        method.as_str()
+    );
+    ret
+}
+
+fn install_http_poll_hook(base: usize, prof: &'static build::BuildProfile) -> Result<(usize, usize), String> {
+    let target = hook_target(&prof.http_poll);
+    let (page, tramp) = install_wrapper_detour(base, &target, detour_http_poll as *const () as usize)?;
+    HTTP_POLL_TRAMPOLINE.store(tramp, Ordering::Release);
+    Ok((page, tramp))
+}
+
 extern "C" fn observe_gateway_send_text(_sret: usize, _self_ptr: usize, str_ptr: usize, _r9: usize) {
     let n = GW_SEND_TEXT_HITS.fetch_add(1, Ordering::Relaxed);
     if let Some((ptr_idx, len, raw)) = unsafe { try_read_rust_string(str_ptr) } {
@@ -2860,6 +3076,31 @@ fn early_install(mode: &str) -> Result<(), String> {
                 Err(e) => return Err(e),
             }
         }
+        match install_http_poll_hook(base, prof) {
+            Ok((page, tramp)) => {
+                early_log(format!(
+                    "installed http_poll wrapper rva={:#x} page={page:#x} trampoline={tramp:#x}",
+                    prof.http_poll.rva
+                ));
+                pv_log!(
+                    LogCategory::Hook,
+                    LogLevel::Info,
+                    "pv-loader/early_install",
+                    "installed http_poll wrapper rva={:#x} page={page:#x} trampoline={tramp:#x}",
+                    prof.http_poll.rva
+                );
+            }
+            Err(e) if mode == "net-active" => {
+                early_log(format!("skipped http_poll wrapper (fail-closed): {e}"));
+                pv_log!(
+                    LogCategory::Hook,
+                    LogLevel::Warn,
+                    "pv-loader/early_install",
+                    "skipped http_poll wrapper (fail-closed): {e}"
+                );
+            }
+            Err(e) => return Err(e),
+        }
         if mode == "net-active" {
             match install_pending_delete_hook(base, prof) {
                 Ok((page, tramp)) => {
@@ -3290,5 +3531,43 @@ mod tests {
 
         std::env::remove_var("PV_CONFIG");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extracts_http_poll_meta_and_rewrites_body_in_place() {
+        let url = b"https://discord.com/api/v9/channels/123/messages?limit=50";
+        let method = b"GET";
+        let mut fut = [0usize; 60]; // 480 bytes
+        // Place method at offset 160 (word 20) and URL at offset 272 (word 34).
+        fut[20] = method.as_ptr() as usize;
+        fut[21] = method.len();
+        fut[34] = url.as_ptr() as usize;
+        fut[35] = url.len();
+
+        let (m, u) = unsafe { extract_http_poll_meta(fut.as_ptr() as usize) }
+            .expect("should extract method and url");
+        assert_eq!(m, HttpMethod::Get);
+        assert_eq!(u, std::str::from_utf8(url).unwrap());
+
+        let mut buf = vec![0u8; 64];
+        let orig = b"{\"ok\":true}";
+        buf[..orig.len()].copy_from_slice(orig);
+        let mut sret = [0usize; 60]; // 480 bytes
+        sret[416 / 8] = buf.capacity();
+        sret[424 / 8] = buf.as_mut_ptr() as usize;
+        sret[432 / 8] = orig.len();
+
+        let new_body = b"{\"ok\":false,\"extra\":1}";
+        let tag = unsafe {
+            rewrite_http_poll_body(
+                sret.as_mut_ptr() as usize,
+                buf.capacity(),
+                buf.as_mut_ptr() as usize,
+                new_body,
+            )
+        };
+        assert_eq!(tag, " [resp-rewritten]");
+        assert_eq!(sret[432 / 8], new_body.len());
+        assert_eq!(&buf[..new_body.len()], new_body);
     }
 }
