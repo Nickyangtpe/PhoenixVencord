@@ -39,6 +39,9 @@ type Bool = i32;
 const CREATE_SUSPENDED: u32 = 0x0000_0004;
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x0008_0000;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const PROC_THREAD_ATTRIBUTE_PARENT_PROCESS: usize = 0x0002_0000;
 const MEM_COMMIT: u32 = 0x0000_1000;
 const MEM_RESERVE: u32 = 0x0000_2000;
 const PAGE_READWRITE: u32 = 0x0000_0004;
@@ -91,6 +94,12 @@ impl Default for StartupInfoW {
 }
 
 #[repr(C)]
+struct StartupInfoExW {
+    startup_info: StartupInfoW,
+    lp_attribute_list: *mut c_void,
+}
+
+#[repr(C)]
 struct ProcessInformation {
     h_process: Handle,
     h_thread: Handle,
@@ -134,6 +143,22 @@ extern "system" {
     fn GetModuleHandleW(lp_module_name: *const u16) -> Handle;
     fn GetProcAddress(h_module: Handle, lp_proc_name: *const u8) -> *mut c_void;
     fn GetLastError() -> u32;
+    fn InitializeProcThreadAttributeList(
+        lp_attribute_list: *mut c_void,
+        dw_attribute_count: u32,
+        dw_flags: u32,
+        lp_size: *mut usize,
+    ) -> Bool;
+    fn UpdateProcThreadAttribute(
+        lp_attribute_list: *mut c_void,
+        dw_flags: u32,
+        attribute: usize,
+        lp_value: *const c_void,
+        cb_size: usize,
+        lp_previous_value: *mut c_void,
+        lp_return_size: *mut usize,
+    ) -> Bool;
+    fn DeleteProcThreadAttributeList(lp_attribute_list: *mut c_void);
 }
 
 fn path_stack(exe: &std::path::Path) -> Vec<String> {
@@ -1120,7 +1145,102 @@ fn run_crash_watcher(pid: u32, log_path: Option<PathBuf>) -> i32 {
     0
 }
 
-fn spawn_crash_watcher(pid: u32) {
+fn spawn_with_parent_process(
+    exe: &Path,
+    pid: u32,
+    log_path: &Path,
+    parent_handle: Handle,
+) -> Result<u32, String> {
+    if parent_handle.is_null() {
+        return Err("null parent handle".into());
+    }
+    let exe_str = exe.to_string_lossy();
+    let log_str = log_path.to_string_lossy();
+    let cmdline = format!("\"{exe_str}\" --crash-watch {pid} \"{log_str}\"");
+    let exe_wide: Vec<u16> = exe.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let mut cmdline_wide: Vec<u16> = cmdline.encode_utf16().chain(std::iter::once(0)).collect();
+
+    let mut attr_size: usize = 0;
+    unsafe {
+        InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut attr_size);
+    }
+    if attr_size == 0 {
+        return Err(format!(
+            "InitializeProcThreadAttributeList(size) failed: {}",
+            last_error("InitializeProcThreadAttributeList")
+        ));
+    }
+    let mut attr_buf = vec![0u64; (attr_size + 7) / 8];
+    let attr_list = attr_buf.as_mut_ptr() as *mut c_void;
+    if unsafe { InitializeProcThreadAttributeList(attr_list, 1, 0, &mut attr_size) } == 0 {
+        return Err(format!(
+            "InitializeProcThreadAttributeList failed: {}",
+            last_error("InitializeProcThreadAttributeList")
+        ));
+    }
+
+    let parent_val = parent_handle;
+    let upd_ok = unsafe {
+        UpdateProcThreadAttribute(
+            attr_list,
+            0,
+            PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,
+            (&parent_val as *const Handle) as *const c_void,
+            std::mem::size_of::<Handle>(),
+            null_mut(),
+            null_mut(),
+        )
+    };
+    if upd_ok == 0 {
+        let err = last_error("UpdateProcThreadAttribute");
+        unsafe { DeleteProcThreadAttributeList(attr_list) };
+        return Err(format!("UpdateProcThreadAttribute failed: {err}"));
+    }
+
+    let mut si_ex = StartupInfoExW {
+        startup_info: StartupInfoW {
+            cb: std::mem::size_of::<StartupInfoExW>() as u32,
+            ..StartupInfoW::default()
+        },
+        lp_attribute_list: attr_list,
+    };
+    let mut pi = ProcessInformation {
+        h_process: null_mut(),
+        h_thread: null_mut(),
+        dw_process_id: 0,
+        dw_thread_id: 0,
+    };
+
+    let ok = unsafe {
+        CreateProcessW(
+            exe_wide.as_ptr(),
+            cmdline_wide.as_mut_ptr(),
+            null_mut(),
+            null_mut(),
+            0,
+            CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | EXTENDED_STARTUPINFO_PRESENT,
+            null_mut(),
+            null_mut(),
+            (&mut si_ex as *mut StartupInfoExW) as *mut StartupInfoW,
+            &mut pi,
+        )
+    };
+    unsafe { DeleteProcThreadAttributeList(attr_list) };
+    if ok == 0 {
+        return Err(format!(
+            "CreateProcessW(parent=target) failed: {}",
+            last_error("CreateProcessW")
+        ));
+    }
+    let child_pid = pi.dw_process_id;
+    unsafe {
+        CloseHandle(pi.h_thread);
+        CloseHandle(pi.h_process);
+    }
+    Ok(child_pid)
+}
+
+fn spawn_crash_watcher(pid: u32, parent_handle: Handle) {
     if env::var_os("PV_NO_CRASH_WATCH").is_some() {
         pv_log!(
             LogCategory::Inject,
@@ -1138,6 +1258,26 @@ fn spawn_crash_watcher(pid: u32) {
             .unwrap_or_else(|| Path::new("."))
             .join("pv-crash.log")
     });
+    match spawn_with_parent_process(&exe, pid, &log_path, parent_handle) {
+        Ok(child_pid) => {
+            pv_log!(
+                LogCategory::Crash,
+                LogLevel::Info,
+                "pv-inject/main",
+                "spawned crash watcher pid={child_pid} (parent={pid}) log={}",
+                log_path.display()
+            );
+            return;
+        }
+        Err(e) => {
+            pv_log!(
+                LogCategory::Crash,
+                LogLevel::Warn,
+                "pv-inject/main",
+                "parent-attributed crash watcher spawn failed ({e}); falling back to normal spawn"
+            );
+        }
+    }
     let mut cmd = Command::new(exe);
     cmd.arg("--crash-watch")
         .arg(pid.to_string())
@@ -1463,7 +1603,7 @@ pub(crate) fn run_windows_main() {
         pi.dw_process_id,
         pi.dw_thread_id
     );
-    spawn_crash_watcher(pi.dw_process_id);
+    spawn_crash_watcher(pi.dw_process_id, pi.h_process);
     unsafe {
         CloseHandle(pi.h_thread);
         CloseHandle(pi.h_process);
