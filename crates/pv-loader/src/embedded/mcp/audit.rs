@@ -17,6 +17,71 @@ const MAX_PREVIEW_CHARS: usize = 600;
 
 static DIR_OVERRIDE: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 static FILE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static AUDIT_TX: OnceLock<std::sync::mpsc::SyncSender<AuditCmd>> = OnceLock::new();
+static AUDIT_DROPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+enum AuditCmd {
+    Write { path: PathBuf, line: String },
+    Flush(std::sync::mpsc::SyncSender<()>),
+}
+
+fn audit_writer_tx() -> &'static std::sync::mpsc::SyncSender<AuditCmd> {
+    AUDIT_TX.get_or_init(|| {
+        const AUDIT_QUEUE_CAP: usize = 1024;
+        let (tx, rx) = std::sync::mpsc::sync_channel::<AuditCmd>(AUDIT_QUEUE_CAP);
+        let _ = std::thread::Builder::new()
+            .name("pv-mcp-audit-writer".into())
+            .spawn(move || loop {
+                match rx.recv() {
+                    Ok(AuditCmd::Write { path, line }) => {
+                        write_audit_line(&path, &line);
+                    }
+                    Ok(AuditCmd::Flush(ack)) => {
+                        let _ = ack.send(());
+                    }
+                    Err(_) => break,
+                }
+            });
+        tx
+    })
+}
+
+fn write_audit_line(path: &PathBuf, line: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _guard = file_lock().lock();
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.len() > MAX_AUDIT_FILE_BYTES {
+            let backup = PathBuf::from(format!("{}.1", path.display()));
+            let _ = std::fs::remove_file(&backup);
+            let _ = std::fs::rename(path, &backup);
+        }
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
+/// Waits until all previously queued async audit writes have completed.
+pub fn flush() {
+    if let Some(tx) = AUDIT_TX.get() {
+        let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+        if tx.send(AuditCmd::Flush(ack_tx)).is_ok() {
+            let _ = ack_rx.recv();
+        }
+    }
+}
+
+/// Total number of async audit lines dropped because the bounded queue was full.
+#[allow(dead_code)]
+pub fn dropped_count() -> u64 {
+    AUDIT_DROPPED.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 fn dir_override() -> &'static Mutex<Option<PathBuf>> {
     DIR_OVERRIDE.get_or_init(|| Mutex::new(None))
@@ -66,13 +131,8 @@ pub fn preview_args(args: &Value) -> Value {
     redact::redact_value(&Value::Object(out))
 }
 
-/// Appends one redacted entry `{ts, event, ...fields}` (sorted keys, compact
-/// UTF-8 JSON) to the JSONL file.
-pub fn append(event: &str, fields: &Map<String, Value>) {
-    let path = audit_path();
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
+/// Formats one redacted entry `{ts, event, ...fields}` (sorted keys, compact UTF-8 JSONL).
+fn format_audit_line(event: &str, fields: &Map<String, Value>) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -96,22 +156,29 @@ pub fn append(event: &str, fields: &Map<String, Value>) {
         line.push_str(&serde_json::to_string(&entry[*k]).unwrap_or_else(|_| "null".to_string()));
     }
     line.push_str("}\n");
+    line
+}
 
-    let _guard = file_lock().lock();
-    if let Ok(meta) = std::fs::metadata(&path) {
-        if meta.len() > MAX_AUDIT_FILE_BYTES {
-            let backup = PathBuf::from(format!("{}.1", path.display()));
-            let _ = std::fs::remove_file(&backup);
-            let _ = std::fs::rename(&path, &backup);
-        }
-    }
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = file.write_all(line.as_bytes());
+/// Appends one redacted entry `{ts, event, ...fields}` synchronously to the JSONL file.
+pub fn append(event: &str, fields: &Map<String, Value>) {
+    let path = audit_path();
+    let line = format_audit_line(event, fields);
+    write_audit_line(&path, &line);
+}
+
+/// Enqueues one redacted entry for asynchronous writing on the bounded audit
+/// writer thread so callers holding `McpState` never block on disk I/O.
+pub fn append_async(event: &str, fields: &Map<String, Value>) {
+    let path = audit_path();
+    let line = format_audit_line(event, fields);
+    if audit_writer_tx().try_send(AuditCmd::Write { path, line }).is_err() {
+        AUDIT_DROPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
 /// Removes the durable audit file (used by the "Clear Audit Log" button).
 pub fn clear() -> std::io::Result<()> {
+    flush();
     let _guard = file_lock().lock();
     match std::fs::remove_file(audit_path()) {
         Ok(()) => Ok(()),
@@ -123,6 +190,7 @@ pub fn clear() -> std::io::Result<()> {
 /// Returns up to `limit` most recent entries in chronological order (oldest
 /// first, newest last, matching `AuditLogger.tail`).
 pub fn tail(limit: usize) -> Vec<Value> {
+    flush();
     let path = audit_path();
     let limit = limit.clamp(1, 500);
     let text = {

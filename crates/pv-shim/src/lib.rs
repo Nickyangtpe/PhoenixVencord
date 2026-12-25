@@ -2157,6 +2157,11 @@ pub fn run_shim_for_exe(exe: &Path, args: &[String]) -> Result<(), String> {
     }
 }
 
+#[cfg(not(windows))]
+pub fn show_error_dialog(message: &str) {
+    eprintln!("PhoenixVencord: {message}");
+}
+
 #[cfg(windows)]
 pub fn show_error_dialog(message: &str) {
     use std::os::windows::ffi::OsStrExt;

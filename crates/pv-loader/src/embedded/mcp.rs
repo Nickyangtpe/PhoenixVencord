@@ -513,7 +513,7 @@ impl McpState {
             fields: map.clone(),
         });
         if audit_file_active() {
-            audit::append(event, &map);
+            audit::append_async(event, &map);
         }
     }
 

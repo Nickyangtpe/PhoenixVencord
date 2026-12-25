@@ -342,6 +342,140 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
     super::plugins_modal::build_plugin_modal_layer(b)
 }
 
+struct PluginFilterCache {
+    query: String,
+    filter: u8,
+    tag_filter: u8,
+    plugin_count: usize,
+    // Fingerprint of enabled + favorite + modified flags so toggles invalidate immediately.
+    state_hash: u64,
+    optional: Vec<(usize, bool, bool)>,
+    required: Vec<(usize, bool, bool)>,
+}
+
+static PLUGIN_FILTER_CACHE: Mutex<Option<PluginFilterCache>> = Mutex::new(None);
+
+fn hash_plugin_state(plugins: &[Box<dyn pv_core::Plugin>], config: &pv_core::Config) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for p in plugins {
+        let meta = p.meta();
+        meta.id.hash(&mut hasher);
+        config.is_enabled(meta.id, meta.required).hash(&mut hasher);
+        is_plugin_favorite(config, meta.id).hash(&mut hasher);
+        config
+            .plugins
+            .get(meta.id)
+            .is_some_and(|e| e.settings.keys().any(|k| k != "isFavorite"))
+            .hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn filter_key(filter: PluginFilter) -> u8 {
+    match filter {
+        PluginFilter::All => 0,
+        PluginFilter::Favorites => 1,
+        PluginFilter::Enabled => 2,
+        PluginFilter::Disabled => 3,
+    }
+}
+
+fn tag_filter_key(tag_filter: PluginTagFilter) -> u8 {
+    match tag_filter {
+        PluginTagFilter::All => 0,
+        PluginTagFilter::HasSettings => 1,
+        PluginTagFilter::Required => 2,
+        PluginTagFilter::Optional => 3,
+        PluginTagFilter::Modified => 4,
+    }
+}
+
+fn cached_filtered_plugin_indices(
+    plugins: &[Box<dyn pv_core::Plugin>],
+    config_snap: &pv_core::Config,
+    filter: PluginFilter,
+    tag_filter: PluginTagFilter,
+    search_query_lower: &str,
+) -> (Vec<(usize, bool, bool)>, Vec<(usize, bool, bool)>) {
+    let f_key = filter_key(filter);
+    let t_key = tag_filter_key(tag_filter);
+    let state_hash = hash_plugin_state(plugins, config_snap);
+    if let Ok(guard) = PLUGIN_FILTER_CACHE.lock() {
+        if let Some(c) = guard.as_ref() {
+            if c.plugin_count == plugins.len()
+                && c.filter == f_key
+                && c.tag_filter == t_key
+                && c.state_hash == state_hash
+                && c.query == search_query_lower
+            {
+                return (c.optional.clone(), c.required.clone());
+            }
+        }
+    }
+
+    let mut optional_entries = Vec::new();
+    let mut required_entries = Vec::new();
+    for (idx, plugin) in plugins.iter().enumerate() {
+        let meta = plugin.meta();
+        let enabled = config_snap.is_enabled(meta.id, meta.required);
+        let is_fav = is_plugin_favorite(config_snap, meta.id);
+        match filter {
+            PluginFilter::Favorites if !is_fav => continue,
+            PluginFilter::Enabled if !enabled => continue,
+            PluginFilter::Disabled if enabled => continue,
+            _ => {}
+        }
+        match tag_filter {
+            PluginTagFilter::HasSettings if meta.settings.is_empty() => continue,
+            PluginTagFilter::Required if !meta.required => continue,
+            PluginTagFilter::Optional if meta.required => continue,
+            PluginTagFilter::Modified => {
+                let has_custom = config_snap
+                    .plugins
+                    .get(meta.id)
+                    .is_some_and(|p| p.settings.keys().any(|k| k != "isFavorite"));
+                if !has_custom {
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        if !plugin_matches_query(meta, search_query_lower) {
+            continue;
+        }
+        if meta.required {
+            required_entries.push((is_fav, meta.name, idx, enabled));
+        } else {
+            optional_entries.push((is_fav, meta.name, idx, enabled));
+        }
+    }
+    optional_entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+    required_entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+
+    let optional: Vec<(usize, bool, bool)> = optional_entries
+        .into_iter()
+        .map(|(is_fav, _, idx, enabled)| (idx, is_fav, enabled))
+        .collect();
+    let required: Vec<(usize, bool, bool)> = required_entries
+        .into_iter()
+        .map(|(is_fav, _, idx, enabled)| (idx, is_fav, enabled))
+        .collect();
+
+    if let Ok(mut guard) = PLUGIN_FILTER_CACHE.lock() {
+        *guard = Some(PluginFilterCache {
+            query: search_query_lower.to_string(),
+            filter: f_key,
+            tag_filter: t_key,
+            plugin_count: plugins.len(),
+            state_hash,
+            optional: optional.clone(),
+            required: required.clone(),
+        });
+    }
+    (optional, required)
+}
+
 unsafe fn build_plugin_grid_rows(b: &Builders, cards: Vec<AnySlot>) -> Vec<AnySlot> {
     let mut grid_rows = Vec::new();
     let mut iter = cards.into_iter();
@@ -741,56 +875,26 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
     };
 
     // 4. Split plugins into optional & required, sorted alphabetically like upstream index.tsx
-    //    with favorites floated to the top.
-    let mut optional_entries = Vec::new();
-    let mut required_entries = Vec::new();
-    for (idx, plugin) in plugins.iter().enumerate() {
-        let meta = plugin.meta();
-        let enabled = config_snap.is_enabled(meta.id, meta.required);
-        let is_fav = is_plugin_favorite(&config_snap, meta.id);
-        match filter {
-            PluginFilter::Favorites if !is_fav => continue,
-            PluginFilter::Enabled if !enabled => continue,
-            PluginFilter::Disabled if enabled => continue,
-            _ => {}
-        }
-        match tag_filter {
-            PluginTagFilter::HasSettings if meta.settings.is_empty() => continue,
-            PluginTagFilter::Required if !meta.required => continue,
-            PluginTagFilter::Optional if meta.required => continue,
-            PluginTagFilter::Modified => {
-                let has_custom = config_snap
-                    .plugins
-                    .get(meta.id)
-                    .is_some_and(|p| p.settings.keys().any(|k| k != "isFavorite"));
-                if !has_custom {
-                    continue;
-                }
-            }
-            _ => {}
-        }
-        if !plugin_matches_query(meta, &search_query_lower) {
-            continue;
-        }
-        if meta.required {
-            required_entries.push((is_fav, meta.name, idx, plugin, enabled));
-        } else {
-            optional_entries.push((is_fav, meta.name, idx, plugin, enabled));
-        }
-    }
-    optional_entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
-    required_entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+    //    with favorites floated to the top. Reuse the cached sorted indices when inputs
+    //    (query, filter, tag_filter, plugin count, config version) have not changed.
+    let (optional_order, required_order) = cached_filtered_plugin_indices(
+        plugins,
+        &config_snap,
+        filter,
+        tag_filter,
+        &search_query_lower,
+    );
 
-    let optional_cards: Vec<AnySlot> = optional_entries
+    let optional_cards: Vec<AnySlot> = optional_order
         .into_iter()
-        .map(|(is_fav, _, idx, plugin, enabled)| {
-            build_plugin_card(b, idx, plugin.as_ref(), enabled, false, is_fav)
+        .map(|(idx, is_fav, enabled)| {
+            build_plugin_card(b, idx, plugins[idx].as_ref(), enabled, false, is_fav)
         })
         .collect();
-    let required_cards: Vec<AnySlot> = required_entries
+    let required_cards: Vec<AnySlot> = required_order
         .into_iter()
-        .map(|(is_fav, _, idx, plugin, enabled)| {
-            build_plugin_card(b, idx, plugin.as_ref(), enabled, true, is_fav)
+        .map(|(idx, is_fav, enabled)| {
+            build_plugin_card(b, idx, plugins[idx].as_ref(), enabled, true, is_fav)
         })
         .collect();
 
