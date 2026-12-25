@@ -62,6 +62,15 @@ fn walk_for_rc(dir: &Path, depth: usize) -> Result<Vec<PathBuf>, std::io::Error>
 
 fn find_pv_ico() -> Option<PathBuf> {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
+    let resources_ico = manifest_dir
+        .join("..")
+        .join("..")
+        .join("resources")
+        .join("icons")
+        .join("phoenixvencord.ico");
+    if resources_ico.is_file() {
+        return Some(resources_ico);
+    }
     let local_ico = manifest_dir.join("icon.ico");
     if local_ico.is_file() {
         return Some(local_ico);
@@ -121,6 +130,7 @@ fn generate_embedded_bundle(out_dir: &Path) {
 }
 
 fn main() {
+    println!("cargo:rerun-if-changed=../../resources/icons/phoenixvencord.ico");
     println!("cargo:rerun-if-changed=icon.ico");
     println!("cargo:rerun-if-changed=../../local/icon.ico");
     println!("cargo:rerun-if-changed=build.rs");

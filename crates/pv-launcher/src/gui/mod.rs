@@ -19,8 +19,10 @@ mod log_store;
 mod theme;
 
 use crate::{
-    default_discord_dir, default_installed_dir, discover_phoenix_under, install_installed_edition,
-    is_allowed_phoenix_exe, is_isolated_local_exe, restore_non_phoenix_default, uninstall_bundle,
+    create_isolated_copy, default_discord_dir, default_installed_dir, delete_isolated_copy,
+    discover_phoenix_under, install_installed_edition, is_allowed_phoenix_exe, is_dir_empty,
+    is_isolated_local_exe, load_registered_isolated_paths, resolve_isolated_root,
+    restore_non_phoenix_default, uninstall_bundle,
 };
 use gfx::{Canvas, GdiPlus, RectF, ALIGN_CENTER, ALIGN_FAR, ALIGN_NEAR};
 use i18n::Lang;
@@ -30,10 +32,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use theme::{Palette, ThemeSource};
 
-static INTER_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
-static INTER_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/Inter-SemiBold.ttf");
-static ICON_BGRA: &[u8] = include_bytes!("../../assets/icon.bgra");
-static DISCORD_BGRA: &[u8] = include_bytes!("../../assets/discord.bgra");
+static INTER_REGULAR: &[u8] = include_bytes!("../../../../resources/installer/fonts/Inter-Regular.ttf");
+static INTER_SEMIBOLD: &[u8] = include_bytes!("../../../../resources/installer/fonts/Inter-SemiBold.ttf");
+static ICON_BGRA: &[u8] = include_bytes!("../../../../resources/installer/icon.bgra");
+static DISCORD_BGRA: &[u8] = include_bytes!("../../../../resources/installer/discord.bgra");
 
 type Hwnd = *mut c_void;
 type Hinstance = *mut c_void;
@@ -196,6 +198,7 @@ extern "system" {
     fn SetClipboardData(u_format: u32, h_mem: *mut c_void) -> *mut c_void;
     fn GetDpiForWindow(hwnd: Hwnd) -> u32;
     fn GetSystemMetrics(n_index: i32) -> i32;
+    fn SetWindowTextW(hwnd: Hwnd, lp_string: *const u16) -> i32;
     fn DestroyWindow(hwnd: Hwnd) -> i32;
 }
 
@@ -224,11 +227,29 @@ extern "system" {
     fn GetOpenFileNameW(lpofn: *mut OpenFileNameW) -> i32;
 }
 
+#[repr(C)]
+struct BrowseInfoW {
+    hwnd_owner: Hwnd,
+    pidl_root: *mut c_void,
+    psz_display_name: *mut u16,
+    lpsz_title: *const u16,
+    ul_flags: u32,
+    lpfn: *mut c_void,
+    l_param: isize,
+    i_image: i32,
+}
+
+const BIF_RETURNONLYFSDIRS: u32 = 0x0000_0001;
+const BIF_NEWDIALOGSTYLE: u32 = 0x0000_0040;
+const BIF_EDITBOX: u32 = 0x0000_0010;
+
 #[link(name = "shell32")]
 extern "system" {
     fn DragAcceptFiles(hwnd: Hwnd, f_accept: i32);
     fn DragQueryFileW(hdrop: *mut c_void, i_file: u32, lpsz_file: *mut u16, cch: u32) -> u32;
     fn DragFinish(hdrop: *mut c_void);
+    fn SHBrowseForFolderW(lpbi: *mut BrowseInfoW) -> *mut c_void;
+    fn SHGetPathFromIDListW(pidl: *mut c_void, psz_path: *mut u16) -> i32;
     fn ShellExecuteW(
         hwnd: Hwnd,
         lp_operation: *const u16,
@@ -237,6 +258,11 @@ extern "system" {
         lp_directory: *const u16,
         n_show_cmd: i32,
     ) -> isize;
+}
+
+#[link(name = "ole32")]
+extern "system" {
+    fn CoTaskMemFree(pv: *mut c_void);
 }
 
 #[link(name = "kernel32")]
@@ -306,12 +332,15 @@ struct InstallEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum HitId {
     ThemeSwitcher,
+    LangSwitcher,
     NoticeToggle,
     AddCustom,
     Refresh,
     InstallRow(usize),
     ActionPrimary,
     ActionUninstall,
+    ActionCreateIsolated,
+    ActionDeleteIsolated,
     ActionLaunch,
     FooterRepo,
     FooterSupport,
@@ -324,6 +353,9 @@ enum HitId {
     DialogConfirmClose,
     DialogUninstallRestore,
     DialogUninstallKeepPhoenix,
+    DialogCreateIsoDefault,
+    DialogCreateIsoCustom,
+    DialogDeleteIsolatedConfirm,
     DialogCancel,
     DialogCopyError,
 }
@@ -332,6 +364,7 @@ enum HitId {
 enum PendingOp {
     Install,
     Uninstall { restore_non_phoenix: bool },
+    DeleteIsolated,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -339,6 +372,8 @@ enum DialogKind {
     Info,
     ConfirmCloseDiscord,
     ConfirmRestoreNonPhoenix,
+    ConfirmCreateIsolated,
+    ConfirmDeleteIsolated,
 }
 
 struct HitBox {
@@ -407,6 +442,24 @@ fn is_exe_installed_in_dest(dest: &Path) -> bool {
 
 fn discover_local_installs() -> Vec<PathBuf> {
     let mut out = Vec::new();
+    // 1. Scan %LOCALAPPDATA%\PhoenixVencord\isolated\ (default isolated copies)
+    if let Some(installed_root) = default_installed_dir() {
+        let iso_root = installed_root.join("isolated");
+        for ins in discover_phoenix_under(&iso_root) {
+            if is_isolated_local_exe(&ins.exe) && !out.contains(&ins.exe) {
+                out.push(ins.exe);
+            }
+        }
+    }
+    // 2. Scan user-chosen custom isolated folders recorded in isolated-paths.txt
+    for root in load_registered_isolated_paths() {
+        for ins in discover_phoenix_under(&root) {
+            if is_isolated_local_exe(&ins.exe) && !out.contains(&ins.exe) {
+                out.push(ins.exe);
+            }
+        }
+    }
+    // 3. Scan nearby PhoenixVencord\local\ test workspace folders
     let Ok(exe) = std::env::current_exe() else {
         return out;
     };
@@ -484,8 +537,8 @@ fn query_running_exes() -> Vec<String> {
 
 impl AppState {
     fn new() -> Self {
-        let gdi = GdiPlus::init(INTER_REGULAR, INTER_SEMIBOLD, ICON_BGRA, DISCORD_BGRA);
         let lang = Lang::detect();
+        let gdi = GdiPlus::init(lang, INTER_REGULAR, INTER_SEMIBOLD, ICON_BGRA, DISCORD_BGRA);
         let mut s = Self {
             gdi,
             lang,
@@ -787,7 +840,300 @@ impl AppState {
         });
     }
 
+    fn browse_empty_folder(&self, hwnd: Hwnd) -> Option<PathBuf> {
+        let mut display_buf = [0u16; 260];
+        let mut path_buf = [0u16; 1024];
+        let title = wide(self.lang.browse_isolated_folder_title());
+        let mut bi = BrowseInfoW {
+            hwnd_owner: hwnd,
+            pidl_root: std::ptr::null_mut(),
+            psz_display_name: display_buf.as_mut_ptr(),
+            lpsz_title: title.as_ptr(),
+            ul_flags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX,
+            lpfn: std::ptr::null_mut(),
+            l_param: 0,
+            i_image: 0,
+        };
+        let pidl = unsafe { SHBrowseForFolderW(&mut bi) };
+        if pidl.is_null() {
+            return None;
+        }
+        let ok = unsafe { SHGetPathFromIDListW(pidl, path_buf.as_mut_ptr()) } != 0;
+        unsafe { CoTaskMemFree(pidl) };
+        if !ok {
+            return None;
+        }
+        let end = path_buf.iter().position(|&c| c == 0).unwrap_or(path_buf.len());
+        Some(PathBuf::from(String::from_utf16_lossy(&path_buf[..end])))
+    }
+
+    fn request_create_isolated(&mut self, _hwnd: Hwnd) {
+        if self.busy() {
+            return;
+        }
+        let Some(entry) = self.installs.get(self.selected).cloned() else {
+            self.dialog = Some(DialogState {
+                title: self.lang.err_no_install_title().into(),
+                message: self.lang.err_no_install_msg().into(),
+                details: String::new(),
+                is_error: true,
+                is_success: false,
+                kind: DialogKind::Info,
+                pending_op: None,
+            });
+            return;
+        };
+        let default_hint = default_installed_dir()
+            .map(|root| {
+                let ver_tag = entry
+                    .exe
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .and_then(|n| n.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("phoenix-isolated");
+                root.join("isolated").join(ver_tag).display().to_string()
+            })
+            .unwrap_or_default();
+        self.dialog = Some(DialogState {
+            title: self.lang.dlg_create_isolated_title().into(),
+            message: self.lang.dlg_create_isolated_msg().into(),
+            details: default_hint,
+            is_error: false,
+            is_success: false,
+            kind: DialogKind::ConfirmCreateIsolated,
+            pending_op: None,
+        });
+    }
+
+    fn start_create_isolated(&mut self, hwnd: Hwnd, custom_folder: bool) {
+        if self.busy() {
+            return;
+        }
+        let Some(entry) = self.installs.get(self.selected).cloned() else {
+            self.dialog = Some(DialogState {
+                title: self.lang.err_no_install_title().into(),
+                message: self.lang.err_no_install_msg().into(),
+                details: String::new(),
+                is_error: true,
+                is_success: false,
+                kind: DialogKind::Info,
+                pending_op: None,
+            });
+            return;
+        };
+        let iso_dest = if custom_folder {
+            let Some(picked) = self.browse_empty_folder(hwnd) else {
+                return;
+            };
+            picked
+        } else {
+            let Some(installed_root) = default_installed_dir() else {
+                self.show_toast("LOCALAPPDATA is not set");
+                return;
+            };
+            let ver_tag = entry
+                .exe
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("phoenix-isolated");
+            let mut candidate = installed_root.join("isolated").join(ver_tag);
+            if !is_dir_empty(&candidate).unwrap_or(false) {
+                for idx in 2..=99 {
+                    let next = installed_root
+                        .join("isolated")
+                        .join(format!("{ver_tag}-{idx}"));
+                    if is_dir_empty(&next).unwrap_or(false) {
+                        candidate = next;
+                        break;
+                    }
+                }
+            }
+            candidate
+        };
+        match is_dir_empty(&iso_dest) {
+            Ok(true) => {}
+            Ok(false) => {
+                self.dialog = Some(DialogState {
+                    title: self.lang.err_dir_not_empty_title().into(),
+                    message: self.lang.err_dir_not_empty_msg().into(),
+                    details: iso_dest.display().to_string(),
+                    is_error: true,
+                    is_success: false,
+                    kind: DialogKind::Info,
+                    pending_op: None,
+                });
+                return;
+            }
+            Err(e) => {
+                self.dialog = Some(DialogState {
+                    title: self.lang.err_dir_not_empty_title().into(),
+                    message: e,
+                    details: iso_dest.display().to_string(),
+                    is_error: true,
+                    is_success: false,
+                    kind: DialogKind::Info,
+                    pending_op: None,
+                });
+                return;
+            }
+        }
+        let src = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .or_else(default_installed_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+
+        let stage = self.lang.stage_isolating().to_string();
+        self.op_log_start = log_store::last_id();
+        self.op_stage = Some(stage.clone());
+        self.op_details_open = false;
+        log_store::push(
+            LogLevel::Info,
+            "isolated",
+            format!("Creating isolated copy from {} -> {}", entry.exe.display(), iso_dest.display()),
+        );
+        let hwnd_addr = hwnd as usize;
+        unsafe { SetTimer(hwnd, TIMER_SPINNER_ID, 33, std::ptr::null()) };
+        std::thread::spawn(move || {
+            let mut report = |msg: &str| {
+                log_store::push(LogLevel::Info, "isolated", msg.to_string());
+                if let Ok(mut slot) = worker_status_slot().lock() {
+                    *slot = msg.to_string();
+                }
+                unsafe { PostMessageW(hwnd_addr as Hwnd, WM_APP_WORKER_STATUS, 0, 0) };
+            };
+            let res = create_isolated_copy(&src, &entry.exe, &iso_dest, &mut report).map(|out| {
+                format!(
+                    "Created isolated Phoenix copy ({} files) at:\n{}\n\nLauncher: {}\nSelect the isolated entry and click Launch to run without modifying official Discord.",
+                    out.files_copied,
+                    out.dest_dir.display(),
+                    out.dest_dir.join("Launch-Isolated.cmd").display()
+                )
+            });
+            if let Ok(mut slot) = worker_done_slot().lock() {
+                *slot = Some(WorkerOutcome { stage, result: res });
+            }
+            unsafe { PostMessageW(hwnd_addr as Hwnd, WM_APP_WORKER_DONE, 0, 0) };
+        });
+    }
+
+    fn request_delete_isolated(&mut self, _hwnd: Hwnd) {
+        if self.busy() {
+            return;
+        }
+        let Some(entry) = self.installs.get(self.selected).cloned() else {
+            return;
+        };
+        let Some(root) = resolve_isolated_root(&entry.exe) else {
+            return;
+        };
+        self.dialog = Some(DialogState {
+            title: self.lang.dlg_delete_isolated_title().into(),
+            message: self.lang.dlg_delete_isolated_msg().into(),
+            details: root.display().to_string(),
+            is_error: false,
+            is_success: false,
+            kind: DialogKind::ConfirmDeleteIsolated,
+            pending_op: None,
+        });
+    }
+
+    fn proceed_delete_isolated(&mut self, hwnd: Hwnd) {
+        let Some(entry) = self.installs.get(self.selected).cloned() else {
+            return;
+        };
+        let key = entry.exe.to_string_lossy().to_ascii_lowercase();
+        let is_running = query_running_exes().iter().any(|r| r == &key);
+        if is_running {
+            self.dialog = Some(DialogState {
+                title: self.lang.dlg_close_discord_title().into(),
+                message: self.lang.dlg_close_discord_uninstall_msg().into(),
+                details: String::new(),
+                is_error: false,
+                is_success: false,
+                kind: DialogKind::ConfirmCloseDiscord,
+                pending_op: Some(PendingOp::DeleteIsolated),
+            });
+            return;
+        }
+        self.start_delete_isolated(hwnd);
+    }
+
+    fn start_delete_isolated(&mut self, hwnd: Hwnd) {
+        if self.busy() {
+            return;
+        }
+        let Some(entry) = self.installs.get(self.selected).cloned() else {
+            return;
+        };
+        let stage = self.lang.stage_deleting_isolated().to_string();
+        self.op_log_start = log_store::last_id();
+        self.op_stage = Some(stage.clone());
+        log_store::push(
+            LogLevel::Info,
+            "isolated",
+            format!("Deleting isolated copy for {}", entry.exe.display()),
+        );
+        let exe_path = entry.exe.clone();
+        let hwnd_addr = hwnd as usize;
+        unsafe { SetTimer(hwnd, TIMER_SPINNER_ID, 33, std::ptr::null()) };
+        std::thread::spawn(move || {
+            let res = delete_isolated_copy(&exe_path)
+                .map(|root| format!("Deleted isolated Phoenix folder:\n{}", root.display()));
+            if let Ok(mut slot) = worker_done_slot().lock() {
+                *slot = Some(WorkerOutcome { stage, result: res });
+            }
+            unsafe { PostMessageW(hwnd_addr as Hwnd, WM_APP_WORKER_DONE, 0, 0) };
+        });
+    }
+
     fn launch_selected(&mut self) {
+        if let Some(entry) = self.installs.get(self.selected).cloned() {
+            if entry.is_local {
+                // Isolated copy: look for Launch-Isolated.cmd in parent or grandparent
+                let iso_cmd = entry
+                    .exe
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .map(|p| p.join("Launch-Isolated.cmd"))
+                    .filter(|p| p.is_file());
+                if let Some(cmd) = iso_cmd {
+                    let work_dir = cmd.parent().unwrap_or_else(|| Path::new("."));
+                    match std::process::Command::new("cmd.exe")
+                        .arg("/C")
+                        .arg(&cmd)
+                        .current_dir(work_dir)
+                        .spawn()
+                    {
+                        Ok(child) => {
+                            log_store::push(
+                                LogLevel::Info,
+                                "launch",
+                                format!("Launched isolated Phoenix (pid {})", child.id()),
+                            );
+                            self.show_toast(format!("Launched isolated Phoenix (pid {})", child.id()));
+                            return;
+                        }
+                        Err(e) => {
+                            log_store::push(LogLevel::Error, "launch", format!("Isolated launch failed: {e}"));
+                            self.dialog = Some(DialogState {
+                                title: self.lang.err_launch_title().into(),
+                                message: self.lang.err_launch_msg().into(),
+                                details: e.to_string(),
+                                is_error: true,
+                                is_success: false,
+                                kind: DialogKind::Info,
+                                pending_op: None,
+                            });
+                            return;
+                        }
+                    }
+                }
+            }
+        }
         let Some(dest) = default_installed_dir() else {
             self.show_toast("LOCALAPPDATA is not set");
             return;
@@ -907,9 +1253,10 @@ impl AppState {
             return;
         };
         let font_family = gdi.font_family();
+        let cjk_font_family = gdi.cjk_font_family();
         let icon_bmp = gdi.icon_bmp;
         let discord_bmp = gdi.discord_bmp;
-        let Some(canvas) = Canvas::from_hdc(hdc, font_family) else {
+        let Some(canvas) = Canvas::from_hdc(hdc, font_family, cjk_font_family) else {
             return;
         };
         let w = self.width;
@@ -932,9 +1279,13 @@ impl AppState {
         let title_text = lang.window_title();
         let badge_text = lang.unofficial_badge();
         let badge_w = (canvas.measure_text_width(badge_text, 11.0, true) + 22.0).max(96.0);
+        let lang_lbl = lang.short_label();
+        let lang_w = (canvas.measure_text_width(lang_lbl, 12.0, true) + 20.0).max(46.0);
+        let right_controls_w = 34.0 + 8.0 + lang_w + 12.0;
+
         canvas.draw_text(
             title_text,
-            RectF::new(title_x, y - 2.0, content_w - icon_sz - badge_w - 60.0, 40.0),
+            RectF::new(title_x, y - 2.0, content_w - icon_sz - badge_w - right_controls_w - 20.0, 40.0),
             32.0,
             true,
             p.purple,
@@ -944,7 +1295,7 @@ impl AppState {
         );
 
         let title_w = canvas.measure_text_width(title_text, 32.0, true);
-        let badge_x = (title_x + title_w + 12.0).min(w - pad_x - badge_w - 46.0);
+        let badge_x = (title_x + title_w + 12.0).min(w - pad_x - badge_w - right_controls_w);
         let badge_rc = RectF::new(badge_x, y + 6.0, badge_w, 24.0);
         canvas.fill_round_rect(badge_rc, 6.0, p.bg_red);
         canvas.stroke_round_rect(badge_rc, 6.0, p.red.with_alpha(0.55), 1.0);
@@ -975,7 +1326,7 @@ impl AppState {
             true,
         );
 
-        // Theme switcher button (top-right)
+        // Theme switcher button (top-right) & Language switcher button
         let sw_rc = RectF::new(w - pad_x - 34.0, y + 6.0, 34.0, 34.0);
         let sw_hover = self.is_hovered(&HitId::ThemeSwitcher);
         if sw_hover {
@@ -989,6 +1340,24 @@ impl AppState {
             if sw_hover { p.fg1 } else { p.grey2 },
         );
         self.add_hit(HitId::ThemeSwitcher, sw_rc);
+
+        let lang_rc = RectF::new(sw_rc.x - 8.0 - lang_w, y + 7.0, lang_w, 32.0);
+        let lang_hover = self.is_hovered(&HitId::LangSwitcher);
+        if lang_hover {
+            canvas.fill_round_rect(lang_rc, 8.0, p.bg3);
+        }
+        canvas.stroke_round_rect(lang_rc, 8.0, p.border, 1.0);
+        canvas.draw_text(
+            lang_lbl,
+            lang_rc,
+            12.0,
+            true,
+            if lang_hover { p.fg1 } else { p.grey2 },
+            ALIGN_CENTER,
+            ALIGN_CENTER,
+            true,
+        );
+        self.add_hit(HitId::LangSwitcher, lang_rc);
 
         y += icon_sz + 16.0;
 
@@ -1384,10 +1753,13 @@ impl AppState {
         } else if self.active_tab == 0 && !self.installs.is_empty() {
             let ay = footer_y - 14.0 - 48.0;
             canvas.fill_rect(RectF::new(pad_x, ay - 10.0, content_w, 1.0), p.separator);
-            let sel_installed = self
-                .installs
-                .get(self.selected)
-                .is_some_and(|e| e.is_installed);
+            let sel_entry = self.installs.get(self.selected);
+            let sel_installed = sel_entry.is_some_and(|e| e.is_installed);
+            let sel_local = sel_entry.is_some_and(|e| e.is_local);
+            let sel_deletable_isolated = sel_entry
+                .filter(|e| e.is_local)
+                .and_then(|e| resolve_isolated_root(&e.exe))
+                .is_some();
             let primary_label = if sel_installed {
                 lang.repair_btn()
             } else {
@@ -1423,6 +1795,34 @@ impl AppState {
                     &HitId::ActionUninstall,
                 );
                 ax += un_rc.w + 10.0;
+            }
+            if !sel_local {
+                let iso_lbl = lang.create_isolated_btn();
+                let iso_w = Self::measure_icon_button_w(&canvas, iso_lbl, 130.0);
+                let iso_rc = RectF::new(ax, ay, iso_w, 48.0);
+                self.draw_icon_button(
+                    &canvas,
+                    &p,
+                    iso_rc,
+                    "add",
+                    iso_lbl,
+                    &HitId::ActionCreateIsolated,
+                    false,
+                );
+                ax += iso_rc.w + 10.0;
+            } else if sel_deletable_isolated {
+                let del_lbl = lang.delete_isolated_btn();
+                let del_w = (canvas.measure_text_width(del_lbl, 15.0, true) + 60.0).max(130.0);
+                let del_rc = RectF::new(ax, ay, del_w, 48.0);
+                self.draw_danger_button(
+                    &canvas,
+                    &p,
+                    del_rc,
+                    "delete",
+                    del_lbl,
+                    &HitId::ActionDeleteIsolated,
+                );
+                ax += del_rc.w + 10.0;
             }
             let _ = ax;
             let launch_lbl = lang.launch_btn();
@@ -1551,6 +1951,20 @@ impl AppState {
                         + Self::measure_icon_button_w(&canvas, lang.cancel(), 96.0)
                         + 52.0
                 }
+                DialogKind::ConfirmCreateIsolated => {
+                    Self::measure_filled_button_w(&canvas, lang.use_default_folder_btn(), false, 150.0)
+                        + 10.0
+                        + Self::measure_icon_button_w(&canvas, lang.choose_folder_btn(), 140.0)
+                        + 10.0
+                        + Self::measure_icon_button_w(&canvas, lang.cancel(), 96.0)
+                        + 52.0
+                }
+                DialogKind::ConfirmDeleteIsolated => {
+                    Self::measure_filled_button_w(&canvas, lang.delete_btn(), false, 130.0)
+                        + 10.0
+                        + Self::measure_icon_button_w(&canvas, lang.cancel(), 96.0)
+                        + 52.0
+                }
                 DialogKind::Info => {
                     let ok_w = Self::measure_filled_button_w(&canvas, lang.ok(), false, 100.0);
                     if dlg.details.is_empty() {
@@ -1672,6 +2086,70 @@ impl AppState {
                     let cancel_lbl = lang.cancel();
                     let cancel_w = Self::measure_icon_button_w(&canvas, cancel_lbl, 96.0);
                     let cancel_rc = RectF::new(keep_rc.x + keep_rc.w + 10.0, restore_rc.y, cancel_w, 40.0);
+                    self.draw_icon_button(
+                        &canvas,
+                        &p,
+                        cancel_rc,
+                        "close",
+                        cancel_lbl,
+                        &HitId::DialogCancel,
+                        false,
+                    );
+                }
+                DialogKind::ConfirmCreateIsolated => {
+                    let def_lbl = lang.use_default_folder_btn();
+                    let def_w = Self::measure_filled_button_w(&canvas, def_lbl, false, 150.0);
+                    let def_rc = RectF::new(dx + 26.0, dy + dh - 60.0, def_w, 40.0);
+                    self.draw_filled_button(
+                        &canvas,
+                        &p,
+                        def_rc,
+                        "",
+                        def_lbl,
+                        p.green,
+                        &HitId::DialogCreateIsoDefault,
+                    );
+                    let pick_lbl = lang.choose_folder_btn();
+                    let pick_w = Self::measure_icon_button_w(&canvas, pick_lbl, 140.0);
+                    let pick_rc = RectF::new(def_rc.x + def_rc.w + 10.0, def_rc.y, pick_w, 40.0);
+                    self.draw_icon_button(
+                        &canvas,
+                        &p,
+                        pick_rc,
+                        "folder_open",
+                        pick_lbl,
+                        &HitId::DialogCreateIsoCustom,
+                        false,
+                    );
+                    let cancel_lbl = lang.cancel();
+                    let cancel_w = Self::measure_icon_button_w(&canvas, cancel_lbl, 96.0);
+                    let cancel_rc = RectF::new(pick_rc.x + pick_rc.w + 10.0, def_rc.y, cancel_w, 40.0);
+                    self.draw_icon_button(
+                        &canvas,
+                        &p,
+                        cancel_rc,
+                        "close",
+                        cancel_lbl,
+                        &HitId::DialogCancel,
+                        false,
+                    );
+                }
+                DialogKind::ConfirmDeleteIsolated => {
+                    let del_lbl = lang.delete_btn();
+                    let del_w = Self::measure_filled_button_w(&canvas, del_lbl, false, 130.0);
+                    let del_rc = RectF::new(dx + 26.0, dy + dh - 60.0, del_w, 40.0);
+                    self.draw_filled_button(
+                        &canvas,
+                        &p,
+                        del_rc,
+                        "",
+                        del_lbl,
+                        p.red,
+                        &HitId::DialogDeleteIsolatedConfirm,
+                    );
+                    let cancel_lbl = lang.cancel();
+                    let cancel_w = Self::measure_icon_button_w(&canvas, cancel_lbl, 96.0);
+                    let cancel_rc = RectF::new(del_rc.x + del_rc.w + 10.0, del_rc.y, cancel_w, 40.0);
                     self.draw_icon_button(
                         &canvas,
                         &p,
@@ -1896,6 +2374,15 @@ impl AppState {
                 theme::apply_window_theme(hwnd, self.theme_source.is_dark());
                 self.show_toast(format!("Theme: {}", self.theme_source.label()));
             }
+            HitId::LangSwitcher => {
+                self.lang = self.lang.next();
+                if let Some(ref mut gdi) = self.gdi {
+                    gdi.set_lang(self.lang);
+                }
+                let wt = wide(self.lang.window_title());
+                unsafe { SetWindowTextW(hwnd, wt.as_ptr()) };
+                self.show_toast(self.lang.native_name());
+            }
             HitId::NoticeToggle => {
                 self.notice_open = !self.notice_open;
             }
@@ -1909,6 +2396,8 @@ impl AppState {
             }
             HitId::ActionPrimary => self.request_install(hwnd),
             HitId::ActionUninstall => self.request_uninstall(hwnd),
+            HitId::ActionCreateIsolated => self.request_create_isolated(hwnd),
+            HitId::ActionDeleteIsolated => self.request_delete_isolated(hwnd),
             HitId::ActionLaunch => self.launch_selected(),
             HitId::FooterRepo => open_url_or_path("https://github.com/Nickyangtpe/PhoenixVencord"),
             HitId::FooterSupport => open_url_or_path("https://vencord.dev"),
@@ -1945,6 +2434,18 @@ impl AppState {
                 self.dialog = None;
                 self.proceed_uninstall(hwnd, false);
             }
+            HitId::DialogCreateIsoDefault => {
+                self.dialog = None;
+                self.start_create_isolated(hwnd, false);
+            }
+            HitId::DialogCreateIsoCustom => {
+                self.dialog = None;
+                self.start_create_isolated(hwnd, true);
+            }
+            HitId::DialogDeleteIsolatedConfirm => {
+                self.dialog = None;
+                self.proceed_delete_isolated(hwnd);
+            }
             HitId::DialogConfirmClose => {
                 let pending = self.dialog.as_ref().and_then(|d| d.pending_op);
                 self.dialog = None;
@@ -1960,6 +2461,9 @@ impl AppState {
                             Some(PendingOp::Install) => self.start_install(hwnd),
                             Some(PendingOp::Uninstall { restore_non_phoenix }) => {
                                 self.start_uninstall(hwnd, restore_non_phoenix);
+                            }
+                            Some(PendingOp::DeleteIsolated) => {
+                                self.start_delete_isolated(hwnd);
                             }
                             None => {}
                         }
@@ -2342,6 +2846,14 @@ mod tests {
         assert!(!detected.unofficial_badge().is_empty());
         assert!(!detected.install_btn().is_empty());
         assert!(!detected.restore_non_phoenix_btn().is_empty());
+
+        let mut cur = Lang::En;
+        for _ in 0..Lang::ALL.len() {
+            assert!(!cur.short_label().is_empty());
+            assert!(!cur.native_name().is_empty());
+            cur = cur.next();
+        }
+        assert_eq!(cur, Lang::En);
     }
 }
 

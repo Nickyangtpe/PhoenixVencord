@@ -228,6 +228,7 @@ pub struct GdiPlus {
     font_collection: *mut c_void,
     pub inter_family: GpFontFamily,
     pub fallback_family: GpFontFamily,
+    pub cjk_family: GpFontFamily,
     pub icon_bmp: GpBitmap,
     pub discord_bmp: GpBitmap,
 }
@@ -257,8 +258,35 @@ fn create_bgra_bitmap(raw: &'static [u8]) -> GpBitmap {
     }
 }
 
+fn create_system_font_family(names: &[&str]) -> GpFontFamily {
+    for &name in names {
+        let mut fam: GpFontFamily = ptr::null_mut();
+        let w = wide_null(name);
+        if unsafe { GdipCreateFontFamilyFromName(w.as_ptr(), ptr::null_mut(), &mut fam) } == 0
+            && !fam.is_null()
+        {
+            return fam;
+        }
+    }
+    ptr::null_mut()
+}
+
+fn contains_non_latin_glyphs(text: &str) -> bool {
+    text.chars().any(|c| {
+        let cp = c as u32;
+        // CJK Unified Ideographs, Hiragana/Katakana, Hangul, CJK symbols/fullwidth, Cyrillic
+        (0x0400..=0x04FF).contains(&cp)
+            || (0x2E80..=0x9FFF).contains(&cp)
+            || (0xAC00..=0xD7AF).contains(&cp)
+            || (0xF900..=0xFAFF).contains(&cp)
+            || (0xFE30..=0xFE4F).contains(&cp)
+            || (0xFF00..=0xFFEF).contains(&cp)
+    })
+}
+
 impl GdiPlus {
     pub fn init(
+        lang: super::i18n::Lang,
         inter_regular: &'static [u8],
         inter_semibold: &'static [u8],
         icon_bgra: &'static [u8],
@@ -297,14 +325,37 @@ impl GdiPlus {
                 GdipCreateFontFamilyFromName(name.as_ptr(), font_collection, &mut inter_family);
             }
         }
-        let mut fallback_family: GpFontFamily = ptr::null_mut();
-        let fb_name = wide_null("Segoe UI");
-        unsafe {
-            GdipCreateFontFamilyFromName(fb_name.as_ptr(), ptr::null_mut(), &mut fallback_family);
-        }
+        let fallback_family = create_system_font_family(&["Segoe UI", "Arial"]);
         if inter_family.is_null() {
             inter_family = fallback_family;
         }
+        let cjk_family = match lang {
+            super::i18n::Lang::ZhCn => create_system_font_family(&[
+                "Microsoft YaHei UI",
+                "Microsoft JhengHei UI",
+                "Segoe UI",
+            ]),
+            super::i18n::Lang::Ja => create_system_font_family(&[
+                "Yu Gothic UI",
+                "Meiryo UI",
+                "Microsoft JhengHei UI",
+                "Segoe UI",
+            ]),
+            super::i18n::Lang::Ko => create_system_font_family(&[
+                "Malgun Gothic",
+                "Microsoft JhengHei UI",
+                "Segoe UI",
+            ]),
+            super::i18n::Lang::Ru => create_system_font_family(&["Segoe UI", "Arial"]),
+            _ => create_system_font_family(&[
+                "Microsoft JhengHei UI",
+                "Microsoft YaHei UI",
+                "Meiryo UI",
+                "Yu Gothic UI",
+                "Malgun Gothic",
+                "Segoe UI",
+            ]),
+        };
         let icon_bmp = create_bgra_bitmap(icon_bgra);
         let discord_bmp = create_bgra_bitmap(discord_bgra);
         Some(Self {
@@ -312,9 +363,51 @@ impl GdiPlus {
             font_collection,
             inter_family,
             fallback_family,
+            cjk_family,
             icon_bmp,
             discord_bmp,
         })
+    }
+
+    pub fn set_lang(&mut self, lang: super::i18n::Lang) {
+        let new_cjk = match lang {
+            super::i18n::Lang::ZhCn => create_system_font_family(&[
+                "Microsoft YaHei UI",
+                "Microsoft JhengHei UI",
+                "Segoe UI",
+            ]),
+            super::i18n::Lang::Ja => create_system_font_family(&[
+                "Yu Gothic UI",
+                "Meiryo UI",
+                "Microsoft JhengHei UI",
+                "Segoe UI",
+            ]),
+            super::i18n::Lang::Ko => create_system_font_family(&[
+                "Malgun Gothic",
+                "Microsoft JhengHei UI",
+                "Segoe UI",
+            ]),
+            super::i18n::Lang::Ru => create_system_font_family(&["Segoe UI", "Arial"]),
+            _ => create_system_font_family(&[
+                "Microsoft JhengHei UI",
+                "Microsoft YaHei UI",
+                "Meiryo UI",
+                "Yu Gothic UI",
+                "Malgun Gothic",
+                "Segoe UI",
+            ]),
+        };
+        if !new_cjk.is_null() {
+            unsafe {
+                if !self.cjk_family.is_null()
+                    && self.cjk_family != self.fallback_family
+                    && self.cjk_family != self.inter_family
+                {
+                    GdipDeleteFontFamily(self.cjk_family);
+                }
+            }
+            self.cjk_family = new_cjk;
+        }
     }
 
     pub fn font_family(&self) -> GpFontFamily {
@@ -322,6 +415,16 @@ impl GdiPlus {
             self.inter_family
         } else {
             self.fallback_family
+        }
+    }
+
+    pub fn cjk_font_family(&self) -> GpFontFamily {
+        if !self.cjk_family.is_null() {
+            self.cjk_family
+        } else if !self.fallback_family.is_null() {
+            self.fallback_family
+        } else {
+            self.inter_family
         }
     }
 }
@@ -338,6 +441,12 @@ impl Drop for GdiPlus {
             if !self.inter_family.is_null() && self.inter_family != self.fallback_family {
                 GdipDeleteFontFamily(self.inter_family);
             }
+            if !self.cjk_family.is_null()
+                && self.cjk_family != self.fallback_family
+                && self.cjk_family != self.inter_family
+            {
+                GdipDeleteFontFamily(self.cjk_family);
+            }
             if !self.fallback_family.is_null() {
                 GdipDeleteFontFamily(self.fallback_family);
             }
@@ -353,10 +462,15 @@ impl Drop for GdiPlus {
 pub struct Canvas {
     g: GpGraphics,
     font_family: GpFontFamily,
+    cjk_font_family: GpFontFamily,
 }
 
 impl Canvas {
-    pub fn from_hdc(hdc: *mut c_void, font_family: GpFontFamily) -> Option<Self> {
+    pub fn from_hdc(
+        hdc: *mut c_void,
+        font_family: GpFontFamily,
+        cjk_font_family: GpFontFamily,
+    ) -> Option<Self> {
         let mut g: GpGraphics = ptr::null_mut();
         if unsafe { GdipCreateFromHDC(hdc, &mut g) } != 0 || g.is_null() {
             return None;
@@ -366,7 +480,24 @@ impl Canvas {
             GdipSetTextRenderingHint(g, TEXT_RENDERING_HINT_CLEAR_TYPE);
             GdipSetInterpolationMode(g, INTERPOLATION_MODE_HIGH_QUALITY_BICUBIC);
         }
-        Some(Self { g, font_family })
+        Some(Self {
+            g,
+            font_family,
+            cjk_font_family,
+        })
+    }
+
+    fn pick_family(&self, text: &str) -> GpFontFamily {
+        let family = if contains_non_latin_glyphs(text) && !self.cjk_font_family.is_null() {
+            self.cjk_font_family
+        } else {
+            self.font_family
+        };
+        if !text.is_empty() {
+            // Keep CJK / Cyrillic lines crisp with system UI fonts (e.g. Microsoft JhengHei UI).
+            let _ = family;
+        }
+        family
     }
 
     pub fn clear(&self, color: Rgba) {
@@ -506,7 +637,8 @@ impl Canvas {
         v_align: i32,
         single_line: bool,
     ) {
-        if self.font_family.is_null() || text.is_empty() {
+        let family = self.pick_family(text);
+        if family.is_null() || text.is_empty() {
             return;
         }
         let style = if bold { FONT_STYLE_BOLD } else { FONT_STYLE_REGULAR };
@@ -516,7 +648,7 @@ impl Canvas {
         let mut fmt: GpStringFormat = ptr::null_mut();
         let mut brush: GpBrush = ptr::null_mut();
         unsafe {
-            if GdipCreateFont(self.font_family, size_px, style, UNIT_PIXEL, &mut font) != 0 {
+            if GdipCreateFont(family, size_px, style, UNIT_PIXEL, &mut font) != 0 {
                 return;
             }
             if GdipCreateStringFormat(flags, 0, &mut fmt) == 0 {
@@ -546,7 +678,8 @@ impl Canvas {
     }
 
     pub fn measure_text_width(&self, text: &str, size_px: f32, bold: bool) -> f32 {
-        if self.font_family.is_null() || text.is_empty() {
+        let family = self.pick_family(text);
+        if family.is_null() || text.is_empty() {
             return 0.0;
         }
         let style = if bold { FONT_STYLE_BOLD } else { FONT_STYLE_REGULAR };
@@ -556,7 +689,7 @@ impl Canvas {
         let layout = RectF::new(0.0, 0.0, 4096.0, 128.0);
         let mut bounds = RectF::new(0.0, 0.0, 0.0, 0.0);
         unsafe {
-            if GdipCreateFont(self.font_family, size_px, style, UNIT_PIXEL, &mut font) != 0 {
+            if GdipCreateFont(family, size_px, style, UNIT_PIXEL, &mut font) != 0 {
                 return 0.0;
             }
             GdipCreateStringFormat(STRING_FORMAT_FLAGS_NO_WRAP, 0, &mut fmt);

@@ -9,6 +9,7 @@ target/
 *.log
 *.har
 *.ico
+!resources/icons/*.ico
 
 AGENTS.md
 TODO.md

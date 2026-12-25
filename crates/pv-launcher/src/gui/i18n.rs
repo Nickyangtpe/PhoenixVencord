@@ -68,6 +68,54 @@ impl Lang {
         }
     }
 
+    pub const ALL: [Self; 10] = [
+        Self::En,
+        Self::ZhTw,
+        Self::ZhCn,
+        Self::Ja,
+        Self::Ko,
+        Self::De,
+        Self::Fr,
+        Self::Es,
+        Self::PtBr,
+        Self::Ru,
+    ];
+
+    pub fn next(self) -> Self {
+        let idx = Self::ALL.iter().position(|&l| l == self).unwrap_or(0);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::En => "EN",
+            Self::ZhTw => "繁中",
+            Self::ZhCn => "简中",
+            Self::Ja => "JP",
+            Self::Ko => "KR",
+            Self::De => "DE",
+            Self::Fr => "FR",
+            Self::Es => "ES",
+            Self::PtBr => "PT",
+            Self::Ru => "RU",
+        }
+    }
+
+    pub fn native_name(self) -> &'static str {
+        match self {
+            Self::En => "English",
+            Self::ZhTw => "繁體中文",
+            Self::ZhCn => "简体中文",
+            Self::Ja => "日本語",
+            Self::Ko => "한국어",
+            Self::De => "Deutsch",
+            Self::Fr => "Français",
+            Self::Es => "Español",
+            Self::PtBr => "Português (BR)",
+            Self::Ru => "Русский",
+        }
+    }
+
     pub fn window_title(self) -> &'static str {
         match self {
             Self::ZhTw => "PhoenixVencord 安裝器",
@@ -320,6 +368,216 @@ impl Lang {
             Self::PtBr => "Iniciar",
             Self::Ru => "Запустить",
             Self::En => "Launch",
+        }
+    }
+
+    pub fn create_isolated_btn(self) -> &'static str {
+        match self {
+            Self::ZhTw => "建立隔離版",
+            Self::ZhCn => "创建隔离版",
+            Self::Ja => "隔離版を作成",
+            Self::Ko => "격리 버전 만들기",
+            Self::De => "Isolierte Kopie",
+            Self::Fr => "Copie isolée",
+            Self::Es => "Copia aislada",
+            Self::PtBr => "Cópia isolada",
+            Self::Ru => "Изолир. копия",
+            Self::En => "Create Isolated",
+        }
+    }
+
+    pub fn stage_isolating(self) -> &'static str {
+        match self {
+            Self::ZhTw => "正在建立隔離版 Phoenix...",
+            Self::ZhCn => "正在创建隔离版 Phoenix...",
+            Self::Ja => "隔離版 Phoenix を作成中...",
+            Self::Ko => "격리된 Phoenix 생성 중...",
+            Self::De => "Isolierte Kopie wird erstellt...",
+            Self::Fr => "Création de la copie isolée...",
+            Self::Es => "Creando copia aislada...",
+            Self::PtBr => "Criando cópia isolada...",
+            Self::Ru => "Создание изолированной копии...",
+            Self::En => "Creating isolated Phoenix copy...",
+        }
+    }
+
+    pub fn delete_isolated_btn(self) -> &'static str {
+        match self {
+            Self::ZhTw => "刪除隔離版",
+            Self::ZhCn => "删除隔离版",
+            Self::Ja => "隔離版を削除",
+            Self::Ko => "격리 버전 삭제",
+            Self::De => "Isolierte löschen",
+            Self::Fr => "Suppr. isolée",
+            Self::Es => "Eliminar aislada",
+            Self::PtBr => "Excluir isolada",
+            Self::Ru => "Удалить копию",
+            Self::En => "Delete Isolated",
+        }
+    }
+
+    pub fn stage_deleting_isolated(self) -> &'static str {
+        match self {
+            Self::ZhTw => "正在刪除隔離版...",
+            Self::ZhCn => "正在删除隔离版...",
+            Self::Ja => "隔離版を削除中...",
+            Self::Ko => "격리 버전 삭제 중...",
+            Self::De => "Isolierte Kopie wird gelöscht...",
+            Self::Fr => "Suppression de la copie isolée...",
+            Self::Es => "Eliminando copia aislada...",
+            Self::PtBr => "Excluindo cópia isolada...",
+            Self::Ru => "Удаление изолированной копии...",
+            Self::En => "Deleting isolated copy...",
+        }
+    }
+
+    pub fn browse_isolated_folder_title(self) -> &'static str {
+        match self {
+            Self::ZhTw => "請選擇一個空的資料夾來建立隔離版 Phoenix",
+            Self::ZhCn => "请选择一个空文件夹来创建隔离版 Phoenix",
+            Self::Ja => "隔離版 Phoenix を作成する空のフォルダを選択してください",
+            Self::Ko => "격리된 Phoenix를 만들 빈 폴더를 선택하세요",
+            Self::De => "Leeren Ordner für isolierte Phoenix-Kopie wählen",
+            Self::Fr => "Sélectionnez un dossier vide pour la copie isolée",
+            Self::Es => "Seleccione una carpeta vacía para la copia aislada",
+            Self::PtBr => "Selecione uma pasta vazia para a cópia isolada",
+            Self::Ru => "Выберите пустую папку для изолированной копии",
+            Self::En => "Select an empty folder to create the isolated Phoenix copy",
+        }
+    }
+
+    pub fn err_dir_not_empty_title(self) -> &'static str {
+        match self {
+            Self::ZhTw => "目標資料夾不是空的",
+            Self::ZhCn => "目标文件夹不是空的",
+            Self::Ja => "対象フォルダが空ではありません",
+            Self::Ko => "대상 폴더가 비어 있지 않습니다",
+            Self::De => "Zielordner ist nicht leer",
+            Self::Fr => "Le dossier cible n'est pas vide",
+            Self::Es => "La carpeta de destino no está vacía",
+            Self::PtBr => "A pasta de destino não está vazia",
+            Self::Ru => "Целевая папка не пуста",
+            Self::En => "Target folder is not empty",
+        }
+    }
+
+    pub fn err_dir_not_empty_msg(self) -> &'static str {
+        match self {
+            Self::ZhTw => "建立隔離版必須使用空的資料夾，以免覆蓋或混雜現有檔案。\n請選擇一個空資料夾或新建資料夾後再試。",
+            Self::ZhCn => "创建隔离版必须使用空文件夹，以免覆盖或混杂现有文件。\n请选择一个空文件夹或新建文件夹后再试。",
+            Self::Ja => "既存ファイルの上書きを防ぐため、隔離版の作成には空のフォルダが必要です。\n空のフォルダまたは新規フォルダを選択してください。",
+            Self::Ko => "기존 파일 덮어쓰기를 방지하려면 빈 폴더가 필요합니다.\n빈 폴더를 선택하거나 새 폴더를 만들어 주세요.",
+            Self::De => "Für eine isolierte Kopie ist ein leerer Ordner erforderlich.\nBitte wählen Sie einen leeren oder neuen Ordner.",
+            Self::Fr => "Un dossier vide est requis pour créer une copie isolée.\nVeuillez sélectionner un dossier vide ou en créer un nouveau.",
+            Self::Es => "Se requiere una carpeta vacía para crear una copia aislada.\nSeleccione una carpeta vacía o cree una nueva.",
+            Self::PtBr => "É necessária uma pasta vazia para criar uma cópia isolada.\nSelecione uma pasta vazia ou crie uma nova.",
+            Self::Ru => "Для создания изолированной копии требуется пустая папка.\nВыберите пустую папку или создайте новую.",
+            Self::En => "An empty folder is required to create an isolated copy so existing files are not overwritten.\nPlease select an empty folder or create a new one.",
+        }
+    }
+
+    pub fn dlg_create_isolated_title(self) -> &'static str {
+        match self {
+            Self::ZhTw => "建立隔離版 Phoenix",
+            Self::ZhCn => "创建隔离版 Phoenix",
+            Self::Ja => "隔離版 Phoenix を作成",
+            Self::Ko => "격리된 Phoenix 만들기",
+            Self::De => "Isolierte Phoenix-Kopie erstellen",
+            Self::Fr => "Créer une copie isolée",
+            Self::Es => "Crear copia aislada",
+            Self::PtBr => "Criar cópia isolada",
+            Self::Ru => "Создать изолированную копию",
+            Self::En => "Create Isolated Phoenix",
+        }
+    }
+
+    pub fn dlg_create_isolated_msg(self) -> &'static str {
+        match self {
+            Self::ZhTw => "將複製一份獨立的 Discord Phoenix 執行環境（不會影響官方 Discord）。\n\n可直接建立在預設隔離資料夾，或自行指定一個空的資料夾。",
+            Self::ZhCn => "将复制一份独立的 Discord Phoenix 运行环境（不会影响官方 Discord）。\n\n可直接创建在默认隔离文件夹，或自行指定一个空文件夹。",
+            Self::Ja => "公式 Discord に影響しない独立した Phoenix 実行環境を作成します。\n\n既定の隔離フォルダに作成するか、空のフォルダを指定してください。",
+            Self::Ko => "공식 Discord에 영향을 주지 않는 독립된 Phoenix 환경을 만듭니다.\n\n기본 격리 폴더에 만들거나 빈 폴더를 직접 선택할 수 있습니다.",
+            Self::De => "Erstellt eine unabhängige Phoenix-Kopie (ohne die offizielle Installation zu ändern).\n\nStandardordner verwenden oder einen leeren Ordner wählen.",
+            Self::Fr => "Crée une copie indépendante de Phoenix (sans modifier Discord officiel).\n\nUtilisez le dossier par défaut ou choisissez un dossier vide.",
+            Self::Es => "Crea una copia independiente de Phoenix (sin modificar Discord oficial).\n\nUse la carpeta predeterminada o elija una carpeta vacía.",
+            Self::PtBr => "Cria uma cópia independente do Phoenix (sem alterar o Discord oficial).\n\nUse a pasta padrão ou escolha uma pasta vazia.",
+            Self::Ru => "Создаст независимую копию Phoenix (официальный Discord не изменится).\n\nИспользуйте папку по умолчанию или выберите пустую папку.",
+            Self::En => "Creates a standalone Phoenix copy without modifying official Discord.\n\nUse the default isolated folder or choose a custom empty folder.",
+        }
+    }
+
+    pub fn use_default_folder_btn(self) -> &'static str {
+        match self {
+            Self::ZhTw => "預設位置建立",
+            Self::ZhCn => "默认位置创建",
+            Self::Ja => "既定の場所に作成",
+            Self::Ko => "기본 위치에 만들기",
+            Self::De => "Standardordner",
+            Self::Fr => "Dossier par défaut",
+            Self::Es => "Carpeta predeterminada",
+            Self::PtBr => "Pasta padrão",
+            Self::Ru => "По умолчанию",
+            Self::En => "Use Default Folder",
+        }
+    }
+
+    pub fn choose_folder_btn(self) -> &'static str {
+        match self {
+            Self::ZhTw => "選擇資料夾...",
+            Self::ZhCn => "选择文件夹...",
+            Self::Ja => "フォルダを選択...",
+            Self::Ko => "폴더 선택...",
+            Self::De => "Ordner wählen...",
+            Self::Fr => "Choisir un dossier...",
+            Self::Es => "Elegir carpeta...",
+            Self::PtBr => "Escolher pasta...",
+            Self::Ru => "Выбрать папку...",
+            Self::En => "Choose Folder...",
+        }
+    }
+
+    pub fn dlg_delete_isolated_title(self) -> &'static str {
+        match self {
+            Self::ZhTw => "確認刪除隔離版？",
+            Self::ZhCn => "确认删除隔离版？",
+            Self::Ja => "隔離版を削除しますか？",
+            Self::Ko => "격리 버전을 삭제할까요?",
+            Self::De => "Isolierte Kopie löschen?",
+            Self::Fr => "Supprimer la copie isolée ?",
+            Self::Es => "¿Eliminar la copia aislada?",
+            Self::PtBr => "Excluir cópia isolada?",
+            Self::Ru => "Удалить изолированную копию?",
+            Self::En => "Delete isolated copy?",
+        }
+    }
+
+    pub fn dlg_delete_isolated_msg(self) -> &'static str {
+        match self {
+            Self::ZhTw => "確定要永久刪除此隔離版資料夾嗎？\n官方 Discord 安裝不會受到任何影響。",
+            Self::ZhCn => "确定要永久删除此隔离版文件夹吗？\n官方 Discord 安装不会受到任何影响。",
+            Self::Ja => "この隔離版フォルダを完全に削除しますか？\n公式の Discord には影響しません。",
+            Self::Ko => "이 격리 버전 폴더를 영구적으로 삭제할까요?\n공식 Discord 설치에는 영향을 주지 않습니다.",
+            Self::De => "Diesen isolierten Ordner dauerhaft löschen?\nIhre offizielle Discord-Installation bleibt unberührt.",
+            Self::Fr => "Supprimer définitivement ce dossier isolé ?\nVotre installation Discord officielle ne sera pas affectée.",
+            Self::Es => "¿Eliminar permanentemente esta carpeta aislada?\nSu instalación oficial de Discord no se verá afectada.",
+            Self::PtBr => "Excluir permanentemente esta pasta isolada?\nSua instalação oficial do Discord não será afetada.",
+            Self::Ru => "Удалить эту изолированную папку безвозвратно?\nОфициальный Discord не пострадает.",
+            Self::En => "Permanently delete this isolated copy folder?\nYour official Discord installation will not be affected.",
+        }
+    }
+
+    pub fn delete_btn(self) -> &'static str {
+        match self {
+            Self::ZhTw => "確認刪除",
+            Self::ZhCn => "确认删除",
+            Self::Ja => "削除する",
+            Self::Ko => "삭제",
+            Self::De => "Löschen",
+            Self::Fr => "Supprimer",
+            Self::Es => "Eliminar",
+            Self::PtBr => "Excluir",
+            Self::Ru => "Удалить",
+            Self::En => "Delete",
         }
     }
 

@@ -62,6 +62,15 @@ fn walk_for_rc(dir: &Path, depth: usize) -> Result<Vec<PathBuf>, std::io::Error>
 
 fn find_discord_ico() -> Option<PathBuf> {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
+    let resources_ico = manifest_dir
+        .join("..")
+        .join("..")
+        .join("resources")
+        .join("icons")
+        .join("discord-app.ico");
+    if resources_ico.is_file() {
+        return Some(resources_ico);
+    }
     let local_ico = manifest_dir.join("app.ico");
     if local_ico.is_file() {
         return Some(local_ico);
@@ -85,6 +94,7 @@ fn find_discord_ico() -> Option<PathBuf> {
 }
 
 fn main() {
+    println!("cargo:rerun-if-changed=../../resources/icons/discord-app.ico");
     println!("cargo:rerun-if-changed=app.ico");
     println!("cargo:rerun-if-changed=build.rs");
 

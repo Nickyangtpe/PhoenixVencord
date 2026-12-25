@@ -158,8 +158,22 @@ fn path_stack(exe: &std::path::Path) -> Vec<String> {
     stack
 }
 
-/// Isolated development/test copy under `PhoenixVencord\local\` (never the
-/// official `%LOCALAPPDATA%\Discord\` directory).
+const ISOLATED_MARKER: &str = ".pv-isolated";
+
+fn has_isolated_marker(exe: &std::path::Path) -> bool {
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
+    if dir.join(ISOLATED_MARKER).is_file() {
+        return true;
+    }
+    dir.parent()
+        .is_some_and(|parent| parent.join(ISOLATED_MARKER).is_file())
+}
+
+/// Isolated development/test copy under `PhoenixVencord\local\` or a user-created
+/// isolated folder marked with `.pv-isolated` (never the official `%LOCALAPPDATA%\Discord\`
+/// directory).
 fn is_isolated_local_exe(exe: &std::path::Path) -> bool {
     let stack = path_stack(exe);
     let under_local = stack
@@ -168,7 +182,13 @@ fn is_isolated_local_exe(exe: &std::path::Path) -> bool {
     let under_official = stack
         .windows(3)
         .any(|w| w[0] == "appdata" && w[1] == "local" && w[2] == "discord");
-    under_local && !under_official
+    if under_official {
+        return false;
+    }
+    let is_discord_bin = stack
+        .last()
+        .is_some_and(|f| matches!(f.as_str(), "discord.exe" | "discord-original.exe"));
+    under_local || (is_discord_bin && has_isolated_marker(exe))
 }
 
 /// Existing official Phoenix install at its original path:
