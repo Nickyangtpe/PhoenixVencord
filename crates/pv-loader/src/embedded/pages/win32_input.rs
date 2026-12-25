@@ -244,7 +244,7 @@ unsafe extern "system" fn search_wnd_proc(
                 .compare_exchange(hwnd as usize, 0, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
             {
-                timeEndPeriod(1);
+                end_high_res_timer();
             }
         }
         return 0;
@@ -375,6 +375,31 @@ unsafe extern "system" fn search_wnd_proc(
     }
 }
 
+static TIME_PERIOD_ACTIVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn begin_high_res_timer() {
+    if TIME_PERIOD_ACTIVE
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        unsafe {
+            timeBeginPeriod(1);
+        }
+    }
+}
+
+fn end_high_res_timer() {
+    if TIME_PERIOD_ACTIVE
+        .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        unsafe {
+            timeEndPeriod(1);
+        }
+    }
+}
+
 pub(super) fn start_anim_timer_on_ui_thread() {
     let hwnd_addr = ensure_search_wndproc_installed();
     if hwnd_addr == 0 {
@@ -393,7 +418,7 @@ pub(super) fn start_anim_timer_on_ui_thread() {
         if prev != 0 {
             KillTimer(prev as *mut std::ffi::c_void, ANIM_TIMER_ID);
         } else {
-            timeBeginPeriod(1);
+            begin_high_res_timer();
         }
         let ok = SetTimer(
             hwnd_addr as *mut std::ffi::c_void,
@@ -402,7 +427,7 @@ pub(super) fn start_anim_timer_on_ui_thread() {
             std::ptr::null(),
         );
         if ok == 0 {
-            timeEndPeriod(1);
+            end_high_res_timer();
         } else {
             ANIM_TIMER_HWND.store(hwnd_addr, Ordering::Release);
         }
@@ -429,7 +454,7 @@ pub(super) fn ensure_search_wndproc_installed() -> usize {
             let timer_hwnd = ANIM_TIMER_HWND.swap(0, Ordering::AcqRel);
             if timer_hwnd != 0 {
                 KillTimer(timer_hwnd as *mut std::ffi::c_void, ANIM_TIMER_ID);
-                timeEndPeriod(1);
+                end_high_res_timer();
             }
             let old_orig = SEARCH_ORIG_WNDPROC.load(Ordering::Acquire);
             if old_orig != 0 {

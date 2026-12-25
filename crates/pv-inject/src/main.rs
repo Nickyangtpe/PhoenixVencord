@@ -10,9 +10,13 @@
 //! isolated `local/` test copy) by injecting the loader DLL. Both the portable
 //! and installed PhoenixVencord editions use this launcher.
 
+#[cfg(windows)]
 mod crash_dialog;
 
-use pv_core::{pv_log, LogCategory, LogLevel};
+#[cfg(windows)]
+mod win_impl {
+    use super::crash_dialog;
+    use pv_core::{pv_log, LogCategory, LogLevel};
 use std::env;
 use std::ffi::{c_void, OsStr};
 use std::io::{self, Write};
@@ -1067,7 +1071,8 @@ fn spawn_crash_watcher(pid: u32) {
     }
 }
 
-fn main() {
+#[cfg(windows)]
+pub(crate) fn run_windows_main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let is_watcher = args.first().map(String::as_str) == Some("--crash-watch");
     init_inject_logging(is_watcher);
@@ -1386,4 +1391,16 @@ mod tests {
             r"C:\Users\Test\Downloads\other\Discord.exe"
         )));
     }
+}
+} // mod win_impl
+
+#[cfg(windows)]
+fn main() {
+    win_impl::run_windows_main();
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("pv-inject is only supported on Windows.");
+    std::process::exit(1);
 }

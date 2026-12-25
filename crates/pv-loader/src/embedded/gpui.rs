@@ -807,6 +807,25 @@ pub fn has_redraw_context() -> bool {
     base != 0 && (has_last || has_root || has_sidebar)
 }
 
+pub fn notify_sidebar_only_redraw() {
+    let base = NOTIFY_BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return;
+    }
+    let last_app = LAST_APP.load(Ordering::Acquire);
+    let root_app = ROOT_APP.load(Ordering::Acquire);
+    let sidebar_entity = SIDEBAR_ENTITY.load(Ordering::Acquire);
+    let sidebar_app = if root_app != 0 { root_app } else { last_app };
+    if sidebar_app != 0 && (sidebar_entity >> 32) != 0 {
+        let f: AppNotifyFn = unsafe { std::mem::transmute(base + build::current().rva_app_notify) };
+        let idx = sidebar_entity as u32;
+        let ver = (sidebar_entity >> 32) as u32;
+        unsafe { f(sidebar_app, idx, ver) };
+    } else {
+        notify_redraw();
+    }
+}
+
 pub fn notify_redraw() {
     let base = NOTIFY_BASE.load(Ordering::Acquire);
     if base == 0 {
