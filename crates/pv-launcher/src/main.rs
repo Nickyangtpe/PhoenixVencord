@@ -25,6 +25,7 @@ use std::fs;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Component, Path, PathBuf};
 
+mod discovery;
 mod gui;
 mod phoenix_download;
 
@@ -440,17 +441,19 @@ pub fn is_isolated_local_exe(exe: &Path) -> bool {
     under_local || (is_discord_bin && has_isolated_marker(exe))
 }
 
-/// Checks whether a candidate path is the existing official Discord Phoenix
-/// layout: `...\AppData\Local\Discord\phoenix-<version>\Discord.exe` (or the
-/// shim's renamed real binary `Discord-original.exe` / legacy
-/// `Discord.exe.pv-backup`).
+/// Checks whether a candidate path is an official Discord Phoenix layout:
+/// `...\AppData\Local\<Discord|DiscordPTB|DiscordCanary|DiscordDevelopment>\phoenix-<version>\Discord.exe`
+/// (or `Discord-original.exe` / legacy `Discord.exe.pv-backup`).
 pub fn is_official_phoenix_exe(exe: &Path) -> bool {
     let stack = path_stack(exe);
     let n = stack.len();
     n >= 5
         && stack[n - 5] == "appdata"
         && stack[n - 4] == "local"
-        && stack[n - 3] == "discord"
+        && matches!(
+            stack[n - 3].as_str(),
+            "discord" | "discordptb" | "discordcanary" | "discorddevelopment"
+        )
         && stack[n - 2].starts_with("phoenix-")
         && stack[n - 2].len() > "phoenix-".len()
         && matches!(
@@ -459,10 +462,25 @@ pub fn is_official_phoenix_exe(exe: &Path) -> bool {
         )
 }
 
-/// Product-supported Phoenix executable: isolated local test copy or existing
-/// official Phoenix install (launched at its original path, never re-downloaded).
+/// Checks whether a candidate path sits directly inside a `phoenix-<version>`
+/// directory (e.g. a custom-drive Discord install discovered via Registry or
+/// shortcut).
+pub fn is_phoenix_dir_exe(exe: &Path) -> bool {
+    let stack = path_stack(exe);
+    let n = stack.len();
+    n >= 2
+        && stack[n - 2].starts_with("phoenix-")
+        && stack[n - 2].len() > "phoenix-".len()
+        && matches!(
+            stack[n - 1].as_str(),
+            "discord.exe" | "discord-original.exe" | "discord.exe.pv-backup"
+        )
+}
+
+/// Product-supported Phoenix executable: isolated local test copy, existing
+/// official Phoenix install, or a custom-location `phoenix-*` install.
 pub fn is_allowed_phoenix_exe(exe: &Path) -> bool {
-    is_isolated_local_exe(exe) || is_official_phoenix_exe(exe)
+    is_isolated_local_exe(exe) || is_official_phoenix_exe(exe) || is_phoenix_dir_exe(exe)
 }
 
 pub(crate) fn default_discord_dir() -> Option<PathBuf> {
@@ -1000,6 +1018,71 @@ pub fn unregister_isolated_path(dest_dir: &Path) {
     let _ = fs::write(&reg, body);
 }
 
+fn custom_registry_path() -> Option<PathBuf> {
+    default_installed_dir().map(|d| d.join("custom-paths.txt"))
+}
+
+pub fn load_custom_paths() -> Vec<PathBuf> {
+    let Some(reg) = custom_registry_path() else {
+        return Vec::new();
+    };
+    let Ok(raw) = fs::read_to_string(&reg) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut changed = false;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let p = PathBuf::from(trimmed);
+        if p.is_file() && is_allowed_phoenix_exe(&p) {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        } else {
+            changed = true;
+        }
+    }
+    if changed {
+        let body = out
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let _ = fs::write(
+            &reg,
+            if body.is_empty() {
+                String::new()
+            } else {
+                format!("{body}\n")
+            },
+        );
+    }
+    out
+}
+
+pub fn save_custom_path(exe: &Path) {
+    let Some(reg) = custom_registry_path() else {
+        return;
+    };
+    if let Some(parent) = reg.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut list = load_custom_paths();
+    let norm = exe.to_path_buf();
+    if !list.contains(&norm) {
+        list.push(norm);
+    }
+    let body = list
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let _ = fs::write(&reg, format!("{body}\n"));
+}
+
 /// Resolves the root directory of a user-created isolated copy (must carry `.pv-isolated`
 /// and must never be inside `%LOCALAPPDATA%\Discord`).
 pub fn resolve_isolated_root(exe: &Path) -> Option<PathBuf> {
@@ -1037,6 +1120,96 @@ pub fn delete_isolated_copy(exe: &Path) -> Result<PathBuf, String> {
         .map_err(|e| format!("failed to remove isolated directory {}: {e}", root.display()))?;
     unregister_isolated_path(&root);
     Ok(root)
+}
+
+fn count_files_recursive(dir: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut count = 0;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            count += count_files_recursive(&p);
+        } else if p.is_file() {
+            count += 1;
+        }
+    }
+    count
+}
+
+fn finalize_isolated_copy(
+    src_bundle_dir: &Path,
+    dest_dir: &Path,
+    app_dest: &Path,
+    files_copied: usize,
+    progress: &mut dyn FnMut(&str),
+) -> Result<IsolatedOutcome, String> {
+    let real_exe = app_dest.join("Discord.exe");
+    if !real_exe.is_file() {
+        return Err(format!(
+            "isolated directory is missing Discord.exe: {}",
+            real_exe.display()
+        ));
+    }
+    let ver_dir_name = app_dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("phoenix-isolated");
+
+    // Mark both app_dest and dest_dir so pv-inject and pv-launcher recognize this
+    // isolated copy regardless of where the user chose to place it.
+    let marker_content = "isolated\n";
+    let _ = fs::write(dest_dir.join(ISOLATED_MARKER), marker_content);
+    fs::write(app_dest.join(ISOLATED_MARKER), marker_content)
+        .map_err(|e| format!("write isolated marker: {e}"))?;
+
+    progress("Installing isolated PhoenixVencord bundle...");
+    let bundle_dest = dest_dir.join("pv-bundle");
+    let _ = install_bundle(src_bundle_dir, &bundle_dest, &real_exe)?;
+
+    let cmd_path = dest_dir.join("Launch-Isolated.cmd");
+    let cmd_body = format!(
+        "@echo off\r\nsetlocal\r\nset \"PV_MODE=net-active\"\r\nset \"PV_CONFIG=%~dp0pv-bundle\\config.toml\"\r\nset \"PV_LOG=%~dp0pv-bundle\\pv-loader.log\"\r\n\"%~dp0pv-bundle\\pv-inject.exe\" \"%~dp0{ver_dir_name}\\Discord.exe\" \"%~dp0pv-bundle\\pv_loader.dll\" -- --no-store --secrets file %*\r\n"
+    );
+    fs::write(&cmd_path, cmd_body).map_err(|e| format!("write Launch-Isolated.cmd: {e}"))?;
+    register_isolated_path(dest_dir);
+
+    Ok(IsolatedOutcome {
+        dest_dir: dest_dir.to_path_buf(),
+        discord_exe: real_exe,
+        bundle_dir: bundle_dest,
+        files_copied,
+    })
+}
+
+/// Creates a self-contained isolated PhoenixVencord copy directly under `dest_dir`
+/// by downloading official Discord Phoenix without requiring any existing local install.
+pub fn create_isolated_standalone(
+    src_bundle_dir: &Path,
+    dest_dir: &Path,
+    progress: &mut dyn FnMut(&str),
+) -> Result<IsolatedOutcome, String> {
+    let dest_stack = path_stack(dest_dir);
+    if dest_stack
+        .windows(3)
+        .any(|w| w[0] == "appdata" && w[1] == "local" && w[2] == "discord")
+    {
+        return Err("refusing to create isolated copy inside official Discord directory".into());
+    }
+    if !is_dir_empty(dest_dir)? {
+        return Err(format!(
+            "target folder is not empty: {}",
+            dest_dir.display()
+        ));
+    }
+    fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("create isolated dir {}: {e}", dest_dir.display()))?;
+    let (install, _) = phoenix_download::ensure_or_download_phoenix(dest_dir, progress)?;
+    let app_dest = &install.root;
+    let files_copied = count_files_recursive(app_dest);
+    finalize_isolated_copy(src_bundle_dir, dest_dir, app_dest, files_copied, progress)
 }
 
 /// Creates a self-contained isolated PhoenixVencord copy under `dest_dir`
@@ -1083,44 +1256,13 @@ pub fn create_isolated_copy(
         .filter(|s| !s.is_empty())
         .unwrap_or("phoenix-isolated");
     let app_dest = dest_dir.join(ver_dir_name);
-    let bundle_dest = dest_dir.join("pv-bundle");
 
     progress("Copying Discord Phoenix runtime files...");
     fs::create_dir_all(dest_dir)
         .map_err(|e| format!("create isolated dir {}: {e}", dest_dir.display()))?;
     let files_copied = copy_dir_recursive(phoenix_src_dir, &app_dest)?;
 
-    let real_exe = app_dest.join("Discord.exe");
-    if !real_exe.is_file() {
-        return Err(format!(
-            "copied isolated directory is missing Discord.exe: {}",
-            real_exe.display()
-        ));
-    }
-
-    // Mark both app_dest and dest_dir so pv-inject and pv-launcher recognize this
-    // isolated copy regardless of where the user chose to place it.
-    let marker_content = "isolated\n";
-    let _ = fs::write(dest_dir.join(ISOLATED_MARKER), marker_content);
-    fs::write(app_dest.join(ISOLATED_MARKER), marker_content)
-        .map_err(|e| format!("write isolated marker: {e}"))?;
-
-    progress("Installing isolated PhoenixVencord bundle...");
-    let _ = install_bundle(src_bundle_dir, &bundle_dest, &real_exe)?;
-
-    let cmd_path = dest_dir.join("Launch-Isolated.cmd");
-    let cmd_body = format!(
-        "@echo off\r\nsetlocal\r\nset \"PV_MODE=net-active\"\r\nset \"PV_CONFIG=%~dp0pv-bundle\\config.toml\"\r\nset \"PV_LOG=%~dp0pv-bundle\\pv-loader.log\"\r\n\"%~dp0pv-bundle\\pv-inject.exe\" \"%~dp0{ver_dir_name}\\Discord.exe\" \"%~dp0pv-bundle\\pv_loader.dll\" -- --no-store --secrets file %*\r\n"
-    );
-    fs::write(&cmd_path, cmd_body).map_err(|e| format!("write Launch-Isolated.cmd: {e}"))?;
-    register_isolated_path(dest_dir);
-
-    Ok(IsolatedOutcome {
-        dest_dir: dest_dir.to_path_buf(),
-        discord_exe: real_exe,
-        bundle_dir: bundle_dest,
-        files_copied,
-    })
+    finalize_isolated_copy(src_bundle_dir, dest_dir, &app_dest, files_copied, progress)
 }
 
 /// Installs the installed edition into `dest_dir` from `src_dir`. When

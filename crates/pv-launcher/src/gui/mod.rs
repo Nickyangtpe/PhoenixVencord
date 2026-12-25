@@ -18,12 +18,16 @@ mod i18n;
 mod log_store;
 mod theme;
 
+use crate::discovery::{
+    discover_isolated_under, discover_official_discord_roots, normalize_discord_root,
+};
 use crate::{
-    check_bundle_status, create_isolated_copy, default_discord_dir, default_installed_dir,
-    delete_isolated_copy, discover_phoenix_under, install_bundle, install_installed_edition,
-    is_allowed_phoenix_exe, is_dir_empty, is_isolated_local_exe, load_registered_isolated_paths,
-    repair_installed_edition, repair_isolated_bundle, resolve_isolated_root,
-    restore_non_phoenix_default, uninstall_bundle, BundleStatus,
+    check_bundle_status, create_isolated_copy, create_isolated_standalone, default_discord_dir,
+    default_installed_dir, delete_isolated_copy, discover_phoenix_under, install_bundle,
+    install_installed_edition, is_allowed_phoenix_exe, is_dir_empty, is_isolated_local_exe,
+    load_custom_paths, load_registered_isolated_paths, repair_installed_edition,
+    repair_isolated_bundle, resolve_isolated_root, restore_non_phoenix_default, save_custom_path,
+    uninstall_bundle, BundleStatus, ISOLATED_MARKER,
 };
 use gfx::{Canvas, GdiPlus, RectF, ALIGN_CENTER, ALIGN_FAR, ALIGN_NEAR};
 use i18n::Lang;
@@ -451,40 +455,64 @@ static mut APP_PTR: *mut AppState = std::ptr::null_mut();
 
 fn discover_local_installs() -> Vec<PathBuf> {
     let mut out = Vec::new();
+    let mut push_iso = |ins_exe: PathBuf| {
+        if is_isolated_local_exe(&ins_exe) && !out.contains(&ins_exe) {
+            out.push(ins_exe);
+        }
+    };
+
     // 1. Scan %LOCALAPPDATA%\PhoenixVencord\isolated\ (default isolated copies)
     if let Some(installed_root) = default_installed_dir() {
         let iso_root = installed_root.join("isolated");
-        for ins in discover_phoenix_under(&iso_root) {
-            if is_isolated_local_exe(&ins.exe) && !out.contains(&ins.exe) {
-                out.push(ins.exe);
-            }
+        for ins in discover_isolated_under(&iso_root) {
+            push_iso(ins.exe);
         }
     }
     // 2. Scan user-chosen custom isolated folders recorded in isolated-paths.txt
     for root in load_registered_isolated_paths() {
-        for ins in discover_phoenix_under(&root) {
-            if is_isolated_local_exe(&ins.exe) && !out.contains(&ins.exe) {
-                out.push(ins.exe);
+        for ins in discover_isolated_under(&root) {
+            push_iso(ins.exe);
+        }
+    }
+    // 3. Scan current working directory and nearby PhoenixVencord\local\ workspaces
+    if let Ok(cwd) = std::env::current_dir() {
+        for root in [cwd.clone(), cwd.join("local")] {
+            for ins in discover_isolated_under(&root) {
+                push_iso(ins.exe);
             }
         }
     }
-    // 3. Scan nearby PhoenixVencord\local\ test workspace folders
-    let Ok(exe) = std::env::current_exe() else {
-        return out;
-    };
-    let Some(mut dir) = exe.parent().map(Path::to_path_buf) else {
-        return out;
-    };
-    for _ in 0..5 {
-        for root in [dir.clone(), dir.join("local")] {
-            for ins in discover_phoenix_under(&root) {
-                if is_isolated_local_exe(&ins.exe) && !out.contains(&ins.exe) {
-                    out.push(ins.exe);
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(mut dir) = exe.parent().map(Path::to_path_buf) {
+            for _ in 0..5 {
+                for root in [dir.clone(), dir.join("local")] {
+                    for ins in discover_isolated_under(&root) {
+                        push_iso(ins.exe);
+                    }
+                }
+                if !dir.pop() {
+                    break;
                 }
             }
         }
-        if !dir.pop() {
-            break;
+    }
+    // 4. Scan top-level marked (.pv-isolated) folders under Desktop / Downloads
+    if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+        for parent in [
+            home.join("Desktop"),
+            home.join("OneDrive").join("Desktop"),
+            home.join("Downloads"),
+        ] {
+            if let Ok(entries) = std::fs::read_dir(&parent) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_dir() && p.join(ISOLATED_MARKER).is_file() {
+                        for ins in discover_isolated_under(&p) {
+                            push_iso(ins.exe);
+                        }
+                    }
+                }
+            }
         }
     }
     out
@@ -560,7 +588,7 @@ impl AppState {
             op_log_start: 0,
             spinner_angle: 0.0,
             installs: Vec::new(),
-            custom_paths: Vec::new(),
+            custom_paths: load_custom_paths(),
             selected: 0,
             scroll_y: 0.0,
             log_scroll_y: 0.0,
@@ -592,17 +620,12 @@ impl AppState {
         let prev_exe = self.installs.get(self.selected).map(|i| i.exe.clone());
         let src = src_dir();
         let dest = default_installed_dir();
-        let discord_dir = default_discord_dir();
-        let official_status = dest
-            .as_deref()
-            .map(|d| check_bundle_status(&src, d, discord_dir.as_deref(), false))
-            .unwrap_or(BundleStatus::NotInstalled);
         let running = query_running_exes();
 
         let mut entries = Vec::new();
         let mut seen = Vec::<String>::new();
         let lang = self.lang;
-        let mut push_entry = |exe: PathBuf, version: String, is_local: bool| {
+        let mut push_entry = |exe: PathBuf, version: String, is_local: bool, root_override: Option<PathBuf>| {
             let key = exe.to_string_lossy().to_ascii_lowercase();
             if seen.contains(&key) {
                 return;
@@ -614,7 +637,10 @@ impl AppState {
                     .map(|r| check_bundle_status(&src, &r.join("pv-bundle"), None, true))
                     .unwrap_or(BundleStatus::NotInstalled)
             } else {
-                official_status.clone()
+                let d_dir = root_override.or_else(|| normalize_discord_root(&exe));
+                dest.as_deref()
+                    .map(|d| check_bundle_status(&src, d, d_dir.as_deref(), false))
+                    .unwrap_or(BundleStatus::NotInstalled)
             };
             let is_installed = !matches!(bundle_status, BundleStatus::NotInstalled);
             let is_running = running.iter().any(|r| r == &key);
@@ -628,10 +654,23 @@ impl AppState {
             });
         };
 
-        if let Some(discord_dir) = default_discord_dir() {
+        let mut official_roots = discover_official_discord_roots();
+        for run_exe in &running {
+            if let Some(root) = normalize_discord_root(Path::new(run_exe)) {
+                if root.is_dir()
+                    && !official_roots
+                        .iter()
+                        .any(|r| r.to_string_lossy().eq_ignore_ascii_case(&root.to_string_lossy()))
+                {
+                    official_roots.push(root);
+                }
+            }
+        }
+        for discord_dir in official_roots {
             for ins in discover_phoenix_under(&discord_dir).into_iter().rev() {
                 if is_allowed_phoenix_exe(&ins.exe) {
-                    push_entry(ins.exe, ins.version, false);
+                    let is_local = is_isolated_local_exe(&ins.exe);
+                    push_entry(ins.exe, ins.version, is_local, Some(discord_dir.clone()));
                 }
             }
         }
@@ -643,7 +682,7 @@ impl AppState {
                 .unwrap_or(lang.fallback_version_local())
                 .trim_start_matches("phoenix-")
                 .to_string();
-            push_entry(local_exe, ver, true);
+            push_entry(local_exe, ver, true, None);
         }
         for custom in self.custom_paths.clone() {
             let ver = custom
@@ -654,7 +693,7 @@ impl AppState {
                 .trim_start_matches("phoenix-")
                 .to_string();
             let is_local = is_isolated_local_exe(&custom);
-            push_entry(custom, ver, is_local);
+            push_entry(custom, ver, is_local, None);
         }
 
         let count = entries.len();
@@ -772,7 +811,7 @@ impl AppState {
         let discord_dir = if entry.is_local {
             None
         } else {
-            default_discord_dir()
+            normalize_discord_root(&entry.exe).or_else(default_discord_dir)
         };
         let lang = self.lang;
         let stage = match mode {
@@ -882,7 +921,12 @@ impl AppState {
         let Some(dest) = default_installed_dir() else {
             return;
         };
-        let discord_dir = default_discord_dir();
+        let discord_dir = self
+            .installs
+            .get(self.selected)
+            .filter(|e| !e.is_local)
+            .and_then(|e| normalize_discord_root(&e.exe))
+            .or_else(default_discord_dir);
         let lang = self.lang;
         let stage = lang.stage_uninstalling().to_string();
         self.op_log_start = log_store::last_id();
@@ -949,29 +993,16 @@ impl AppState {
         if self.busy() {
             return;
         }
-        let Some(entry) = self.installs.get(self.selected).cloned() else {
-            self.dialog = Some(DialogState {
-                title: self.lang.err_no_install_title().into(),
-                message: self.lang.err_no_install_msg().into(),
-                details: String::new(),
-                is_error: true,
-                is_success: false,
-                kind: DialogKind::Info,
-                pending_op: None,
-            });
-            return;
-        };
+        let ver_tag = self
+            .installs
+            .get(self.selected)
+            .and_then(|e| e.exe.parent())
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("phoenix-standalone");
         let default_hint = default_installed_dir()
-            .map(|root| {
-                let ver_tag = entry
-                    .exe
-                    .parent()
-                    .and_then(|p| p.file_name())
-                    .and_then(|n| n.to_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("phoenix-isolated");
-                root.join("isolated").join(ver_tag).display().to_string()
-            })
+            .map(|root| root.join("isolated").join(ver_tag).display().to_string())
             .unwrap_or_default();
         self.dialog = Some(DialogState {
             title: self.lang.dlg_create_isolated_title().into(),
@@ -988,18 +1019,15 @@ impl AppState {
         if self.busy() {
             return;
         }
-        let Some(entry) = self.installs.get(self.selected).cloned() else {
-            self.dialog = Some(DialogState {
-                title: self.lang.err_no_install_title().into(),
-                message: self.lang.err_no_install_msg().into(),
-                details: String::new(),
-                is_error: true,
-                is_success: false,
-                kind: DialogKind::Info,
-                pending_op: None,
-            });
-            return;
-        };
+        let selected_entry = self.installs.get(self.selected).cloned();
+        let ver_tag = selected_entry
+            .as_ref()
+            .and_then(|e| e.exe.parent())
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("phoenix-standalone")
+            .to_string();
         let iso_dest = if custom_folder {
             let Some(picked) = self.browse_empty_folder(hwnd) else {
                 return;
@@ -1010,14 +1038,7 @@ impl AppState {
                 self.show_toast(self.lang.err_localappdata_missing());
                 return;
             };
-            let ver_tag = entry
-                .exe
-                .parent()
-                .and_then(|p| p.file_name())
-                .and_then(|n| n.to_str())
-                .filter(|s| !s.is_empty())
-                .unwrap_or("phoenix-isolated");
-            let mut candidate = installed_root.join("isolated").join(ver_tag);
+            let mut candidate = installed_root.join("isolated").join(&ver_tag);
             if !is_dir_empty(&candidate).unwrap_or(false) {
                 for idx in 2..=99 {
                     let next = installed_root
@@ -1069,13 +1090,15 @@ impl AppState {
         self.op_log_start = log_store::last_id();
         self.op_stage = Some(stage.clone());
         self.op_details_open = false;
+        let source_label = selected_entry
+            .as_ref()
+            .filter(|e| e.exe.is_file())
+            .map(|e| e.exe.display().to_string())
+            .unwrap_or_else(|| "standalone".to_string());
         log_store::push(
             LogLevel::Info,
             "isolated",
-            lang.log_creating_isolated(
-                &entry.exe.display().to_string(),
-                &iso_dest.display().to_string(),
-            ),
+            lang.log_creating_isolated(&source_label, &iso_dest.display().to_string()),
         );
         let hwnd_addr = hwnd as usize;
         unsafe { SetTimer(hwnd, TIMER_SPINNER_ID, 33, std::ptr::null()) };
@@ -1087,7 +1110,11 @@ impl AppState {
                 }
                 unsafe { PostMessageW(hwnd_addr as Hwnd, WM_APP_WORKER_STATUS, 0, 0) };
             };
-            let res = create_isolated_copy(&src, &entry.exe, &iso_dest, &mut report).map(|out| {
+            let outcome = match selected_entry.filter(|e| e.exe.is_file()) {
+                Some(entry) => create_isolated_copy(&src, &entry.exe, &iso_dest, &mut report),
+                None => create_isolated_standalone(&src, &iso_dest, &mut report),
+            };
+            let res = outcome.map(|out| {
                 lang.done_created_isolated(
                     out.files_copied,
                     &out.dest_dir.display().to_string(),
@@ -1323,6 +1350,7 @@ impl AppState {
         if !self.custom_paths.contains(&candidate) {
             self.custom_paths.push(candidate.clone());
         }
+        save_custom_path(&candidate);
         self.refresh_installs();
         if let Some(idx) = self.installs.iter().position(|e| e.exe == candidate) {
             self.selected = idx;
