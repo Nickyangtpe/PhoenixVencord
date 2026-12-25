@@ -211,3 +211,21 @@ Helper functions added to `crates/pv-loader/src/embedded/ui_accesskit.rs`:
   - Release build: `pv_loader.dll` (`4,967,424` bytes) synced to `local/PhoenixVencord-Beta/` and `local/iso-bundle/`.
   - Live `2.0.101989`: `total_cached: 746`, `bounds` present on `28/30` sampled nodes, `children` on `6/30`; `ui_action(click, rail-home)` returned `status: "ok"`, `changed: true` (`50 -> 51`).
   - Live `2.0.102170`: `build=2.0.102170`, all hooks installed (`accesskit_update=0xf0a3d80`, `accesskit_adapter_new=0xda53da9`, `gpui_handle_a11y_action=0xb963fa0` auto-relocated), `ui_snapshot` returned `hook_installed: true`, `has_action_handler: true`, `update_count: 62`, `total_cached: 829`, `bounds` on `24/25`, `children` on `7/25`; `ui_action(click, rail-home)` returned `status: "ok"`, `changed: true` (`62 -> 63`), no crash.
+
+### 8. `BuildProfile` Migration of `ui_accesskit.rs` RVAs & `2.0.102170` Action VTables (Observation)
+- **Code RVAs (identical 48-byte prologues in both `2.0.101989` and `2.0.102170`)**:
+  - `rva_gpui_handle_a11y_action`: `0x0b96_3fa0`
+  - `rva_gpui_dispatch_action`: `0x0b96_a100`
+  - `rva_rich_text_replace_range`: `0x0b2e_1000`
+  - `rva_entity_map_lease`: `0x0b8e_d1a0`
+- **Action vtables (`+0x5010` `.rdata` shift in `2.0.102170`, verified by exact 16-byte `TypeId` + `+0x18` fn pointer cross-reference)**:
+  - `rva_action_vt_quick_switcher`: `0x1720_f128` (`2.0.101989`) -> `0x1721_4138` (`2.0.102170`), `fn = 0x8ac8e80`, `size = 0`, `align = 1`
+  - `rva_action_vt_jump_to_guild`: `0x1720_e4e8` (`2.0.101989`) -> `0x1721_34f8` (`2.0.102170`), `fn = 0x8ac9010`, `size = 8`, `align = 8`
+  - `rva_action_vt_composer_submit`: `0x1490_1450` (`2.0.101989`) -> `0x1490_6460` (`2.0.102170`), `fn = 0x61318f0`, `size = 0`, `align = 1`
+  - `rva_action_vt_conjure_send_message`: `0x144b_c9c0` (`2.0.101989`) -> `0x144c_19d0` (`2.0.102170`), `fn = 0x34a45d0`, `size = 0`, `align = 1`
+  - `rva_action_vt_submit_on_enter`: `0x144c_dc90` (`2.0.101989`) -> `0x144d_2ca0` (`2.0.102170`), `fn = 0x39e6d90`, `size = 0`, `align = 1`
+- **Verification**:
+  - Moved all 9 RVAs into `BuildProfile` (`crates/pv-loader/src/build.rs`) and replaced hardcoded runtime uses in `crates/pv-loader/src/embedded/ui_accesskit.rs`.
+  - Unit tests: `cargo test -p pv-loader -- --test-threads=1` -> **`106 passed, 0 failed`**.
+  - Release build: `pv_loader.dll` (`4,967,936` bytes) synced to `local/PhoenixVencord-Beta/` and `local/iso-bundle/`.
+  - Live `2.0.102170` (`local/phoenix-iso-test-102170/`): `ui_snapshot` returned `hook_installed: true`, `has_action_handler: true`, `update_count: 37`, `total_cached: 776`; `ui_action(click, rail-home)` returned `status: "ok"`, `changed: true` (`37 -> 38`). Isolated PIDs `12820`/`32356` stopped afterward.

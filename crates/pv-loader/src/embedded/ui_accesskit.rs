@@ -44,6 +44,7 @@ const TREE_UPDATE_TREE_NONE: u64 = 0xffff_ffff_ffff_fffe;
 
 /// GPUI `Window::handle_accessibility_action(window, req, cx)` on `2.0.101989`.
 /// Exact 12-byte prologue (all push instructions, zero RIP-relative ops).
+#[allow(dead_code)]
 pub const RVA_GPUI_HANDLE_A11Y_ACTION: usize = 0x0b96_3fa0;
 pub const PROLOGUE_GPUI_HANDLE_A11Y_ACTION: [u8; 12] = [
     0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53,
@@ -62,14 +63,17 @@ pub const SIG_ACCESSKIT_ADAPTER_NEW: &str =
     "55 41 56 56 57 53 48 81 ec a0 05 00 00 48 8d ac 24 80 00 00 00 48 c7 85 18 05 00 00 fe ff ff ff 4c 89 cf 4c 89 c3 48 89";
 
 /// GPUI `Window::dispatch_action_on_node(window, node_id, action_data, action_vtable, cx)`.
+#[allow(dead_code)]
 pub const RVA_GPUI_DISPATCH_ACTION: usize = 0x0b96_a100;
 
 /// `RichTextState::replace_range(self, start, end, text_ptr, text_len, flag0, flag1)`.
 /// Verified on `Discord.exe` `2.0.101989` at `0xb2df73a..0xb2df751`, `0xb2e1125`, `0xb2e121d`.
+#[allow(dead_code)]
 pub const RVA_RICH_TEXT_REPLACE_RANGE: usize = 0x0b2e_1000;
 /// `EntityMap::lease(entities, slot, gen)` returning `(*mut T, *const dyn Any vtable)`.
 /// Pairs with `cx.entities` lease flag (`[entities + 0x48]`) — caller MUST restore
 /// the saved lease flag word after use so GPUI does not panic with "entity already leased".
+#[allow(dead_code)]
 pub const RVA_ENTITY_MAP_LEASE: usize = 0x0b8e_d1a0;
 /// `TypeId` of `RichTextState` (verified at `0x1414_ce00` via `0x617d575`).
 pub const RICH_TEXT_STATE_TYPE_ID: (u64, u64) = (0x3506_f3ce_1040_e63f, 0x960c_a65a_8c99_8c7a);
@@ -81,13 +85,18 @@ pub const CHAT_PANE_RICH_TEXT_ENTITY_OFFSET: usize = 0x1aa8;
 /// `fn(&self, &mut TypeId)` (returns 16-byte `TypeId` via hidden sret `rcx`).
 /// Verified: `0x1720_f128 + 0x18` = `0x8ac8e80` (loads 16-byte `TypeId` into `[rcx]`).
 /// By contrast, `0x1724_b398 + 0x18` = `0x8db5a00` is `name()` (`&'static str`).
+#[allow(dead_code)]
 pub const RVA_ACTION_VT_QUICK_SWITCHER: usize = 0x1720_f128;
+#[allow(dead_code)]
 pub const RVA_ACTION_VT_JUMP_TO_GUILD: usize = 0x1720_e4e8;
 /// `chat::ComposerSubmit` ZST `dyn gpui::Action` vtable (TypeId `13 7f be 50 54 a6 9f b4 08 01 fd 3b ac f8 67 a8`).
+#[allow(dead_code)]
 pub const RVA_ACTION_VT_COMPOSER_SUBMIT: usize = 0x1490_1450;
 /// `conjure_chat::SendMessage` ZST `dyn gpui::Action` vtable.
+#[allow(dead_code)]
 pub const RVA_ACTION_VT_CONJURE_SEND_MESSAGE: usize = 0x144b_c9c0;
 /// `conjure_enter_submits::SubmitOnEnter` ZST `dyn gpui::Action` vtable.
+#[allow(dead_code)]
 pub const RVA_ACTION_VT_SUBMIT_ON_ENTER: usize = 0x144c_dc90;
 
 /// Sentinel node id used to wake `handle_accessibility_action` on the UI thread
@@ -1136,9 +1145,10 @@ unsafe extern "C" fn handle_a11y_action_detour(
 
     if !pending.is_empty() && !window.is_null() && !cx.is_null() {
         let base = BASE_ADDR.load(Ordering::Acquire);
-        if base != 0 {
+        let prof = build::current();
+        if base != 0 && prof.rva_gpui_dispatch_action != 0 {
             let dispatch: DispatchGpuiActionFn =
-                std::mem::transmute(base + RVA_GPUI_DISPATCH_ACTION);
+                std::mem::transmute(base + prof.rva_gpui_dispatch_action);
             // Read the `DispatchTree` node count at `[window + 0xa80 + 0x58]`
             // and pick the deepest active node (or `focus_node_id` from
             // `window + 0xb00..0xb20`) so actions bound to Workspace / App
@@ -1265,7 +1275,7 @@ unsafe extern "C" fn handle_a11y_action_detour(
                                 window,
                                 0,
                                 1usize as *const c_void,
-                                base + RVA_ACTION_VT_QUICK_SWITCHER,
+                                base + prof.rva_action_vt_quick_switcher,
                                 cx,
                             );
                         } else {
@@ -1274,7 +1284,7 @@ unsafe extern "C" fn handle_a11y_action_detour(
                                     window,
                                     qn,
                                     1usize as *const c_void,
-                                    base + RVA_ACTION_VT_QUICK_SWITCHER,
+                                    base + prof.rva_action_vt_quick_switcher,
                                     cx,
                                 );
                             }
@@ -1285,7 +1295,7 @@ unsafe extern "C" fn handle_a11y_action_detour(
                             "[ak-gpui] #{n}: dispatch nav::JumpToGuild({gid}) window={window:p} cx={cx:p} tree_len={tree_len}"
                         ));
                         let alloc: RustAllocFn =
-                            std::mem::transmute(base + build::current().rva_rust_alloc);
+                            std::mem::transmute(base + prof.rva_rust_alloc);
                         let p = alloc(8, 8) as *mut u64;
                         if !p.is_null() {
                             std::ptr::write(p, gid);
@@ -1293,7 +1303,7 @@ unsafe extern "C" fn handle_a11y_action_detour(
                                 window,
                                 0,
                                 p as *const c_void,
-                                base + RVA_ACTION_VT_JUMP_TO_GUILD,
+                                base + prof.rva_action_vt_jump_to_guild,
                                 cx,
                             );
                         }
@@ -1308,14 +1318,17 @@ unsafe extern "C" fn handle_a11y_action_detour(
                         // `EntityMap::lease` (`cx + 0x28`) and verifying `TypeId`.
                         let entities_addr = (cx as usize) + 0x28;
                         let lease_flag_addr = entities_addr + 0x48;
-                        if is_readable(lease_flag_addr, 8) {
+                        if is_readable(lease_flag_addr, 8)
+                            && prof.rva_entity_map_lease != 0
+                            && prof.rva_rich_text_replace_range != 0
+                        {
                             let saved_lease =
                                 std::ptr::read_unaligned(lease_flag_addr as *const u64);
                             if saved_lease == 0 {
                                 let lease_fn: EntityMapLeaseFn =
-                                    std::mem::transmute(base + RVA_ENTITY_MAP_LEASE);
+                                    std::mem::transmute(base + prof.rva_entity_map_lease);
                                 let replace_fn: RichTextReplaceRangeFn =
-                                    std::mem::transmute(base + RVA_RICH_TEXT_REPLACE_RANGE);
+                                    std::mem::transmute(base + prof.rva_rich_text_replace_range);
                                 for &vp in &cs_view_ptrs {
                                     if !is_readable(vp + CHAT_PANE_RICH_TEXT_ENTITY_OFFSET, 8) {
                                         continue;
@@ -1389,7 +1402,7 @@ unsafe extern "C" fn handle_a11y_action_detour(
                                     window,
                                     0,
                                     1usize as *const c_void,
-                                    base + RVA_ACTION_VT_COMPOSER_SUBMIT,
+                                    base + prof.rva_action_vt_composer_submit,
                                     cx,
                                 );
                             } else {
@@ -1398,7 +1411,7 @@ unsafe extern "C" fn handle_a11y_action_detour(
                                         window,
                                         cn,
                                         1usize as *const c_void,
-                                        base + RVA_ACTION_VT_COMPOSER_SUBMIT,
+                                        base + prof.rva_action_vt_composer_submit,
                                         cx,
                                     );
                                 }
@@ -1415,7 +1428,7 @@ unsafe extern "C" fn handle_a11y_action_detour(
                                     window,
                                     focus_node,
                                     1usize as *const c_void,
-                                    base + RVA_ACTION_VT_COMPOSER_SUBMIT,
+                                    base + prof.rva_action_vt_composer_submit,
                                     cx,
                                 );
                             }
@@ -1424,7 +1437,7 @@ unsafe extern "C" fn handle_a11y_action_detour(
                                     window,
                                     tree_len - 1,
                                     1usize as *const c_void,
-                                    base + RVA_ACTION_VT_COMPOSER_SUBMIT,
+                                    base + prof.rva_action_vt_composer_submit,
                                     cx,
                                 );
                             }
@@ -1432,7 +1445,7 @@ unsafe extern "C" fn handle_a11y_action_detour(
                                 window,
                                 0,
                                 1usize as *const c_void,
-                                base + RVA_ACTION_VT_COMPOSER_SUBMIT,
+                                base + prof.rva_action_vt_composer_submit,
                                 cx,
                             );
                         } else {
@@ -1441,7 +1454,7 @@ unsafe extern "C" fn handle_a11y_action_detour(
                                     window,
                                     cn,
                                     1usize as *const c_void,
-                                    base + RVA_ACTION_VT_COMPOSER_SUBMIT,
+                                    base + prof.rva_action_vt_composer_submit,
                                     cx,
                                 );
                             }
@@ -1555,10 +1568,10 @@ pub fn install(base: usize) -> Result<(), String> {
         }
     }
 
-    if prof.rva_accesskit_update != 0 {
+    if prof.rva_accesskit_update != 0 && prof.rva_gpui_handle_a11y_action != 0 {
         match install_single_detour(
             base,
-            RVA_GPUI_HANDLE_A11Y_ACTION,
+            prof.rva_gpui_handle_a11y_action,
             &PROLOGUE_GPUI_HANDLE_A11Y_ACTION,
             Some(SIG_GPUI_HANDLE_A11Y_ACTION),
             handle_a11y_action_detour as *const () as usize,

@@ -183,6 +183,17 @@ pub struct BuildProfile {
     pub accesskit_update_prologue: &'static [u8],
     pub rva_accesskit_adapter_new: usize,
     pub accesskit_adapter_new_prologue: &'static [u8],
+    pub rva_gpui_handle_a11y_action: usize,
+    pub rva_gpui_dispatch_action: usize,
+    pub rva_rich_text_replace_range: usize,
+    pub rva_entity_map_lease: usize,
+    pub rva_action_vt_quick_switcher: usize,
+    pub rva_action_vt_jump_to_guild: usize,
+    pub rva_action_vt_composer_submit: usize,
+    #[allow(dead_code)]
+    pub rva_action_vt_conjure_send_message: usize,
+    #[allow(dead_code)]
+    pub rva_action_vt_submit_on_enter: usize,
 
     // Global root overlay host (`embedded/overlay_host.rs`)
     pub rva_layer_host_render: usize,
@@ -386,6 +397,15 @@ pub static PROFILE_101652: BuildProfile = BuildProfile {
     accesskit_update_prologue: &[],
     rva_accesskit_adapter_new: 0,
     accesskit_adapter_new_prologue: &[],
+    rva_gpui_handle_a11y_action: 0,
+    rva_gpui_dispatch_action: 0,
+    rva_rich_text_replace_range: 0,
+    rva_entity_map_lease: 0,
+    rva_action_vt_quick_switcher: 0,
+    rva_action_vt_jump_to_guild: 0,
+    rva_action_vt_composer_submit: 0,
+    rva_action_vt_conjure_send_message: 0,
+    rva_action_vt_submit_on_enter: 0,
 
     rva_layer_host_render: 0,
     layer_host_render_sig: None,
@@ -583,6 +603,15 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
         0x55, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xa0, 0x05, 0x00, 0x00, 0x48, 0x8d,
         0xac, 0x24, 0x80, 0x00, 0x00, 0x00,
     ],
+    rva_gpui_handle_a11y_action: 0x0b96_3fa0,
+    rva_gpui_dispatch_action: 0x0b96_a100,
+    rva_rich_text_replace_range: 0x0b2e_1000,
+    rva_entity_map_lease: 0x0b8e_d1a0,
+    rva_action_vt_quick_switcher: 0x1720_f128,
+    rva_action_vt_jump_to_guild: 0x1720_e4e8,
+    rva_action_vt_composer_submit: 0x1490_1450,
+    rva_action_vt_conjure_send_message: 0x144b_c9c0,
+    rva_action_vt_submit_on_enter: 0x144c_dc90,
 
     rva_layer_host_render: 0x0894_7000,
     layer_host_render_sig: Some("55 56 57 53 48 81 ec 28 03 00 00 48 8d ac 24 80 00 00 00 48 c7 85 a0 02 00 00 fe ff ff ff 48 8b 01 48 83 38 00 48 c7 00 00 00 00 00 0f 84 ? ? ? ? 4c 89 cf 48 89 ce 49 8b 40 18 48 8d 5d a0 48 89 d9"),
@@ -650,6 +679,17 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
 
     rva_accesskit_update: 0x0f0a_3d80,
     rva_accesskit_adapter_new: 0x0da5_3da9,
+    // Verified identical 48-byte prologues in `2.0.102170` (`Discord-original.exe`).
+    rva_gpui_handle_a11y_action: 0x0b96_3fa0,
+    rva_gpui_dispatch_action: 0x0b96_a100,
+    rva_rich_text_replace_range: 0x0b2e_1000,
+    rva_entity_map_lease: 0x0b8e_d1a0,
+    // Verified via exact 16-byte `TypeId` + `+0x18` fn pointer cross-reference (+0x5010 shift).
+    rva_action_vt_quick_switcher: 0x1721_4138,
+    rva_action_vt_jump_to_guild: 0x1721_34f8,
+    rva_action_vt_composer_submit: 0x1490_6460,
+    rva_action_vt_conjure_send_message: 0x144c_19d0,
+    rva_action_vt_submit_on_enter: 0x144d_2ca0,
 
     // Verified `ElementObject` vtable for `Drawable<Deferred>` (size = 0x60, align = 8):
     //   +0x00: drop_in_place (0x0b14_7b40)
