@@ -16,6 +16,7 @@
 //! Install accepts an existing official Phoenix install at
 //! `%LOCALAPPDATA%\Discord\phoenix-<version>\Discord.exe` (no re-download) as
 //! well as an isolated `PhoenixVencord\local\...` test copy.
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 
 use pv_plugins::builtin_plugins;
 use std::env;
@@ -25,6 +26,10 @@ use std::path::{Component, Path, PathBuf};
 
 mod gui;
 mod phoenix_download;
+
+mod embedded_bundle {
+    include!(concat!(env!("OUT_DIR"), "/embedded_bundle.rs"));
+}
 
 pub const EDITION_MARKER: &str = "pv-edition.txt";
 
@@ -224,14 +229,35 @@ pub fn install_bundle(
     let mut copied = Vec::new();
     for bin in ["pv-inject.exe", "pv_loader.dll", "pv-launcher.exe", "pv-shim.exe"] {
         let from = src_dir.join(bin);
-        if !from.is_file() {
-            return Err(format!("missing build artifact: {}", from.display()));
-        }
         let to = dest_dir.join(bin);
-        if from != to {
-            fs::copy(&from, &to).map_err(|e| format!("copy {bin}: {e}"))?;
-            copied.push(to);
+        if from.is_file() {
+            if from != to {
+                fs::copy(&from, &to).map_err(|e| format!("copy {bin}: {e}"))?;
+                copied.push(to);
+            }
+            continue;
         }
+        let embedded = match bin {
+            "pv-inject.exe" => embedded_bundle::EMBED_PV_INJECT,
+            "pv_loader.dll" => embedded_bundle::EMBED_PV_LOADER,
+            "pv-shim.exe" => embedded_bundle::EMBED_PV_SHIM,
+            _ => None,
+        };
+        if let Some(bytes) = embedded {
+            fs::write(&to, bytes).map_err(|e| format!("write embedded {bin}: {e}"))?;
+            copied.push(to);
+            continue;
+        }
+        if bin == "pv-launcher.exe" {
+            if let Ok(cur) = env::current_exe() {
+                if cur.is_file() && cur != to {
+                    fs::copy(&cur, &to).map_err(|e| format!("copy self as {bin}: {e}"))?;
+                    copied.push(to);
+                    continue;
+                }
+            }
+        }
+        return Err(format!("missing build artifact: {}", from.display()));
     }
     let cfg_path = dest_dir.join("config.toml");
     if !cfg_path.exists() {
@@ -371,6 +397,67 @@ pub fn ensure_default_phoenix(discord_dir: &Path) -> Result<bool, String> {
         .map_err(|e| format!("write launcher_settings backup: {e}"))?;
     }
     fs::write(&settings, updated).map_err(|e| format!("write launcher_settings.toml: {e}"))?;
+    Ok(true)
+}
+
+/// Restores `<discord_dir>/launcher_settings.toml` back to the non-Phoenix
+/// original Discord distribution: uses `launcher_settings.toml.pv-backup` if
+/// present, otherwise removes `distribution = "phoenix"` (or resets it to
+/// `distribution = "electron"` if needed). Returns `Ok(true)` if changed.
+pub fn restore_non_phoenix_default(discord_dir: &Path) -> Result<bool, String> {
+    if !discord_dir.is_dir() {
+        return Ok(false);
+    }
+    let settings = discord_dir.join("launcher_settings.toml");
+    let backup = discord_dir.join("launcher_settings.toml.pv-backup");
+    if backup.is_file() {
+        let content = fs::read_to_string(&backup)
+            .map_err(|e| format!("read launcher_settings backup: {e}"))?;
+        let trimmed = content.trim();
+        let has_phoenix = content
+            .lines()
+            .any(|l| is_distribution_line(l) && l.contains("phoenix"));
+        if !has_phoenix {
+            if trimmed.is_empty() {
+                let _ = fs::remove_file(&settings);
+            } else {
+                fs::write(&settings, &content)
+                    .map_err(|e| format!("restore launcher_settings.toml: {e}"))?;
+            }
+            let _ = fs::remove_file(&backup);
+            return Ok(true);
+        }
+        let _ = fs::remove_file(&backup);
+    }
+    if !settings.is_file() {
+        return Ok(false);
+    }
+    let original = fs::read_to_string(&settings)
+        .map_err(|e| format!("read launcher_settings.toml: {e}"))?;
+    let newline = if original.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut changed = false;
+    let mut kept = Vec::new();
+    for line in original.lines() {
+        if is_distribution_line(line) && line.contains("phoenix") {
+            changed = true;
+            continue;
+        }
+        kept.push(line.to_string());
+    }
+    if !changed {
+        return Ok(false);
+    }
+    if kept.iter().all(|l| l.trim().is_empty()) {
+        fs::remove_file(&settings)
+            .map_err(|e| format!("remove launcher_settings.toml: {e}"))?;
+    } else {
+        let mut updated = kept.join(newline);
+        if original.ends_with('\n') {
+            updated.push_str(newline);
+        }
+        fs::write(&settings, updated)
+            .map_err(|e| format!("write launcher_settings.toml: {e}"))?;
+    }
     Ok(true)
 }
 
@@ -647,8 +734,24 @@ fn resolve_phoenix_for_install(
     resolve_phoenix_for_install_in(explicit, default_discord_dir(), true, progress)
 }
 
+#[cfg(windows)]
+fn attach_parent_console_if_needed(args: &[String]) {
+    if args.is_empty() || matches!(args.first().map(String::as_str), Some("gui")) {
+        return;
+    }
+    extern "system" {
+        fn AttachConsole(dw_process_id: u32) -> i32;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+    #[cfg(windows)]
+    attach_parent_console_if_needed(&args);
     if args.is_empty() {
         gui::run_gui();
         return;
@@ -1111,6 +1214,65 @@ mod tests {
         assert!(!dst.join("pv-inject.exe").exists());
         assert!(!dst.join("pv-shim.exe").exists());
         assert!(phoenix_exe.is_file());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn install_bundle_falls_back_to_embedded_when_src_dir_empty() {
+        let base = std::env::temp_dir()
+            .join("PhoenixVencord")
+            .join("local")
+            .join("pv_launcher_test_single_file");
+        let _ = fs::remove_dir_all(&base);
+        let empty_src = base.join("empty_src");
+        let dst = base.join("dst");
+        let phoenix_dir = base.join("phoenix-2.0.102170");
+        fs::create_dir_all(&empty_src).unwrap();
+        fs::create_dir_all(&phoenix_dir).unwrap();
+        let phoenix_exe = phoenix_dir.join("Discord.exe");
+        fs::write(&phoenix_exe, b"MZ").unwrap();
+
+        assert!(embedded_bundle::EMBED_PV_INJECT.is_some());
+        assert!(embedded_bundle::EMBED_PV_LOADER.is_some());
+        assert!(embedded_bundle::EMBED_PV_SHIM.is_some());
+
+        let files = install_bundle(&empty_src, &dst, &phoenix_exe).unwrap();
+        assert_eq!(files.len(), 6);
+        assert!(dst.join("pv-inject.exe").is_file());
+        assert!(dst.join("pv_loader.dll").is_file());
+        assert!(dst.join("pv-shim.exe").is_file());
+        assert!(dst.join("pv-launcher.exe").is_file());
+        assert!(dst.join("config.toml").is_file());
+        assert!(dst.join("Launch-PhoenixVencord.cmd").is_file());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn restore_non_phoenix_default_restores_backup_and_strips_phoenix_line() {
+        let base = std::env::temp_dir()
+            .join("PhoenixVencord")
+            .join("local")
+            .join("pv_launcher_test_restore_non_phoenix");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let settings = base.join("launcher_settings.toml");
+        fs::write(&settings, "other = true\n").unwrap();
+        assert!(ensure_default_phoenix(&base).unwrap());
+        assert!(fs::read_to_string(&settings).unwrap().contains("distribution = \"phoenix\""));
+        assert!(base.join("launcher_settings.toml.pv-backup").is_file());
+
+        assert!(restore_non_phoenix_default(&base).unwrap());
+        let restored = fs::read_to_string(&settings).unwrap();
+        assert_eq!(restored, "other = true\n");
+        assert!(!base.join("launcher_settings.toml.pv-backup").exists());
+
+        // Also works without backup by stripping distribution = "phoenix"
+        fs::write(&settings, "distribution = \"phoenix\"\nfoo = 1\n").unwrap();
+        assert!(restore_non_phoenix_default(&base).unwrap());
+        assert_eq!(fs::read_to_string(&settings).unwrap(), "foo = 1\n");
 
         let _ = fs::remove_dir_all(&base);
     }
