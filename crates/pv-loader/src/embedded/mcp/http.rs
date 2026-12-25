@@ -159,6 +159,46 @@ struct LimiterInner {
     global_until: f64,
 }
 
+const MAX_RATE_LIMITER_ENTRIES: usize = 256;
+
+impl LimiterInner {
+    fn sweep_expired(&mut self, now: f64) {
+        if self.buckets.len() <= MAX_RATE_LIMITER_ENTRIES
+            && self.hash_of_route.len() <= MAX_RATE_LIMITER_ENTRIES
+            && self.hash_blocked_until.len() <= MAX_RATE_LIMITER_ENTRIES
+        {
+            return;
+        }
+        self.buckets.retain(|_, st| st.reset_at > now);
+        self.hash_blocked_until.retain(|_, until| *until > now);
+        self.hash_of_route
+            .retain(|route, hash| self.buckets.contains_key(route) || self.hash_blocked_until.contains_key(hash));
+        // Hard cap if still oversized (e.g. long future reset times).
+        while self.buckets.len() > MAX_RATE_LIMITER_ENTRIES {
+            if let Some(k) = self.buckets.keys().next().cloned() {
+                self.buckets.remove(&k);
+                self.hash_of_route.remove(&k);
+            } else {
+                break;
+            }
+        }
+        while self.hash_of_route.len() > MAX_RATE_LIMITER_ENTRIES {
+            if let Some(k) = self.hash_of_route.keys().next().cloned() {
+                self.hash_of_route.remove(&k);
+            } else {
+                break;
+            }
+        }
+        while self.hash_blocked_until.len() > MAX_RATE_LIMITER_ENTRIES {
+            if let Some(k) = self.hash_blocked_until.keys().next().cloned() {
+                self.hash_blocked_until.remove(&k);
+            } else {
+                break;
+            }
+        }
+    }
+}
+
 fn unix_now_f64() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -234,6 +274,7 @@ impl RateLimiter {
         let Ok(mut inner) = self.inner.lock() else {
             return;
         };
+        inner.sweep_expired(now);
         if let Some(b) = &bucket {
             inner
                 .hash_of_route

@@ -125,9 +125,34 @@ pub fn clear() -> std::io::Result<()> {
 pub fn tail(limit: usize) -> Vec<Value> {
     let path = audit_path();
     let limit = limit.clamp(1, 500);
-    let _guard = file_lock().lock();
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Vec::new();
+    let text = {
+        use std::io::{Read, Seek, SeekFrom};
+        let _guard = file_lock().lock();
+        let Ok(mut file) = std::fs::File::open(&path) else {
+            return Vec::new();
+        };
+        let Ok(meta) = file.metadata() else {
+            return Vec::new();
+        };
+        // Read only the tail window so large JSONL files do not trigger full-file
+        // reads and JSON parsing on every MCP tab redraw.
+        let file_len = meta.len();
+        let max_tail_bytes: u64 = (limit as u64).saturating_mul(2048).clamp(64 * 1024, 512 * 1024);
+        let skip_first_partial = file_len > max_tail_bytes;
+        let start = file_len.saturating_sub(max_tail_bytes);
+        if file.seek(SeekFrom::Start(start)).is_err() {
+            return Vec::new();
+        }
+        let mut buf = Vec::with_capacity((file_len - start) as usize);
+        if file.read_to_end(&mut buf).is_err() {
+            return Vec::new();
+        }
+        let raw = String::from_utf8_lossy(&buf).into_owned();
+        if skip_first_partial {
+            raw.find('\n').map(|i| raw[i + 1..].to_string()).unwrap_or_default()
+        } else {
+            raw
+        }
     };
     let mut rows: Vec<Value> = text
         .lines()

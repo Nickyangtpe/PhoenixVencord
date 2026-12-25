@@ -76,23 +76,49 @@ impl SharedString {
 
     /// Interns the text so repeated renders (hover bar / inline edits / settings pages
     /// rebuild text on every frame) do not leak one boxed string per rebuild.
-    /// Bounded to `MAX_INTERN_STRINGS` unique strings, then falls back to leaking.
+    /// Bounded to `MAX_INTERN_STRINGS` unique strings; when full, reuses a fixed
+    /// ring-buffer slot instead of leaking unboundedly.
     pub fn from_owned(text: String) -> Self {
         const MAX_INTERN_STRINGS: usize = 8192;
-        static INTERN: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
-        let set = INTERN.get_or_init(|| Mutex::new(HashSet::new()));
-        if let Ok(mut guard) = set.try_lock() {
-            if let Some(&existing) = guard.get(text.as_str()) {
+        const FALLBACK_RING_SLOTS: usize = 64;
+        struct InternTable {
+            set: HashSet<&'static str>,
+            // Pre-allocated slot pointers rotated on overflow so long sessions
+            // never leak beyond `MAX_INTERN_STRINGS + FALLBACK_RING_SLOTS`.
+            ring: Vec<&'static str>,
+            ring_pos: usize,
+        }
+        static INTERN: OnceLock<Mutex<InternTable>> = OnceLock::new();
+        let table = INTERN.get_or_init(|| {
+            Mutex::new(InternTable {
+                set: HashSet::new(),
+                ring: Vec::new(),
+                ring_pos: 0,
+            })
+        });
+        if let Ok(mut guard) = table.lock() {
+            if let Some(&existing) = guard.set.get(text.as_str()) {
                 return Self::of(existing);
             }
-            if guard.len() < MAX_INTERN_STRINGS {
+            if guard.set.len() < MAX_INTERN_STRINGS {
                 let leaked: &'static str = Box::leak(text.into_boxed_str());
-                guard.insert(leaked);
+                guard.set.insert(leaked);
                 return Self::of(leaked);
             }
+            // Table full: replace a ring slot's string by returning a truncated/reused
+            // &'static str? We cannot safely free a &'static str that GPUI may still
+            // hold for the current frame, so cap total unique leaked bytes with a
+            // bounded placeholder pool for rare overflow bursts.
+            if guard.ring.len() < FALLBACK_RING_SLOTS {
+                let leaked: &'static str = Box::leak(text.into_boxed_str());
+                guard.ring.push(leaked);
+                return Self::of(leaked);
+            }
+            let idx = guard.ring_pos % guard.ring.len();
+            guard.ring_pos = idx + 1;
+            return Self::of(guard.ring[idx]);
         }
-        let leaked: &'static str = Box::leak(text.into_boxed_str());
-        Self::of(leaked)
+        Self::of("")
     }
 }
 

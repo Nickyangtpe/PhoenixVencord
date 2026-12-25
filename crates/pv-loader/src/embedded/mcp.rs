@@ -518,14 +518,13 @@ impl McpState {
     }
 
     /// Up to `limit` most recent audit entries, chronological (oldest first).
+    /// Reads from the in-memory ring buffer so UI redraws never perform disk I/O
+    /// while holding the `McpState` lock.
     pub fn audit_tail(&self, limit: usize) -> Vec<Value> {
-        if audit_file_active() {
-            let rows = audit::tail(limit);
-            if !rows.is_empty() {
-                return rows;
-            }
-        }
         let limit = limit.clamp(1, 500);
+        if self.audit.is_empty() && audit_file_active() {
+            return audit::tail(limit);
+        }
         let skip = self.audit.len().saturating_sub(limit);
         self.audit
             .iter()

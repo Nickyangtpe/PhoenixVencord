@@ -527,25 +527,55 @@ pub fn format_event(ev: &LogEvent) -> String {
 }
 
 /// Installs a simple append-to-file sink at `path` (used by `pv-inject`).
-/// Creates parent directories and logs startup warnings to stderr on failure.
+/// Uses a bounded channel and dedicated writer thread so callers on UI or
+/// Gateway threads never block on synchronous disk I/O or per-line flushes.
 pub fn install_file_sink(path: &std::path::Path) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let file = std::fs::OpenOptions::new()
+    let Some(file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
-        .ok();
-    let shared = std::sync::Arc::new(Mutex::new(file));
-    set_sink(Box::new(move |ev| {
-        if let Ok(mut guard) = shared.lock() {
-            if let Some(file) = guard.as_mut() {
-                use std::io::Write;
-                let _ = writeln!(file, "{}", format_event(ev));
-                let _ = file.flush();
+        .ok()
+    else {
+        return;
+    };
+    const LOG_QUEUE_CAP: usize = 4096;
+    let (tx, rx) = std::sync::mpsc::sync_channel::<String>(LOG_QUEUE_CAP);
+    let _ = std::thread::Builder::new()
+        .name("pv-log-writer".into())
+        .spawn(move || {
+            use std::io::Write;
+            let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
+            loop {
+                match rx.recv_timeout(std::time::Duration::from_millis(250)) {
+                    Ok(line) => {
+                        let _ = writeln!(writer, "{line}");
+                        let mut batched = 1usize;
+                        while batched < 128 {
+                            match rx.try_recv() {
+                                Ok(next) => {
+                                    let _ = writeln!(writer, "{next}");
+                                    batched += 1;
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        let _ = writer.flush();
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        let _ = writer.flush();
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        let _ = writer.flush();
+                        break;
+                    }
+                }
             }
-        }
+        });
+    set_sink(Box::new(move |ev| {
+        let _ = tx.try_send(format_event(ev));
     }));
 }
 

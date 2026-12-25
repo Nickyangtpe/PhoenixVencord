@@ -126,6 +126,22 @@ fn record_channel_meta(host: &mut dyn Host, ch: &Value, fallback_guild_id: Optio
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
+    if let Some(existing) = map.get(id) {
+        let same_guild = existing.get("guild_id").and_then(Value::as_str).unwrap_or("") == guild_id;
+        let same_parent =
+            existing.get("parent_id").and_then(Value::as_str).unwrap_or("") == parent_id;
+        if same_guild && same_parent {
+            return;
+        }
+    }
+    const MAX_CHANNEL_META: usize = 512;
+    while map.len() >= MAX_CHANNEL_META && !map.contains_key(id) {
+        if let Some(first_key) = map.keys().next().cloned() {
+            map.remove(&first_key);
+        } else {
+            break;
+        }
+    }
     map.insert(
         id.to_string(),
         json!({ "guild_id": guild_id, "parent_id": parent_id }),
@@ -272,7 +288,8 @@ fn record_message(host: &mut dyn Host, d: &Value) {
     let key = cache_key(channel_id, message_id);
 
     // Maintain a bounded FIFO index so memory stays capped in long sessions.
-    let mut order: Vec<String> = host
+    // Use `VecDeque` so eviction from the front is O(1) instead of O(n).
+    let mut order: std::collections::VecDeque<String> = host
         .kv_get("_order")
         .and_then(Value::as_array)
         .map(|arr| {
@@ -293,10 +310,11 @@ fn record_message(host: &mut dyn Host, d: &Value) {
             return;
         }
     } else {
-        order.push(key.clone());
+        order.push_back(key.clone());
         while order.len() > MAX_CACHED_MESSAGES {
-            let evicted = order.remove(0);
-            host.kv_remove(&evicted);
+            if let Some(evicted) = order.pop_front() {
+                host.kv_remove(&evicted);
+            }
         }
         host.kv_set(
             "_order".to_string(),

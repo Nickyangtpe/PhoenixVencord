@@ -76,7 +76,7 @@ impl HostState {
                 kind,
             },
         );
-        if limit < 200 && self.notifications.len() > limit {
+        if self.notifications.len() > limit {
             self.notifications.truncate(limit);
         }
     }

@@ -29,43 +29,111 @@ struct LoggedMsgItem {
     edit_history: Vec<(String, String)>, // (timestamp, content)
 }
 
-fn collect_logged_items() -> Vec<LoggedMsgItem> {
+struct LoggedMsgSnapshot {
+    items: Vec<LoggedMsgItem>,
+    total_count: usize,
+    del_count: usize,
+    edit_count: usize,
+}
+
+/// Scans `messageLogger` under `host_state()` lock using lightweight `(u64, key)`
+/// references first, then deep-clones only the newest `max_items` matching entries
+/// (avoiding full-cache string/Vec clones and unnecessary sorting work).
+fn collect_logged_items(filter: Option<MlLogFilter>, max_items: usize, include_history: bool) -> LoggedMsgSnapshot {
+    let mut total_count = 0usize;
+    let mut del_count = 0usize;
+    let mut edit_count = 0usize;
     let mut items = Vec::new();
     let Ok(hs) = host_state().lock() else {
-        return items;
+        return LoggedMsgSnapshot {
+            items,
+            total_count,
+            del_count,
+            edit_count,
+        };
     };
     let Some(map) = hs.kv.get("messageLogger") else {
-        return items;
+        return LoggedMsgSnapshot {
+            items,
+            total_count,
+            del_count,
+            edit_count,
+        };
     };
+    let mut candidates: Vec<(u64, &str, &Value, bool, bool)> = Vec::new();
     for (k, v) in map.iter() {
         if !k.starts_with("msg:") {
             continue;
         }
         let deleted = v.get("deleted").and_then(Value::as_bool).unwrap_or(false);
-        let edit_history: Vec<(String, String)> = v
+        let has_edits = v
             .get("editHistory")
             .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .map(|e| {
-                        let ts = e
-                            .get("timestamp")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        let c = e
-                            .get("content")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        (ts, c)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        if !deleted && edit_history.is_empty() {
+            .is_some_and(|arr| !arr.is_empty());
+        if !deleted && !has_edits {
             continue;
         }
+        total_count += 1;
+        if deleted {
+            del_count += 1;
+        }
+        if has_edits {
+            edit_count += 1;
+        }
+        let matches = match filter {
+            None => true,
+            Some(MlLogFilter::All) => true,
+            Some(MlLogFilter::Deleted) => deleted,
+            Some(MlLogFilter::Edited) => has_edits,
+        };
+        if !matches {
+            continue;
+        }
+        let snowflake = v
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| k.strip_prefix("msg:").unwrap_or(""))
+            .parse::<u64>()
+            .unwrap_or(0);
+        candidates.push((snowflake, k.as_str(), v, deleted, has_edits));
+    }
+    // Sort newest snowflake IDs first, then clone only the bounded window.
+    candidates.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    candidates.truncate(max_items);
+    items.reserve(candidates.len());
+    for (_, k, v, deleted, _) in candidates {
+        let edit_history: Vec<(String, String)> = if include_history {
+            v.get("editHistory")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .map(|e| {
+                            let ts = e
+                                .get("timestamp")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let c = e
+                                .get("content")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            (ts, c)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            let count = v
+                .get("editHistory")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            if count > 0 {
+                vec![(String::new(), String::new()); count]
+            } else {
+                Vec::new()
+            }
+        };
         let id = v
             .get("id")
             .and_then(Value::as_str)
@@ -107,13 +175,12 @@ fn collect_logged_items() -> Vec<LoggedMsgItem> {
             edit_history,
         });
     }
-    // Sort newest snowflake IDs first.
-    items.sort_by(|a, b| {
-        let ai = a.id.parse::<u64>().unwrap_or(0);
-        let bi = b.id.parse::<u64>().unwrap_or(0);
-        bi.cmp(&ai)
-    });
-    items
+    LoggedMsgSnapshot {
+        items,
+        total_count,
+        del_count,
+        edit_count,
+    }
 }
 
 fn short_ts(ts: &str) -> String {
@@ -162,11 +229,12 @@ unsafe fn build_nav_bar(b: &Builders, active_tab: u8) -> AnySlot {
 }
 
 pub(super) unsafe fn build_ml_log_view(b: &Builders) -> AnySlot {
-    let items = collect_logged_items();
-    let total_count = items.len();
-    let del_count = items.iter().filter(|m| m.deleted).count();
-    let edit_count = items.iter().filter(|m| !m.edit_history.is_empty()).count();
     let filter = current_ml_log_filter();
+    let snap = collect_logged_items(Some(filter), 60, false);
+    let items = snap.items;
+    let total_count = snap.total_count;
+    let del_count = snap.del_count;
+    let edit_count = snap.edit_count;
 
     let nav = build_nav_bar(b, 0);
 
@@ -403,10 +471,7 @@ pub(super) unsafe fn build_ml_log_view(b: &Builders) -> AnySlot {
 }
 
 pub(super) unsafe fn build_ml_history_view(b: &Builders) -> AnySlot {
-    let items: Vec<LoggedMsgItem> = collect_logged_items()
-        .into_iter()
-        .filter(|m| !m.edit_history.is_empty())
-        .collect();
+    let items: Vec<LoggedMsgItem> = collect_logged_items(Some(MlLogFilter::Edited), 120, true).items;
     let nav = build_nav_bar(b, 1);
 
     if items.is_empty() {
