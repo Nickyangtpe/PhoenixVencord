@@ -18,10 +18,7 @@ use super::gpui::{
     notify_redraw, register_anim_pump_start, register_handlers, AnySlot, Builders, SharedString,
 };
 use super::selection::{VencordPage, SELECTION};
-use super::style::{
-    Hsla, Length, Style, ALIGN_CENTER, WEIGHT_BOLD,
-    WEIGHT_SEMIBOLD,
-};
+use super::style::{Hsla, Length, Style};
 use crate::{
     build, ensure_quickcss_file, export_settings_json, host_state, import_settings_json,
     list_local_themes, mark_theme_dirty, open_path_in_shell, plugin_chain,
@@ -3227,24 +3224,7 @@ pub(crate) unsafe fn build_colored_card(
     border: Hsla,
     extra: Vec<AnySlot>,
 ) -> AnySlot {
-    let mut children = vec![label_text_semibold(b, title, 15.0, TEXT_PRIMARY)];
-    if let Some(body_ss) = body {
-        children.push(styled_text(b, body_ss, 13.0, TEXT_MUTED));
-    }
-    if !extra.is_empty() {
-        let mut row_st = Style::row();
-        row_st.wrap = true;
-        row_st.gap = Some(8.0);
-        children.push(b.div_box(Some(false), Some(&row_st), None, extra));
-    }
-
-    let mut card_st = Style::column();
-    card_st.gap = Some(10.0);
-    card_st.padding = Some([16.0, 18.0, 16.0, 18.0]);
-    card_st.radius = Some(8.0);
-    card_st.background = Some(bg);
-    card_st.border = Some((1.0, border));
-    b.div_box(Some(true), Some(&card_st), None, children)
+    super::widgets::card(b, title, body, bg, border, extra)
 }
 
 unsafe fn build_button(
@@ -3263,24 +3243,7 @@ pub(crate) unsafe fn build_owned_button(
     elem_id: &'static str,
     bg: Hsla,
 ) -> AnySlot {
-    let mut st = Style::row();
-    st.align = Some(ALIGN_CENTER);
-    st.justify = Some(super::style::JUSTIFY_CENTER);
-    st.padding = Some([7.0, 14.0, 7.0, 14.0]);
-    st.radius = Some(6.0);
-    st.background = Some(bg);
-    if bg == BG_PILL || bg == BG_CARD_ALT {
-        st.border = Some((1.0, BORDER_SUBTLE));
-    }
-    st.pointer = true;
-    let txt = styled_text_weighted(
-        b,
-        SharedString::from_owned(label),
-        12.5,
-        TEXT_PRIMARY,
-        Some(super::style::WEIGHT_MEDIUM),
-    );
-    b.div_box(Some(false), Some(&st), Some((key, elem_id)), vec![txt])
+    super::widgets::button(b, SharedString::from_owned(label), key, elem_id, bg)
 }
 
 pub(crate) unsafe fn build_styled_button(
@@ -3290,24 +3253,7 @@ pub(crate) unsafe fn build_styled_button(
     elem_id: &'static str,
     bg: Hsla,
 ) -> AnySlot {
-    let mut st = Style::row();
-    st.align = Some(ALIGN_CENTER);
-    st.justify = Some(super::style::JUSTIFY_CENTER);
-    st.padding = Some([7.0, 14.0, 7.0, 14.0]);
-    st.radius = Some(6.0);
-    st.background = Some(bg);
-    if bg == BG_PILL || bg == BG_CARD_ALT {
-        st.border = Some((1.0, BORDER_SUBTLE));
-    }
-    st.pointer = true;
-    let txt = styled_text_weighted(
-        b,
-        SharedString::of(label),
-        12.5,
-        TEXT_PRIMARY,
-        Some(super::style::WEIGHT_MEDIUM),
-    );
-    b.div_box(Some(false), Some(&st), Some((key, elem_id)), vec![txt])
+    super::widgets::button(b, SharedString::of(label), key, elem_id, bg)
 }
 
 pub(crate) unsafe fn build_icon_button(
@@ -3318,29 +3264,7 @@ pub(crate) unsafe fn build_icon_button(
     elem_id: &'static str,
     bg: Hsla,
 ) -> AnySlot {
-    let mut st = Style::row();
-    st.align = Some(ALIGN_CENTER);
-    st.justify = Some(super::style::JUSTIFY_CENTER);
-    st.gap = Some(6.0);
-    st.padding = Some([7.0, 12.0, 7.0, 12.0]);
-    st.radius = Some(6.0);
-    st.background = Some(bg);
-    if bg == BG_PILL || bg == BG_CARD_ALT {
-        st.border = Some((1.0, BORDER_SUBTLE));
-    }
-    st.pointer = true;
-    let mut children = Vec::with_capacity(2);
-    if let Some(ic) = b.icon(icon_path, 14.0, TEXT_PRIMARY) {
-        children.push(ic);
-    }
-    children.push(styled_text_weighted(
-        b,
-        SharedString::of(label),
-        12.5,
-        TEXT_PRIMARY,
-        Some(super::style::WEIGHT_MEDIUM),
-    ));
-    b.div_box(Some(false), Some(&st), Some((key, elem_id)), children)
+    super::widgets::icon_button(b, icon_path, label, key, elem_id, bg)
 }
 
 pub(crate) unsafe fn build_icon_only_button(
@@ -3352,37 +3276,23 @@ pub(crate) unsafe fn build_icon_only_button(
     elem_id: &'static str,
     bg: Hsla,
 ) -> AnySlot {
-    let mut st = Style::row();
-    st.align = Some(ALIGN_CENTER);
-    st.justify = Some(super::style::JUSTIFY_CENTER);
-    st.padding = Some([6.0, 8.0, 6.0, 8.0]);
-    st.radius = Some(6.0);
-    st.background = Some(bg);
-    if bg == BG_PILL || bg == BG_CARD_ALT {
-        st.border = Some((1.0, BORDER_SUBTLE));
-    }
-    st.pointer = true;
-    let children = match b.icon(icon_path, size, icon_color) {
-        Some(ic) => vec![ic],
-        None => Vec::new(),
-    };
-    b.div_box(Some(false), Some(&st), Some((key, elem_id)), children)
+    super::widgets::icon_only_button(b, icon_path, size, icon_color, key, elem_id, bg)
 }
 
 pub(crate) unsafe fn label_text(b: &Builders, text: &'static str, size: f32, color: Hsla) -> AnySlot {
-    styled_text(b, SharedString::of(text), size, color)
+    super::widgets::label_text(b, text, size, color)
 }
 
 unsafe fn label_text_bold(b: &Builders, text: &'static str, size: f32, color: Hsla) -> AnySlot {
-    styled_text_weighted(b, SharedString::of(text), size, color, Some(WEIGHT_BOLD))
+    super::widgets::label_text_bold(b, text, size, color)
 }
 
 unsafe fn label_text_semibold(b: &Builders, text: &'static str, size: f32, color: Hsla) -> AnySlot {
-    styled_text_weighted(b, SharedString::of(text), size, color, Some(WEIGHT_SEMIBOLD))
+    super::widgets::label_text_semibold(b, text, size, color)
 }
 
 pub(crate) unsafe fn styled_text(b: &Builders, ss: SharedString, size: f32, color: Hsla) -> AnySlot {
-    styled_text_weighted(b, ss, size, color, None)
+    super::widgets::text_styled(b, ss, size, color, None)
 }
 
 unsafe fn styled_text_weighted(
@@ -3392,12 +3302,7 @@ unsafe fn styled_text_weighted(
     color: Hsla,
     weight: Option<f32>,
 ) -> AnySlot {
-    let txt = b.text(ss);
-    let mut st = Style::default();
-    st.text_size = Some(size);
-    st.text_color = Some(color);
-    st.font_weight = weight;
-    b.div_box(None, Some(&st), None, vec![txt])
+    super::widgets::text_styled(b, ss, size, color, weight)
 }
 
 fn truncate_card_desc(desc: &'static str) -> SharedString {

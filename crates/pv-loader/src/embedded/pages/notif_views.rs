@@ -11,8 +11,8 @@ use pv_core::{NotificationEntry, NotificationKind, NotificationsConfig};
 
 use super::{
     build_badge, build_divider, build_icon_button, build_icon_only_button,
-    current_notif_log_filter, label_text, label_text_bold, label_text_semibold, styled_text,
-    styled_text_weighted, NotifLogFilter, BG_ACCENT, BG_CARD, BG_CARD_ALT, BG_DANGER, BG_INPUT,
+    current_notif_log_filter, label_text, label_text_semibold, styled_text,
+    styled_text_weighted, NotifLogFilter, BG_ACCENT, BG_CARD, BG_CARD_ALT, BG_DANGER,
     BG_PILL, BG_SUCCESS, BG_WARN_BTN, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
 };
 
@@ -20,93 +20,35 @@ pub(super) const TIMEOUT_PRESETS_MS: [u64; 5] = [0, 2500, 5000, 10_000, 20_000];
 pub(super) const LIMIT_PRESETS: [usize; 5] = [0, 25, 50, 100, 200];
 
 unsafe fn build_nav_bar(b: &Builders, active_tab: u8) -> AnySlot {
-    let back_btn = build_icon_button(
+    let tabs = [
+        crate::embedded::widgets::SegmentedTab {
+            icon_path: "icons/Bell.svg",
+            label: "Settings",
+            active: active_tab == 0,
+            key: KEY_NOTIF_VIEW_TAB_SETTINGS,
+            elem_id: "pv_notif_tab_settings",
+        },
+        crate::embedded::widgets::SegmentedTab {
+            icon_path: "icons/ClipboardList.svg",
+            label: "Log",
+            active: active_tab == 1,
+            key: KEY_NOTIF_VIEW_TAB_LOG,
+            elem_id: "pv_notif_tab_log",
+        },
+    ];
+    crate::embedded::widgets::subview_nav_bar(
         b,
-        "icons/ArrowSmallLeft.svg",
         "Back to Vencord",
         KEY_NOTIF_VIEW_BACK,
         "pv_notif_back_vencord",
-        BG_PILL,
-    );
-    let title = label_text_bold(
-        b,
         if active_tab == 0 {
             "Vencord / Notification Settings"
         } else {
             "Vencord / Notification Log"
         },
-        16.0,
-        TEXT_PRIMARY,
-    );
-
-    let mut left_st = Style::row();
-    left_st.align = Some(ALIGN_CENTER);
-    left_st.gap = Some(12.0);
-    let left = b.div_box(Some(false), Some(&left_st), None, vec![back_btn, title]);
-
-    let seg_btn = |icon_path: &'static str,
-                   label: &'static str,
-                   active: bool,
-                   key: u64,
-                   eid: &'static str|
-     -> AnySlot {
-        let mut st = Style::row();
-        st.align = Some(ALIGN_CENTER);
-        st.justify = Some(JUSTIFY_CENTER);
-        st.gap = Some(6.0);
-        st.padding = Some([6.0, 12.0, 6.0, 12.0]);
-        st.radius = Some(6.0);
-        st.background = Some(if active { BG_ACCENT } else { BG_INPUT });
-        st.pointer = true;
-        let fg = if active { TEXT_PRIMARY } else { TEXT_MUTED };
-        let mut children = Vec::with_capacity(2);
-        if let Some(ic) = b.icon(icon_path, 14.0, fg) {
-            children.push(ic);
-        }
-        children.push(styled_text_weighted(
-            b,
-            SharedString::of(label),
-            12.0,
-            fg,
-            Some(if active { WEIGHT_SEMIBOLD } else { WEIGHT_MEDIUM }),
-        ));
-        b.div_box(Some(false), Some(&st), Some((key, eid)), children)
-    };
-
-    let mut seg_st = Style::row();
-    seg_st.gap = Some(4.0);
-    seg_st.padding = Some([3.0, 3.0, 3.0, 3.0]);
-    seg_st.radius = Some(8.0);
-    seg_st.background = Some(BG_INPUT);
-    seg_st.border = Some((1.0, BORDER_SUBTLE));
-    let tabs = b.div_box(
-        Some(false),
-        Some(&seg_st),
-        None,
-        vec![
-            seg_btn(
-                "icons/Bell.svg",
-                "Settings",
-                active_tab == 0,
-                KEY_NOTIF_VIEW_TAB_SETTINGS,
-                "pv_notif_tab_settings",
-            ),
-            seg_btn(
-                "icons/ClipboardList.svg",
-                "Log",
-                active_tab == 1,
-                KEY_NOTIF_VIEW_TAB_LOG,
-                "pv_notif_tab_log",
-            ),
-        ],
-    );
-
-    let mut bar_st = Style::row();
-    bar_st.align = Some(ALIGN_CENTER);
-    bar_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
-    bar_st.width = Some(Length::Fraction(1.0));
-    bar_st.padding = Some([0.0, 0.0, 10.0, 0.0]);
-    b.div_box(Some(false), Some(&bar_st), None, vec![left, tabs])
+        &tabs,
+        10.0,
+    )
 }
 
 unsafe fn build_option_row(
@@ -117,52 +59,7 @@ unsafe fn build_option_row(
     key: u64,
     eid: &'static str,
 ) -> AnySlot {
-    let mut row_st = Style::row();
-    row_st.align = Some(ALIGN_CENTER);
-    row_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
-    row_st.padding = Some([10.0, 14.0, 10.0, 14.0]);
-    row_st.radius = Some(6.0);
-    row_st.background = Some(if selected { BG_CARD_ALT } else { BG_INPUT });
-    row_st.border = Some((
-        1.0,
-        if selected && !disabled {
-            BG_ACCENT
-        } else {
-            BORDER_SUBTLE
-        },
-    ));
-    row_st.pointer = !disabled;
-
-    let fg = if disabled {
-        TEXT_MUTED
-    } else if selected {
-        TEXT_PRIMARY
-    } else {
-        TEXT_MUTED
-    };
-
-    let mut children = vec![styled_text_weighted(
-        b,
-        SharedString::of(label),
-        13.0,
-        fg,
-        Some(if selected { WEIGHT_SEMIBOLD } else { WEIGHT_MEDIUM }),
-    )];
-    if selected {
-        if let Some(ic) = b.icon(
-            "icons/CheckmarkSmallBold.svg",
-            15.0,
-            if disabled { TEXT_MUTED } else { BG_ACCENT },
-        ) {
-            children.push(ic);
-        }
-    }
-    b.div_box(
-        Some(false),
-        Some(&row_st),
-        if disabled { None } else { Some((key, eid)) },
-        children,
-    )
+    crate::embedded::widgets::option_row(b, label, selected, disabled, key, eid)
 }
 
 unsafe fn build_preset_pill(
@@ -173,26 +70,7 @@ unsafe fn build_preset_pill(
     key: u64,
     eid: &'static str,
 ) -> AnySlot {
-    let mut st = Style::row();
-    st.align = Some(ALIGN_CENTER);
-    st.justify = Some(JUSTIFY_CENTER);
-    st.padding = Some([6.0, 12.0, 6.0, 12.0]);
-    st.radius = Some(6.0);
-    st.background = Some(if active && !disabled { BG_ACCENT } else { BG_PILL });
-    st.border = Some((1.0, if active && !disabled { BG_ACCENT } else { BORDER_SUBTLE }));
-    st.pointer = !disabled;
-    b.div_box(
-        Some(false),
-        Some(&st),
-        if disabled { None } else { Some((key, eid)) },
-        vec![styled_text_weighted(
-            b,
-            SharedString::from_owned(label),
-            12.0,
-            if disabled { TEXT_MUTED } else { TEXT_PRIMARY },
-            Some(if active { WEIGHT_SEMIBOLD } else { WEIGHT_MEDIUM }),
-        )],
-    )
+    crate::embedded::widgets::preset_pill(b, label, active, disabled, key, eid)
 }
 
 pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {

@@ -5,17 +5,16 @@
 use crate::embedded::gpui::{AnySlot, Builders, SharedString};
 use crate::embedded::keys::*;
 use crate::embedded::style::{
-    Hsla, Length, Style, ALIGN_CENTER, JUSTIFY_CENTER, JUSTIFY_SPACE_BETWEEN, WEIGHT_MEDIUM,
-    WEIGHT_SEMIBOLD,
+    Hsla, Length, Style, ALIGN_CENTER, JUSTIFY_SPACE_BETWEEN, WEIGHT_MEDIUM, WEIGHT_SEMIBOLD,
 };
 use crate::host_state;
 use serde_json::Value;
 
 use super::{
     build_divider, build_icon_button, build_owned_button, clip_chars, current_ml_history_msg_id,
-    current_ml_history_ver_idx, current_ml_log_filter, label_text, label_text_bold,
-    label_text_semibold, styled_text, styled_text_weighted, MlLogFilter, BG_ACCENT, BG_CARD,
-    BG_CARD_ALT, BG_DANGER, BG_INPUT, BG_PILL, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
+    current_ml_history_ver_idx, current_ml_log_filter, label_text, label_text_semibold,
+    styled_text, styled_text_weighted, MlLogFilter, BG_ACCENT, BG_CARD, BG_CARD_ALT, BG_DANGER,
+    BG_INPUT, BG_PILL, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
 };
 
 #[derive(Clone)]
@@ -127,112 +126,39 @@ fn short_ts(ts: &str) -> String {
 }
 
 unsafe fn build_status_tag(b: &Builders, text: &'static str, bg: Hsla, fg: Hsla) -> AnySlot {
-    let mut st = Style::row();
-    st.align = Some(ALIGN_CENTER);
-    st.padding = Some([2.0, 8.0, 2.0, 8.0]);
-    st.radius = Some(4.0);
-    st.background = Some(bg);
-    b.div_box(
-        Some(false),
-        Some(&st),
-        None,
-        vec![styled_text_weighted(
-            b,
-            SharedString::of(text),
-            11.0,
-            fg,
-            Some(WEIGHT_SEMIBOLD),
-        )],
-    )
+    crate::embedded::widgets::status_tag(b, text, bg, fg)
 }
 
 unsafe fn build_nav_bar(b: &Builders, active_tab: u8) -> AnySlot {
-    let back_btn = build_icon_button(
+    let tabs = [
+        crate::embedded::widgets::SegmentedTab {
+            icon_path: "icons/ClipboardList.svg",
+            label: "Message Log",
+            active: active_tab == 0,
+            key: KEY_ML_VIEW_TAB_LOG,
+            elem_id: "pv_ml_tab_log",
+        },
+        crate::embedded::widgets::SegmentedTab {
+            icon_path: "icons/Clock.svg",
+            label: "Edit History",
+            active: active_tab == 1,
+            key: KEY_ML_VIEW_TAB_HISTORY,
+            elem_id: "pv_ml_tab_hist",
+        },
+    ];
+    crate::embedded::widgets::subview_nav_bar(
         b,
-        "icons/ArrowSmallLeft.svg",
         "Back to Plugins",
         KEY_ML_VIEW_BACK,
         "pv_ml_back_plugins",
-        BG_PILL,
-    );
-    let title = label_text_bold(
-        b,
         if active_tab == 0 {
             "MessageLogger / Session Log"
         } else {
             "MessageLogger / Edit History"
         },
-        16.0,
-        TEXT_PRIMARY,
-    );
-
-    let mut left_st = Style::row();
-    left_st.align = Some(ALIGN_CENTER);
-    left_st.gap = Some(12.0);
-    let left = b.div_box(Some(false), Some(&left_st), None, vec![back_btn, title]);
-
-    let seg_btn = |icon_path: &'static str,
-                   label: &'static str,
-                   active: bool,
-                   key: u64,
-                   eid: &'static str|
-     -> AnySlot {
-        let mut st = Style::row();
-        st.align = Some(ALIGN_CENTER);
-        st.justify = Some(JUSTIFY_CENTER);
-        st.gap = Some(6.0);
-        st.padding = Some([6.0, 12.0, 6.0, 12.0]);
-        st.radius = Some(6.0);
-        st.background = Some(if active { BG_ACCENT } else { BG_INPUT });
-        st.pointer = true;
-        let fg = if active { TEXT_PRIMARY } else { TEXT_MUTED };
-        let mut children = Vec::with_capacity(2);
-        if let Some(ic) = b.icon(icon_path, 14.0, fg) {
-            children.push(ic);
-        }
-        children.push(styled_text_weighted(
-            b,
-            SharedString::of(label),
-            12.0,
-            fg,
-            Some(if active { WEIGHT_SEMIBOLD } else { WEIGHT_MEDIUM }),
-        ));
-        b.div_box(Some(false), Some(&st), Some((key, eid)), children)
-    };
-
-    let mut seg_st = Style::row();
-    seg_st.gap = Some(4.0);
-    seg_st.padding = Some([3.0, 3.0, 3.0, 3.0]);
-    seg_st.radius = Some(8.0);
-    seg_st.background = Some(BG_INPUT);
-    seg_st.border = Some((1.0, BORDER_SUBTLE));
-    let tabs = b.div_box(
-        Some(false),
-        Some(&seg_st),
-        None,
-        vec![
-            seg_btn(
-                "icons/ClipboardList.svg",
-                "Message Log",
-                active_tab == 0,
-                KEY_ML_VIEW_TAB_LOG,
-                "pv_ml_tab_log",
-            ),
-            seg_btn(
-                "icons/Clock.svg",
-                "Edit History",
-                active_tab == 1,
-                KEY_ML_VIEW_TAB_HISTORY,
-                "pv_ml_tab_hist",
-            ),
-        ],
-    );
-
-    let mut bar_st = Style::row();
-    bar_st.width = Some(Length::Fraction(1.0));
-    bar_st.align = Some(ALIGN_CENTER);
-    bar_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
-    b.div_box(Some(false), Some(&bar_st), None, vec![left, tabs])
+        &tabs,
+        0.0,
+    )
 }
 
 pub(super) unsafe fn build_ml_log_view(b: &Builders) -> AnySlot {

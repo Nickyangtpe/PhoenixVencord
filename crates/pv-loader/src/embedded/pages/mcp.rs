@@ -26,19 +26,7 @@ unsafe fn build_mcp_section(
     body: Option<SharedString>,
     children: Vec<AnySlot>,
 ) -> AnySlot {
-    let mut all = Vec::with_capacity(children.len() + 2);
-    all.push(label_text_semibold(b, title, 14.5, TEXT_PRIMARY));
-    if let Some(ss) = body {
-        all.push(styled_text(b, ss, 12.5, TEXT_MUTED));
-    }
-    all.extend(children);
-    let mut st = Style::column();
-    st.gap = Some(10.0);
-    st.padding = Some([16.0, 18.0, 16.0, 18.0]);
-    st.radius = Some(8.0);
-    st.background = Some(BG_CARD);
-    st.border = Some((1.0, BORDER_SUBTLE));
-    b.div_box(Some(true), Some(&st), None, all)
+    widgets::section_card(b, title, body, children)
 }
 
 #[allow(dead_code)]
@@ -82,18 +70,7 @@ unsafe fn build_mcp_notice_banner(
     accent: Hsla,
     bg: Hsla,
 ) -> AnySlot {
-    let mut st = Style::row();
-    st.align = Some(ALIGN_CENTER);
-    st.padding = Some([8.0, 12.0, 8.0, 12.0]);
-    st.radius = Some(6.0);
-    st.background = Some(bg);
-    st.border = Some((1.0, accent));
-    b.div_box(
-        Some(false),
-        Some(&st),
-        None,
-        vec![styled_text(b, SharedString::from_owned(text), 12.0, TEXT_PRIMARY)],
-    )
+    widgets::notice_banner(b, text, accent, bg)
 }
 
 unsafe fn build_mcp_mode_card(
