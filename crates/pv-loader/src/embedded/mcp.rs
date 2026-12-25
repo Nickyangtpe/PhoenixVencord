@@ -1060,9 +1060,9 @@ pub fn redact_secrets(input: &str) -> String {
 }
 
 mod server;
-pub use server::{handle_jsonrpc, start_server, stop_server};
+pub use server::{start_server, stop_server};
 #[cfg(test)]
-use server::handle_http_conn;
+use server::{handle_http_conn, handle_jsonrpc};
 
 #[cfg(test)]
 mod tests {
