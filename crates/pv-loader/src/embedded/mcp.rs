@@ -28,6 +28,7 @@ pub mod approval;
 mod audit;
 mod catalog;
 pub mod debug_tools;
+pub mod ui_tools;
 mod exec;
 mod http;
 mod redact;
@@ -1386,6 +1387,7 @@ pub fn handle_jsonrpc(state: &mut McpState, req: &Value, now: u64) -> Value {
                 })
                 .collect();
             list.extend(debug_tools::tool_definitions());
+            list.extend(ui_tools::tool_definitions());
             list.sort_by(|a, b| {
                 let an = a["name"].as_str().unwrap_or("");
                 let bn = b["name"].as_str().unwrap_or("");
@@ -1420,6 +1422,8 @@ pub fn handle_jsonrpc(state: &mut McpState, req: &Value, now: u64) -> Value {
             );
             let tool_res = if let Some(dbg_res) = debug_tools::try_dispatch(state, tool_name, &args) {
                 dbg_res
+            } else if let Some(ui_res) = ui_tools::try_dispatch(state, tool_name, &args) {
+                ui_res
             } else {
                 exec::dispatch_tool(state, tool_name, args, now)
             };
@@ -1643,10 +1647,13 @@ mod tests {
         let tools = list["result"]["tools"].as_array().unwrap();
         let default_disabled = default_disabled_tools();
         assert_eq!(default_disabled.len(), 36);
-        assert_eq!(tools.len(), 257 - default_disabled.len() + 3);
+        assert_eq!(tools.len(), 257 - default_disabled.len() + 3 + 3);
         assert!(tools.iter().any(|t| t["name"] == "pv_debug_status"));
         assert!(tools.iter().any(|t| t["name"] == "pv_debug_logs"));
         assert!(tools.iter().any(|t| t["name"] == "pv_debug_ui_tree"));
+        assert!(tools.iter().any(|t| t["name"] == "ui_snapshot"));
+        assert!(tools.iter().any(|t| t["name"] == "ui_action"));
+        assert!(tools.iter().any(|t| t["name"] == "ui_wait_change"));
         assert!(!tools.iter().any(|t| t["name"] == "delete_message"));
         assert!(!tools.iter().any(|t| t["name"] == "block_user"));
         // Sorted by name and carrying annotations + inputSchema.

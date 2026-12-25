@@ -165,6 +165,117 @@ impl CachedNode {
     pub fn supports_action(&self, action: ActionKind) -> bool {
         (self.actions & (1u32 << (action as u32))) != 0
     }
+
+    #[inline]
+    pub fn is_interactive(&self) -> bool {
+        self.actions != 0
+    }
+}
+
+/// Maps an `accesskit-0.25.2::Role` discriminant (observed on Discord Phoenix)
+/// to a human-readable snake_case name. Unconfirmed values fall back to `"role_0xXX"`.
+pub fn role_name(role: u8) -> &'static str {
+    match role {
+        0x00 => "unknown",
+        0x01 => "text_run",
+        0x02 => "cell",
+        0x03 => "label",
+        0x04 => "image",
+        0x05 => "link",
+        0x06 => "row",
+        0x07 => "list_item",
+        0x08 => "list_marker",
+        0x09 => "button",
+        0x0c => "combo_box",
+        0x10 => "dialog",
+        0x12 => "button",
+        0x1f => "multiline_text_input",
+        0x24 => "text_input",
+        0x25 => "multiline_text_input",
+        0x3d => "search_box",
+        0x4e => "group",
+        0x85 => "window",
+        _ => "unknown",
+    }
+}
+
+/// Converts an AccessKit action bitmask into human-readable snake_case action names.
+pub fn action_names(mask: u32) -> Vec<&'static str> {
+    const ALL: &[(ActionKind, &str)] = &[
+        (ActionKind::Click, "click"),
+        (ActionKind::Focus, "focus"),
+        (ActionKind::Blur, "blur"),
+        (ActionKind::Collapse, "collapse"),
+        (ActionKind::Expand, "expand"),
+        (ActionKind::CustomAction, "custom_action"),
+        (ActionKind::Decrement, "decrement"),
+        (ActionKind::Increment, "increment"),
+        (ActionKind::HideTooltip, "hide_tooltip"),
+        (ActionKind::ShowTooltip, "show_tooltip"),
+        (ActionKind::ReplaceSelectedText, "replace_selected_text"),
+        (ActionKind::ScrollDown, "scroll_down"),
+        (ActionKind::ScrollLeft, "scroll_left"),
+        (ActionKind::ScrollRight, "scroll_right"),
+        (ActionKind::ScrollUp, "scroll_up"),
+        (ActionKind::ScrollIntoView, "scroll_into_view"),
+        (ActionKind::ScrollToPoint, "scroll_to_point"),
+        (ActionKind::SetScrollOffset, "set_scroll_offset"),
+        (ActionKind::SetTextSelection, "set_text_selection"),
+        (
+            ActionKind::SetSequentialFocusNavigationStartingPoint,
+            "set_sequential_focus_navigation_starting_point",
+        ),
+        (ActionKind::SetValue, "set_value"),
+        (ActionKind::ShowContextMenu, "show_context_menu"),
+    ];
+    let mut out = Vec::new();
+    for &(kind, name) in ALL {
+        if (mask & (1u32 << (kind as u32))) != 0 {
+            out.push(name);
+        }
+    }
+    out
+}
+
+/// Parses a snake_case (or camelCase-insensitive) action name into `ActionKind`.
+pub fn parse_action_name(name: &str) -> Option<ActionKind> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "click" => Some(ActionKind::Click),
+        "focus" => Some(ActionKind::Focus),
+        "blur" => Some(ActionKind::Blur),
+        "collapse" => Some(ActionKind::Collapse),
+        "expand" => Some(ActionKind::Expand),
+        "custom_action" | "customaction" => Some(ActionKind::CustomAction),
+        "decrement" => Some(ActionKind::Decrement),
+        "increment" => Some(ActionKind::Increment),
+        "hide_tooltip" | "hidetooltip" => Some(ActionKind::HideTooltip),
+        "show_tooltip" | "showtooltip" => Some(ActionKind::ShowTooltip),
+        "replace_selected_text" | "replaceselectedtext" => Some(ActionKind::ReplaceSelectedText),
+        "scroll_down" | "scrolldown" => Some(ActionKind::ScrollDown),
+        "scroll_left" | "scrollleft" => Some(ActionKind::ScrollLeft),
+        "scroll_right" | "scrollright" => Some(ActionKind::ScrollRight),
+        "scroll_up" | "scrollup" => Some(ActionKind::ScrollUp),
+        "scroll_into_view" | "scrollintoview" => Some(ActionKind::ScrollIntoView),
+        "scroll_to_point" | "scrolltopoint" => Some(ActionKind::ScrollToPoint),
+        "set_scroll_offset" | "setscrolloffset" => Some(ActionKind::SetScrollOffset),
+        "set_text_selection" | "settextselection" => Some(ActionKind::SetTextSelection),
+        "set_sequential_focus_navigation_starting_point" => {
+            Some(ActionKind::SetSequentialFocusNavigationStartingPoint)
+        }
+        "set_value" | "setvalue" => Some(ActionKind::SetValue),
+        "show_context_menu" | "showcontextmenu" => Some(ActionKind::ShowContextMenu),
+        _ => None,
+    }
+}
+
+/// Parses a node ID string in hex (`"0x..."`) or decimal format.
+pub fn parse_node_id(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        u64::from_str_radix(hex, 16).ok()
+    } else {
+        s.parse::<u64>().ok()
+    }
 }
 
 #[derive(Default)]
@@ -241,6 +352,23 @@ pub fn cached_nodes() -> Vec<CachedNode> {
 
 pub fn focus_node_id() -> u64 {
     state().read().map(|s| s.focus_node).unwrap_or(0)
+}
+
+pub fn update_count() -> u64 {
+    UPDATE_HITS.load(Ordering::Relaxed)
+}
+
+/// Blocks up to `timeout_ms` waiting for `update_count()` to exceed `prev_count`.
+/// Returns the latest observed `update_count()`.
+pub fn wait_for_update_since(prev_count: u64, timeout_ms: u64) -> u64 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    loop {
+        let cur = update_count();
+        if cur > prev_count || std::time::Instant::now() >= deadline {
+            return cur;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
 }
 
 pub fn lookup_guild_name(guild_id: &str) -> Option<String> {

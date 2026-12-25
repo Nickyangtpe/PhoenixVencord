@@ -134,3 +134,65 @@ Per user direction, `UiInteraction` mode is pivoting away from external `IUIAuto
     - `embedded/section.rs`: `settings_section`, `settings_title`, `developer_render`
     - `embedded/sidebar.rs`: `list_call`
     - `embedded/ui_accesskit.rs`: `accesskit_update`, `accesskit_adapter_new`, `gpui_handle_a11y_action`
+
+## 2026-12-25 Update — `nav::QuickSwitcher`, `ComposerSendText` & Generic AI-Driven UI MCP Tools
+
+### 1. Target Identity Check (Observation)
+- Isolated test binary `local/phoenix-iso-test/Discord.exe` was verified via PE header to be **`2.0.101989`** (`TimeDateStamp = 0x061fbae0`, `SizeOfImage = 0x21f07000`, `569,340,856` bytes), matching the hardcoded RVAs in `crates/pv-loader/src/embedded/ui_accesskit.rs`.
+- `%LOCALAPPDATA%\Discord\phoenix-2.0.102170\Discord-original.exe` is `2.0.102170` (`569,367,480` bytes) and was left untouched.
+
+### 2. Live Verification: `nav::QuickSwitcher` & `dispatch_gpui_composer_send_text` (Observation)
+Executed on `local/phoenix-iso-test/Discord.exe` (`2.0.101989`) with `mode: "ui_interaction"` (restored to `"api_request"` after test). Hooks installed cleanly:
+- `accesskit_update` (`RVA 0x0f0a_01a0`)
+- `accesskit_adapter_new` (`RVA 0x0da4_94c9`)
+- `gpui_handle_a11y_action` (`RVA 0x0b96_3fa0`)
+
+1. **`nav::QuickSwitcher` — Pass**:
+   - Triggered via MCP `list_guild_channels` (Strategy 1).
+   - Scanned `DispatchTree` on the UI thread (`total_nodes=3952`, `listeners=275`), matched real listener node `16` (`vt=0x7ff6ebc51018`, `fn_rva=0xb89a810`), and dispatched `#1` with no crash.
+2. **`dispatch_gpui_composer_send_text` — Partial (listener matched, text injection did not trigger)**:
+   - Triggered via MCP `send_message` (`channel_id=1266389313575452723`, `content="pv-test"`).
+   - Matched channel route link `id=0xc465b3bad10786b4` (`href="/channels/@me/1266389313575452723"`), focused composer `id=0x465feb31c239cea0` (`role=0x1f`, `actions=0x2`), scanned `DispatchTree` (`total_nodes=2397`, `listeners=371`), and matched `CS listener` node `1861` (`method_rva=0x5f66d10`, `view=0x19a3948a460`, `view_vt=0x7ff6e86e56d0`, `data=[0x19a3948a460, 0x7ff6e86e56d0, 0x10014, 0x8bf836e69772e, 0x1, 0x1]`).
+   - Did **not** log `injected ... bytes into RichTextState` or `lease TypeId mismatch`.
+   - Subsequently recorded `[crash-watch] exited pid=34572 exit_code=0x00000065` (exit 101); isolated child process was cleaned up afterward.
+
+### 3. Bounded Static Disassembly of `cs_listener` & `entity_map_lease` (Observation)
+Inspected small ranges of `local/phoenix-iso-test/Discord.exe` (`2.0.101989`) via Capstone:
+- `RVA 0x0b8ed1a0` (`EntityMap::lease`):
+  - Checks `cmp qword ptr [rcx + 0x48], 0` (panics via `0x13ec8780` + `ud2` if already leased), sets `[rcx + 0x48] = -1`, resolves slot/gen via `0xb8dc490`, increments `[rcx + 0x48]`, and returns slot entry pointer/vtable.
+- `RVA 0x0b2e1000` (`RichTextState::replace_range`):
+  - Reads current buffer pointer at `[rcx + 0x38]` and byte length at `[rcx + 0x40]`, clamps `start` (`rdx`) to length.
+- `RVA 0x05f15360` (called by `cs_listener` `0x05f66d10`):
+  - Takes `rcx` (passed to `0xb92fe40`), `rdx`, `r8`, `r9`; checks tag at `[rdi]` and calls `0xb5582` with length `0xf` before reading `[rbp + 0xa0]`.
+
+**Inference**:
+- The current `ui_accesskit.rs` lookup reads `words[0] + CHAT_PANE_RICH_TEXT_ENTITY_OFFSET (0x1aa8)` from the `CS listener` capture, which did not yield a valid `RichTextState` `(slot, gen)` for node `1861`. The `exit_code=0x65` (Rust panic exit code 101) occurred after `#2 ComposerSendText` and needs verification against the exact `EntityMap::lease` / `0x5f15360` frame layout.
+
+### 4. Architecture Pivot: Generic AI-Driven UI MCP Tools (`crates/pv-loader/src/embedded/mcp/ui_tools.rs`)
+Per user direction, instead of forcing all UI interactions through the 10 fixed REST-shaped Discord wrapper tools in `ui_backend.rs` (kept as optional), `mcp.rs` now exposes three general-purpose tools backed directly by `ui_accesskit`:
+- **`ui_snapshot`** (read-only): returns cached AccessKit elements with human-readable `role` names (`role_name(u8)`), `actions` string arrays (`action_names(u32)`), `author_id`, `value`, `placeholder`, `focused`, `selected`, `read_only`, `focus_node_id`, and `update_count`. Supports `contains`, `role`, `interactive_only`, `limit` (`1..=500`, default `150`), and `offset`.
+- **`ui_action`** (mutating): accepts `node_id` (`"0x..."` or decimal), `action` (`parse_action_name`), optional `value` (required for `set_value`), and optional `wait_ms` (`0..=5000`). Enforces `state.config.read_only` and records invocations to the MCP audit trail.
+- **`ui_wait_change`** (read-only): waits up to `timeout_ms` (`0..=10000`, default `1500`) for `update_count` to exceed `since_update`.
+
+Helper functions added to `crates/pv-loader/src/embedded/ui_accesskit.rs`:
+- `CachedNode::is_interactive()`
+- `role_name(u8)` (strictly maps observed/verified role discriminants; others return `"unknown"`)
+- `action_names(u32)` / `parse_action_name(&str)`
+- `parse_node_id(&str)`
+- `update_count()` / `wait_for_update_since(prev_count, timeout_ms)`
+
+### 5. Verification Summary (Observation)
+- **Unit tests**: `cargo test -p pv-loader -- --test-threads=1` → **`106 passed, 0 failed, 0 ignored`** (includes 3 new tests in `embedded::mcp::ui_tools::tests` and updated `tools/list` count assertion `257 - 36 + 3 + 3 = 227`).
+- **Release build**: `cargo build --release -p pv-loader` succeeded; synced `pv_loader.dll` (`4,972,544` bytes) to `local/PhoenixVencord-Beta/pv_loader.dll` and `local/iso-bundle/pv_loader.dll`.
+- **Live isolated test** (`local/phoenix-iso-test/Discord.exe`, `2.0.101989`):
+  - `tools/list` includes `['ui_action', 'ui_snapshot', 'ui_wait_change']`.
+  - `ui_snapshot(interactive_only=true)` returned `hook_installed: true`, `has_action_handler: true`, `update_count: 16`, `total_cached_nodes: 18`, `total_matched: 6` (titlebar buttons, `discordstatus.com` / `twitter.com` links, cancel button).
+  - `ui_wait_change(since_update=16, timeout_ms=100)` returned `status: "ok"`.
+  - `ui_action(node_id="0x688102728b92f819", action="click", wait_ms=500)` returned `status: "ok"` with no crash.
+  - Isolated processes were terminated cleanly afterward.
+
+### 6. Unknowns / Next Steps
+- **Login-state live test**: During the `ui_tools` live check, the isolated client was on the connecting screen; clicking `rail-home`/channels and `set_value` in the logged-in main view remain to be verified via `ui_snapshot` + `ui_action`.
+- **Layout hierarchy & bounds (Step 2)**: `accesskit::Node` `children` (`Vec<NodeId>`), `bounds` (`Rect`), and `read_only` are not yet parsed in `parse_node_direct()`; once verified via `local/ida/discord-2.0.101989.i64`, `ui_snapshot` will expose full layout coordinates and parent-child structure.
+- **`ComposerSendText` & `exit_code=0x65`**: Exact `cs_listener` capture layout (`0x5f66d10` → `0x5f15360`) and the cause of exit 101 remain open.
+- **2.0.102170 port**: Hardcoded RVAs in `ui_accesskit.rs` (`RVA_GPUI_HANDLE_A11Y_ACTION`, `RVA_GPUI_DISPATCH_ACTION`, `RVA_RICH_TEXT_REPLACE_RANGE`, `RVA_ENTITY_MAP_LEASE`, `RVA_ACTION_VT_*`) have not yet been moved into `BuildProfile` or located on `2.0.102170`.
