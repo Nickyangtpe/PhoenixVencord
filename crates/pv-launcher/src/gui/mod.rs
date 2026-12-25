@@ -14,6 +14,7 @@
 //! - Session Logs view with copy button and modal error/info dialogs
 
 mod gfx;
+mod i18n;
 mod log_store;
 mod theme;
 
@@ -22,6 +23,7 @@ use crate::{
     is_allowed_phoenix_exe, is_isolated_local_exe, restore_non_phoenix_default, uninstall_bundle,
 };
 use gfx::{Canvas, GdiPlus, RectF, ALIGN_CENTER, ALIGN_FAR, ALIGN_NEAR};
+use i18n::Lang;
 use log_store::LogLevel;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -372,6 +374,7 @@ fn worker_done_slot() -> &'static Mutex<Option<WorkerOutcome>> {
 
 struct AppState {
     gdi: Option<GdiPlus>,
+    lang: Lang,
     theme_source: ThemeSource,
     active_tab: usize, // 0 = Installs, 1 = Logs
     notice_open: bool,
@@ -482,8 +485,10 @@ fn query_running_exes() -> Vec<String> {
 impl AppState {
     fn new() -> Self {
         let gdi = GdiPlus::init(INTER_REGULAR, INTER_SEMIBOLD, ICON_BGRA, DISCORD_BGRA);
+        let lang = Lang::detect();
         let mut s = Self {
             gdi,
+            lang,
             theme_source: ThemeSource::Dark,
             active_tab: 0,
             notice_open: false,
@@ -507,7 +512,11 @@ impl AppState {
             height: WINDOW_H as f32,
             scale: 1.0,
         };
-        log_store::push(LogLevel::Info, "app", "PhoenixVencord Installer started");
+        log_store::push(
+            LogLevel::Info,
+            "app",
+            format!("PhoenixVencord Installer started (lang={})", lang.code()),
+        );
         s.refresh_installs();
         s
     }
@@ -610,8 +619,8 @@ impl AppState {
         }
         if self.any_discord_running() {
             self.dialog = Some(DialogState {
-                title: "Discord is currently running".into(),
-                message: "Discord must be closed before installing or repairing PhoenixVencord so files can be updated safely.\n\nClose Discord now and continue?".into(),
+                title: self.lang.dlg_close_discord_title().into(),
+                message: self.lang.dlg_close_discord_install_msg().into(),
                 details: String::new(),
                 is_error: false,
                 is_success: false,
@@ -628,8 +637,8 @@ impl AppState {
             return;
         }
         self.dialog = Some(DialogState {
-            title: "Restore original Discord (non-Phoenix)?".into(),
-            message: "Do you also want to switch Discord back to the standard non-Phoenix version (launcher_settings.toml), or keep Discord Phoenix?".into(),
+            title: self.lang.dlg_restore_title().into(),
+            message: self.lang.dlg_restore_msg().into(),
             details: String::new(),
             is_error: false,
             is_success: false,
@@ -641,8 +650,8 @@ impl AppState {
     fn proceed_uninstall(&mut self, hwnd: Hwnd, restore_non_phoenix: bool) {
         if self.any_discord_running() {
             self.dialog = Some(DialogState {
-                title: "Discord is currently running".into(),
-                message: "Discord must be closed before uninstalling PhoenixVencord so the official launcher can be restored safely.\n\nClose Discord now and continue?".into(),
+                title: self.lang.dlg_close_discord_title().into(),
+                message: self.lang.dlg_close_discord_uninstall_msg().into(),
                 details: String::new(),
                 is_error: false,
                 is_success: false,
@@ -660,8 +669,8 @@ impl AppState {
         }
         let Some(entry) = self.installs.get(self.selected).cloned() else {
             self.dialog = Some(DialogState {
-                title: "No Discord install selected".into(),
-                message: "Select or add a Discord Phoenix installation first.".into(),
+                title: self.lang.err_no_install_title().into(),
+                message: self.lang.err_no_install_msg().into(),
                 details: String::new(),
                 is_error: true,
                 is_success: false,
@@ -689,9 +698,9 @@ impl AppState {
             default_discord_dir()
         };
         let stage = if entry.is_installed {
-            format!("Repairing {}", entry.name)
+            self.lang.stage_repairing().to_string()
         } else {
-            format!("Installing to {}", entry.name)
+            self.lang.stage_installing().to_string()
         };
         self.op_log_start = log_store::last_id();
         self.op_stage = Some(stage.clone());
@@ -742,7 +751,7 @@ impl AppState {
             return;
         };
         let discord_dir = default_discord_dir();
-        let stage = "Uninstalling PhoenixVencord".to_string();
+        let stage = self.lang.stage_uninstalling().to_string();
         self.op_log_start = log_store::last_id();
         self.op_stage = Some(stage.clone());
         log_store::push(
@@ -805,8 +814,8 @@ impl AppState {
             Err(e) => {
                 log_store::push(LogLevel::Error, "launch", format!("Launch failed: {e}"));
                 self.dialog = Some(DialogState {
-                    title: "Failed to launch PhoenixVencord".into(),
-                    message: "Please start Discord manually.".into(),
+                    title: self.lang.err_launch_title().into(),
+                    message: self.lang.err_launch_msg().into(),
                     details: e.to_string(),
                     is_error: true,
                     is_success: false,
@@ -864,7 +873,7 @@ impl AppState {
         };
         if !is_allowed_phoenix_exe(&candidate) {
             self.dialog = Some(DialogState {
-                title: "Invalid Discord location".into(),
+                title: self.lang.err_invalid_loc_title().into(),
                 message: "Select %LOCALAPPDATA%\\Discord\\phoenix-*\\Discord.exe or a PhoenixVencord\\local\\ copy.".into(),
                 details: candidate.display().to_string(),
                 is_error: true,
@@ -881,7 +890,7 @@ impl AppState {
         if let Some(idx) = self.installs.iter().position(|e| e.exe == candidate) {
             self.selected = idx;
         }
-        self.show_toast("Added custom Discord Phoenix install");
+        self.show_toast(self.lang.toast_added_custom());
     }
 
     fn is_hovered(&self, id: &HitId) -> bool {
@@ -914,15 +923,18 @@ impl AppState {
         let content_w = (w - pad_x * 2.0).max(200.0);
         let mut y = pad_top;
 
+        let lang = self.lang;
         // 1. Header (translated from gui/gui.go header())
         let icon_sz = 60.0;
         canvas.draw_image(icon_bmp, RectF::new(pad_x, y, icon_sz, icon_sz));
 
         let title_x = pad_x + icon_sz + 16.0;
-        let title_text = "PhoenixVencord Installer";
+        let title_text = lang.window_title();
+        let badge_text = lang.unofficial_badge();
+        let badge_w = (canvas.measure_text_width(badge_text, 11.0, true) + 22.0).max(96.0);
         canvas.draw_text(
             title_text,
-            RectF::new(title_x, y - 2.0, content_w - icon_sz - 160.0, 40.0),
+            RectF::new(title_x, y - 2.0, content_w - icon_sz - badge_w - 60.0, 40.0),
             32.0,
             true,
             p.purple,
@@ -932,12 +944,12 @@ impl AppState {
         );
 
         let title_w = canvas.measure_text_width(title_text, 32.0, true);
-        let badge_x = (title_x + title_w + 12.0).min(w - pad_x - 160.0);
-        let badge_rc = RectF::new(badge_x, y + 6.0, 108.0, 24.0);
+        let badge_x = (title_x + title_w + 12.0).min(w - pad_x - badge_w - 46.0);
+        let badge_rc = RectF::new(badge_x, y + 6.0, badge_w, 24.0);
         canvas.fill_round_rect(badge_rc, 6.0, p.bg_red);
         canvas.stroke_round_rect(badge_rc, 6.0, p.red.with_alpha(0.55), 1.0);
         canvas.draw_text(
-            "UNOFFICIAL",
+            badge_text,
             badge_rc,
             11.0,
             true,
@@ -951,11 +963,7 @@ impl AppState {
         let dest_str = default_installed_dir()
             .map(|d| d.display().to_string())
             .unwrap_or_else(|| "%LOCALAPPDATA%\\PhoenixVencord".into());
-        let meta = format!(
-            "Unofficial Phoenix port v{}  |  Target: {}",
-            env!("CARGO_PKG_VERSION"),
-            dest_str
-        );
+        let meta = lang.header_meta(env!("CARGO_PKG_VERSION"), &dest_str);
         canvas.draw_text(
             &meta,
             RectF::new(title_x, meta_y, content_w - icon_sz - 56.0, 20.0),
@@ -1013,7 +1021,7 @@ impl AppState {
             }
             canvas.draw_icon("warning", pad_x + 16.0, y + 11.0, 22.0, p.yellow);
             canvas.draw_text(
-                "Unofficial PhoenixVencord build — NOT an official Vencord release.",
+                lang.notice_title(),
                 RectF::new(pad_x + 48.0, y, content_w - 92.0, 44.0),
                 14.0,
                 true,
@@ -1031,7 +1039,7 @@ impl AppState {
             );
             if self.notice_open {
                 canvas.draw_text(
-                    "Community port for Discord Phoenix (not affiliated with Vencord). Credentials are never uploaded.",
+                    lang.notice_body(),
                     RectF::new(pad_x + 16.0, y + 44.0, content_w - 32.0, 28.0),
                     13.0,
                     false,
@@ -1047,7 +1055,7 @@ impl AppState {
             // 3. List header (translated from gui/installs.go listHeader())
             let hdr_h = 38.0;
             canvas.draw_text(
-                "Select a Discord Install",
+                lang.select_install_heading(),
                 RectF::new(pad_x, y, 360.0, hdr_h),
                 21.0,
                 true,
@@ -1057,17 +1065,19 @@ impl AppState {
                 true,
             );
 
-            let ref_w = Self::measure_icon_button_w(&canvas, "Refresh", 112.0);
+            let ref_lbl = lang.refresh();
+            let ref_w = Self::measure_icon_button_w(&canvas, ref_lbl, 112.0);
             let ref_rc = RectF::new(pad_x + content_w - ref_w, y, ref_w, 38.0);
-            self.draw_icon_button(&canvas, &p, ref_rc, "refresh", "Refresh", &HitId::Refresh, false);
-            let add_w = Self::measure_icon_button_w(&canvas, "Add custom install", 186.0);
+            self.draw_icon_button(&canvas, &p, ref_rc, "refresh", ref_lbl, &HitId::Refresh, false);
+            let add_lbl = lang.add_custom_install();
+            let add_w = Self::measure_icon_button_w(&canvas, add_lbl, 186.0);
             let add_rc = RectF::new(ref_rc.x - 10.0 - add_w, y, add_w, 38.0);
             self.draw_icon_button(
                 &canvas,
                 &p,
                 add_rc,
                 "add",
-                "Add custom install",
+                add_lbl,
                 &HitId::AddCustom,
                 false,
             );
@@ -1078,7 +1088,7 @@ impl AppState {
             canvas.set_clip(list_rc);
             if self.installs.is_empty() {
                 canvas.draw_text(
-                    "No Discord Phoenix installs found. Click \"Add custom install\" or drop a folder here.",
+                    lang.no_installs_found(),
                     RectF::new(list_rc.x, list_rc.y + 12.0, list_rc.w, 40.0),
                     15.5,
                     false,
@@ -1134,7 +1144,7 @@ impl AppState {
                         let rx = tx + name_w.min(title_max_w) + 12.0;
                         canvas.fill_circle(rx, r_rc.y + 24.0, 3.5, p.green);
                         canvas.draw_text(
-                            "Running",
+                            lang.running(),
                             RectF::new(rx + 8.0, r_rc.y + 14.0, 68.0, 20.0),
                             12.5,
                             false,
@@ -1158,7 +1168,7 @@ impl AppState {
                     // Status badge on right
                     let sx = r_rc.x + r_rc.w - status_w - 14.0;
                     if entry.is_installed {
-                        let lbl = "PhoenixVencord installed";
+                        let lbl = lang.status_installed();
                         let lbl_w = canvas.measure_text_width(lbl, 13.5, false);
                         let icon_x = (r_rc.x + r_rc.w - 14.0 - lbl_w - 24.0).max(sx);
                         canvas.draw_icon("check_circle", icon_x, r_rc.y + 27.0, 18.0, p.green);
@@ -1174,7 +1184,7 @@ impl AppState {
                         );
                     } else if entry.is_local {
                         canvas.draw_text(
-                            "Isolated test copy",
+                            lang.status_isolated(),
                             RectF::new(sx, r_rc.y, status_w, row_h),
                             13.5,
                             false,
@@ -1185,7 +1195,7 @@ impl AppState {
                         );
                     } else {
                         canvas.draw_text(
-                            "Not installed",
+                            lang.status_not_installed(),
                             RectF::new(sx, r_rc.y, status_w, row_h),
                             13.5,
                             false,
@@ -1209,7 +1219,7 @@ impl AppState {
             // Logs Tab (translated from gui/logs.go logView())
             let hdr_h = 38.0;
             canvas.draw_text(
-                "Session logs",
+                lang.session_logs(),
                 RectF::new(pad_x, y, 300.0, hdr_h),
                 21.0,
                 true,
@@ -1218,14 +1228,15 @@ impl AppState {
                 ALIGN_CENTER,
                 true,
             );
-            let copy_w = Self::measure_icon_button_w(&canvas, "Copy logs", 132.0);
+            let copy_lbl = lang.copy_logs();
+            let copy_w = Self::measure_icon_button_w(&canvas, copy_lbl, 132.0);
             let copy_rc = RectF::new(pad_x + content_w - copy_w, y, copy_w, 38.0);
             self.draw_icon_button(
                 &canvas,
                 &p,
                 copy_rc,
                 "content_copy",
-                "Copy logs",
+                copy_lbl,
                 &HitId::LogCopy,
                 false,
             );
@@ -1320,12 +1331,13 @@ impl AppState {
                 ALIGN_CENTER,
                 true,
             );
-            let det_rc = RectF::new(pad_x, py + 36.0, 140.0, 26.0);
             let det_lbl = if self.op_details_open {
-                "Hide details"
+                lang.hide_details()
             } else {
-                "Show details"
+                lang.show_details()
             };
+            let det_w = (canvas.measure_text_width(det_lbl, 13.5, false) + 16.0).max(120.0);
+            let det_rc = RectF::new(pad_x, py + 36.0, det_w, 26.0);
             canvas.draw_text(
                 det_lbl,
                 det_rc,
@@ -1377,16 +1389,16 @@ impl AppState {
                 .get(self.selected)
                 .is_some_and(|e| e.is_installed);
             let primary_label = if sel_installed {
-                "Repair PhoenixVencord"
+                lang.repair_btn()
             } else {
-                "Install PhoenixVencord"
+                lang.install_btn()
             };
             let primary_icon = if sel_installed {
                 "build"
             } else {
                 "file_download"
             };
-            let primary_w = Self::measure_filled_button_w(&canvas, primary_label, true, 236.0);
+            let primary_w = Self::measure_filled_button_w(&canvas, primary_label, true, 200.0);
             let primary_rc = RectF::new(pad_x, ay, primary_w, 48.0);
             self.draw_filled_button(
                 &canvas,
@@ -1399,27 +1411,29 @@ impl AppState {
             );
             let mut ax = primary_rc.x + primary_rc.w + 10.0;
             if sel_installed {
-                let un_w = (canvas.measure_text_width("Uninstall", 15.0, true) + 60.0).max(146.0);
+                let un_lbl = lang.uninstall_btn();
+                let un_w = (canvas.measure_text_width(un_lbl, 15.0, true) + 60.0).max(120.0);
                 let un_rc = RectF::new(ax, ay, un_w, 48.0);
                 self.draw_danger_button(
                     &canvas,
                     &p,
                     un_rc,
                     "delete",
-                    "Uninstall",
+                    un_lbl,
                     &HitId::ActionUninstall,
                 );
                 ax += un_rc.w + 10.0;
             }
             let _ = ax;
-            let launch_w = Self::measure_icon_button_w(&canvas, "Launch", 134.0);
+            let launch_lbl = lang.launch_btn();
+            let launch_w = Self::measure_icon_button_w(&canvas, launch_lbl, 110.0);
             let launch_rc = RectF::new(pad_x + content_w - launch_w, ay, launch_w, 48.0);
             self.draw_icon_button(
                 &canvas,
                 &p,
                 launch_rc,
                 "play",
-                "Launch",
+                launch_lbl,
                 &HitId::ActionLaunch,
                 false,
             );
@@ -1442,14 +1456,18 @@ impl AppState {
         self.draw_link(&canvas, &p, f_sup, "Vencord.dev", &HitId::FooterSupport);
 
         // Right-aligned tabs & data folder
-        let logs_rc = RectF::new(pad_x + content_w - 58.0, footer_y, 58.0, footer_h);
-        self.draw_tab(&canvas, &p, logs_rc, "Logs", self.active_tab == 1, &HitId::TabLogs);
-        let inst_rc = RectF::new(logs_rc.x - 74.0, footer_y, 70.0, footer_h);
+        let logs_lbl = lang.tab_logs();
+        let logs_w = (canvas.measure_text_width(logs_lbl, 13.5, true) + 22.0).max(58.0);
+        let logs_rc = RectF::new(pad_x + content_w - logs_w, footer_y, logs_w, footer_h);
+        self.draw_tab(&canvas, &p, logs_rc, logs_lbl, self.active_tab == 1, &HitId::TabLogs);
+        let inst_lbl = lang.tab_installs();
+        let inst_w = (canvas.measure_text_width(inst_lbl, 13.5, true) + 22.0).max(66.0);
+        let inst_rc = RectF::new(logs_rc.x - 4.0 - inst_w, footer_y, inst_w, footer_h);
         self.draw_tab(
             &canvas,
             &p,
             inst_rc,
-            "Installs",
+            inst_lbl,
             self.active_tab == 0,
             &HitId::TabInstalls,
         );
@@ -1463,13 +1481,15 @@ impl AppState {
             ALIGN_CENTER,
             true,
         );
-        let data_rc = RectF::new(inst_rc.x - 156.0, footer_y, 136.0, footer_h);
+        let data_lbl = lang.install_folder();
+        let data_w = (canvas.measure_text_width(data_lbl, 13.5, false) + 42.0).max(120.0);
+        let data_rc = RectF::new(inst_rc.x - 20.0 - data_w, footer_y, data_w, footer_h);
         if self.is_hovered(&HitId::FooterDataDir) {
             canvas.fill_round_rect(data_rc, 6.0, p.blue.with_alpha(0.14));
         }
         canvas.draw_icon("folder_open", data_rc.x + 8.0, data_rc.y + 8.0, 17.0, p.blue);
         canvas.draw_text(
-            "Install folder",
+            data_lbl,
             RectF::new(data_rc.x + 30.0, data_rc.y, data_rc.w - 32.0, data_rc.h),
             13.5,
             false,
@@ -1482,7 +1502,7 @@ impl AppState {
 
         // Toast notification
         if let Some((ref msg, _)) = self.toast {
-            let tw = (msg.len() as f32 * 8.2 + 36.0).clamp(180.0, 480.0);
+            let tw = (canvas.measure_text_width(msg, 13.5, true) + 36.0).clamp(180.0, 520.0);
             let tx = (w - tw) * 0.5;
             let ty = footer_y - 52.0;
             let trc = RectF::new(tx, ty, tw, 36.0);
@@ -1518,25 +1538,25 @@ impl AppState {
                 + 52.0;
             let btn_row_w = match dlg.kind {
                 DialogKind::ConfirmCloseDiscord => {
-                    Self::measure_filled_button_w(&canvas, "Close Discord & Continue", false, 220.0)
+                    Self::measure_filled_button_w(&canvas, lang.close_discord_continue_btn(), false, 180.0)
                         + 10.0
-                        + Self::measure_icon_button_w(&canvas, "Cancel", 112.0)
+                        + Self::measure_icon_button_w(&canvas, lang.cancel(), 96.0)
                         + 52.0
                 }
                 DialogKind::ConfirmRestoreNonPhoenix => {
-                    Self::measure_filled_button_w(&canvas, "Restore Non-Phoenix", false, 196.0)
+                    Self::measure_filled_button_w(&canvas, lang.restore_non_phoenix_btn(), false, 160.0)
                         + 10.0
-                        + Self::measure_icon_button_w(&canvas, "Keep Phoenix", 156.0)
+                        + Self::measure_icon_button_w(&canvas, lang.keep_phoenix_btn(), 130.0)
                         + 10.0
-                        + Self::measure_icon_button_w(&canvas, "Cancel", 110.0)
+                        + Self::measure_icon_button_w(&canvas, lang.cancel(), 96.0)
                         + 52.0
                 }
                 DialogKind::Info => {
-                    let ok_w = 120.0;
+                    let ok_w = Self::measure_filled_button_w(&canvas, lang.ok(), false, 100.0);
                     if dlg.details.is_empty() {
                         ok_w + 52.0
                     } else {
-                        ok_w + 10.0 + Self::measure_icon_button_w(&canvas, "Copy details", 168.0) + 52.0
+                        ok_w + 10.0 + Self::measure_icon_button_w(&canvas, lang.copy_details(), 140.0) + 52.0
                     }
                 }
             };
@@ -1599,84 +1619,92 @@ impl AppState {
             }
             match dlg.kind {
                 DialogKind::ConfirmCloseDiscord => {
-                    let close_w = Self::measure_filled_button_w(&canvas, "Close Discord & Continue", false, 220.0);
+                    let close_lbl = lang.close_discord_continue_btn();
+                    let close_w = Self::measure_filled_button_w(&canvas, close_lbl, false, 180.0);
                     let close_rc = RectF::new(dx + 26.0, dy + dh - 60.0, close_w, 40.0);
                     self.draw_filled_button(
                         &canvas,
                         &p,
                         close_rc,
                         "",
-                        "Close Discord & Continue",
+                        close_lbl,
                         p.yellow,
                         &HitId::DialogConfirmClose,
                     );
-                    let cancel_w = Self::measure_icon_button_w(&canvas, "Cancel", 112.0);
+                    let cancel_lbl = lang.cancel();
+                    let cancel_w = Self::measure_icon_button_w(&canvas, cancel_lbl, 96.0);
                     let cancel_rc = RectF::new(close_rc.x + close_rc.w + 10.0, close_rc.y, cancel_w, 40.0);
                     self.draw_icon_button(
                         &canvas,
                         &p,
                         cancel_rc,
                         "close",
-                        "Cancel",
+                        cancel_lbl,
                         &HitId::DialogCancel,
                         false,
                     );
                 }
                 DialogKind::ConfirmRestoreNonPhoenix => {
-                    let restore_w = Self::measure_filled_button_w(&canvas, "Restore Non-Phoenix", false, 196.0);
+                    let restore_lbl = lang.restore_non_phoenix_btn();
+                    let restore_w = Self::measure_filled_button_w(&canvas, restore_lbl, false, 160.0);
                     let restore_rc = RectF::new(dx + 26.0, dy + dh - 60.0, restore_w, 40.0);
                     self.draw_filled_button(
                         &canvas,
                         &p,
                         restore_rc,
                         "",
-                        "Restore Non-Phoenix",
+                        restore_lbl,
                         p.yellow,
                         &HitId::DialogUninstallRestore,
                     );
-                    let keep_w = Self::measure_icon_button_w(&canvas, "Keep Phoenix", 156.0);
+                    let keep_lbl = lang.keep_phoenix_btn();
+                    let keep_w = Self::measure_icon_button_w(&canvas, keep_lbl, 130.0);
                     let keep_rc = RectF::new(restore_rc.x + restore_rc.w + 10.0, restore_rc.y, keep_w, 40.0);
                     self.draw_icon_button(
                         &canvas,
                         &p,
                         keep_rc,
                         "delete",
-                        "Keep Phoenix",
+                        keep_lbl,
                         &HitId::DialogUninstallKeepPhoenix,
                         false,
                     );
-                    let cancel_w = Self::measure_icon_button_w(&canvas, "Cancel", 110.0);
+                    let cancel_lbl = lang.cancel();
+                    let cancel_w = Self::measure_icon_button_w(&canvas, cancel_lbl, 96.0);
                     let cancel_rc = RectF::new(keep_rc.x + keep_rc.w + 10.0, restore_rc.y, cancel_w, 40.0);
                     self.draw_icon_button(
                         &canvas,
                         &p,
                         cancel_rc,
                         "close",
-                        "Cancel",
+                        cancel_lbl,
                         &HitId::DialogCancel,
                         false,
                     );
                 }
                 DialogKind::Info => {
-                    let ok_rc = RectF::new(dx + 26.0, dy + dh - 60.0, 120.0, 40.0);
+                    let ok_lbl = lang.ok();
+                    let ok_w = Self::measure_filled_button_w(&canvas, ok_lbl, false, 100.0);
+                    let ok_rc = RectF::new(dx + 26.0, dy + dh - 60.0, ok_w, 40.0);
                     self.draw_filled_button(
                         &canvas,
                         &p,
                         ok_rc,
                         "",
-                        "OK",
+                        ok_lbl,
                         p.purple,
                         &HitId::DialogOk,
                     );
                     if !dlg.details.is_empty() {
-                        let cp_w = Self::measure_icon_button_w(&canvas, "Copy details", 168.0);
+                        let cp_lbl = lang.copy_details();
+                        let cp_w = Self::measure_icon_button_w(&canvas, cp_lbl, 140.0);
                         let cp_rc = RectF::new(ok_rc.x + ok_rc.w + 10.0, ok_rc.y, cp_w, 40.0);
                         self.draw_icon_button(
                             &canvas,
                             &p,
                             cp_rc,
                             "content_copy",
-                            "Copy details",
+                            cp_lbl,
                             &HitId::DialogCopyError,
                             false,
                         );
@@ -1874,7 +1902,7 @@ impl AppState {
             HitId::AddCustom => self.browse_custom(hwnd),
             HitId::Refresh => {
                 self.refresh_installs();
-                self.show_toast("Refreshed Discord installs");
+                self.show_toast(self.lang.toast_refreshed());
             }
             HitId::InstallRow(idx) => {
                 self.selected = idx;
@@ -1889,7 +1917,7 @@ impl AppState {
                     if d.is_dir() {
                         open_url_or_path(&d.to_string_lossy());
                     } else {
-                        self.show_toast("Install folder does not exist yet");
+                        self.show_toast(self.lang.toast_no_install_folder());
                     }
                 }
             }
@@ -1905,7 +1933,7 @@ impl AppState {
                     .collect::<Vec<_>>()
                     .join("\r\n");
                 copy_to_clipboard(hwnd, &text);
-                self.show_toast("Logs copied to clipboard");
+                self.show_toast(self.lang.toast_logs_copied());
             }
             HitId::OpDetailsToggle => self.op_details_open = !self.op_details_open,
             HitId::DialogOk | HitId::DialogCancel => self.dialog = None,
@@ -1939,8 +1967,8 @@ impl AppState {
                     Err(err) => {
                         log_store::push(LogLevel::Error, "process", err.clone());
                         self.dialog = Some(DialogState {
-                            title: "Failed to close Discord".into(),
-                            message: "Please close Discord manually and try again.".into(),
+                            title: self.lang.err_close_discord_title().into(),
+                            message: self.lang.err_close_discord_msg().into(),
                             details: err,
                             is_error: true,
                             is_success: false,
@@ -1953,7 +1981,7 @@ impl AppState {
             HitId::DialogCopyError => {
                 if let Some(ref dlg) = self.dialog {
                     copy_to_clipboard(hwnd, &dlg.details);
-                    self.show_toast("Details copied");
+                    self.show_toast(self.lang.toast_copied_clipboard());
                 }
             }
         }
@@ -2141,7 +2169,7 @@ unsafe extern "system" fn wnd_proc(
                         Ok(msg) => {
                             log_store::push(LogLevel::Info, "install", format!("{} succeeded", out.stage));
                             a.dialog = Some(DialogState {
-                                title: "Success".into(),
+                                title: a.lang.success_title().into(),
                                 message: msg,
                                 details: String::new(),
                                 is_error: false,
@@ -2153,8 +2181,8 @@ unsafe extern "system" fn wnd_proc(
                         Err(err) => {
                             log_store::push(LogLevel::Error, "install", err.clone());
                             a.dialog = Some(DialogState {
-                                title: format!("{} failed", out.stage),
-                                message: "Check the error information below.".into(),
+                                title: a.lang.failed_suffix(&out.stage),
+                                message: a.lang.check_error_details().into(),
                                 details: err,
                                 is_error: true,
                                 is_success: false,
@@ -2214,7 +2242,7 @@ pub fn run_gui() {
         let sh = GetSystemMetrics(1);
         let x = ((sw - WINDOW_W) / 2).max(40);
         let y = ((sh - WINDOW_H) / 2).max(40);
-        let title = wide("PhoenixVencord Installer");
+        let title = wide(state.lang.window_title());
         let hwnd = CreateWindowExW(
             0,
             cls.as_ptr(),
@@ -2293,6 +2321,27 @@ mod tests {
         assert!(rc.contains(110.0, 60.0));
         assert!(!rc.contains(9.9, 30.0));
         assert!(!rc.contains(50.0, 60.1));
+    }
+
+    #[test]
+    fn i18n_maps_windows_lang_ids_and_detects_non_empty_strings() {
+        assert_eq!(Lang::from_lang_id(0x0404), Lang::ZhTw); // zh-TW
+        assert_eq!(Lang::from_lang_id(0x0C04), Lang::ZhTw); // zh-HK
+        assert_eq!(Lang::from_lang_id(0x0804), Lang::ZhCn); // zh-CN
+        assert_eq!(Lang::from_lang_id(0x0411), Lang::Ja);
+        assert_eq!(Lang::from_lang_id(0x0412), Lang::Ko);
+        assert_eq!(Lang::from_lang_id(0x0407), Lang::De);
+        assert_eq!(Lang::from_lang_id(0x040C), Lang::Fr);
+        assert_eq!(Lang::from_lang_id(0x0C0A), Lang::Es);
+        assert_eq!(Lang::from_lang_id(0x0416), Lang::PtBr);
+        assert_eq!(Lang::from_lang_id(0x0419), Lang::Ru);
+        assert_eq!(Lang::from_lang_id(0x0409), Lang::En);
+
+        let detected = Lang::detect();
+        assert!(!detected.window_title().is_empty());
+        assert!(!detected.unofficial_badge().is_empty());
+        assert!(!detected.install_btn().is_empty());
+        assert!(!detected.restore_non_phoenix_btn().is_empty());
     }
 }
 
