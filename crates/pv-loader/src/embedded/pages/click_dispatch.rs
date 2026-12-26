@@ -14,6 +14,9 @@ pub(super) fn handle_click(key: u64) {
     if crate::embedded::modal::handle_modal_click(key) {
         return;
     }
+    if crate::embedded::notifications::handle_click(key) {
+        return;
+    }
     if crate::embedded::message_logger_ui::handle_click_key(key) {
         return;
     }

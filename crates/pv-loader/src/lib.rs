@@ -511,6 +511,7 @@ fn host_state() -> &'static Mutex<HostState> {
         let cfg = load_config_from_env();
         pv_core::set_manual_language(cfg.language.as_deref());
         pvlog::apply_config(&cfg.logging);
+        embedded::notifications::install_listener();
         pv_log!(
             LogCategory::Config,
             LogLevel::Info,

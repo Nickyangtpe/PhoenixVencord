@@ -144,6 +144,7 @@ pub(super) fn handle_subview_click(key: u64) -> bool {
             }
         }
         KEY_NOTIF_TEST_SEND => {
+            let mut forced_toast: Option<(pv_core::NotificationEntry, pv_core::NotificationsConfig)> = None;
             if let Ok(mut h) = host_state().lock() {
                 let enabled_cnt = plugin_chain()
                     .plugins()
@@ -155,12 +156,32 @@ pub(super) fn handle_subview_click(key: u64) -> bool {
                     h.config.notifications.style.as_str(),
                     h.config.notifications.position.as_str(),
                 );
-                h.push_notification(
-                    crate::embedded::i18n::tr_notif_title(),
-                    msg,
-                    "Vencord",
-                    pv_core::NotificationKind::Info,
-                );
+                let title = crate::embedded::i18n::tr_notif_title();
+                let prev_limit = h.config.notifications.log_limit;
+                let notif_cfg = h.config.notifications.clone();
+                // Temporarily ensure we get an entry even if log is disabled; only push to log if limit > 0.
+                if prev_limit > 0 {
+                    // Suppress the automatic listener so the forced preview toast below does not duplicate.
+                    crate::embedded::notifications::with_listener_suppressed(|| {
+                        h.push_notification(title, msg.clone(), "Vencord", pv_core::NotificationKind::Info);
+                    });
+                }
+                forced_toast = Some((
+                    pv_core::NotificationEntry {
+                        id: 0,
+                        timestamp: String::new(),
+                        title: title.to_string(),
+                        body: msg,
+                        source: "Vencord".to_string(),
+                        kind: pv_core::NotificationKind::Info,
+                    },
+                    notif_cfg,
+                ));
+            }
+            if let Some((entry, cfg)) = forced_toast {
+                // Respect the configured desktop notification style so users can test
+                // both in-app GPUI toasts and native OS desktop notifications.
+                crate::embedded::notifications::dispatch_notification(&entry, &cfg);
             }
             set_status(crate::embedded::i18n::tr_notif_sent_to_log());
             notify_redraw();

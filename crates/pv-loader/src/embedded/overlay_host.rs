@@ -178,89 +178,90 @@ unsafe extern "C" fn layer_host_render_detour(
             super::message_logger_ui::drain_host_ui_signals(&mut hs);
         }
 
-        // Only wrap when a modal is actually queued so idle frames have zero overhead.
+        // Only wrap when a modal or active toast is present so idle frames have zero overhead.
         let top_modal = pv_core::get_top_modal();
-        if top_modal.is_none() {
+        let has_toasts = super::notifications::has_active_toasts();
+        if top_modal.is_none() && !has_toasts {
             return;
         }
-        let modal_id = top_modal.as_ref().map(|m| m.id.clone()).unwrap_or_default();
-        let modal_title = top_modal.as_ref().map(|m| m.title.clone()).unwrap_or_default();
-        let n_seen = MODAL_PAINTS.load(Ordering::Relaxed);
-        if n_seen < 10 {
-            crate::abi_log(format!(
-                "[overlay] active modal id={modal_id} title={modal_title:?} hit=#{hit} sret={sret:#x} cx={cx:#x}"
-            ));
-        }
-        pv_log!(
-            LogCategory::Modal,
-            LogLevel::Debug,
-            "pv-loader/overlay",
-            "render frame has active modal id={modal_id} title={modal_title:?}"
-        );
         if !is_writable(sret, std::mem::size_of::<AnySlot>()) || !holds_element(sret) {
-            if n_seen < 10 {
-                crate::abi_log(format!(
-                    "[overlay] SKIP modal: sret={sret:#x} writable={} holds={}",
-                    is_writable(sret, std::mem::size_of::<AnySlot>()),
-                    holds_element(sret)
-                ));
-            }
-            pv_log!(
-                LogCategory::Modal,
-                LogLevel::Warn,
-                "pv-loader/overlay",
-                "skipping modal layer: sret={sret:#x} not a writable AnySlot element"
-            );
             return;
         }
         let b = Builders::from_base(base);
-        let Some(modal_overlay) = super::modal::build_modal_layer(&b) else {
-            crate::abi_log("[overlay] SKIP modal: build_modal_layer returned None".to_string());
-            pv_log!(
-                LogCategory::Modal,
-                LogLevel::Warn,
-                "pv-loader/overlay",
-                "build_modal_layer returned None"
-            );
-            return;
-        };
+        let mut overlay_children: Vec<AnySlot> = Vec::new();
         let orig_elem = std::ptr::read_unaligned(sret as *const AnySlot);
-        let mut stack_st = Style::column();
-        stack_st.width = Some(Length::Fraction(1.0));
-        stack_st.height = Some(Length::Fraction(1.0));
-        stack_st.min_height = Some(Length::Px(0.0));
-        stack_st.grow = Some(1.0);
-        stack_st.shrink = Some(1.0);
-        // Wrap `modal_overlay` in Discord's native `Drawable<Deferred>` element
-        // (corrected `ElementObject` vtable `0x1759_cc68`, size `0x60`) with a high
-        // priority so `prepaint` calls `defer_draw` (`0x0b94_1280`) and paints AFTER
-        // Settings and other native `Deferred` layers.
-        let modal_layer = wrap_deferred_priority(base, modal_overlay, 1_000_000);
-        let used_deferred = modal_layer.is_some();
-        let top_elem = modal_layer.unwrap_or(modal_overlay);
-        let wrapped = b.div_box(
-            Some(true),
-            Some(&stack_st),
-            None,
-            vec![orig_elem, top_elem],
-        );
-        if holds_element((&raw const wrapped) as usize) {
-            std::ptr::write_unaligned(sret as *mut AnySlot, wrapped);
-            let n = MODAL_PAINTS.fetch_add(1, Ordering::Relaxed) + 1;
-            if n <= 10 {
+        overlay_children.push(orig_elem);
+
+        if has_toasts {
+            if let Some(toast_overlay) = super::notifications::build_toast_layer(&b) {
+                let toast_layer = wrap_deferred_priority(base, toast_overlay, 999_900);
+                overlay_children.push(toast_layer.unwrap_or(toast_overlay));
+            }
+        }
+
+        let mut mounted_modal = false;
+        let mut used_deferred = false;
+        let mut modal_id = String::new();
+        if let Some(ref m) = top_modal {
+            modal_id = m.id.clone();
+            let modal_title = m.title.clone();
+            let n_seen = MODAL_PAINTS.load(Ordering::Relaxed);
+            if n_seen < 10 {
                 crate::abi_log(format!(
-                    "[overlay] mounted global modal layer (#{n}) id={modal_id} deferred={used_deferred} deferred_vt={:#x} orig={} wrapped={}",
-                    build::current().rva_deferred_vt,
-                    format_any_slot(&orig_elem),
-                    format_any_slot(&wrapped),
+                    "[overlay] active modal id={modal_id} title={modal_title:?} hit=#{hit} sret={sret:#x} cx={cx:#x}"
                 ));
             }
             pv_log!(
                 LogCategory::Modal,
                 LogLevel::Debug,
                 "pv-loader/overlay",
-                "mounted global modal layer frame=#{n} sret={sret:#x}"
+                "render frame has active modal id={modal_id} title={modal_title:?}"
             );
+            if let Some(modal_overlay) = super::modal::build_modal_layer(&b) {
+                let modal_layer = wrap_deferred_priority(base, modal_overlay, 1_000_000);
+                used_deferred = modal_layer.is_some();
+                overlay_children.push(modal_layer.unwrap_or(modal_overlay));
+                mounted_modal = true;
+            } else {
+                crate::abi_log("[overlay] SKIP modal: build_modal_layer returned None".to_string());
+                pv_log!(
+                    LogCategory::Modal,
+                    LogLevel::Warn,
+                    "pv-loader/overlay",
+                    "build_modal_layer returned None"
+                );
+            }
+        }
+
+        if overlay_children.len() == 1 {
+            return;
+        }
+        let mut stack_st = Style::column();
+        stack_st.width = Some(Length::Fraction(1.0));
+        stack_st.height = Some(Length::Fraction(1.0));
+        stack_st.min_height = Some(Length::Px(0.0));
+        stack_st.grow = Some(1.0);
+        stack_st.shrink = Some(1.0);
+        let wrapped = b.div_box(Some(true), Some(&stack_st), None, overlay_children);
+        if holds_element((&raw const wrapped) as usize) {
+            std::ptr::write_unaligned(sret as *mut AnySlot, wrapped);
+            if mounted_modal {
+                let n = MODAL_PAINTS.fetch_add(1, Ordering::Relaxed) + 1;
+                if n <= 10 {
+                    crate::abi_log(format!(
+                        "[overlay] mounted global modal layer (#{n}) id={modal_id} deferred={used_deferred} deferred_vt={:#x} orig={} wrapped={}",
+                        build::current().rva_deferred_vt,
+                        format_any_slot(&orig_elem),
+                        format_any_slot(&wrapped),
+                    ));
+                }
+                pv_log!(
+                    LogCategory::Modal,
+                    LogLevel::Debug,
+                    "pv-loader/overlay",
+                    "mounted global modal layer frame=#{n} sret={sret:#x}"
+                );
+            }
         } else {
             crate::abi_log(format!(
                 "[overlay] ERROR wrapped element failed holds_element wrapped={}",

@@ -20,6 +20,7 @@ pub mod mcp;
 pub mod memory;
 pub mod message_logger_ui;
 pub mod modal;
+pub mod notifications;
 pub mod overlay_host;
 pub mod pages;
 pub mod section;

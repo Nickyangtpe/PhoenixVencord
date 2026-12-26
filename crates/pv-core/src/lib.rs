@@ -15,7 +15,8 @@ pub mod route;
 pub mod ui;
 
 pub use chain::{
-    Chain, ChainOutcome, HostState, NotificationEntry, NotificationKind, PendingRestRequest,
+    set_notification_listener, Chain, ChainOutcome, HostState, NotificationEntry,
+    NotificationKind, NotificationListener, PendingRestRequest,
 };
 pub use config::{
     parse_css_color_vars, parse_hex_rgba, Config, NotificationsConfig, PluginConfig, ThemeConfig,

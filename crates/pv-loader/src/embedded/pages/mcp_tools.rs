@@ -6,7 +6,7 @@ use super::{
     BORDER_SUBTLE, BORDER_WARN, MCP_API_GROUP_EXPANDED, MCP_EXPANDED_CATS,
     MCP_UI_EXPANDED_SUBCATS, MCP_UI_GROUP_EXPANDED, TEXT_MUTED, TEXT_PRIMARY,
 };
-use super::mcp::build_mcp_section;
+use super::mcp::{build_mcp_github_button, build_mcp_section};
 use crate::embedded::gpui::{AnySlot, Builders, SharedString};
 use crate::embedded::keys::*;
 use crate::embedded::mcp::{self, McpConfig};
@@ -531,12 +531,11 @@ pub(super) unsafe fn build_tools_tab(
             let mut api_right_st = Style::row();
             api_right_st.gap = Some(8.0);
             api_right_st.align = Some(ALIGN_CENTER);
-            let api_src_btn = build_styled_button(
+            let api_src_btn = build_mcp_github_button(
                 b,
-                crate::embedded::i18n::tr_mcp_api_source_button(),
+                "GitHub",
                 KEY_MCP_API_SRC,
                 "pv_mcp_api_tl_src",
-                BG_PILL,
             );
             let api_right = b.div_box(
                 Some(false),

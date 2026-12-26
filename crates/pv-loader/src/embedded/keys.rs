@@ -170,6 +170,7 @@ pub const KEY_LANG_CYCLE: u64 = 6820;
 pub const KEY_LANG_DROPDOWN_TOGGLE: u64 = 6821;
 pub const KEY_LANG_OPTION_AUTO: u64 = 6822;
 pub const KEY_LANG_OPTION_BASE: u64 = 6823; // + idx (10 langs -> 6823..=6832)
+pub const KEY_NOTIF_TOAST_DISMISS_BASE: u64 = 6840; // + slot idx (max 10)
 
 #[cfg(test)]
 mod tests {

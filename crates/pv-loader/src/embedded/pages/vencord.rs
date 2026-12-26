@@ -107,8 +107,9 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
                     "pv_qa_folder",
                     BG_PILL,
                 ),
-                build_styled_button(
+                build_icon_button(
                     b,
+                    "platforms/img_account_sync_github_white.svg",
                     crate::embedded::i18n::tr_view_source_code(),
                     KEY_OPEN_SOURCE,
                     "pv_qa_source",

@@ -70,6 +70,29 @@ pub(super) unsafe fn build_mcp_notice_banner(
     widgets::notice_banner(b, text, accent, bg)
 }
 
+pub(super) unsafe fn build_mcp_github_button(
+    b: &Builders,
+    label: &'static str,
+    key: u64,
+    eid: &'static str,
+) -> AnySlot {
+    let mut st = Style::row();
+    st.align = Some(ALIGN_CENTER);
+    st.justify = Some(JUSTIFY_CENTER);
+    st.gap = Some(6.0);
+    st.padding = Some([4.0, 10.0, 4.0, 9.0]);
+    st.radius = Some(6.0);
+    st.background = Some(BG_PILL);
+    st.border = Some((1.0, BORDER_SUBTLE));
+    st.pointer = true;
+    let mut children: Vec<AnySlot> = Vec::with_capacity(2);
+    if let Some(ic) = b.icon("platforms/img_account_sync_github_white.svg", 13.5, TEXT_PRIMARY) {
+        children.push(ic);
+    }
+    children.push(label_text_semibold(b, label, 11.5, TEXT_PRIMARY));
+    b.div_box(Some(false), Some(&st), Some((key, eid)), children)
+}
+
 pub(super) unsafe fn build_mcp_mode_card(
     b: &Builders,
     title: &'static str,

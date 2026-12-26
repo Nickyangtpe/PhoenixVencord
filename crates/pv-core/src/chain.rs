@@ -1,11 +1,21 @@
 //! Plugin execution chain and in-memory host state.
 
-use crate::config::Config;
+use crate::config::{Config, NotificationsConfig};
 use crate::event::{Event, EventKind, HttpMethod, Verdict};
 use crate::logging::{self, LogCategory, LogLevel};
 use crate::plugin::{Host, Plugin, SettingValue};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+pub type NotificationListener = fn(&NotificationEntry, &NotificationsConfig);
+static NOTIFICATION_LISTENER: OnceLock<NotificationListener> = OnceLock::new();
+
+/// Registers an optional host callback invoked whenever a notification is pushed.
+/// Callers should keep the listener non-blocking because `HostState` may be locked.
+pub fn set_notification_listener(listener: NotificationListener) {
+    let _ = NOTIFICATION_LISTENER.set(listener);
+}
 
 const MAX_HOST_LOGS: usize = 2000;
 
@@ -69,9 +79,6 @@ impl HostState {
         kind: NotificationKind,
     ) {
         let limit = self.config.notifications.log_limit;
-        if limit == 0 {
-            return;
-        }
         let id = self.next_notification_id.max(1);
         self.next_notification_id = id + 1;
         let unix_ms = std::time::SystemTime::now()
@@ -79,19 +86,22 @@ impl HostState {
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
         let timestamp = logging::format_utc_timestamp(unix_ms);
-        self.notifications.insert(
-            0,
-            NotificationEntry {
-                id,
-                timestamp,
-                title: title.into(),
-                body: body.into(),
-                source: source.into(),
-                kind,
-            },
-        );
-        if self.notifications.len() > limit {
-            self.notifications.truncate(limit);
+        let entry = NotificationEntry {
+            id,
+            timestamp,
+            title: title.into(),
+            body: body.into(),
+            source: source.into(),
+            kind,
+        };
+        if let Some(listener) = NOTIFICATION_LISTENER.get() {
+            listener(&entry, &self.config.notifications);
+        }
+        if limit > 0 {
+            self.notifications.insert(0, entry);
+            if self.notifications.len() > limit {
+                self.notifications.truncate(limit);
+            }
         }
     }
 

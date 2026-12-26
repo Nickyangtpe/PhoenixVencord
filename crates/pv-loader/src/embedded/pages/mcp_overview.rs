@@ -44,30 +44,11 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
                     ),
                 ],
             );
-            let mut api_src_st = Style::row();
-            api_src_st.align = Some(ALIGN_CENTER);
-            api_src_st.gap = Some(8.0);
-            api_src_st.wrap = true;
-            let api_src_row = b.div_box(
-                Some(false),
-                Some(&api_src_st),
-                None,
-                vec![
-                    label_text(b, crate::embedded::i18n::tr_mcp_api_source_label(), 11.5, TEXT_MUTED),
-                    build_styled_button(
-                        b,
-                        "https://github.com/Nickyangtpe/discord-user-mcp",
-                        KEY_MCP_API_SRC,
-                        "pv_mcp_api_src",
-                        BG_CARD_ALT,
-                    ),
-                ],
-            );
             let mode_card = build_mcp_section(
                 b,
                 crate::embedded::i18n::tr_mcp_mode(),
                 None,
-                vec![mode_cards, api_src_row],
+                vec![mode_cards],
             );
 
             let sw_ro = b.switch_row(
@@ -348,7 +329,46 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
                 ],
             );
 
+            let mut src_link_st = Style::row();
+            src_link_st.align = Some(ALIGN_CENTER);
+            src_link_st.gap = Some(4.0);
+            src_link_st.pointer = true;
+            let mut src_link_children: Vec<AnySlot> = Vec::with_capacity(2);
+            if let Some(ic) = b.icon("platforms/img_account_sync_github_white.svg", 12.0, TEXT_MUTED) {
+                src_link_children.push(ic);
+            }
+            src_link_children.push(styled_text(
+                b,
+                SharedString::of("Nickyangtpe/discord-user-mcp"),
+                11.0,
+                TEXT_MUTED,
+            ));
+            let src_link = b.div_box(
+                Some(false),
+                Some(&src_link_st),
+                Some((KEY_MCP_API_SRC, "pv_mcp_api_src")),
+                src_link_children,
+            );
+            let mut src_footer_st = Style::row();
+            src_footer_st.align = Some(ALIGN_CENTER);
+            src_footer_st.gap = Some(6.0);
+            src_footer_st.padding = Some([2.0, 2.0, 0.0, 2.0]);
+            let src_footer = b.div_box(
+                Some(false),
+                Some(&src_footer_st),
+                None,
+                vec![
+                    label_text(b, crate::embedded::i18n::tr_mcp_api_source_label(), 11.0, TEXT_MUTED),
+                    src_link,
+                ],
+            );
+
             let mut col_st = Style::column();
             col_st.gap = Some(10.0);
-            b.div_box(Some(true), Some(&col_st), None, vec![mode_card, safety_card, scope_card])
+            b.div_box(
+                Some(true),
+                Some(&col_st),
+                None,
+                vec![mode_card, safety_card, scope_card, src_footer],
+            )
 }
