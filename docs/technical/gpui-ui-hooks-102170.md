@@ -69,9 +69,14 @@
     - 回傳 `0xFF`（`255`）表示允許使用；回傳其他值（如 `0`、`2`、`3`）表示不可用／跳過。
     - 內部計算 `v36 = ctx.has_channel_guild & (emoji_guild_id == ctx.channel_guild_id)`。
   - **`noServerEmojis`（`p30`–`p35` 靜態定位 + 原型已實作）**：`crates/pv-loader/src/embedded/no_server_emojis_ui.rs` 掛載 `sub_14E89B36D`（RVA `0x0e89_b36d`）。
-- **`p36`–`p38` 補充（`row_attachments` 結構確認）**：
+- **`p36`–`p44` 補充（`row_attachments` 結構與 `sub_14E89B36D` 回傳值語意修正）**：
   - `sub_147EC3830`（`row_attachments\tiles.rs`，vtable `0x157153eb0`）L0154–0159 格式化 `"attachment:{id}"`，證實 `a2+0x00` 為 `Option::Some` tag、`a2+0x08` 為 **`attachment_id`**（非 `message_id`），`a2+0x100` 為資源 tag（`-1` 時回傳空元件）。
-  - `row_attachments\attachments.rs` panic 位置表（`0x157159f10`、`0x157159f28`、`0x15715d208`、`0x15715d220`、`0x15715d238`）指向兩個函式：`sub_147EB2150`（419 行）與 `sub_147EC9710`（594 行）。
+  - `row_attachments\attachments.rs` panic 位置表（`0x157159f10`、`0x157159f28`、`0x15715d208`、`0x15715d220`、`0x15715d238`）指向兩個函式：`sub_147EB2150`（419 行，包裝 `sub_147ED51F0` / drop `sub_147DE8A70` / vtable `0x157155308`）與 `sub_147EC9710`（594 行，包裝 `sub_147ED8EA0` / drop `sub_147DEB2A0` / vtable `0x15716bdf8`）。
+  - **`sub_14E89B36D` caller 回傳值檢查（`p41`–`p44`）**：
+    - `sub_14E899B8D`（由 `sub_14E898BC5` 呼叫）以 `((v20 - 2) & 0xFD) == 0` 判斷允許（即 `2` 或 `4`；`0`、`1`、`0xFF` 為跳過）。
+    - `sub_1500066F0`（由 `sub_14ECA7310` 呼叫 3 次）只在 `v20 == 2`（設 `*v19 = 1; return 0`）或 `v20 == 1`（`return 0`）時拒絕，其餘回傳 `1`。
+    - 3 個薄包裝 `sub_14E886466`（caller `0x151fa64e5`）、`sub_14E8864B8`（callers `0x14ecf58a0`、`0x14fbb981c`）、`sub_14E89B339`（caller `0x14c188cc0`）皆呼叫 `sub_14E89B6B2` 後轉呼叫 `sub_14E89B36D`。
+    - **待驗證**：實機開啟 `#rules | 測試用` 表情選取器與 `ui_set_draft(":smile")` 時 `sub_14E89B36D` 0 次命中；需在含自訂表情的頻道/狀態進一步驗證實際觸發條件。
 - 相關索引映射 helper：`sub_147B4184C`（RVA `0x7b4184c`）、`sub_14FBC243B`（RVA `0xfbc243b`）。
 
 ### 1.3 `hideAttachments`（每則訊息附件隱藏／切換）
