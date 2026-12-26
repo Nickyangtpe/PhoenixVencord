@@ -1,9 +1,10 @@
 //! MCP Overview & Safety sub-tab builder.
 
 use super::{
-    build_icon_only_button, build_styled_button, current_mcp_scope_input, label_text,
-    styled_text, styled_text_weighted, BG_ACCENT, BG_CARD_ALT, BG_INPUT, BG_PILL, BG_SUCCESS,
-    BG_WARN_BTN, BORDER_SUBTLE, MCP_SCOPE_INPUT_FOCUSED, MCP_SCOPE_TAB, TEXT_MUTED, TEXT_PRIMARY,
+    build_icon_only_button, build_owned_button, build_styled_button, current_mcp_scope_input,
+    label_text, styled_text, styled_text_weighted, BG_ACCENT, BG_CARD_ALT, BG_INPUT, BG_PILL,
+    BG_SUCCESS, BG_WARN_BTN, BORDER_SUBTLE, MCP_SCOPE_INPUT_FOCUSED, MCP_SCOPE_TAB, TEXT_MUTED,
+    TEXT_PRIMARY,
 };
 use super::mcp::{build_mcp_mode_card, build_mcp_section};
 use crate::embedded::gpui::{AnySlot, Builders, SharedString};
@@ -80,15 +81,27 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
                 None,
                 vec![
                     label_text(b, crate::embedded::i18n::tr_mcp_ttl_label(), 12.0, TEXT_MUTED),
-                    build_styled_button(b, "-30s", KEY_MCP_TTL_DEC, "pv_mcp_ttl_dec", BG_PILL),
+                    build_owned_button(
+                        b,
+                        crate::embedded::i18n::tr_mcp_seconds_delta(-30),
+                        KEY_MCP_TTL_DEC,
+                        "pv_mcp_ttl_dec",
+                        BG_PILL,
+                    ),
                     styled_text_weighted(
                         b,
-                        SharedString::from_owned(format!("{}s", cfg.clamped_ttl())),
+                        SharedString::from_owned(crate::embedded::i18n::tr_mcp_seconds_value(cfg.clamped_ttl())),
                         13.0,
                         TEXT_PRIMARY,
                         Some(WEIGHT_SEMIBOLD),
                     ),
-                    build_styled_button(b, "+30s", KEY_MCP_TTL_INC, "pv_mcp_ttl_inc", BG_PILL),
+                    build_owned_button(
+                        b,
+                        crate::embedded::i18n::tr_mcp_seconds_delta(30),
+                        KEY_MCP_TTL_INC,
+                        "pv_mcp_ttl_inc",
+                        BG_PILL,
+                    ),
                     label_text(b, crate::embedded::i18n::tr_mcp_loopback_port(), 12.0, TEXT_MUTED),
                     build_icon_only_button(
                         b,

@@ -25,6 +25,7 @@ pub(super) unsafe fn build_audit_tab(
                     let ts = row.get("ts").and_then(Value::as_str).unwrap_or("");
                     let short_ts = ts.get(11..19).unwrap_or(ts);
                     let event = row.get("event").and_then(Value::as_str).unwrap_or("event");
+                    let event_label = crate::embedded::i18n::tr_mcp_audit_event(event);
                     let mut rest = row.clone();
                     if let Some(obj) = rest.as_object_mut() {
                         obj.remove("ts");
@@ -33,7 +34,7 @@ pub(super) unsafe fn build_audit_tab(
                     log_rows.push(styled_text(
                         b,
                         SharedString::from_owned(format!(
-                            "{short_ts}  {event}  {}",
+                            "{short_ts}  {event_label}  {}",
                             compact_json(&rest, 110)
                         )),
                         11.0,
@@ -98,7 +99,7 @@ pub(super) unsafe fn build_audit_tab(
                 .map(|m| {
                     m.iter()
                         .take(10)
-                        .map(|(k, v)| format!("{k}: {}", v.as_u64().unwrap_or(0)))
+                        .map(|(k, v)| format!("{}: {}", crate::embedded::i18n::tr_mcp_category(k), v.as_u64().unwrap_or(0)))
                         .collect()
                 })
                 .unwrap_or_default();

@@ -436,11 +436,13 @@ pub fn tr_online_themes() -> &'static str {
 
 mod extended;
 mod mcp_handlers;
+mod mcp_labels;
 mod mcp_ui;
 mod misc_views;
 mod plugins_themes;
 pub use extended::*;
 pub use mcp_handlers::*;
+pub use mcp_labels::*;
 pub use mcp_ui::*;
 pub use misc_views::*;
 pub use plugins_themes::*;

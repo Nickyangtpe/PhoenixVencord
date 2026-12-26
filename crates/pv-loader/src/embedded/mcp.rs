@@ -1038,7 +1038,8 @@ pub fn ui_deny(id: &str) -> Result<PendingApproval, String> {
 
 /// Human-readable error text for an approval error code.
 pub fn approval_error_message(code: &str) -> String {
-    exec::approval_error(code).message
+    let fallback = exec::approval_error(code).message;
+    crate::embedded::i18n::tr_mcp_approval_error(code, &fallback)
 }
 
 /// Clears both the in-memory audit ring and the durable JSONL file.

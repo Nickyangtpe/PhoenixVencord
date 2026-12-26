@@ -187,8 +187,9 @@ pub(super) unsafe fn build_tools_tab(
                             styled_text_weighted(
                                 b,
                                 SharedString::from_owned(format!(
-                                    "{} {sub_name}",
-                                    if sub_exp { "▾" } else { "▸" }
+                                    "{} {}",
+                                    if sub_exp { "▾" } else { "▸" },
+                                    crate::embedded::i18n::tr_mcp_ui_subcat(sub_name)
                                 )),
                                 12.5,
                                 TEXT_PRIMARY,
@@ -249,7 +250,11 @@ pub(super) unsafe fn build_tools_tab(
                                 Some(500.0),
                             )];
                             if tool.risk != "read" {
-                                title_items.push(build_badge(b, tool.risk.clone(), BG_PILL));
+                                title_items.push(build_badge(
+                                    b,
+                                    crate::embedded::i18n::tr_mcp_risk_badge(&tool.risk).to_string(),
+                                    BG_PILL,
+                                ));
                             }
                             let title_row = b.div_box(
                                 Some(false),
@@ -323,18 +328,7 @@ pub(super) unsafe fn build_tools_tab(
                 let cat_label = format!(
                     "{} {}",
                     if expanded { "▾" } else { "▸" },
-                    cat_name
-                        .split(['_', '-'])
-                        .filter(|w| !w.is_empty())
-                        .map(|w| {
-                            let mut ch = w.chars();
-                            match ch.next() {
-                                Some(first) => format!("{}{}", first.to_uppercase(), ch.as_str()),
-                                None => String::new(),
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" ")
+                    crate::embedded::i18n::tr_mcp_category(cat_name),
                 );
 
                 let mut left_st = Style::row();
@@ -424,7 +418,7 @@ pub(super) unsafe fn build_tools_tab(
                         if tool.risk != "read" {
                             title_items.push(build_badge(
                                 b,
-                                tool.risk.clone(),
+                                crate::embedded::i18n::tr_mcp_risk_badge(&tool.risk).to_string(),
                                 BG_PILL,
                             ));
                         }

@@ -154,7 +154,9 @@ pub(super) unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
 
     let tok = mcp::token_status();
     let token_configured = tok["configured"].as_bool().unwrap_or(false);
-    let token_fingerprint = tok["fingerprint"].as_str().unwrap_or("none");
+    let token_fingerprint = tok["fingerprint"]
+        .as_str()
+        .unwrap_or(crate::embedded::i18n::tr_mcp_none());
     let cat = mcp::catalog_overview();
     let by_risk = &cat["by_risk"];
     let reg = &cat["registry"];

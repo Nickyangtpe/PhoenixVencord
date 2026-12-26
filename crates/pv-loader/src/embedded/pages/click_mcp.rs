@@ -354,7 +354,7 @@ pub(super) fn handle_mcp_click(key: u64) -> bool {
                     let _ = crate::embedded::mcp::save_mcp_config(&s.config);
                 }
                 set_mcp_feedback(crate::embedded::i18n::tr_mcp_ui_sub_toggled(
-                    sub_name,
+                    crate::embedded::i18n::tr_mcp_ui_subcat(sub_name),
                     next_on,
                     names.len(),
                 ));
@@ -411,7 +411,7 @@ pub(super) fn handle_mcp_click(key: u64) -> bool {
                     let _ = crate::embedded::mcp::save_mcp_config(&s.config);
                 }
                 set_mcp_feedback(crate::embedded::i18n::tr_mcp_category_toggled(
-                    cat_name,
+                    crate::embedded::i18n::tr_mcp_category(cat_name),
                     next_on,
                     tools.len(),
                 ));
