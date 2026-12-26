@@ -1,0 +1,68 @@
+# Discord Phoenix `2.0.102170` UI-Only 插件原生 GPUI Hook 靜態定位報告
+
+日期：2026-12-26  
+目標版本：Discord Phoenix `2.0.102170`（`PE TimeDateStamp=0xcd130163`, `SizeOfImage=0x21f0d000`, SHA-256 `603a3b6a4b431b7249705f63b1ecaad4e4c4655caa3a886cdf420afd86270a10`）  
+分析工具：IDA Pro 9.4 `idat.exe` + Hex-Rays（複本 `local/ida/discord-2.0.102170.work.i64`，原始輸出位於 `local/notes/gpui_ui_hooks*.txt` / `.c`）  
+對應插件：`forceOwnerCrown`、`noServerEmojis` (`currentServer`)、`hideAttachments`、`silentTyping`、`silentMessageToggle`
+
+## 1. 觀察結果（已確認之 VA / RVA 與行為）
+
+### 1.1 `forceOwnerCrown`（成員列表皇冠圖示與 tooltip）
+- `sub_1524E9A7C`（RVA `0x124e9a7c`，end `0x1524e9b1c`）：依 `a2 != 0` 回傳 `"Server Owner"`（`GUILD_OWNER`）或 `"Group Owner"`（`GROUP_OWNER`）本地化字串。
+  - 呼叫端：`0x14ddf1360`（RVA `0xddf1360`，3,449 行）、`0x14ddf6ea1`（RVA `0xddf6ea1`，3,530 行）、`0x1524ad420`（RVA `0x124ad420`）、`0x1524b317d`（RVA `0x124b317d`）。
+  - 在 `sub_14DDF1360` 與 `sub_14DDF6EA1` 中，分別當 `v317 != 0 && v22`（`sub_14DDF1360` L1384，`Dst[48] == 0xFF`）與 `v322 != 0 && v22`（`sub_14DDF6EA1` L1388）時才呼叫 `sub_1524E9A7C` 建立 owner tooltip（先前草稿誤標為 `v314`/`v319`，`p16`/`p17` 已證實 `v314`/`v319` 為 `a3`）。
+  - `sub_14DDF0FEA`（caller `sub_14DDFD779`，其唯一 caller 為 `sub_14DE0B1CA` `0x14de0b3a3`）與 `sub_14DDF10CC` / `sub_14DDF11AE` 皆為薄包裝，直接把 `a2`（`MemberRowProps`）轉交給 `sub_14DDF1360` / `sub_14DDF6EA1`。
+  - **已確認 `a2`（`MemberRowProps`）關鍵欄位 offset（`sub_14DDF1360` 與 `sub_14DDF6EA1` 完全一致）**：
+    - `a2 + 0x00`：`u64`（`v272` / `v274`，傳給 `sub_1524E9A7C` 第 2 參數，非 0 為 `Server Owner`、0 為 `Group Owner`，即 `guild_id`）。
+    - `a2 + 0x08`：`u64`（`v273` / `v275`，一併傳給 `sub_1524E9A7C` 第 3 參數）。
+    - `a2 + 0x240`（`576`）：24-byte 結構（`v268` / `v90`，傳給 `sub_152512700(..., "mbmember-{}-{}member", 2, v268)`）。
+    - `a2 + 0x270`（`624`）與 `a2 + 0x278`（`632`）：來自成員物件 `v7 + 16`（`v310`/`v312`、`v271`/`v273`）。
+    - `a2 + 0x29E`（`670`）：`u8` bool `is_owner`（`v317` / `v322`）。
+  - **Prologue bytes（皆為標準 x64 Rust prologue，適合 `install_wrapper_detour`）**：
+    - `sub_14DDF1360`（`0xddf1360`）：`5541574156415541545657534881ec18090000488dac2480`
+    - `sub_14DDF6EA1`（`0xddf6ea1`）：`5541574156415541545657534881ec08090000488dac2480`
+    - `sub_14E88A2B8`（`0xe88a2b8`）：`5541574156415541545657534881ec28030000488dac2480`
+    - `sub_14FBD2028`（`0xfbd2028`）：`5541574156415541545657534881ecd8030000488dac2480`
+    - `sub_14656FA20`（`0x656fa20`）：`5541574156415541545657534881ec18010000488dac2480`
+    - `sub_14C5A3DC0`（`0xc5a3dc0`）：`554157415641545657534881ec40030000488dac24800000`
+    - `sub_1460FA300`（`0x60fa300`）：`5541574156415541545657534881ec580c0000488dac2480`
+- `sub_14E0362A9`（RVA `0xe0362a9`，end `0x14e0367a9`）：參考 `perm-owner-` 與 `GUILD_OWNER`，呼叫端為 `sub_1493FF6CB`（RVA `0x93ff6cb`）。
+- `sub_14DE0E114`（RVA `0xde0e114`，end `0x14de0ea47`）：參考 `discord-desktop-channel-members/src/mana_member_list.rs` Location 表。
+
+### 1.2 `noServerEmojis`（`currentServer` 自動完成過濾）
+- `sub_14E88A2B8`（RVA `0xe88a2b8`，end `0x14e88a641`，`crates/expressions/src/autocomplete.rs`）：由 `sub_14E8ABC5B`（RVA `0xe8abc5b`）呼叫。接收索引集合（`a2`），逐項從 `v10 + 8` 指標陣列取出 `v17`（`emoji` 項目），組裝成 304-byte（`0x130`）自動完成項目推入輸出 `Vec`（`a1`）。
+- 已確認 `v17`（`p16`）欄位：
+  - `v17 + 16`：以 `sub_14F7AD850`（`Display`）格式化為顯示字串（名稱／shortcode）。
+  - `v17 + 32`：`u64`（`v18`，複製到 `Src[1]`，推論為 emoji ID／snowflake）。
+  - `v17 + 132`：`u32`（`v19`，`LODWORD(Src[36]) = v19 != 0`、`HIDWORD(Src[36]) = v19`）。
+- 相關索引映射 helper：`sub_147B4184C`（RVA `0x7b4184c`）、`sub_14FBC243B`（RVA `0xfbc243b`）、`sub_14E8A97DB`（predicate）。
+
+### 1.3 `hideAttachments`（每則訊息附件隱藏／切換）
+- `sub_14656FA20`（RVA `0x656fa20`，end `0x14656fafc`，`row_attachments/hooks.rs`）：簽章 `(a1, a2, a3, a4, a5, a6, a7, a8)`，先呼叫 `sub_14FD69E1D()` 取旗標 `v12`，再透過 `sub_147F1F0C2(v14, a1, a2, a5, v12, a4, a6, a7, a8)`（RVA `0x7f1f0c2`）→ `sub_147F1DBC7`（RVA `0x7f1dbc7`）組裝附件列元素並交給 `sub_147FDFEC9(*(a1 + 488), v14)`。
+- vtable/ref 項目位於 `0x15496cd90`、`0x15ae50770`（`0x15496cd80` 區段由 `sub_146448475` 註冊）。
+
+### 1.4 `silentTyping`（輸入中請求與聊天列按鈕）
+- `"/channels/{}/typing"`（`.rdata` VA `0x157f2e188`）唯一 xref 位於 `sub_14C5A3DC0`（RVA `0xc5a3dc0`，697 行），為 async poll 函式（失敗時記錄 `"typing failed"`）。
+- 目前 `pv-plugins/src/silent_typing.rs` 已在網路層攔截 `POST /channels/*/typing` 回傳 204；若要加上聊天列切換按鈕，需從 `composer_buttons` / `composer_slots` 切入。
+
+### 1.5 `composer_buttons` / `composer_slots` / `silentMessageToggle`
+- `sub_1460FA300`（RVA `0x60fa300`，end `0x1460fa6e5`，`discord-desktop-chat/src/chat/composer_buttons.rs`）：建立 `"Send Message"`（`SEND_MESSAGE`）按鈕，由 `sub_146448475`（RVA `0x6448475`）註冊。
+- `sub_1461FABC0`（RVA `0x61fabc0`，`discord-desktop-chat/src/chat/composer_slots.rs`）與 `sub_1424E0006`（RVA `0x24e0006`，`discord-desktop-chat-editor-view/src/composer_slots.rs`）。
+- `sub_150FE6310`（RVA `0x10fe6310`）：讀取 `"suppress_notifications"` 與 `"target_user_id"` 欄位（`silentMessageToggle` 已在網路層設定 `flags |= 4096`）。
+
+## 2. 推論
+- `hideAttachments` 最乾淨的實作路徑是比照 `message_logger_ui`：在 hover bar 既有 hook 新增切換按鈕，並在 `sub_14656FA20` / `sub_147F1DBC7` 依訊息 ID 略過或折疊附件渲染。
+- `noServerEmojis` 的 `currentServer` 過濾可在 `sub_14E88A2B8` 輸出迴圈前依 `emoji` 來源 `guild_id` 與當前頻道 `guild_id` 比對過濾，避免像 `onlyUnicode` 一樣直接清空 Gateway payload。
+- `forceOwnerCrown` 的 `isOwner` 旗標應在 `sub_14DDF1360` / `sub_14DDF6EA1` 進入 `sub_1524E9A7C` 前的條件分支（`v314` / `v269` 來源）進一步追蹤，確認是由哪個結構欄位帶入。
+
+## 3. 未知／待驗證
+- `MemberRowProps` 中對應 `owner:{guild_id}` 比對的 `user_id`（`u64`）確切 offset（目前已知 `a2 + 0x00` 為 `guild_id`、`a2 + 0x240` 為 `mbmember-{}-{}` 參數、`a2 + 0x270`/`0x278` 來自 `v7 + 16`、`a2 + 0x29E` 為 `is_owner`）需再於 `sub_14DDF1360` 實機 trace 或反編譯 `sub_14DE0B1CA` 下半段確認。
+- `sub_14E88A2B8` 內 `v17`（emoji 項目）的 `guild_id` offset 與目前頻道 `guild_id` 取得方式尚未反編譯確認。
+- `composer_buttons` / `composer_slots` 中可安全插入自訂聊天列圖示（`silentTyping`、`silentMessageToggle`）的 `Div`/children slot offset 尚未實測驗證。
+- 以上候選 RVA 尚未在隔離複本 `local/phoenix-iso-test-102170/Discord.exe` 上掛載 detour 實機驗證。
+
+## 4. 可重現腳本
+- `local/ida/find_gpui_ui_hooks.py` → `local/notes/gpui_ui_hooks_xrefs_102170.txt`
+- `local/ida/decompile_gpui_ui_hooks.py` → `local/notes/gpui_ui_hooks_102170.c`
+- `local/ida/find_gpui_ui_hooks_p2.py`..`p6.py` → `local/notes/gpui_ui_hooks_p2..p6_102170.txt`
+- `local/ida/trace_gpui_offsets_p10.py`..`p17.py` → `local/notes/gpui_offsets_p10..p17_102170.txt`

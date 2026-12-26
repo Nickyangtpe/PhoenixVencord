@@ -336,6 +336,92 @@ pub(crate) extern "C" fn observe_gateway_frame(
                         serde_json::Value::Bool(native_ui),
                     );
                 outcome = plugin_chain().run_dispatch(&mut hs, ev_name, d_val);
+                if *ev_name == "READY" {
+                    let owners = hs
+                        .kv
+                        .get("forceOwnerCrown")
+                        .map(|m| m.keys().filter(|k| k.starts_with("owner:")).count())
+                        .unwrap_or(0);
+                    crate::abi_log(format!("[foc] READY indexed {owners} guild owners"));
+                }
+                if *ev_name == "GUILD_MEMBER_LIST_UPDATE" {
+                    let gid = d_val.get("guild_id").and_then(|x| x.as_str()).unwrap_or("?");
+                    let lid = d_val.get("id").and_then(|x| x.as_str()).unwrap_or("everyone");
+                    let ops_summary: Vec<String> = d_val
+                        .get("ops")
+                        .and_then(|x| x.as_array())
+                        .map(|ops| {
+                            ops.iter()
+                                .map(|op| {
+                                    let kind = op.get("op").and_then(|x| x.as_str()).unwrap_or("?");
+                                    let r0 = op.pointer("/range/0").and_then(|x| x.as_u64());
+                                    let r1 = op.pointer("/range/1").and_then(|x| x.as_u64());
+                                    let nitems = op.get("items").and_then(|x| x.as_array()).map(|a| a.len());
+                                    format!("{kind}({r0:?},{r1:?},n={nitems:?})")
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let groups_len = d_val.get("groups").and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0);
+                    crate::abi_log(format!(
+                        "[foc-mlu] guild={gid} list={lid} groups={groups_len} ops=[{}] outcome={outcome:?}",
+                        ops_summary.join(",")
+                    ));
+                }
+                if *ev_name == "GUILD_MEMBER_LIST_UPDATE"
+                    && hs.config.is_enabled("forceOwnerCrown", false)
+                    && hs
+                        .config
+                        .plugins
+                        .get("forceOwnerCrown")
+                        .and_then(|p| p.settings.get("showOfflineOwner"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true)
+                {
+                    if let Some(gid) = d_val.get("guild_id").and_then(|x| x.as_str()) {
+                        if let Some(owner_id) = pv_plugins::force_owner_crown::offline_owner::claim_owner_fetch(gid) {
+                            let gid_owned = gid.to_string();
+                            let oid_owned = owner_id.clone();
+                            std::thread::Builder::new()
+                                .name("pv-foc-owner-fetch".into())
+                                .spawn(move || {
+                                    let path = format!("/guilds/{gid_owned}/members/{oid_owned}");
+                                    let dreq = embedded::mcp::http::DiscordRequest {
+                                        method: "GET",
+                                        path: &path,
+                                        query: Vec::new(),
+                                        body: None,
+                                        audit_reason: None,
+                                        idempotent: None,
+                                    };
+                                    match embedded::mcp::http::send_discord(dreq) {
+                                        Ok(member) => {
+                                            let roles = member
+                                                .get("roles")
+                                                .cloned()
+                                                .unwrap_or(serde_json::Value::Null);
+                                            pv_plugins::force_owner_crown::offline_owner::set_fetched_owner_member(
+                                                &gid_owned,
+                                                member,
+                                            );
+                                            crate::abi_log(format!(
+                                                "[foc-offline] fetched owner member guild={gid_owned} owner={oid_owned} roles={roles}"
+                                            ));
+                                        }
+                                        Err(e) => {
+                                            pv_plugins::force_owner_crown::offline_owner::release_owner_fetch(
+                                                &gid_owned,
+                                            );
+                                            crate::abi_log(format!(
+                                                "[foc-offline] fetch owner failed guild={gid_owned} owner={oid_owned} err={e:?}"
+                                            ));
+                                        }
+                                    }
+                                })
+                                .ok();
+                        }
+                    }
+                }
                 if native_ui {
                     bridge_message_logger_dispatch(
                         &mut hs,

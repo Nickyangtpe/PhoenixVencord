@@ -200,6 +200,10 @@ pub struct BuildProfile {
     pub layer_host_render_sig: Option<&'static str>,
     pub rva_deferred_vt: usize,
 
+    // Member row owner-crown UI hooks (`embedded/force_owner_crown_ui.rs`)
+    pub member_row_crown_a: HookSpec,
+    pub member_row_crown_b: HookSpec,
+
     // Auto-relocation signatures for context menu & settings hooks
     pub open_context_menu_sig: Option<&'static str>,
     pub settings_section_sig: Option<&'static str>,
@@ -411,6 +415,19 @@ pub static PROFILE_101652: BuildProfile = BuildProfile {
     layer_host_render_sig: None,
     rva_deferred_vt: 0,
 
+    member_row_crown_a: HookSpec {
+        name: "member_row_crown_a",
+        rva: 0,
+        expected_prologue: &[],
+        fallback_sig: None,
+    },
+    member_row_crown_b: HookSpec {
+        name: "member_row_crown_b",
+        rva: 0,
+        expected_prologue: &[],
+        fallback_sig: None,
+    },
+
     open_context_menu_sig: None,
     settings_section_sig: None,
     settings_title_sig: None,
@@ -617,6 +634,19 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
     layer_host_render_sig: Some("55 56 57 53 48 81 ec 28 03 00 00 48 8d ac 24 80 00 00 00 48 c7 85 a0 02 00 00 fe ff ff ff 48 8b 01 48 83 38 00 48 c7 00 00 00 00 00 0f 84 ? ? ? ? 4c 89 cf 48 89 ce 49 8b 40 18 48 8d 5d a0 48 89 d9"),
     rva_deferred_vt: 0x1759_7c58,
 
+    member_row_crown_a: HookSpec {
+        name: "member_row_crown_a",
+        rva: 0,
+        expected_prologue: &[],
+        fallback_sig: None,
+    },
+    member_row_crown_b: HookSpec {
+        name: "member_row_crown_b",
+        rva: 0,
+        expected_prologue: &[],
+        fallback_sig: None,
+    },
+
     open_context_menu_sig: Some("55 56 48 83 ec 68 48 8d 6c 24 60 48 c7 45 00 fe ff ff ff 48 89 ce 48 8d 45 f0 4c 89 00 4c 89 48 08 48 8b 0a 4c 69 42 10 20 02 00 00 4c 8b 4a 08 4d 01 c8 48 8d 55 c8 4c 89 0a 4c 89 4a 08 48 89 4a 10 4c 89 42 18 48 89 42 20 48 89 f1 e8 ? ?"),
     settings_section_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 98 02 00 00 48 8d ac 24 80 00 00 00 48 c7 85 10 02 00 00 fe ff ff ff 4d 89 cd 4c 89 85 00 02 00 00"),
     settings_title_sig: Some("56 48 83 ec 50 48 89 ce 0f b6 c2 48 8d 0d ? ? ? ?"),
@@ -701,6 +731,26 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
     //   +0x30: paint         (0x0b4f_fdf0 -> jmp 0x0b33_6fc0)
     //   +0x38: layout_as_root (0x0b4f_fdd0 -> jmp 0x0b33_6890)
     rva_deferred_vt: 0x1759_cc68,
+
+    // Verified 19-byte instruction-aligned prologues (`push rbp..rbx; sub rsp, 0x918/0x908`).
+    member_row_crown_a: HookSpec {
+        name: "member_row_crown_a",
+        rva: 0x0ddf_1360,
+        expected_prologue: &[
+            0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81,
+            0xec, 0x18, 0x09, 0x00, 0x00,
+        ],
+        fallback_sig: None,
+    },
+    member_row_crown_b: HookSpec {
+        name: "member_row_crown_b",
+        rva: 0x0ddf_6ea1,
+        expected_prologue: &[
+            0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81,
+            0xec, 0x08, 0x09, 0x00, 0x00,
+        ],
+        fallback_sig: None,
+    },
 
     ..PROFILE_101989
 };

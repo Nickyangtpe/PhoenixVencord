@@ -12,6 +12,7 @@
 
 #![allow(dead_code)]
 
+pub mod force_owner_crown_ui;
 pub mod gpui;
 pub mod i18n;
 pub mod keys;
@@ -147,6 +148,22 @@ pub fn install(base: usize) -> Result<(), String> {
             LogLevel::Info,
             "pv-loader/embedded",
             "ui_accesskit hook installed"
+        );
+    }
+    if let Err(e) = force_owner_crown_ui::install(base) {
+        crate::early_log(format!("force_owner_crown_ui hook install note: {e}"));
+        pv_log!(
+            LogCategory::Hook,
+            LogLevel::Warn,
+            "pv-loader/embedded",
+            "force_owner_crown_ui hook install note: {e}"
+        );
+    } else {
+        pv_log!(
+            LogCategory::Hook,
+            LogLevel::Info,
+            "pv-loader/embedded",
+            "force_owner_crown_ui hook installed"
         );
     }
     pv_log!(

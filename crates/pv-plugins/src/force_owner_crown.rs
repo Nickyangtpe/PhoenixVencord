@@ -12,10 +12,16 @@
 //!   `d.owner_id` tracking in host KV and mark `owner_id` presence when
 //!   available.
 
-use pv_core::{Event, EventKind, Host, Plugin, PluginMeta, SettingDef, Verdict};
+pub mod offline_owner;
+
+use pv_core::{Event, EventKind, Host, Plugin, PluginMeta, SettingDef, SettingValue, Verdict};
 use serde_json::Value;
 
-static SETTINGS: &[SettingDef] = &[];
+static SETTINGS: &[SettingDef] = &[SettingDef {
+    key: "showOfflineOwner",
+    description: "Force showing the guild owner with the owner crown even when offline",
+    default: SettingValue::Bool(true),
+}];
 
 static META: PluginMeta = PluginMeta {
     id: "forceOwnerCrown",
@@ -28,6 +34,12 @@ static META: PluginMeta = PluginMeta {
 
 pub struct ForceOwnerCrown;
 
+fn record_guild_owner(host: &mut dyn Host, guild: &Value) {
+    if let Some((guild_id, owner_id)) = offline_owner::record_guild(guild) {
+        host.kv_set(format!("owner:{guild_id}"), Value::String(owner_id));
+    }
+}
+
 impl Plugin for ForceOwnerCrown {
     fn meta(&self) -> &PluginMeta {
         &META
@@ -37,7 +49,13 @@ impl Plugin for ForceOwnerCrown {
         matches!(
             kind,
             EventKind::GatewayDispatch {
-                event_name: "GUILD_CREATE" | "GUILD_UPDATE"
+                event_name: "READY"
+                    | "GUILD_CREATE"
+                    | "GUILD_UPDATE"
+                    | "GUILD_MEMBERS_CHUNK"
+                    | "GUILD_MEMBER_ADD"
+                    | "GUILD_MEMBER_UPDATE"
+                    | "GUILD_MEMBER_LIST_UPDATE"
             }
         )
     }
@@ -46,16 +64,67 @@ impl Plugin for ForceOwnerCrown {
         let Event::GatewayDispatch { event_name, d } = event else {
             return Verdict::Pass;
         };
-        if !matches!(event_name, "GUILD_CREATE" | "GUILD_UPDATE") {
-            return Verdict::Pass;
+        match event_name {
+            "READY" => {
+                if let Some(guilds) = d.get("guilds").and_then(Value::as_array) {
+                    for guild in guilds {
+                        record_guild_owner(host, guild);
+                    }
+                }
+            }
+            "GUILD_CREATE" | "GUILD_UPDATE" => {
+                record_guild_owner(host, d);
+            }
+            "GUILD_MEMBERS_CHUNK" => {
+                offline_owner::record_members_chunk(d);
+            }
+            "GUILD_MEMBER_ADD" | "GUILD_MEMBER_UPDATE" => {
+                offline_owner::record_member_event(d);
+            }
+            "GUILD_MEMBER_LIST_UPDATE" => {
+                if host.get_bool("showOfflineOwner", true) {
+                    match offline_owner::inject_offline_owner_in_list_update(d) {
+                        offline_owner::InjectResult::Injected {
+                            guild_id,
+                            owner_id,
+                            group_id,
+                            created_group,
+                        } => {
+                            host.log(
+                                "info",
+                                &format!(
+                                    "[foc-offline] injected owner={owner_id} guild={guild_id} group={group_id} created_group={created_group}"
+                                ),
+                            );
+                            return Verdict::Changed;
+                        }
+                        offline_owner::InjectResult::Shifted { .. } => {
+                            return Verdict::Changed;
+                        }
+                        offline_owner::InjectResult::AlreadyPresent => {
+                            let gid = d.get("guild_id").and_then(Value::as_str).unwrap_or("?");
+                            host.log(
+                                "info",
+                                &format!("[foc-offline] already present guild={gid}"),
+                            );
+                        }
+                        offline_owner::InjectResult::MissingOwnerMember {
+                            guild_id,
+                            owner_id,
+                        } => {
+                            host.log(
+                                "info",
+                                &format!(
+                                    "[foc-offline] missing owner member guild={guild_id} owner={owner_id}"
+                                ),
+                            );
+                        }
+                        offline_owner::InjectResult::NoChange => {}
+                    }
+                }
+            }
+            _ => {}
         }
-        let Some(guild_id) = d.get("id").and_then(Value::as_str).map(str::to_string) else {
-            return Verdict::Pass;
-        };
-        let Some(owner_id) = d.get("owner_id").and_then(Value::as_str).map(str::to_string) else {
-            return Verdict::Pass;
-        };
-        host.kv_set(format!("owner:{guild_id}"), Value::String(owner_id));
         Verdict::Pass
     }
 }
@@ -78,5 +147,39 @@ mod tests {
             state.kv["forceOwnerCrown"]["owner:111"],
             Value::String("222".into())
         );
+    }
+
+    #[test]
+    fn records_guild_owners_from_ready() {
+        let mut cfg = Config::default();
+        cfg.set_enabled("forceOwnerCrown", true);
+        let mut state = HostState::new(cfg);
+        let chain = Chain::new(vec![Box::new(ForceOwnerCrown)]);
+        let mut d = json!({
+            "guilds": [
+                { "id": "10", "owner_id": "20" },
+                { "id": "30", "properties": { "owner_id": "40" } }
+            ]
+        });
+        chain.run_dispatch(&mut state, "READY", &mut d);
+        assert_eq!(
+            state.kv["forceOwnerCrown"]["owner:10"],
+            Value::String("20".into())
+        );
+        assert_eq!(
+            state.kv["forceOwnerCrown"]["owner:30"],
+            Value::String("40".into())
+        );
+    }
+
+    #[test]
+    fn show_offline_owner_defaults_to_true() {
+        let def = ForceOwnerCrown
+            .meta()
+            .settings
+            .iter()
+            .find(|s| s.key == "showOfflineOwner")
+            .expect("showOfflineOwner setting");
+        assert_eq!(def.default.as_bool(), Some(true));
     }
 }
