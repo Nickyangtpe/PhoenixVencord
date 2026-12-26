@@ -1240,13 +1240,17 @@ mod tests {
         let tools = list["result"]["tools"].as_array().unwrap();
         let default_disabled = default_disabled_tools();
         assert_eq!(default_disabled.len(), 36);
-        assert_eq!(tools.len(), 257 - default_disabled.len() + 3 + 3);
+        assert_eq!(tools.len(), 257 - default_disabled.len() + 3 + 7);
         assert!(tools.iter().any(|t| t["name"] == "pv_debug_status"));
         assert!(tools.iter().any(|t| t["name"] == "pv_debug_logs"));
         assert!(tools.iter().any(|t| t["name"] == "pv_debug_ui_tree"));
         assert!(tools.iter().any(|t| t["name"] == "ui_snapshot"));
         assert!(tools.iter().any(|t| t["name"] == "ui_action"));
         assert!(tools.iter().any(|t| t["name"] == "ui_wait_change"));
+        assert!(tools.iter().any(|t| t["name"] == "ui_scroll"));
+        assert!(tools.iter().any(|t| t["name"] == "ui_type"));
+        assert!(tools.iter().any(|t| t["name"] == "ui_key"));
+        assert!(tools.iter().any(|t| t["name"] == "ui_set_draft"));
         assert!(!tools.iter().any(|t| t["name"] == "delete_message"));
         assert!(!tools.iter().any(|t| t["name"] == "block_user"));
         // Sorted by name and carrying annotations + inputSchema.

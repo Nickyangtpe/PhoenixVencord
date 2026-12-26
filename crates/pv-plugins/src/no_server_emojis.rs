@@ -4,11 +4,12 @@
 //! Upstream Vencord reference: `../Vencord/src/plugins/noServerEmojis/index.ts` (GPL-3.0-or-later).
 //!
 //! Differences from upstream:
-//! - Upstream patches the emoji autocomplete reducer directly. Phoenix has no
-//!   plugin hook into that reducer yet, so `onlyUnicode` approximates the same
-//!   result by stripping custom server emojis from `READY` / `GUILD_CREATE` /
-//!   `GUILD_EMOJIS_UPDATE` dispatches. `currentServer` and `all` leave gateway
-//!   data untouched (per-channel autocomplete filtering is not wired yet).
+//! - On Discord Phoenix `2.0.102170`, `pv-loader`'s native `no_server_emojis_ui`
+//!   hook intercepts `sub_14E89B36D` (RVA `0x0e89_b36d`) to filter custom server
+//!   emojis at render/autocomplete time for both `onlyUnicode` and `currentServer`.
+//! - When `shownEmojis = "onlyUnicode"`, this plugin also strips custom server
+//!   emojis from `READY` / `GUILD_CREATE` / `GUILD_EMOJIS_UPDATE` dispatches as a
+//!   network-layer fallback when the native UI hook is unavailable.
 
 use pv_core::{Event, EventKind, Host, Plugin, PluginMeta, SettingDef, SettingValue, Verdict};
 use serde_json::Value;

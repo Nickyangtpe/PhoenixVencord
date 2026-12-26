@@ -159,11 +159,10 @@ impl Plugin for HideAttachments {
         };
         let hidden = is_hidden(&id);
         if !hidden {
-            let Some(msg) = crate::entity_cache::get_message(id.parse().unwrap_or(0)) else {
-                return Vec::new();
-            };
-            if !has_media(&msg) {
-                return Vec::new();
+            if let Some(msg) = crate::entity_cache::get_message(id.parse().unwrap_or(0)) {
+                if !has_media(&msg) {
+                    return Vec::new();
+                }
             }
         }
         vec![ContextMenuItem {

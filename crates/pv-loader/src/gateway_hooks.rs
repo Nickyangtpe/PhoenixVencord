@@ -299,6 +299,7 @@ pub(crate) extern "C" fn observe_gateway_frame(
                 _ => {}
             }
             embedded::ui_accesskit::ingest_gateway_dispatch(ev_name, d_val);
+            embedded::hide_attachments_ui::ingest_gateway_dispatch(ev_name, d_val);
             pv_plugins::entity_cache::ingest_dispatch(ev_name, d_val);
             let native_ui = embedded::message_logger_ui::is_native_ui_installed();
             let pre_ev = ev_name.to_string();

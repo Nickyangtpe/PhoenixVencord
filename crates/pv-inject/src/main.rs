@@ -41,6 +41,11 @@ const DETACHED_PROCESS: u32 = 0x0000_0008;
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x0008_0000;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const STARTF_USESHOWWINDOW: u32 = 0x0000_0001;
+/// `SW_SHOWNOACTIVATE`: show the window without activating / stealing focus.
+const SW_SHOWNOACTIVATE: u16 = 4;
+/// `DESKTOP_ALL_ACCESS` for the isolated test desktop.
+const DESKTOP_ALL_ACCESS: u32 = 0x000F_01FF;
 const PROC_THREAD_ATTRIBUTE_PARENT_PROCESS: usize = 0x0002_0000;
 const MEM_COMMIT: u32 = 0x0000_1000;
 const MEM_RESERVE: u32 = 0x0000_2000;
@@ -661,6 +666,16 @@ pub(crate) fn run_windows_main() {
     // The caller sets PV_LOG before starting this process.
 
     let mut si = StartupInfoW::default();
+    if env::var_os("PV_NO_ACTIVATE").is_some() {
+        si.dw_flags |= STARTF_USESHOWWINDOW;
+        si.w_show_window = SW_SHOWNOACTIVATE;
+        pv_log!(
+            LogCategory::Inject,
+            LogLevel::Info,
+            "pv-inject/main",
+            "PV_NO_ACTIVATE enabled: STARTF_USESHOWWINDOW wShowWindow=SW_SHOWNOACTIVATE"
+        );
+    }
     let mut pi = ProcessInformation {
         h_process: null_mut(),
         h_thread: null_mut(),

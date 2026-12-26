@@ -240,6 +240,12 @@ fn process_rest_response_body(method: HttpMethod, route: &str, status: u16, buf:
         return;
     }
     let n = HTTP_POLL_HITS.fetch_add(1, Ordering::Relaxed);
+    if method == HttpMethod::Get && route.contains("/channels/") && route.contains("/messages") {
+        if let Some(ref val) = body_json {
+            pv_plugins::entity_cache::ingest_rest_messages(val);
+        }
+    }
+    crate::embedded::hide_attachments_ui::ingest_rest_response(method, route, body_json.as_ref());
     let safe_route = redact_route_ids(route);
     let mut plugin_logs = Vec::new();
     let outcome = match host_state().lock() {

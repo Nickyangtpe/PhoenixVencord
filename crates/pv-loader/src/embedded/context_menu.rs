@@ -113,6 +113,16 @@ unsafe extern "C-unwind" fn on_menu_item_click(
                             );
                             if pid == "messageLogger" {
                                 crate::embedded::message_logger_ui::drain_host_ui_signals(&mut hs);
+                            } else if pid == "hideAttachments" && item.id == "vc_hide_media" {
+                                if let Some(msg_id) = target.id.filter(|&id| id != 0) {
+                                    let now_hidden = !crate::embedded::hide_attachments_ui::is_message_hidden(msg_id);
+                                    crate::embedded::hide_attachments_ui::set_message_hidden(msg_id, now_hidden);
+                                    crate::abi_log(format!(
+                                        "[ha-ui] toggle msg_id={msg_id} now_hidden={now_hidden}"
+                                    ));
+                                    super::gpui::notify_redraw();
+                                    let _ = super::ui_accesskit::dispatch_gpui_notify_chat_pane();
+                                }
                             }
                             let pending = hs.drain_pending_rest();
                             drop(hs);
@@ -555,7 +565,27 @@ pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
     for (plugin, enabled) in crate::plugin_chain().plugins().iter().zip(enabled_flags) {
         if enabled {
             let meta = plugin.meta();
-            for item in plugin.context_menu_items(&target) {
+            let mut items = plugin.context_menu_items(&target);
+            if meta.id == "hideAttachments"
+                && target.kind == ContextMenuKind::Message
+                && items.is_empty()
+                && hovered_msg_id != 0
+                && (crate::embedded::hide_attachments_ui::has_observed_media(hovered_msg_id)
+                    || crate::embedded::hide_attachments_ui::is_message_hidden(hovered_msg_id))
+            {
+                let label = if crate::embedded::hide_attachments_ui::is_message_hidden(hovered_msg_id) {
+                    pv_plugins::i18n::tr_ctx_show_media().to_string()
+                } else {
+                    pv_plugins::i18n::tr_ctx_hide_media().to_string()
+                };
+                items.push(ContextMenuItem {
+                    id: "vc_hide_media",
+                    label,
+                    danger: false,
+                    on_click: std::sync::Arc::new(|_| {}),
+                });
+            }
+            for item in items {
                 if meta.id == "viewRaw"
                     && target.kind == ContextMenuKind::Message
                     && !view_raw_msg_menu

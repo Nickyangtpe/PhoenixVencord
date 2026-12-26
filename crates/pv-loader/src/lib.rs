@@ -24,6 +24,7 @@ mod http_poll;
 mod crash_diag;
 mod gateway_hooks;
 mod http_send;
+mod no_activate;
 
 pub(crate) use crash_diag::{install_crash_diagnostics, process_memory_bytes, ExceptionPointers};
 mod sigscan;
@@ -236,6 +237,9 @@ extern "system" fn worker(_param: *mut c_void) -> u32 {
     let net_active_mode = NET_ACTIVE_MODE.lock().map(|g| *g).unwrap_or(false);
     if net_active_mode && std::env::var_os("PV_NO_UI").is_none() {
         ui::spawn_settings_ui_thread();
+    }
+    if std::env::var_os("PV_NO_ACTIVATE").is_some() {
+        no_activate::spawn_guard();
     }
     let log_path = std::env::var_os("PV_LOG").map(PathBuf::from);
     let mut file: Option<File> = None;
@@ -1115,6 +1119,9 @@ fn early_install(mode: &str) -> Result<(), String> {
         return Err("GetModuleHandleW(NULL) failed".into());
     }
     early_log(format!("image base = {base:#x}"));
+    if std::env::var_os("PV_NO_ACTIVATE").is_some() {
+        no_activate::install_iat_hooks(base);
+    }
     let prof = build::detect_and_latch(base)?;
     early_log(format!("detected Phoenix build {}", prof.build.as_str()));
     pv_log!(

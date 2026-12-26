@@ -207,6 +207,16 @@ pub struct BuildProfile {
     // Custom emoji autocomplete/use filter (`embedded/no_server_emojis_ui.rs`)
     pub emoji_filter: HookSpec,
 
+    // Message attachment/embed renderers (`embedded/hide_attachments_ui.rs`)
+    pub attachment_tile: HookSpec,
+    pub row_embeds_render: HookSpec,
+    pub row_attachments_a: HookSpec,
+    pub row_attachments_b: HookSpec,
+    pub rva_empty_element: usize,
+    /// Vtable pointer returned in RDX alongside a null data pointer by
+    /// `sub_147FDFEC9` when no attachment element is produced.
+    pub rva_attachments_empty_vtable: usize,
+
     // Auto-relocation signatures for context menu & settings hooks
     pub open_context_menu_sig: Option<&'static str>,
     pub settings_section_sig: Option<&'static str>,
@@ -436,6 +446,32 @@ pub static PROFILE_101652: BuildProfile = BuildProfile {
         expected_prologue: &[],
         fallback_sig: None,
     },
+    attachment_tile: HookSpec {
+        name: "attachment_tile",
+        rva: 0,
+        expected_prologue: &[],
+        fallback_sig: None,
+    },
+    row_embeds_render: HookSpec {
+        name: "row_embeds_render",
+        rva: 0,
+        expected_prologue: &[],
+        fallback_sig: None,
+    },
+    row_attachments_a: HookSpec {
+        name: "row_attachments_a",
+        rva: 0,
+        expected_prologue: &[],
+        fallback_sig: None,
+    },
+    row_attachments_b: HookSpec {
+        name: "row_attachments_b",
+        rva: 0,
+        expected_prologue: &[],
+        fallback_sig: None,
+    },
+    rva_empty_element: 0,
+    rva_attachments_empty_vtable: 0,
 
     open_context_menu_sig: None,
     settings_section_sig: None,
@@ -661,6 +697,32 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
         expected_prologue: &[],
         fallback_sig: None,
     },
+    attachment_tile: HookSpec {
+        name: "attachment_tile",
+        rva: 0,
+        expected_prologue: &[],
+        fallback_sig: None,
+    },
+    row_embeds_render: HookSpec {
+        name: "row_embeds_render",
+        rva: 0,
+        expected_prologue: &[],
+        fallback_sig: None,
+    },
+    row_attachments_a: HookSpec {
+        name: "row_attachments_a",
+        rva: 0,
+        expected_prologue: &[],
+        fallback_sig: None,
+    },
+    row_attachments_b: HookSpec {
+        name: "row_attachments_b",
+        rva: 0,
+        expected_prologue: &[],
+        fallback_sig: None,
+    },
+    rva_empty_element: 0,
+    rva_attachments_empty_vtable: 0,
 
     open_context_menu_sig: Some("55 56 48 83 ec 68 48 8d 6c 24 60 48 c7 45 00 fe ff ff ff 48 89 ce 48 8d 45 f0 4c 89 00 4c 89 48 08 48 8b 0a 4c 69 42 10 20 02 00 00 4c 8b 4a 08 4d 01 c8 48 8d 55 c8 4c 89 0a 4c 89 4a 08 48 89 4a 10 4c 89 42 18 48 89 42 20 48 89 f1 e8 ? ?"),
     settings_section_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 98 02 00 00 48 8d ac 24 80 00 00 00 48 c7 85 10 02 00 00 fe ff ff ff 4d 89 cd 4c 89 85 00 02 00 00"),
@@ -777,6 +839,56 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
         ],
         fallback_sig: None,
     },
+    // Verified 19-byte instruction-aligned prologue for `sub_147EC3830` (`row_attachments\tiles.rs`):
+    // `push rbp..rbx` (12B) + `sub rsp, 0x2b8` (7B).
+    attachment_tile: HookSpec {
+        name: "attachment_tile",
+        rva: 0x07ec_3830,
+        expected_prologue: &[
+            0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81,
+            0xec, 0xb8, 0x02, 0x00, 0x00,
+        ],
+        fallback_sig: None,
+    },
+    // Verified 17-byte instruction-aligned prologue for `sub_147F17CC9` (`row_embeds_hooks.rs`):
+    // `push rbp..rbx` (12B) + `mov eax, 0x2038` (5B).
+    row_embeds_render: HookSpec {
+        name: "row_embeds_render",
+        rva: 0x07f1_7cc9,
+        expected_prologue: &[
+            0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0xb8, 0x38,
+            0x20, 0x00, 0x00,
+        ],
+        fallback_sig: None,
+    },
+    // Verified 19-byte instruction-aligned prologue for `sub_14656FA20` (`row_attachments\hooks.rs`, 8 args):
+    // `push rbp..rbx` (12B) + `sub rsp, 0x118` (7B).
+    row_attachments_a: HookSpec {
+        name: "row_attachments_a",
+        rva: 0x0656_fa20,
+        expected_prologue: &[
+            0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81,
+            0xec, 0x18, 0x01, 0x00, 0x00,
+        ],
+        fallback_sig: None,
+    },
+    // Verified 17-byte instruction-aligned prologue for `sub_14656F9D0` (`row_attachments\hooks.rs`, 4 args):
+    // `push rsi; push rdi; sub rsp, 0xd8; mov rax, r8; mov r8, rdx` (15B) + `mov rdx, rcx` (3B) -> 15B?
+    // Exact: 56 (1B) + 57 (1B) + 48 81 ec d8 00 00 00 (7B) + 4c 89 c0 (3B) + 49 89 d0 (3B) = 15B!
+    row_attachments_b: HookSpec {
+        name: "row_attachments_b",
+        rva: 0x0656_f9d0,
+        expected_prologue: &[
+            0x56, 0x57, 0x48, 0x81, 0xec, 0xd8, 0x00, 0x00, 0x00, 0x4c, 0x89, 0xc0, 0x49, 0x89,
+            0xd0,
+        ],
+        fallback_sig: None,
+    },
+    // `sub_14A636360` (thunk -> `0x0ce9_fbd0`) builds an empty `AnyElement` / `gpui::Empty`.
+    rva_empty_element: 0x0a63_6360,
+    // `lea rdx, [rip+0xf16c50d]` at `0x147fdff1c` in `sub_147FDFEC9` resolves to
+    // `off_15714C430` (`RVA 0x1714_c430`), the vtable paired with a null data pointer.
+    rva_attachments_empty_vtable: 0x1714_c430,
 
     ..PROFILE_101989
 };

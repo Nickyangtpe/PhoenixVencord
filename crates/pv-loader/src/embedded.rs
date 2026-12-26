@@ -14,6 +14,7 @@
 
 pub mod force_owner_crown_ui;
 pub mod gpui;
+pub mod hide_attachments_ui;
 pub mod i18n;
 pub mod keys;
 pub mod mcp;
@@ -182,6 +183,22 @@ pub fn install(base: usize) -> Result<(), String> {
             LogLevel::Info,
             "pv-loader/embedded",
             "no_server_emojis_ui hook installed"
+        );
+    }
+    if let Err(e) = hide_attachments_ui::install(base) {
+        crate::early_log(format!("hide_attachments_ui hook install note: {e}"));
+        pv_log!(
+            LogCategory::Hook,
+            LogLevel::Warn,
+            "pv-loader/embedded",
+            "hide_attachments_ui hook install note: {e}"
+        );
+    } else {
+        pv_log!(
+            LogCategory::Hook,
+            LogLevel::Info,
+            "pv-loader/embedded",
+            "hide_attachments_ui hook installed"
         );
     }
     pv_log!(

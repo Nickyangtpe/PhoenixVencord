@@ -98,6 +98,9 @@
 - **`p30`–`p34` 補充（已送出訊息之附件 tile render 函式）**：
   - `row_attachments\tiles.rs` 內的 `"attachment:"`（`0x157159e37`）被 `sub_147EC3830`（RVA `0x7ec3830`，prologue `5541574156415541545657534881ecb8020000488dac2480`，vtable `0x157153eb0`）與 `sub_147FE1DDB` 引用；`sub_147EC3830` 由 `sub_147ED8420`（vtable `0x157153ea8`）轉呼。
   - 當 `*(a2 + 256) == -1 || (v9 & 1) == 0` 時，`sub_147EC3830` 呼叫 `sub_14A636360(a1)` 回傳空 GPUI 元件。
+- **`row_attachments` `FatPtr` 回傳 ABI 與即時重繪（2026-12-26 實機驗證通過）**：
+  - `sub_14656FA20`（`row_attachments_a`，RVA `0x656fa20`）、`sub_14656F9D0`（`row_attachments_b`，RVA `0x656f9d0`）與 `sub_14656DDF0`（`row_embeds_render`，RVA `0x656ddf0`）均以 `sub_147FDFEC9` / `sub_152F0CEF5` 回傳 16-byte `(data, vtable)` fat pointer（RAX=`data`、RDX=`vtable`；空值為 `RAX=0, RDX=off_15714C430`，對應 `rva_attachments_empty_vtable = 0x1714_c430`）。Rust 側必須使用 `extern "Rust" fn(...) -> FatPtr` 保留 RDX，否則呼叫端 `sub_1464592BD` 寫入損壞的 `a2[13]` vtable 指標，導致 `sub_145EF9A0C` 觸發 `0xC0000005` / `0xC0000409`。
+  - 切換 `vc_hide_media` 後，僅通知 `ChatPaneView` 實體不足以刷新虛擬化訊息列快取；需由 `cx + 0x28`（`EntityMap`，`slots_ptr` 於 `+0x08`、`slots_len` 於 `+0x10`、每筆 24 bytes、`tag == 0` 時 `gen` 位於 `+4`）對活躍實體呼叫 `app_notify`（RVA `0x0b92_9330`）。隔離實機於 `#4` 驗證無需捲動即可即時隱藏（`h=320.0 -> 26.0`）與還原（`h=26.0 -> 320.0`）。
 
 ### 1.4 `silentTyping`（輸入中請求與聊天列按鈕）
 - `"/channels/{}/typing"`（`.rdata` VA `0x157f2e188`）唯一 xref 位於 `sub_14C5A3DC0`（RVA `0xc5a3dc0`，697 行），`p25` 確認為 async `Future::poll` 狀態機（`switch (*(u8*)(a1 + 32))`，內部含 `HWINEVENTHOOK`），僅有 data xref（`0x157f14650`、`0x15ae8ce3c`），失敗時記錄 `"typing failed"`。

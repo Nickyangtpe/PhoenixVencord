@@ -319,6 +319,7 @@ struct AccessKitState {
     /// Queued in-process GPUI actions to run on the UI thread inside the
     /// `handle_accessibility_action` detour (Strategy 1: direct GPUI dispatch).
     pending_gpui_actions: Vec<PendingGpuiAction>,
+    root_node: u64,
     focus_node: u64,
     action_data: usize,
     action_vtable: usize,
@@ -331,6 +332,7 @@ enum PendingGpuiAction {
     ComposerSubmit,
     ComposerSendText(String),
     ComposerSetDraft(String),
+    NotifyChatPane,
 }
 
 static STATE: OnceLock<RwLock<AccessKitState>> = OnceLock::new();
@@ -376,10 +378,28 @@ pub fn stats() -> (u64, u64, usize) {
 }
 
 pub fn cached_nodes() -> Vec<CachedNode> {
-    state()
-        .read()
-        .map(|s| s.nodes.values().cloned().collect())
-        .unwrap_or_default()
+    let Ok(s) = state().read() else {
+        return Vec::new();
+    };
+    if s.root_node != 0 && s.nodes.contains_key(&s.root_node) {
+        let mut out = Vec::with_capacity(s.nodes.len().min(2048));
+        let mut visited = std::collections::HashSet::with_capacity(s.nodes.len().min(2048));
+        let mut queue = std::collections::VecDeque::new();
+        visited.insert(s.root_node);
+        queue.push_back(s.root_node);
+        while let Some(id) = queue.pop_front() {
+            if let Some(node) = s.nodes.get(&id) {
+                for &child_id in &node.children {
+                    if visited.insert(child_id) {
+                        queue.push_back(child_id);
+                    }
+                }
+                out.push(node.clone());
+            }
+        }
+        return out;
+    }
+    s.nodes.values().cloned().collect()
 }
 
 pub fn focus_node_id() -> u64 {
@@ -991,6 +1011,9 @@ unsafe fn ingest_tree_update(update_ptr: usize) {
     if let Ok(mut s) = state().write() {
         s.focus_node = focus;
         for n in parsed {
+            if n.role == 0x85 {
+                s.root_node = n.id;
+            }
             s.nodes.insert(n.id, n);
         }
         // Bound cache growth on long-running sessions.
@@ -1248,6 +1271,17 @@ pub fn dispatch_gpui_composer_set_draft(content: &str) -> Result<(), String> {
     dispatch_action(SENTINEL_WAKE_NODE_ID, ActionKind::HideTooltip, None)
 }
 
+/// Marks active `ChatPaneView` entities dirty via `App::notify` on the GPUI UI thread.
+pub fn dispatch_gpui_notify_chat_pane() -> Result<(), String> {
+    if HANDLE_A11Y_TRAMP.load(Ordering::Acquire) == 0 {
+        return Err("handle_accessibility_action hook not installed.".to_string());
+    }
+    if let Ok(mut s) = state().write() {
+        s.pending_gpui_actions.push(PendingGpuiAction::NotifyChatPane);
+    }
+    dispatch_action(SENTINEL_WAKE_NODE_ID, ActionKind::HideTooltip, None)
+}
+
 type HandleA11yFn = unsafe extern "C" fn(*mut c_void, *const RawActionRequest, *mut c_void);
 type DispatchGpuiActionFn =
     unsafe extern "C" fn(*mut c_void, usize, *const c_void, usize, *mut c_void);
@@ -1344,6 +1378,7 @@ unsafe extern "C" fn handle_a11y_action_detour(
             let mut qs_nodes: Vec<usize> = Vec::new();
             let mut cs_nodes: Vec<usize> = Vec::new();
             let mut cs_view_entities: Vec<(u32, u32)> = Vec::new();
+            let mut all_view_entities: Vec<(u32, u32)> = Vec::new();
             let mut all_listeners_count = 0usize;
 
             if nodes_ptr != 0 && tree_len > 0 && tree_len < 200_000 {
@@ -1360,6 +1395,18 @@ unsafe extern "C" fn handle_a11y_action_detour(
                             let entry = l_ptr + li * 0x20;
                             let tid_lo = std::ptr::read_unaligned((entry + 0x10) as *const u64);
                             let tid_hi = std::ptr::read_unaligned((entry + 0x18) as *const u64);
+                            let obj_any = std::ptr::read_unaligned((entry + 0x00) as *const usize);
+                            if obj_any != 0 && is_readable(obj_any + 0x10, 16) {
+                                let w0 = std::ptr::read_unaligned((obj_any + 0x10) as *const usize);
+                                let w1 = std::ptr::read_unaligned((obj_any + 0x18) as *const usize);
+                                if w1 > base && w1 < base + 0x2200_0000 && w0 != 0 && is_readable(w0, 8) {
+                                    let s = std::ptr::read_unaligned(w0 as *const u32);
+                                    let g = std::ptr::read_unaligned((w0 + 4) as *const u32);
+                                    if s > 0 && s < 100_000 && g > 0 && g < 100_000 && !all_view_entities.contains(&(s, g)) {
+                                        all_view_entities.push((s, g));
+                                    }
+                                }
+                            }
                             if tid_lo == 0xbf26_ddeb_900b_c320 && tid_hi == 0x0c72_4280_1b5c_f6ee {
                                 qs_nodes.push(node_id);
                                 let vt = std::ptr::read_unaligned((entry + 0x08) as *const usize);
@@ -1703,6 +1750,44 @@ unsafe extern "C" fn handle_a11y_action_detour(
                                     cx,
                                 );
                             }
+                        }
+                    }
+                    PendingGpuiAction::NotifyChatPane => {
+                        if prof.rva_app_notify != 0 {
+                            type AppNotifyFn = unsafe extern "C" fn(usize, u32, u32);
+                            let notify_fn: AppNotifyFn =
+                                std::mem::transmute(base + prof.rva_app_notify);
+                            let entities_addr = (cx as usize) + 0x28;
+                            let mut notified_map = 0usize;
+                            let mut slots_len = 0usize;
+                            if is_readable(entities_addr + 0x08, 16) {
+                                let slots_ptr = std::ptr::read_unaligned((entities_addr + 0x08) as *const usize);
+                                slots_len = std::ptr::read_unaligned((entities_addr + 0x10) as *const usize);
+                                if slots_ptr != 0 && slots_len > 0 && slots_len <= 16_384 && is_readable(slots_ptr, slots_len * 24) {
+                                    for idx in 0..slots_len {
+                                        let slot_addr = slots_ptr + idx * 24;
+                                        let tag = std::ptr::read_unaligned(slot_addr as *const u8);
+                                        if tag == 0 {
+                                            let gen_val = std::ptr::read_unaligned((slot_addr + 4) as *const u32);
+                                            notify_fn(cx as usize, gen_val, idx as u32);
+                                            notified_map += 1;
+                                        }
+                                    }
+                                }
+                            }
+                            if notified_map == 0 {
+                                let targets = if !all_view_entities.is_empty() {
+                                    &all_view_entities
+                                } else {
+                                    &cs_view_entities
+                                };
+                                for &(view_slot, view_gen) in targets {
+                                    notify_fn(cx as usize, view_slot, view_gen);
+                                }
+                            }
+                            crate::abi_log(format!(
+                                "[ak-gpui] #{n}: NotifyChatPane slots_len={slots_len} notified_map={notified_map} cs={cs_view_entities:?}"
+                            ));
                         }
                     }
                 }
