@@ -244,7 +244,10 @@ pub(super) unsafe fn build_tools_tab(
                             title_row_st.wrap = true;
                             let mut title_items = vec![styled_text_weighted(
                                 b,
-                                SharedString::from_owned(tool.display_title()),
+                                SharedString::from_owned(crate::embedded::i18n::tr_mcp_tool_title(
+                                    &tool.name,
+                                    &tool.display_title(),
+                                )),
                                 12.0,
                                 if is_on { TEXT_PRIMARY } else { TEXT_MUTED },
                                 Some(500.0),
@@ -391,7 +394,10 @@ pub(super) unsafe fn build_tools_tab(
                     for (local_i, tool) in tools.iter().enumerate() {
                         let global_idx = flat_tool_idx + local_i;
                         let is_on = cfg.is_tool_enabled(&tool.name);
-                        let title_text = tool.display_title();
+                        let title_text = crate::embedded::i18n::tr_mcp_tool_title(
+                            &tool.name,
+                            &tool.display_title(),
+                        );
                         let id_text = tool.name.clone();
 
                         let cb = build_checkbox(b, is_on, false, None);
