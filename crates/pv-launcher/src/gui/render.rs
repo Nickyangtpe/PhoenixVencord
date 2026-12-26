@@ -354,6 +354,22 @@ impl AppState {
                                 true,
                             );
                         }
+                        BundleStatus::DowngradeAvailable { .. } => {
+                            let lbl = lang.status_downgrade_available();
+                            let lbl_w = canvas.measure_text_width(lbl, 13.5, false);
+                            let icon_x = (status_right - lbl_w - 24.0).max(sx);
+                            canvas.draw_icon("warning", icon_x, r_rc.y + 27.0, 18.0, p.yellow);
+                            canvas.draw_text(
+                                lbl,
+                                RectF::new(icon_x + 24.0, r_rc.y, status_right - (icon_x + 24.0), row_h),
+                                13.5,
+                                false,
+                                p.yellow,
+                                ALIGN_NEAR,
+                                ALIGN_CENTER,
+                                true,
+                            );
+                        }
                         BundleStatus::NeedsRepair { .. } => {
                             let lbl = lang.status_needs_repair();
                             let lbl_w = canvas.measure_text_width(lbl, 13.5, false);
@@ -634,6 +650,35 @@ impl AppState {
                         &HitId::ActionUpdate,
                     );
                     ax += upd_rc.w + 10.0;
+
+                    let rep_lbl = lang.repair_short_btn();
+                    let rep_w = Self::measure_icon_button_w(&canvas, rep_lbl, 108.0);
+                    let rep_rc = RectF::new(ax, ay, rep_w, 48.0);
+                    self.draw_icon_button(
+                        &canvas,
+                        &p,
+                        rep_rc,
+                        "build",
+                        rep_lbl,
+                        &HitId::ActionRepair,
+                        false,
+                    );
+                    ax += rep_rc.w + 10.0;
+                }
+                BundleStatus::DowngradeAvailable { .. } => {
+                    let dn_lbl = lang.downgrade_btn();
+                    let dn_w = Self::measure_filled_button_w(&canvas, dn_lbl, true, 118.0);
+                    let dn_rc = RectF::new(ax, ay, dn_w, 48.0);
+                    self.draw_filled_button(
+                        &canvas,
+                        &p,
+                        dn_rc,
+                        "warning",
+                        dn_lbl,
+                        p.yellow,
+                        &HitId::ActionDowngrade,
+                    );
+                    ax += dn_rc.w + 10.0;
 
                     let rep_lbl = lang.repair_short_btn();
                     let rep_w = Self::measure_icon_button_w(&canvas, rep_lbl, 108.0);

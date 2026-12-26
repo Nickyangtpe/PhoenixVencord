@@ -329,6 +329,21 @@ impl Lang {
         }
     }
 
+    pub fn status_downgrade_available(self) -> &'static str {
+        match self {
+            Self::ZhTw => "版本較舊（降級）",
+            Self::ZhCn => "版本较旧（降级）",
+            Self::Ja => "古いバージョン（ダウングレード）",
+            Self::Ko => "이전 버전(다운그레이드)",
+            Self::De => "Ältere Version (Downgrade)",
+            Self::Fr => "Version antérieure (rétrograder)",
+            Self::Es => "Versión anterior (degradar)",
+            Self::PtBr => "Versão anterior (downgrade)",
+            Self::Ru => "Старая версия (откат)",
+            Self::En => "Older version (Downgrade)",
+        }
+    }
+
     pub fn status_needs_repair(self) -> &'static str {
         match self {
             Self::ZhTw => "需要修復",
@@ -374,6 +389,21 @@ impl Lang {
         }
     }
 
+    pub fn downgrade_btn(self) -> &'static str {
+        match self {
+            Self::ZhTw => "降級",
+            Self::ZhCn => "降级",
+            Self::Ja => "ダウングレード",
+            Self::Ko => "다운그레이드",
+            Self::De => "Downgrade",
+            Self::Fr => "Rétrograder",
+            Self::Es => "Degradar",
+            Self::PtBr => "Downgrade",
+            Self::Ru => "Откатить",
+            Self::En => "Downgrade",
+        }
+    }
+
     pub fn repair_short_btn(self) -> &'static str {
         match self {
             Self::ZhTw => "修復",
@@ -401,6 +431,21 @@ impl Lang {
             Self::PtBr => "Atualizando PhoenixVencord...",
             Self::Ru => "Обновление PhoenixVencord...",
             Self::En => "Updating PhoenixVencord...",
+        }
+    }
+
+    pub fn stage_downgrading(self) -> &'static str {
+        match self {
+            Self::ZhTw => "正在降級 PhoenixVencord...",
+            Self::ZhCn => "正在降级 PhoenixVencord...",
+            Self::Ja => "PhoenixVencord をダウングレード中...",
+            Self::Ko => "PhoenixVencord 다운그레이드 중...",
+            Self::De => "PhoenixVencord wird zurückgestuft...",
+            Self::Fr => "Rétrogradation de PhoenixVencord...",
+            Self::Es => "Degradando PhoenixVencord...",
+            Self::PtBr => "Fazendo downgrade do PhoenixVencord...",
+            Self::Ru => "Откат PhoenixVencord...",
+            Self::En => "Downgrading PhoenixVencord...",
         }
     }
 
@@ -1293,6 +1338,21 @@ impl Lang {
         }
     }
 
+    pub fn status_msg_downgrading(self) -> &'static str {
+        match self {
+            Self::ZhTw => "正在降級 PhoenixVencord 檔案（保留 config.toml）...",
+            Self::ZhCn => "正在降级 PhoenixVencord 文件（保留 config.toml）...",
+            Self::Ja => "PhoenixVencord ファイルをダウングレード中（config.toml は保持）...",
+            Self::Ko => "PhoenixVencord 파일 다운그레이드 중(config.toml 유지)...",
+            Self::De => "PhoenixVencord-Dateien werden zurückgestuft (config.toml bleibt erhalten)...",
+            Self::Fr => "Rétrogradation des fichiers PhoenixVencord (config.toml conservé)...",
+            Self::Es => "Degradando archivos de PhoenixVencord (config.toml conservado)...",
+            Self::PtBr => "Fazendo downgrade dos arquivos do PhoenixVencord (config.toml preservado)...",
+            Self::Ru => "Откат файлов PhoenixVencord (config.toml сохранён)...",
+            Self::En => "Downgrading PhoenixVencord files (preserving config.toml)...",
+        }
+    }
+
     pub fn status_msg_repairing(self) -> &'static str {
         match self {
             Self::ZhTw => "正在修復 PhoenixVencord 檔案與自動注入模組...",
@@ -1407,6 +1467,21 @@ impl Lang {
             Self::PtBr => "atualizados",
             Self::Ru => "Обновлено",
             Self::En => "Updated",
+        }
+    }
+
+    pub fn action_verb_downgraded(self) -> &'static str {
+        match self {
+            Self::ZhTw => "降級",
+            Self::ZhCn => "降级",
+            Self::Ja => "ダウングレード",
+            Self::Ko => "다운그레이드",
+            Self::De => "zurückgestuft",
+            Self::Fr => "rétrogradé",
+            Self::Es => "degradados",
+            Self::PtBr => "rebaixados",
+            Self::Ru => "Откат",
+            Self::En => "Downgraded",
         }
     }
 

@@ -16,6 +16,10 @@ pub enum BundleStatus {
         installed_version: Option<String>,
         available_version: String,
     },
+    DowngradeAvailable {
+        installed_version: String,
+        available_version: String,
+    },
     NeedsRepair {
         reason: String,
     },
@@ -27,6 +31,8 @@ pub enum BundleStatus {
 #[derive(Debug, Clone)]
 struct BundleManifest {
     version: String,
+    build_number: Option<u64>,
+    build_id: Option<String>,
     files: std::collections::BTreeMap<String, String>,
 }
 
@@ -80,6 +86,8 @@ pub(crate) fn write_version_marker(dest_dir: &Path) -> Result<PathBuf, String> {
     }
     let obj = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
+        "build_number": embedded_bundle::BUILD_NUMBER,
+        "build_id": embedded_bundle::BUILD_ID,
         "files": files,
     });
     let json = serde_json::to_string_pretty(&obj)
@@ -93,6 +101,8 @@ fn read_version_marker(dest_dir: &Path) -> Option<BundleManifest> {
     let raw = fs::read_to_string(dest_dir.join(VERSION_MARKER)).ok()?;
     let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
     let version = val.get("version")?.as_str()?.to_string();
+    let build_number = val.get("build_number").and_then(|v| v.as_u64());
+    let build_id = val.get("build_id").and_then(|v| v.as_str()).map(ToString::to_string);
     let mut files = std::collections::BTreeMap::new();
     if let Some(map) = val.get("files").and_then(|v| v.as_object()) {
         for (k, v) in map {
@@ -101,7 +111,12 @@ fn read_version_marker(dest_dir: &Path) -> Option<BundleManifest> {
             }
         }
     }
-    Some(BundleManifest { version, files })
+    Some(BundleManifest {
+        version,
+        build_number,
+        build_id,
+        files,
+    })
 }
 
 pub fn check_bundle_status(
@@ -193,12 +208,21 @@ pub fn check_bundle_status(
                 }
             }
         }
-        // Check version bump
-        if compare_versions(&available_version, &m.version) == std::cmp::Ordering::Greater {
-            return BundleStatus::UpdateAvailable {
-                installed_version: Some(m.version.clone()),
-                available_version,
-            };
+        // Check version bump or downgrade
+        match compare_versions(&available_version, &m.version) {
+            std::cmp::Ordering::Greater => {
+                return BundleStatus::UpdateAvailable {
+                    installed_version: Some(m.version.clone()),
+                    available_version,
+                };
+            }
+            std::cmp::Ordering::Less => {
+                return BundleStatus::DowngradeAvailable {
+                    installed_version: m.version.clone(),
+                    available_version,
+                };
+            }
+            std::cmp::Ordering::Equal => {}
         }
     }
 
@@ -216,14 +240,67 @@ pub fn check_bundle_status(
         }
     }
     if binary_differs || marker.is_none() {
-        return BundleStatus::UpdateAvailable {
-            installed_version: marker.map(|m| m.version),
-            available_version,
-        };
+        return classify_bundle_diff(
+            marker
+                .as_ref()
+                .map(|m| (m.version.as_str(), m.build_number, m.build_id.as_deref())),
+            &available_version,
+            embedded_bundle::BUILD_NUMBER,
+            embedded_bundle::BUILD_ID,
+        );
     }
 
     BundleStatus::UpToDate {
         version: available_version,
+    }
+}
+
+fn classify_bundle_diff(
+    installed: Option<(&str, Option<u64>, Option<&str>)>,
+    available_version: &str,
+    available_build_number: u64,
+    available_build_id: &str,
+) -> BundleStatus {
+    if let Some((inst_ver, inst_build_num, inst_build_id)) = installed {
+        match compare_versions(available_version, inst_ver) {
+            std::cmp::Ordering::Less => {
+                return BundleStatus::DowngradeAvailable {
+                    installed_version: inst_ver.to_string(),
+                    available_version: available_version.to_string(),
+                };
+            }
+            std::cmp::Ordering::Equal => {
+                if let Some(num) = inst_build_num {
+                    if available_build_number < num {
+                        return BundleStatus::DowngradeAvailable {
+                            installed_version: format!("{inst_ver} (#{num})"),
+                            available_version: format!(
+                                "{available_version} (#{available_build_number})"
+                            ),
+                        };
+                    }
+                    if available_build_number > num {
+                        return BundleStatus::UpdateAvailable {
+                            installed_version: Some(format!("{inst_ver} (#{num})")),
+                            available_version: format!(
+                                "{available_version} (#{available_build_number})"
+                            ),
+                        };
+                    }
+                }
+                let _ = inst_build_id;
+                let _ = available_build_id;
+            }
+            std::cmp::Ordering::Greater => {}
+        }
+    }
+    BundleStatus::UpdateAvailable {
+        installed_version: installed.map(|(v, n, id)| match (n, id) {
+            (Some(num), Some(bid)) => format!("{v} (#{num} {bid})"),
+            (Some(num), None) => format!("{v} (#{num})"),
+            _ => v.to_string(),
+        }),
+        available_version: available_version.to_string(),
     }
 }
 
@@ -265,5 +342,56 @@ pub fn repair_isolated_bundle(
         }
     }
     install_bundle(src_dir, dest_dir, phoenix_exe)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_bundle_diff_distinguishes_downgrade_from_update() {
+        assert_eq!(
+            classify_bundle_diff(Some(("0.2.0", Some(200), Some("bbb2222"))), "0.1.0", 300, "ccc3333"),
+            BundleStatus::DowngradeAvailable {
+                installed_version: "0.2.0".into(),
+                available_version: "0.1.0".into(),
+            }
+        );
+        assert_eq!(
+            classify_bundle_diff(Some(("0.1.0", Some(200), Some("bbb2222"))), "0.1.0", 194, "1de2f49"),
+            BundleStatus::DowngradeAvailable {
+                installed_version: "0.1.0 (#200)".into(),
+                available_version: "0.1.0 (#194)".into(),
+            }
+        );
+        assert_eq!(
+            classify_bundle_diff(Some(("0.1.0", Some(100), Some("aaa1111"))), "0.2.0", 50, "bbb2222"),
+            BundleStatus::UpdateAvailable {
+                installed_version: Some("0.1.0 (#100 aaa1111)".into()),
+                available_version: "0.2.0".into(),
+            }
+        );
+        assert_eq!(
+            classify_bundle_diff(Some(("0.1.0", Some(194), Some("1de2f49"))), "0.1.0", 195, "abc1234"),
+            BundleStatus::UpdateAvailable {
+                installed_version: Some("0.1.0 (#194)".into()),
+                available_version: "0.1.0 (#195)".into(),
+            }
+        );
+        assert_eq!(
+            classify_bundle_diff(Some(("0.1.0", None, None)), "0.1.0", 194, "1de2f49"),
+            BundleStatus::UpdateAvailable {
+                installed_version: Some("0.1.0".into()),
+                available_version: "0.1.0".into(),
+            }
+        );
+        assert_eq!(
+            classify_bundle_diff(None, "0.1.0", 194, "1de2f49"),
+            BundleStatus::UpdateAvailable {
+                installed_version: None,
+                available_version: "0.1.0".into(),
+            }
+        );
+    }
 }
 

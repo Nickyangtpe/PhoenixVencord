@@ -69,6 +69,7 @@ struct InstallEntry {
 enum BundleOpMode {
     Install,
     Update,
+    Downgrade,
     Repair,
 }
 
@@ -84,6 +85,7 @@ enum HitId {
     InstallRemove(usize),
     ActionPrimary,
     ActionUpdate,
+    ActionDowngrade,
     ActionRepair,
     ActionUninstall,
     ActionCreateIsolated,
@@ -456,6 +458,7 @@ impl AppState {
         let stage = match mode {
             BundleOpMode::Install => lang.stage_installing().to_string(),
             BundleOpMode::Update => lang.stage_updating().to_string(),
+            BundleOpMode::Downgrade => lang.stage_downgrading().to_string(),
             BundleOpMode::Repair => lang.stage_repairing().to_string(),
         };
         self.op_log_start = log_store::last_id();
@@ -475,6 +478,7 @@ impl AppState {
             let action_verb = match mode {
                 BundleOpMode::Repair => lang.action_verb_repaired(),
                 BundleOpMode::Update => lang.action_verb_updated(),
+                BundleOpMode::Downgrade => lang.action_verb_downgraded(),
                 BundleOpMode::Install => lang.action_verb_installed(),
             };
             let res = if entry.is_local {
@@ -483,8 +487,12 @@ impl AppState {
                         report(lang.status_msg_repairing_iso());
                         repair_isolated_bundle(&src, &dest, &entry.exe)
                     }
-                    BundleOpMode::Update | BundleOpMode::Install => {
-                        report(lang.status_msg_updating_iso());
+                    BundleOpMode::Update | BundleOpMode::Downgrade | BundleOpMode::Install => {
+                        report(if mode == BundleOpMode::Downgrade {
+                            lang.status_msg_downgrading()
+                        } else {
+                            lang.status_msg_updating_iso()
+                        });
                         install_bundle(&src, &dest, &entry.exe)
                     }
                 }
@@ -511,6 +519,16 @@ impl AppState {
                     }
                     BundleOpMode::Update => {
                         report(lang.status_msg_updating());
+                        install_installed_edition(
+                            &src,
+                            &dest,
+                            &entry.exe,
+                            discord_dir.as_deref(),
+                            true,
+                        )
+                    }
+                    BundleOpMode::Downgrade => {
+                        report(lang.status_msg_downgrading());
                         install_installed_edition(
                             &src,
                             &dest,

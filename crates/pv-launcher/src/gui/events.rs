@@ -56,6 +56,7 @@ impl AppState {
             }
             HitId::ActionPrimary => self.request_install(hwnd, BundleOpMode::Install),
             HitId::ActionUpdate => self.request_install(hwnd, BundleOpMode::Update),
+            HitId::ActionDowngrade => self.request_install(hwnd, BundleOpMode::Downgrade),
             HitId::ActionRepair => self.request_install(hwnd, BundleOpMode::Repair),
             HitId::ActionUninstall => self.request_uninstall(hwnd),
             HitId::ActionCreateIsolated => self.request_create_isolated(hwnd),
