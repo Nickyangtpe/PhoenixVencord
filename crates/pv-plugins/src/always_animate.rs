@@ -35,16 +35,15 @@ impl Plugin for AlwaysAnimate {
 
     fn on_event(&self, _host: &mut dyn Host, event: Event<'_>) -> Verdict {
         let Event::GatewayDispatch {
-            event_name: "READY" | "USER_SETTINGS_UPDATE",
+            event_name: event_name @ ("READY" | "USER_SETTINGS_UPDATE"),
             d,
         } = event
         else {
             return Verdict::Pass;
         };
-        let target = if d.get("user_settings").is_some() {
-            d.get_mut("user_settings")
-        } else {
-            Some(d)
+        let target = match event_name {
+            "READY" => d.get_mut("user_settings"),
+            _ => Some(d),
         };
         if let Some(us) = target.and_then(Value::as_object_mut) {
             let mut changed = false;
@@ -82,5 +81,18 @@ mod tests {
         assert_eq!(out, ChainOutcome::Changed);
         assert_eq!(d["user_settings"]["animate_emoji"], true);
         assert_eq!(d["user_settings"]["animate_stickers"], 0);
+    }
+
+    #[test]
+    fn ignores_ready_without_user_settings() {
+        let mut cfg = Config::default();
+        cfg.set_enabled("alwaysAnimate", true);
+        let mut host = HostState::new(cfg);
+        let chain = Chain::new(vec![Box::new(AlwaysAnimate)]);
+
+        let mut d = json!({ "session_id": "abc" });
+        let out = chain.run_dispatch(&mut host, "READY", &mut d);
+        assert_eq!(out, ChainOutcome::Pass);
+        assert!(d.get("animate_emoji").is_none());
     }
 }
