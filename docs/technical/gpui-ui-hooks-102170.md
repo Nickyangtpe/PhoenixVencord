@@ -54,6 +54,20 @@
     - `sub_14FBD9CFC` 依 `a4`（`6`/`8`/`9`）切換 `opts[0]` 與 `opts[43]`（`2 - v8`）。
     - `sub_14E8A232B`、`sub_14FBD52E3`、`sub_14FBD7B63` 亦引用 `"@game:"` / `"@time:"`；同 `.rdata` 鄰近處出現 `"top guild emoji"`（`0x15959970e`），真正的 emoji 自動完成應在 `sub_14FBD52E3` 其他 `switch` 分支或鄰近函式。
   - `sub_14E8ABC5B` 僅負責預先配置 stride `304` 的 `Vec` 並將 `a2[0..6]` 轉交給 `sub_14E88A2B8`。
+- **`p30`–`p35` 突破（已定位真正的 `noServerEmojis` 過濾函式 `sub_14E89B36D`）**：
+  - `sub_14FBD52E3` `case 2` → `sub_14FBD41CB` → `sub_14FBD8851`（741 行，emoji 自動完成）。
+  - `sub_14FBDA24A` 確認 emoji 類別名稱表：`TOP_GUILD_EMOJI` / `FAVORITES` / `RECENT` / `SEARCH_RESULTS` / `PREMIUM_UPSELL`（呼叫 `sub_14FBCA0E1` 取得 `.rdata` `"top guild emoji"` 等字串）。
+  - `sub_14E886C05(ctx, store, channel_id, intention)` 組裝 emoji 查詢上下文（48 bytes）：
+    - `ctx + 0x00`：`u8` `has_channel_guild`
+    - `ctx + 0x08`：`u64` `channel_guild_id`
+    - `ctx + 0x10`：`store*`
+    - `ctx + 0x18` (`24`)：`u8` `is_guild_channel`（`channel_type` bitmask `2112549`）
+    - `ctx + 0x19` (`25`)：`u8` `USE_EXTERNAL_EMOJIS`（`(perms & 0x40000) != 0`）
+    - `ctx + 0x1A` (`26`) / `0x1B` (`27`)：`u8` `sub_14CCAC590(store, 1/0)`
+    - `ctx + 0x1C` (`28`)：`u8` `intention`（`3` in `sub_14FBD41CB`）
+  - **`sub_14E89B36D(ctx, emoji_guild_id, roles_ptr, roles_len, emoji_ptr) -> u8`**（RVA `0xe89b36d`，prologue `5541574156415541545657534881ece8000000488dac2480`，共 7 個 xref 呼叫點，含 `sub_14FBD8851` `0x14fbd8b7d` 與包裝函式 `sub_14E886466` / `sub_14E8864B8` / `sub_14E89B339`）：
+    - 回傳 `0xFF`（`255`）表示允許使用；回傳其他值（如 `0`、`2`、`3`）表示不可用／跳過。
+    - 內部計算 `v36 = ctx.has_channel_guild & (emoji_guild_id == ctx.channel_guild_id)`。
 - 相關索引映射 helper：`sub_147B4184C`（RVA `0x7b4184c`）、`sub_14FBC243B`（RVA `0xfbc243b`）。
 
 ### 1.3 `hideAttachments`（每則訊息附件隱藏／切換）
@@ -71,6 +85,9 @@
     - `0x15882f68b` / `0x15882f698`：`"Upload Failed"` / `"UPLOAD_AREA_UPLOAD_FAILED_TITLE"`
     - `0x15882f61f` / `0x15882f62c`：`"Processing..."` / `"ATTACHMENT_PROCESSING"`
     - `0x15882f663` / `0x15882f66b`：`"prepared"` / `"total"`
+- **`p30`–`p34` 補充（已送出訊息之附件 tile render 函式）**：
+  - `row_attachments\tiles.rs` 內的 `"attachment:"`（`0x157159e37`）被 `sub_147EC3830`（RVA `0x7ec3830`，prologue `5541574156415541545657534881ecb8020000488dac2480`，vtable `0x157153eb0`）與 `sub_147FE1DDB` 引用；`sub_147EC3830` 由 `sub_147ED8420`（vtable `0x157153ea8`）轉呼。
+  - 當 `*(a2 + 256) == -1 || (v9 & 1) == 0` 時，`sub_147EC3830` 呼叫 `sub_14A636360(a1)` 回傳空 GPUI 元件。
 
 ### 1.4 `silentTyping`（輸入中請求與聊天列按鈕）
 - `"/channels/{}/typing"`（`.rdata` VA `0x157f2e188`）唯一 xref 位於 `sub_14C5A3DC0`（RVA `0xc5a3dc0`，697 行），`p25` 確認為 async `Future::poll` 狀態機（`switch (*(u8*)(a1 + 32))`，內部含 `HWINEVENTHOOK`），僅有 data xref（`0x157f14650`、`0x15ae8ce3c`），失敗時記錄 `"typing failed"`。
@@ -97,4 +114,4 @@
 - `local/ida/find_gpui_ui_hooks.py` → `local/notes/gpui_ui_hooks_xrefs_102170.txt`
 - `local/ida/decompile_gpui_ui_hooks.py` → `local/notes/gpui_ui_hooks_102170.c`
 - `local/ida/find_gpui_ui_hooks_p2.py`..`p6.py` → `local/notes/gpui_ui_hooks_p2..p6_102170.txt`
-- `local/ida/trace_gpui_offsets_p10.py`..`p29.py` → `local/notes/gpui_offsets_p10..p29_102170.txt`
+- `local/ida/trace_gpui_offsets_p10.py`..`p35.py` → `local/notes/gpui_offsets_p10..p35_102170.txt`
