@@ -38,6 +38,13 @@
 - `p22` / `p23` 補充：
   - `sub_14E8ABC5B`（RVA `0xe8abc5b`）為 `sub_14E88A2B8` 唯一 xref 呼叫端（`0x14e8abd0b`），將 `a2[0..6]`（含 `a2[6]`）複製到 `v8` 並以輸出 `Vec` 呼叫 `sub_14E88A2B8(&v11, &v8)`。
   - `sub_14E8A97DB`（RVA `0xe8a97db`）透過 `sub_14F7AD850`（`Display`）格式化 `*a4 + 16`，再呼叫 `sub_14F791CC1` 計算最高分（屬於字串模糊比對 predicate，非 `guild_id` 過濾）。
+- `p24` / `p25` 關鍵突破：
+  - `sub_14E8ABC5B` 的唯一 caller 為 **`sub_14FBD2028`**（RVA `0xfbd2028`，`from 0x14fbd23e4`；上層 4 個 caller：`0x14e8a232b`、`0x14fbd52e3`、`0x14fbd7b63`、`0x14fbd9cfc`）。
+  - `sub_14FBD2028(out, a2, channel_id, a4, a5, limit, opts)`：
+    - L88 呼叫 `sub_14FBD0DAF(...)` 產生 `v64`（基礎／unicode 結果）。
+    - L92–97 透過 `sub_14CC57050(a2 + 1886, &channel_id)` 取得目前頻道所屬 `guild_id`（`*(v11 + 8)`），再於 `a2[6077..6081]` hashbrown 表查詢該 guild（stride `968` bytes）。
+    - L155–178 取出該 guild emoji 清單（`*(entry - 224) + 16`），經 `sub_14E4888B2`、`sub_14E8A645F`、`sub_14BD31680`、`sub_14E8920F0` 篩選後交給 `sub_14E8ABC5B` → `sub_14E88A2B8` 填入 `v60`。
+  - `sub_14BA689F0` 確認將 `v17 + 32` 交給 `sub_14D3AF580` / `sub_14BAA5550` 格式化輸出（`p24`）。
 - 相關索引映射 helper：`sub_147B4184C`（RVA `0x7b4184c`）、`sub_14FBC243B`（RVA `0xfbc243b`）。
 
 ### 1.3 `hideAttachments`（每則訊息附件隱藏／切換）
@@ -50,11 +57,11 @@
   - `a4`：`_BYTE*` 旗標（`*a4 != 0`）。
 
 ### 1.4 `silentTyping`（輸入中請求與聊天列按鈕）
-- `"/channels/{}/typing"`（`.rdata` VA `0x157f2e188`）唯一 xref 位於 `sub_14C5A3DC0`（RVA `0xc5a3dc0`，697 行），為 async poll 函式（失敗時記錄 `"typing failed"`）。
+- `"/channels/{}/typing"`（`.rdata` VA `0x157f2e188`）唯一 xref 位於 `sub_14C5A3DC0`（RVA `0xc5a3dc0`，697 行），`p25` 確認為 async `Future::poll` 狀態機（`switch (*(u8*)(a1 + 32))`，內部含 `HWINEVENTHOOK`），僅有 data xref（`0x157f14650`、`0x15ae8ce3c`），失敗時記錄 `"typing failed"`。
 - 目前 `pv-plugins/src/silent_typing.rs` 已在網路層攔截 `POST /channels/*/typing` 回傳 204；若要加上聊天列切換按鈕，需從 `composer_buttons` / `composer_slots` 切入。
 
 ### 1.5 `composer_buttons` / `composer_slots` / `silentMessageToggle`
-- `sub_1460FA300`（RVA `0x60fa300`，end `0x1460fa6e5`，`discord-desktop-chat/src/chat/composer_buttons.rs`）：建立 `"Send Message"`（`SEND_MESSAGE`）按鈕，由 `sub_146448475`（RVA `0x6448475`）註冊。
+- `sub_1460FA300`（RVA `0x60fa300`，end `0x1460fa6e5`，`discord-desktop-chat/src/chat/composer_buttons.rs`）：建立 `"Send Message"`（`SEND_MESSAGE`）按鈕，由 `sub_146448475`（RVA `0x6448475`，模組註冊函式，亦含 `discord-desktop-chat/src/nav/pins.rs` 註冊與 `0x15496cd80`）以 `sub_14625C028(a1, sub_1460FA300, 5)` 註冊（非 layout/slot builder）。
 - `sub_1461FABC0`（RVA `0x61fabc0`，`discord-desktop-chat/src/chat/composer_slots.rs`）：`p22` 確認為 async `Future::poll` 狀態機（`a1 + 296` / `a1 + 288` / `a1 + 280` 狀態 byte）。
 - `sub_1424E0006`（RVA `0x24e0006`，`discord-desktop-chat-editor-view/src/composer_slots.rs`）：`p23` 確認當 `a6 < 0 && sub_147B76618(a4, a5, a7) != 0` 時將 `-a6` 格式化為負數字串後交給 `sub_151F67D6E`；`sub_1460FA300` 的直接程式碼 xref 位於 `sub_146448475`（`0x146448792`）。
 - `sub_150FE6310`（RVA `0x10fe6310`）：讀取 `"suppress_notifications"` 與 `"target_user_id"` 欄位（`silentMessageToggle` 已在網路層設定 `flags |= 4096`）。
@@ -74,4 +81,4 @@
 - `local/ida/find_gpui_ui_hooks.py` → `local/notes/gpui_ui_hooks_xrefs_102170.txt`
 - `local/ida/decompile_gpui_ui_hooks.py` → `local/notes/gpui_ui_hooks_102170.c`
 - `local/ida/find_gpui_ui_hooks_p2.py`..`p6.py` → `local/notes/gpui_ui_hooks_p2..p6_102170.txt`
-- `local/ida/trace_gpui_offsets_p10.py`..`p23.py` → `local/notes/gpui_offsets_p10..p23_102170.txt`
+- `local/ida/trace_gpui_offsets_p10.py`..`p25.py` → `local/notes/gpui_offsets_p10..p25_102170.txt`
