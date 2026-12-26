@@ -5,6 +5,59 @@
 
 use pv_core::{route_matches, Event, EventKind, Host, HttpMethod, Plugin, PluginMeta, SettingDef, Verdict};
 use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, OnceLock};
+
+const MAX_CACHED_MESSAGES: usize = 512;
+
+#[derive(Default)]
+struct MsgCache {
+    map: HashMap<String, Value>,
+    order: VecDeque<String>,
+}
+
+impl MsgCache {
+    fn upsert(&mut self, msg: &Value, is_update: bool) {
+        let Some(id) = msg.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            return;
+        };
+        if is_update {
+            if let Some(Value::Object(existing)) = self.map.get_mut(id) {
+                if let Some(patch) = msg.as_object() {
+                    for (k, v) in patch {
+                        existing.insert(k.clone(), v.clone());
+                    }
+                }
+                return;
+            }
+            // Don't insert partial MESSAGE_UPDATE without author as a fresh full message.
+            if msg.get("author").is_none() {
+                return;
+            }
+        }
+        if !self.map.contains_key(id) {
+            while self.order.len() >= MAX_CACHED_MESSAGES {
+                if let Some(old) = self.order.pop_front() {
+                    self.map.remove(&old);
+                } else {
+                    break;
+                }
+            }
+            self.order.push_back(id.to_string());
+        }
+        self.map.insert(id.to_string(), msg.clone());
+    }
+
+    fn get(&self, id: &str) -> Option<Value> {
+        self.map.get(id).cloned()
+    }
+}
+
+static MSG_CACHE: OnceLock<Mutex<MsgCache>> = OnceLock::new();
+
+fn msg_cache() -> &'static Mutex<MsgCache> {
+    MSG_CACHE.get_or_init(|| Mutex::new(MsgCache::default()))
+}
 
 static SETTINGS: &[SettingDef] = &[];
 
@@ -19,40 +72,13 @@ static META: PluginMeta = PluginMeta {
 
 pub struct ValidReply;
 
-fn cache_message(host: &mut dyn Host, msg: &Value, is_update: bool) {
-    let Some(id) = msg.get("id").and_then(Value::as_str) else {
-        return;
-    };
-    let mut map = host
-        .kv_get("msg_cache")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    if is_update {
-        if let Some(Value::Object(existing)) = map.get_mut(id) {
-            if let Some(patch) = msg.as_object() {
-                for (k, v) in patch {
-                    existing.insert(k.clone(), v.clone());
-                }
-            }
-            host.kv_set("msg_cache".to_string(), Value::Object(map));
-            return;
-        }
-        // Don't insert partial MESSAGE_UPDATE without author/content as a fresh full message.
-        if msg.get("author").is_none() {
-            return;
-        }
+fn cache_message(msg: &Value, is_update: bool) {
+    if let Ok(mut cache) = msg_cache().lock() {
+        cache.upsert(msg, is_update);
     }
-    if map.len() > 500 {
-        if let Some(first_key) = map.keys().next().cloned() {
-            map.remove(&first_key);
-        }
-    }
-    map.insert(id.to_string(), msg.clone());
-    host.kv_set("msg_cache".to_string(), Value::Object(map));
 }
 
-fn fill_reply(host: &dyn Host, msg: &mut Value) -> bool {
+fn fill_reply(msg: &mut Value) -> bool {
     let needs_fill = msg.get("message_reference").is_some()
         && msg.get("referenced_message").is_none_or(Value::is_null);
     if !needs_fill {
@@ -65,11 +91,12 @@ fn fill_reply(host: &dyn Host, msg: &mut Value) -> bool {
     else {
         return false;
     };
-    let Some(cached) = host
-        .kv_get("msg_cache")
-        .and_then(|m| m.get(ref_id))
-        .cloned()
-    else {
+    let cached = msg_cache()
+        .lock()
+        .ok()
+        .and_then(|c| c.get(ref_id))
+        .or_else(|| ref_id.parse::<u64>().ok().and_then(crate::entity_cache::get_message));
+    let Some(cached) = cached else {
         return false;
     };
     if let Some(obj) = msg.as_object_mut() {
@@ -100,11 +127,11 @@ impl Plugin for ValidReply {
         )
     }
 
-    fn on_event(&self, host: &mut dyn Host, event: Event<'_>) -> Verdict {
+    fn on_event(&self, _host: &mut dyn Host, event: Event<'_>) -> Verdict {
         match event {
             Event::GatewayDispatch { event_name, d } => {
-                cache_message(host, d, event_name == "MESSAGE_UPDATE");
-                if fill_reply(host, d) {
+                cache_message(d, event_name == "MESSAGE_UPDATE");
+                if fill_reply(d) {
                     Verdict::Changed
                 } else {
                     Verdict::Pass
@@ -116,16 +143,16 @@ impl Plugin for ValidReply {
                 let mut changed = false;
                 if let Some(arr) = body.as_array_mut() {
                     for m in arr.iter() {
-                        cache_message(host, m, false);
+                        cache_message(m, false);
                     }
                     for m in arr.iter_mut() {
-                        if fill_reply(host, m) {
+                        if fill_reply(m) {
                             changed = true;
                         }
                     }
                 } else {
-                    cache_message(host, body, false);
-                    changed = fill_reply(host, body);
+                    cache_message(body, false);
+                    changed = fill_reply(body);
                 }
                 if changed {
                     Verdict::Changed

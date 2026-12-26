@@ -66,25 +66,44 @@ fn has_media(msg: &Value) -> bool {
         .is_some_and(|snaps| snaps.iter().any(|s| has_media(s.get("message").unwrap_or(s))))
 }
 
-fn strip_media_from_object(obj: &mut Map<String, Value>) -> bool {
-    let mut changed = false;
+fn strip_media_from_object(obj: &mut Map<String, Value>) -> Option<Map<String, Value>> {
+    let mut stripped = Map::new();
     for key in ["attachments", "embeds", "sticker_items", "components"] {
         let Some(value) = obj.get(key) else {
             continue;
         };
         let non_empty = value.as_array().is_some_and(|a| !a.is_empty());
         if non_empty {
-            obj.remove(key);
-            changed = true;
+            if let Some(removed) = obj.remove(key) {
+                stripped.insert(key.to_string(), removed);
+            }
         }
     }
     if let Some(snaps) = obj.get("message_snapshots").and_then(Value::as_array) {
         if snaps.iter().any(|s| has_media(s.get("message").unwrap_or(s))) {
-            obj.remove("message_snapshots");
-            changed = true;
+            if let Some(removed) = obj.remove("message_snapshots") {
+                stripped.insert("message_snapshots".to_string(), removed);
+            }
         }
     }
-    changed
+    if stripped.is_empty() {
+        None
+    } else {
+        Some(stripped)
+    }
+}
+
+fn merge_saved_media(id: &str, stripped: Map<String, Value>) {
+    if let Ok(mut saved) = saved_media().lock() {
+        let entry = saved
+            .entry(id.to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Some(obj) = entry.as_object_mut() {
+            for (k, v) in stripped {
+                obj.insert(k, v);
+            }
+        }
+    }
 }
 
 fn message_id(target: &ContextMenuTarget) -> Option<String> {
@@ -123,7 +142,8 @@ impl Plugin for HideAttachments {
         let Some(obj) = d.as_object_mut() else {
             return Verdict::Pass;
         };
-        if strip_media_from_object(obj) {
+        if let Some(stripped) = strip_media_from_object(obj) {
+            merge_saved_media(&id, stripped);
             Verdict::Changed
         } else {
             Verdict::Pass
@@ -137,12 +157,14 @@ impl Plugin for HideAttachments {
         let Some(id) = message_id(target) else {
             return Vec::new();
         };
-        let Some(msg) = crate::entity_cache::get_message(id.parse().unwrap_or(0)) else {
-            return Vec::new();
-        };
         let hidden = is_hidden(&id);
-        if !hidden && !has_media(&msg) {
-            return Vec::new();
+        if !hidden {
+            let Some(msg) = crate::entity_cache::get_message(id.parse().unwrap_or(0)) else {
+                return Vec::new();
+            };
+            if !has_media(&msg) {
+                return Vec::new();
+            }
         }
         vec![ContextMenuItem {
             id: "vc_hide_media",
@@ -279,5 +301,43 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn message_update_merges_saved_media_and_uncached_hidden_shows_unhide() {
+        pv_core::i18n::set_manual_language(Some("en"));
+        let msg_id = "777999";
+        hidden_ids().lock().unwrap().insert(msg_id.to_string());
+
+        let mut cfg = Config::default();
+        cfg.set_enabled("hideAttachments", true);
+        let mut host = HostState::new(cfg);
+        let chain = Chain::new(vec![Box::new(HideAttachments)]);
+
+        let mut update = json!({
+            "id": msg_id,
+            "embeds": [{ "title": "added later" }]
+        });
+        assert_eq!(
+            chain.run_dispatch(&mut host, "MESSAGE_UPDATE", &mut update),
+            ChainOutcome::Changed
+        );
+        assert!(update.get("embeds").is_none());
+
+        let saved = saved_media().lock().unwrap().get(msg_id).cloned().unwrap();
+        assert_eq!(saved["embeds"].as_array().unwrap().len(), 1);
+
+        // Uncached hidden message still offers Show Media so the user can unhide it.
+        let target = ContextMenuTarget {
+            kind: ContextMenuKind::Message,
+            id: Some(777999),
+            secondary_id: None,
+        };
+        let items = HideAttachments.context_menu_items(&target);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].label, "Show Media");
+
+        hidden_ids().lock().unwrap().remove(msg_id);
+        saved_media().lock().unwrap().remove(msg_id);
     }
 }

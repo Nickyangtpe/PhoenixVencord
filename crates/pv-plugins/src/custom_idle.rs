@@ -87,6 +87,9 @@ impl Plugin for CustomIdle {
 
         if remain_in_idle && is_idle {
             host.kv_set("was_idle".to_string(), Value::Bool(true));
+        } else if remain_in_idle && matches!(status, Some("dnd" | "invisible")) {
+            // Clear sticky idle when the user explicitly chooses another non-online status.
+            host.kv_set("was_idle".to_string(), Value::Bool(false));
         } else if remain_in_idle
             && status == Some("online")
             && host.kv_get("was_idle").and_then(Value::as_bool) == Some(true)
