@@ -340,6 +340,7 @@ fn state() -> &'static RwLock<AccessKitState> {
 
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 static BASE_ADDR: AtomicUsize = AtomicUsize::new(0);
+static LAST_HWND: AtomicUsize = AtomicUsize::new(0);
 static UPDATE_TRAMP: AtomicU64 = AtomicU64::new(0);
 static ADAPTER_NEW_TRAMP: AtomicU64 = AtomicU64::new(0);
 static HANDLE_A11Y_TRAMP: AtomicU64 = AtomicU64::new(0);
@@ -386,6 +387,47 @@ pub fn focus_node_id() -> u64 {
 
 pub fn update_count() -> u64 {
     UPDATE_HITS.load(Ordering::Relaxed)
+}
+
+/// Posts a `WM_MOUSEWHEEL` message directly to the captured in-process window
+/// `HWND` at client coordinates `(x, y)`. Used when virtualized lists (guild
+/// rail / channel sidebar) do not advertise AccessKit scroll actions.
+pub fn scroll_at_client(x: i32, y: i32, delta_y: i16) -> Result<(), String> {
+    let hwnd = LAST_HWND.load(Ordering::Acquire);
+    if hwnd == 0 {
+        return Err("In-process window HWND not yet captured.".to_string());
+    }
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct Point {
+            x: i32,
+            y: i32,
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn ClientToScreen(hwnd: isize, lp_point: *mut Point) -> i32;
+            fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+        }
+        const WM_MOUSEWHEEL: u32 = 0x020A;
+        let mut pt = Point { x, y };
+        unsafe {
+            if ClientToScreen(hwnd as isize, &mut pt) == 0 {
+                return Err("ClientToScreen failed on captured HWND.".to_string());
+            }
+            let wparam = ((delta_y as u16) as usize) << 16;
+            let lparam = (((pt.y as u16) as isize) << 16) | ((pt.x as u16) as isize);
+            if PostMessageW(hwnd as isize, WM_MOUSEWHEEL, wparam, lparam) == 0 {
+                return Err("PostMessageW(WM_MOUSEWHEEL) failed.".to_string());
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (x, y, delta_y);
+        Err("scroll_at_client is only supported on Windows.".to_string())
+    }
 }
 
 /// Blocks up to `timeout_ms` waiting for `update_count()` to exceed `prev_count`.
@@ -924,6 +966,9 @@ unsafe extern "C" fn adapter_new_detour(
     is_focused: u8,
 ) -> usize {
     let hit = ADAPTER_HITS.fetch_add(1, Ordering::Relaxed) + 1;
+    if hwnd != 0 {
+        LAST_HWND.store(hwnd, Ordering::Release);
+    }
     if action_data != 0 && action_vtable != 0 {
         if let Ok(mut s) = state().write() {
             s.action_data = action_data;

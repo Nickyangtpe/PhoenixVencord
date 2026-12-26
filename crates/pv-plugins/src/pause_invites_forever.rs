@@ -55,7 +55,7 @@ impl Plugin for PauseInvitesForever {
         else {
             return Verdict::Pass;
         };
-        if !route_matches("/guilds/*", route) || !host.get_bool("keepPaused", true) {
+        if !route_matches("/guilds/*", route) || !host.get_bool("keepPaused", false) {
             return Verdict::Pass;
         }
         let Some(features) = body.get_mut("features").and_then(Value::as_array_mut) else {

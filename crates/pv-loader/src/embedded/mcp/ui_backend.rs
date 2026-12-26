@@ -189,7 +189,23 @@ fn execute_ui_tool_inner(
                 .filter(|s| !s.is_empty())
             {
                 let initial = driver.snapshot()?;
-                if initial.channels.is_empty() {
+                let has_guild_channels = initial
+                    .channels
+                    .iter()
+                    .any(|ch| !matches!(ch.kind.as_str(), "dm" | "group_dm"));
+                let matches_requested = ui_accesskit::lookup_guild_name(guild_id)
+                    .map(|target| {
+                        let t = target.to_ascii_lowercase();
+                        guild_name_from_window_title(&initial.window_title)
+                            .map(|g| g.to_ascii_lowercase().contains(&t))
+                            .unwrap_or(false)
+                            || initial
+                                .guilds
+                                .iter()
+                                .any(|g| g.selected && g.name.to_ascii_lowercase().contains(&t))
+                    })
+                    .unwrap_or(has_guild_channels);
+                if !has_guild_channels || !matches_requested {
                     let prev = driver.update_count();
                     if driver.select_guild_by_id(guild_id).is_ok() {
                         driver.wait_for_tree_change(prev, 1500);
@@ -200,6 +216,7 @@ fn execute_ui_tool_inner(
             let filtered: Vec<Value> = snap
                 .channels
                 .into_iter()
+                .filter(|ch| !matches!(ch.kind.as_str(), "dm" | "group_dm"))
                 .filter(|ch| {
                     scope_cfg
                         .map(|cfg| cfg.allowed_channels.is_empty() || cfg.allowed_channels.iter().any(|x| x == &ch.id))
@@ -222,6 +239,7 @@ fn execute_ui_tool_inner(
             let items: Vec<Value> = snap
                 .channels
                 .into_iter()
+                .filter(|ch| matches!(ch.kind.as_str(), "dm" | "group_dm"))
                 .filter(|ch| {
                     scope_cfg
                         .map(|cfg| cfg.allowed_channels.is_empty() || cfg.allowed_channels.iter().any(|x| x == &ch.id))
@@ -451,6 +469,31 @@ pub fn parse_channel_actions_auto_id(auto_id: &str) -> Option<&str> {
     Some(ch_id)
 }
 
+/// Parses `/channels/@me/<channel_id>` route hrefs carried on AccessKit Link nodes.
+pub fn parse_private_channel_href(href: &str) -> Option<&str> {
+    let ch_id = href.strip_prefix("/channels/@me/")?;
+    let ch_id = ch_id.split(['?', '#', '/']).next().unwrap_or("");
+    if ch_id.is_empty() || !ch_id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(ch_id)
+}
+
+/// Parses `/channels/<guild_id>/<channel_id>` route hrefs carried on AccessKit Link nodes.
+pub fn parse_guild_channel_href(href: &str) -> Option<(&str, &str)> {
+    let rest = href.strip_prefix("/channels/")?;
+    let (guild_id, ch_rest) = rest.split_once('/')?;
+    let ch_id = ch_rest.split(['?', '#', '/']).next().unwrap_or("");
+    if guild_id.is_empty()
+        || ch_id.is_empty()
+        || !guild_id.bytes().all(|b| b.is_ascii_digit())
+        || !ch_id.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    Some((guild_id, ch_id))
+}
+
 /// Parses `message-content-<message_id>` automation IDs.
 pub fn parse_message_content_auto_id(auto_id: &str) -> Option<&str> {
     let msg_id = auto_id.strip_prefix("message-content-")?;
@@ -491,7 +534,8 @@ pub fn snapshot_from_nodes(nodes: &[CachedNode]) -> UiSnapshot {
     let mut snap = UiSnapshot::default();
     let mut content_by_msg = std::collections::HashMap::<String, String>::new();
     let mut seen_channels = HashSet::<String>::new();
-    let mut last_sidebar_label: Option<String> = None;
+    let mut channel_action_nodes: Vec<(&str, Option<f64>, &str)> = Vec::new();
+    let mut current_sidebar_links: Vec<(&CachedNode, &str)> = Vec::new();
 
     for n in nodes {
         let aid = n.author_id.as_str();
@@ -501,6 +545,8 @@ pub fn snapshot_from_nodes(nodes: &[CachedNode]) -> UiSnapshot {
             } else if !n.value.is_empty() {
                 content_by_msg.insert(msg_id.to_string(), n.value.clone());
             }
+        } else if let Some(ch_id) = parse_channel_actions_auto_id(aid) {
+            channel_action_nodes.push((ch_id, n.bounds.map(|b| b.y0), n.name.as_str()));
         }
     }
 
@@ -517,17 +563,19 @@ pub fn snapshot_from_nodes(nodes: &[CachedNode]) -> UiSnapshot {
                 selected: n.selected,
             });
         } else if aid == "sidebar-channel" && !n.name.is_empty() {
-            last_sidebar_label = Some(n.name.clone());
-        } else if let Some(ch_id) = parse_channel_actions_auto_id(aid) {
-            if seen_channels.insert(ch_id.to_string()) {
-                let raw_name = last_sidebar_label.take().unwrap_or_else(|| n.name.clone());
-                let unread = raw_name.contains("\u{672a}\u{8b80}") || raw_name.to_ascii_lowercase().contains("unread");
-                snap.channels.push(UiChannelInfo {
-                    id: ch_id.to_string(),
-                    kind: infer_channel_kind(&raw_name).to_string(),
-                    name: raw_name,
-                    unread,
-                });
+            if let Some((_guild_id, ch_id)) = parse_guild_channel_href(&n.placeholder) {
+                if seen_channels.insert(ch_id.to_string()) {
+                    let unread = n.name.contains("\u{672a}\u{8b80}")
+                        || n.name.to_ascii_lowercase().contains("unread");
+                    snap.channels.push(UiChannelInfo {
+                        id: ch_id.to_string(),
+                        kind: infer_channel_kind(&n.name).to_string(),
+                        name: n.name.clone(),
+                        unread,
+                    });
+                }
+            } else {
+                current_sidebar_links.push((n, n.name.as_str()));
             }
         } else if let Some((ch_id, msg_id)) = parse_chat_message_auto_id(aid) {
             snap.active_channel_id = Some(ch_id.to_string());
@@ -548,6 +596,74 @@ pub fn snapshot_from_nodes(nodes: &[CachedNode]) -> UiSnapshot {
                 present: true,
                 read_only: n.read_only,
                 placeholder,
+            });
+        } else if n.role == 0x5 {
+            if let Some(ch_id) = parse_private_channel_href(&n.placeholder) {
+                if seen_channels.insert(ch_id.to_string()) {
+                    let kind = if n.name.contains("\u{7fa4}\u{7d44}")
+                        || n.name.to_ascii_lowercase().contains("group")
+                    {
+                        "group_dm"
+                    } else {
+                        "dm"
+                    };
+                    let unread = n.name.contains("\u{672a}\u{8b80}")
+                        || n.name.to_ascii_lowercase().contains("unread");
+                    snap.channels.push(UiChannelInfo {
+                        id: ch_id.to_string(),
+                        name: n.name.clone(),
+                        kind: kind.to_string(),
+                        unread,
+                    });
+                }
+            }
+        }
+    }
+
+    // Resolve active `sidebar-channel` link (`placeholder == "current page"`)
+    // by vertical overlap with `channel-actions-<id>`, falling back to
+    // `active_channel_id` parsed from visible chat messages.
+    for (link, raw_name) in current_sidebar_links {
+        let matched_id = link.bounds.and_then(|b| {
+            let y_min = b.y0 - 4.0;
+            let y_max = b.y1 + 4.0;
+            channel_action_nodes
+                .iter()
+                .find(|(ch_id, ay, _)| {
+                    !seen_channels.contains(*ch_id)
+                        && ay.map(|y| y >= y_min && y <= y_max).unwrap_or(false)
+                })
+                .map(|(ch_id, _, _)| *ch_id)
+        }).or_else(|| {
+            snap.active_channel_id
+                .as_deref()
+                .filter(|id| !seen_channels.contains(*id))
+        });
+        if let Some(ch_id) = matched_id {
+            if seen_channels.insert(ch_id.to_string()) {
+                let unread = raw_name.contains("\u{672a}\u{8b80}")
+                    || raw_name.to_ascii_lowercase().contains("unread");
+                snap.channels.push(UiChannelInfo {
+                    id: ch_id.to_string(),
+                    kind: infer_channel_kind(raw_name).to_string(),
+                    name: raw_name.to_string(),
+                    unread,
+                });
+            }
+        }
+    }
+
+    // Fallback for any remaining `channel-actions-<id>` nodes without a
+    // matching `sidebar-channel` link.
+    for (ch_id, _, fallback_name) in channel_action_nodes {
+        if seen_channels.insert(ch_id.to_string()) {
+            let unread = fallback_name.contains("\u{672a}\u{8b80}")
+                || fallback_name.to_ascii_lowercase().contains("unread");
+            snap.channels.push(UiChannelInfo {
+                id: ch_id.to_string(),
+                kind: infer_channel_kind(fallback_name).to_string(),
+                name: fallback_name.to_string(),
+                unread,
             });
         }
     }
@@ -657,12 +773,13 @@ impl UiDriver for EmbeddedAccessKitDriver {
             return Self::dispatch(id, ActionKind::Click, None);
         }
 
-        // Virtualized rail fallback (Strategy 2): only send ScrollDown /
-        // ScrollIntoView to nodes that actually advertise those action bits in
-        // their AccessKit `actions` bitmask (observed `rail-guild` buttons only
-        // advertise `0x3 = Click | Focus`, which GPUI silently ignores on scroll).
+        // Virtualized rail fallback (Strategy 2): prefer AccessKit ScrollDown /
+        // ScrollIntoView when advertised; otherwise post WM_MOUSEWHEEL to the
+        // guild rail client coordinates on the captured in-process HWND.
         let mut last_seen_count = ui_accesskit::stats().0;
-        for step in 0..16 {
+        let mut wheel_dir: i16 = -360;
+        let mut unchanged_steps = 0u32;
+        for step in 0..24 {
             let nodes = ui_accesskit::cached_nodes();
             let scroll_target = nodes
                 .iter()
@@ -678,25 +795,56 @@ impl UiDriver for EmbeddedAccessKitDriver {
                     })
                 })
                 .map(|n| (n.id, n.actions));
-            let Some((target_id, target_actions)) = scroll_target else {
-                crate::abi_log(format!(
-                    "[ak-scroll] guild={query:?} not in viewport and no AccessKit node advertises ScrollDown/SetScrollOffset"
-                ));
-                break;
-            };
-            if step == 0 {
-                crate::abi_log(format!(
-                    "[ak-scroll] guild={query:?} not in viewport; scrolling target={target_id:#x} actions={target_actions:#x}"
-                ));
+            if let Some((target_id, target_actions)) = scroll_target {
+                if step == 0 {
+                    crate::abi_log(format!(
+                        "[ak-scroll] guild={query:?} not in viewport; scrolling target={target_id:#x} actions={target_actions:#x}"
+                    ));
+                }
+                if (target_actions & (1 << (ActionKind::ScrollDown as u32))) != 0 {
+                    let _ = Self::dispatch(target_id, ActionKind::ScrollDown, None);
+                }
+                if (target_actions & (1 << (ActionKind::ScrollIntoView as u32))) != 0 {
+                    let _ = Self::dispatch(target_id, ActionKind::ScrollIntoView, None);
+                }
+            } else {
+                let (rx, ry) = nodes
+                    .iter()
+                    .find(|n| n.author_id == "rail-guild" && n.bounds.is_some())
+                    .and_then(|n| n.bounds)
+                    .map(|b| {
+                        let cx = (b.x0 + b.width() * 0.5).round() as i32;
+                        let cy = (b.y0 + b.height() * 0.5).round().clamp(120.0, 500.0) as i32;
+                        (cx, cy)
+                    })
+                    .unwrap_or((36, 350));
+                if step == 0 {
+                    crate::abi_log(format!(
+                        "[ak-scroll] guild={query:?} not in viewport; WM_MOUSEWHEEL at ({rx}, {ry}) delta={wheel_dir}"
+                    ));
+                }
+                if let Err(e) = ui_accesskit::scroll_at_client(rx, ry, wheel_dir) {
+                    crate::abi_log(format!("[ak-scroll] wheel failed: {e}"));
+                    break;
+                }
             }
-            if (target_actions & (1 << (ActionKind::ScrollDown as u32))) != 0 {
-                let _ = Self::dispatch(target_id, ActionKind::ScrollDown, None);
+            self.wait_for_tree_change(last_seen_count, 400);
+            let now_count = ui_accesskit::stats().0;
+            if now_count == last_seen_count {
+                unchanged_steps += 1;
+                if unchanged_steps >= 2 && wheel_dir < 0 {
+                    wheel_dir = 360;
+                    unchanged_steps = 0;
+                    crate::abi_log(format!(
+                        "[ak-scroll] guild={query:?} reversing wheel direction to up (step={step})"
+                    ));
+                } else if unchanged_steps >= 3 {
+                    break;
+                }
+            } else {
+                unchanged_steps = 0;
             }
-            if (target_actions & (1 << (ActionKind::ScrollIntoView as u32))) != 0 {
-                let _ = Self::dispatch(target_id, ActionKind::ScrollIntoView, None);
-            }
-            self.wait_for_tree_change(last_seen_count, 350);
-            last_seen_count = ui_accesskit::stats().0;
+            last_seen_count = now_count;
             if let Ok(id) = Self::find_node(|n| {
                 n.author_id == "rail-guild" && n.name.to_ascii_lowercase().contains(&q)
             }) {
@@ -722,57 +870,7 @@ impl UiDriver for EmbeddedAccessKitDriver {
     /// Strategy 2: fall back to matching `rail-guild` by Gateway-indexed name
     /// and clicking via AccessKit (with scroll fallback only on scrollable nodes).
     fn select_guild_by_id(&self, guild_id: &str) -> Result<(), ApiError> {
-        let prev = self.update_count();
-        match ui_accesskit::dispatch_gpui_quick_switcher() {
-            Ok(()) => {
-                crate::abi_log(format!(
-                    "[ak-nav] Strategy 1 dispatched nav::QuickSwitcher for guild_id={guild_id}"
-                ));
-                self.wait_for_tree_change(prev, 1500);
-                // Log newly visible input / modal nodes for Quick Switcher debugging.
-                let nodes = ui_accesskit::cached_nodes();
-                let mut shown = 0;
-                crate::abi_log(format!(
-                    "[ak-qs] total_cached={} updates={prev}->{} text_inputs={}",
-                    nodes.len(),
-                    self.update_count(),
-                    nodes.iter().filter(|n| n.role == 0x24 || !n.placeholder.is_empty()).count()
-                ));
-                for n in nodes.iter().filter(|n| {
-                    n.role == 0x24 // TextInput
-                        || n.role == 0x10 // Dialog
-                        || n.role == 0x0c // ComboBox
-                        || n.role == 0x3d // SearchBox
-                        || n.author_id.contains("switcher")
-                        || n.author_id.contains("search")
-                        || n.author_id.contains("modal")
-                        || !n.placeholder.is_empty()
-                        || n.name.contains("Quick")
-                        || n.name.contains("\u{5207}\u{63db}")
-                }) {
-                    crate::abi_log(format!(
-                        "[ak-qs] id={:#x} role={:#x} actions={:#x} aid={:?} name={:?} ph={:?} val={:?}",
-                        n.id, n.role, n.actions, n.author_id, n.name, n.placeholder, n.value
-                    ));
-                    shown += 1;
-                    if shown >= 20 {
-                        break;
-                    }
-                }
-                if shown == 0 {
-                    crate::abi_log(format!(
-                        "[ak-qs] no matching quick-switcher nodes yet (total cached={}, updates={prev}->{})",
-                        nodes.len(),
-                        self.update_count()
-                    ));
-                }
-            }
-            Err(e) => {
-                crate::abi_log(format!(
-                    "[ak-nav] Strategy 1 QuickSwitcher unavailable: {e}"
-                ));
-            }
-        }
+        // Note: `nav::JumpToGuild` expects a rail index (Ctrl/Cmd + 1..9), not a snowflake ID.
         let name = ui_accesskit::lookup_guild_name(guild_id).ok_or_else(|| {
             ApiError::new(
                 "ui_guild_not_cached",
@@ -783,7 +881,7 @@ impl UiDriver for EmbeddedAccessKitDriver {
             )
         })?;
         crate::abi_log(format!(
-            "[ak-nav] Strategy 2 select_guild_by_id guild_id={guild_id} -> name={name:?}"
+            "[ak-nav] select_guild_by_id guild_id={guild_id} -> name={name:?}"
         ));
         self.select_guild_by_name(&name)
     }
@@ -983,6 +1081,76 @@ mod tests {
         assert_eq!(parse_chat_message_auto_id("chat-messages-abc-456"), None);
         assert_eq!(parse_channel_actions_auto_id("channel-actions-987"), Some("987"));
         assert_eq!(parse_message_content_auto_id("message-content-654"), Some("654"));
+        assert_eq!(
+            parse_guild_channel_href("/channels/1002598198377971722/1249387561743421630"),
+            Some(("1002598198377971722", "1249387561743421630"))
+        );
+        assert_eq!(parse_guild_channel_href("/channels/@me/123"), None);
+        assert_eq!(parse_guild_channel_href("current page"), None);
+        assert_eq!(parse_private_channel_href("/channels/@me/123?foo=1"), Some("123"));
+    }
+
+    #[test]
+    fn snapshot_matches_guild_channel_hrefs_and_current_page_out_of_order() {
+        let nodes = vec![
+            CachedNode {
+                id: 1,
+                role: 0x5,
+                author_id: "sidebar-channel".to_string(),
+                name: "dhjeje (text)".to_string(),
+                placeholder: "/channels/1002598198377971722/1249387561743421630".to_string(),
+                bounds: Some(ui_accesskit::NodeBounds {
+                    x0: 80.0,
+                    y0: 533.0,
+                    x1: 358.0,
+                    y1: 565.0,
+                }),
+                ..Default::default()
+            },
+            CachedNode {
+                id: 2,
+                role: 0x5,
+                author_id: "sidebar-channel".to_string(),
+                name: "rules (text)".to_string(),
+                placeholder: "current page".to_string(),
+                bounds: Some(ui_accesskit::NodeBounds {
+                    x0: 80.0,
+                    y0: 221.0,
+                    x1: 306.0,
+                    y1: 253.0,
+                }),
+                ..Default::default()
+            },
+            CachedNode {
+                id: 3,
+                author_id: "channel-actions-1249387561743421630".to_string(),
+                bounds: Some(ui_accesskit::NodeBounds {
+                    x0: 358.0,
+                    y0: 549.0,
+                    x1: 358.0,
+                    y1: 549.0,
+                }),
+                ..Default::default()
+            },
+            CachedNode {
+                id: 4,
+                author_id: "channel-actions-1126902567167869089".to_string(),
+                bounds: Some(ui_accesskit::NodeBounds {
+                    x0: 314.0,
+                    y0: 225.0,
+                    x1: 362.0,
+                    y1: 249.0,
+                }),
+                ..Default::default()
+            },
+        ];
+
+        let snap = snapshot_from_nodes(&nodes);
+        assert_eq!(snap.channels.len(), 2);
+        let dhjeje = snap.channels.iter().find(|c| c.id == "1249387561743421630").unwrap();
+        assert_eq!(dhjeje.name, "dhjeje (text)");
+        let rules = snap.channels.iter().find(|c| c.id == "1126902567167869089").unwrap();
+        assert_eq!(rules.name, "rules (text)");
     }
 
     #[test]
@@ -1138,10 +1306,29 @@ mod tests {
                 selected: false,
                 ..Default::default()
             },
+            CachedNode {
+                id: 3,
+                role: 0x5,
+                name: "Alice (DM), Online".to_string(),
+                placeholder: "/channels/@me/123456789".to_string(),
+                ..Default::default()
+            },
+            CachedNode {
+                id: 4,
+                role: 0x5,
+                name: "Team Chat (Group DM)".to_string(),
+                placeholder: "/channels/@me/987654321".to_string(),
+                ..Default::default()
+            },
         ];
         let snap = snapshot_from_nodes(&nodes);
         assert_eq!(snap.window_title, "#general | Test Guild - Discord");
         assert!(!snap.guilds[0].selected);
         assert!(snap.guilds[1].selected);
+        assert_eq!(snap.channels.len(), 2);
+        assert_eq!(snap.channels[0].id, "123456789");
+        assert_eq!(snap.channels[0].kind, "dm");
+        assert_eq!(snap.channels[1].id, "987654321");
+        assert_eq!(snap.channels[1].kind, "group_dm");
     }
 }
