@@ -117,8 +117,25 @@ impl Plugin for OnePingPerDM {
                     host.kv_set("self_id".to_string(), Value::String(uid.to_string()));
                 }
                 if let Some(pcs) = d.get("private_channels").and_then(Value::as_array) {
+                    let mut map = host
+                        .kv_get("dm_types")
+                        .and_then(Value::as_object)
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut updated = false;
                     for ch in pcs {
-                        record_dm_channel_type(host, ch);
+                        if let (Some(id), Some(ctype)) = (
+                            ch.get("id").and_then(Value::as_str),
+                            ch.get("type").and_then(Value::as_u64),
+                        ) {
+                            if ctype == 1 || ctype == 3 {
+                                map.insert(id.to_string(), Value::from(ctype));
+                                updated = true;
+                            }
+                        }
+                    }
+                    if updated {
+                        host.kv_set("dm_types".to_string(), Value::Object(map));
                     }
                 }
                 Verdict::Pass

@@ -9,6 +9,74 @@ use pv_core::{
     SettingValue, Verdict,
 };
 use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, OnceLock};
+
+const MAX_CACHE_ENTRIES: usize = 512;
+
+#[derive(Default)]
+struct BoundedStrMap {
+    map: HashMap<String, String>,
+    order: VecDeque<String>,
+}
+
+impl BoundedStrMap {
+    fn insert(&mut self, key: String, val: String) {
+        if !self.map.contains_key(&key) {
+            while self.order.len() >= MAX_CACHE_ENTRIES {
+                if let Some(old) = self.order.pop_front() {
+                    self.map.remove(&old);
+                } else {
+                    break;
+                }
+            }
+            self.order.push_back(key.clone());
+        }
+        self.map.insert(key, val);
+    }
+
+    fn get(&self, key: &str) -> Option<String> {
+        self.map.get(key).cloned()
+    }
+}
+
+#[derive(Default)]
+struct BoundedRolesMap {
+    map: HashMap<String, Vec<String>>,
+    order: VecDeque<String>,
+}
+
+impl BoundedRolesMap {
+    fn insert(&mut self, key: String, val: Vec<String>) {
+        if !self.map.contains_key(&key) {
+            while self.order.len() >= MAX_CACHE_ENTRIES {
+                if let Some(old) = self.order.pop_front() {
+                    self.map.remove(&old);
+                } else {
+                    break;
+                }
+            }
+            self.order.push_back(key.clone());
+        }
+        self.map.insert(key, val);
+    }
+
+    fn get(&self, key: &str) -> Option<Vec<String>> {
+        self.map.get(key).cloned()
+    }
+}
+
+#[derive(Default)]
+struct ReplyMentionCache {
+    msg_authors: BoundedStrMap,
+    member_roles: BoundedRolesMap,
+}
+
+static CACHE: OnceLock<Mutex<ReplyMentionCache>> = OnceLock::new();
+
+fn cache() -> &'static Mutex<ReplyMentionCache> {
+    CACHE.get_or_init(|| Mutex::new(ReplyMentionCache::default()))
+}
 
 const SETTINGS: &[SettingDef] = &[
     SettingDef {
@@ -44,45 +112,32 @@ static META: PluginMeta = PluginMeta {
 
 pub struct NoReplyMention;
 
-fn cache_member_roles(host: &mut dyn Host, gid: &str, uid: &str, roles: &[Value]) {
-    let mut rcache = host
-        .kv_get("member_roles")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    if rcache.len() >= 512 {
-        if let Some(first) = rcache.keys().next().cloned() {
-            rcache.remove(&first);
-        }
+fn cache_member_roles(gid: &str, uid: &str, roles: &[Value]) {
+    let role_ids: Vec<String> = roles
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    if let Ok(mut c) = cache().lock() {
+        c.member_roles.insert(format!("{gid}:{uid}"), role_ids);
     }
-    rcache.insert(format!("{gid}:{uid}"), Value::Array(roles.to_vec()));
-    host.kv_set("member_roles".to_string(), Value::Object(rcache));
 }
 
-fn cache_msg_author(host: &mut dyn Host, msg: &Value) {
+fn cache_msg_author(msg: &Value) {
     if let (Some(mid), Some(aid)) = (
         msg.get("id").and_then(Value::as_str),
         msg.pointer("/author/id").and_then(Value::as_str),
     ) {
-        let mut cache = host
-            .kv_get("msg_authors")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        if cache.len() >= 512 {
-            if let Some(first) = cache.keys().next().cloned() {
-                cache.remove(&first);
-            }
+        if let Ok(mut c) = cache().lock() {
+            c.msg_authors.insert(mid.to_string(), aid.to_string());
         }
-        cache.insert(mid.to_string(), Value::String(aid.to_string()));
-        host.kv_set("msg_authors".to_string(), Value::Object(cache));
     }
     if let (Some(gid), Some(aid), Some(roles)) = (
         msg.get("guild_id").and_then(Value::as_str),
         msg.pointer("/author/id").and_then(Value::as_str),
         msg.pointer("/member/roles").and_then(Value::as_array),
     ) {
-        cache_member_roles(host, gid, aid, roles);
+        cache_member_roles(gid, aid, roles);
     }
 }
 
@@ -122,7 +177,7 @@ impl Plugin for NoReplyMention {
                 event_name: "MESSAGE_CREATE",
                 d,
             } => {
-                cache_msg_author(host, d);
+                cache_msg_author(d);
                 return Verdict::Pass;
             }
             Event::GatewayDispatch {
@@ -138,7 +193,7 @@ impl Plugin for NoReplyMention {
                             m.pointer("/user/id").and_then(Value::as_str),
                             m.get("roles").and_then(Value::as_array),
                         ) {
-                            cache_member_roles(host, gid, uid, roles);
+                            cache_member_roles(gid, uid, roles);
                         }
                     }
                 }
@@ -153,7 +208,7 @@ impl Plugin for NoReplyMention {
                     d.pointer("/user/id").and_then(Value::as_str),
                     d.get("roles").and_then(Value::as_array),
                 ) {
-                    cache_member_roles(host, gid, uid, roles);
+                    cache_member_roles(gid, uid, roles);
                 }
                 return Verdict::Pass;
             }
@@ -162,10 +217,10 @@ impl Plugin for NoReplyMention {
             } => {
                 if let Some(arr) = body.as_array() {
                     for m in arr {
-                        cache_msg_author(host, m);
+                        cache_msg_author(m);
                     }
                 } else {
-                    cache_msg_author(host, body);
+                    cache_msg_author(body);
                 }
                 return Verdict::Pass;
             }
@@ -208,12 +263,7 @@ impl Plugin for NoReplyMention {
             .get("message_reference")
             .and_then(|r| r.get("message_id"))
             .and_then(Value::as_str)
-            .and_then(|mid| {
-                host.kv_get("msg_authors")
-                    .and_then(|m| m.get(mid))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            });
+            .and_then(|mid| cache().lock().ok().and_then(|c| c.msg_authors.get(mid)));
         let replied_author = direct_author.or(cached_author);
         if let Some(uid) = replied_author.as_deref() {
             let user_list = host.get_str("userList", "");
@@ -226,12 +276,12 @@ impl Plugin for NoReplyMention {
                 if let Some(gid) = guild_id.as_deref() {
                     let role_list = host.get_str("roleList", "");
                     if !role_list.trim().is_empty() {
-                        if let Some(roles) = host
-                            .kv_get("member_roles")
-                            .and_then(|m| m.get(&format!("{gid}:{uid}")))
-                            .and_then(Value::as_array)
+                        if let Some(roles) = cache()
+                            .lock()
+                            .ok()
+                            .and_then(|c| c.member_roles.get(&format!("{gid}:{uid}")))
                         {
-                            is_listed = roles.iter().filter_map(Value::as_str).any(|rid| {
+                            is_listed = roles.iter().any(|rid| {
                                 role_list
                                     .split([',', ' '])
                                     .map(str::trim)
