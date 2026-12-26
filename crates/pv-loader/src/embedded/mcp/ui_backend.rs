@@ -472,6 +472,20 @@ fn infer_channel_kind(name: &str) -> &'static str {
     }
 }
 
+fn guild_name_from_window_title(title: &str) -> Option<&str> {
+    let stripped = title
+        .trim()
+        .strip_suffix(" - Discord")
+        .unwrap_or(title.trim());
+    let (_, guild) = stripped.rsplit_once(" | ")?;
+    let guild = guild.trim();
+    if guild.is_empty() {
+        None
+    } else {
+        Some(guild)
+    }
+}
+
 /// Converts a slice of in-process cached AccessKit nodes into a `UiSnapshot`.
 pub fn snapshot_from_nodes(nodes: &[CachedNode]) -> UiSnapshot {
     let mut snap = UiSnapshot::default();
@@ -492,6 +506,9 @@ pub fn snapshot_from_nodes(nodes: &[CachedNode]) -> UiSnapshot {
 
     for n in nodes {
         let aid = n.author_id.as_str();
+        if (n.id == 0 || n.role == 133) && snap.window_title.is_empty() && !n.name.is_empty() {
+            snap.window_title = n.name.clone();
+        }
         if aid == "user-panel-account" && !n.name.is_empty() {
             snap.current_user_label = Some(n.name.clone());
         } else if aid == "rail-guild" && !n.name.is_empty() {
@@ -532,6 +549,18 @@ pub fn snapshot_from_nodes(nodes: &[CachedNode]) -> UiSnapshot {
                 read_only: n.read_only,
                 placeholder,
             });
+        }
+    }
+
+    if !snap.guilds.iter().any(|g| g.selected) {
+        if let Some(guild_name) = guild_name_from_window_title(&snap.window_title) {
+            if let Some(g) = snap
+                .guilds
+                .iter_mut()
+                .find(|g| g.name == guild_name || g.name.contains(guild_name))
+            {
+                g.selected = true;
+            }
         }
     }
 
@@ -1084,5 +1113,35 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, "ui_composer_read_only");
+    }
+
+    #[test]
+    fn snapshot_infers_window_title_and_active_guild_from_root_node() {
+        let nodes = vec![
+            CachedNode {
+                id: 0,
+                role: 133,
+                name: "#general | Test Guild - Discord".to_string(),
+                ..Default::default()
+            },
+            CachedNode {
+                id: 1,
+                author_id: "rail-guild".to_string(),
+                name: "Other Guild".to_string(),
+                selected: false,
+                ..Default::default()
+            },
+            CachedNode {
+                id: 2,
+                author_id: "rail-guild".to_string(),
+                name: "1 mention, Test Guild".to_string(),
+                selected: false,
+                ..Default::default()
+            },
+        ];
+        let snap = snapshot_from_nodes(&nodes);
+        assert_eq!(snap.window_title, "#general | Test Guild - Discord");
+        assert!(!snap.guilds[0].selected);
+        assert!(snap.guilds[1].selected);
     }
 }
