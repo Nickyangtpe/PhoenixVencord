@@ -20,6 +20,7 @@ pub mod mcp;
 pub mod memory;
 pub mod message_logger_ui;
 pub mod modal;
+pub mod no_server_emojis_ui;
 pub mod notifications;
 pub mod overlay_host;
 pub mod pages;
@@ -165,6 +166,22 @@ pub fn install(base: usize) -> Result<(), String> {
             LogLevel::Info,
             "pv-loader/embedded",
             "force_owner_crown_ui hook installed"
+        );
+    }
+    if let Err(e) = no_server_emojis_ui::install(base) {
+        crate::early_log(format!("no_server_emojis_ui hook install note: {e}"));
+        pv_log!(
+            LogCategory::Hook,
+            LogLevel::Warn,
+            "pv-loader/embedded",
+            "no_server_emojis_ui hook install note: {e}"
+        );
+    } else {
+        pv_log!(
+            LogCategory::Hook,
+            LogLevel::Info,
+            "pv-loader/embedded",
+            "no_server_emojis_ui hook installed"
         );
     }
     pv_log!(
