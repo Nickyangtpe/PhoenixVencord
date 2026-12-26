@@ -44,7 +44,31 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
                     ),
                 ],
             );
-            let mode_card = build_mcp_section(b, crate::embedded::i18n::tr_mcp_mode(), None, vec![mode_cards]);
+            let mut api_src_st = Style::row();
+            api_src_st.align = Some(ALIGN_CENTER);
+            api_src_st.gap = Some(8.0);
+            api_src_st.wrap = true;
+            let api_src_row = b.div_box(
+                Some(false),
+                Some(&api_src_st),
+                None,
+                vec![
+                    label_text(b, crate::embedded::i18n::tr_mcp_api_source_label(), 11.5, TEXT_MUTED),
+                    build_styled_button(
+                        b,
+                        "https://github.com/Nickyangtpe/discord-user-mcp",
+                        KEY_MCP_API_SRC,
+                        "pv_mcp_api_src",
+                        BG_CARD_ALT,
+                    ),
+                ],
+            );
+            let mode_card = build_mcp_section(
+                b,
+                crate::embedded::i18n::tr_mcp_mode(),
+                None,
+                vec![mode_cards, api_src_row],
+            );
 
             let sw_ro = b.switch_row(
                 "pv_mcp_ro_sw",

@@ -747,3 +747,48 @@ pub fn tr_mcp_approval_error(code: &str, fallback: &str) -> String {
         _ => fallback.to_string(),
     }
 }
+
+pub fn tr_mcp_api_source_label() -> &'static str {
+    tr_lang!(
+        en: "API mode source:",
+        zh_tw: "API 模式來源：",
+        zh_cn: "API 模式来源：",
+        ja: "API モードのソース：",
+        ko: "API 모드 소스:",
+        de: "API-Modus-Quelle:",
+        fr: "Source du mode API :",
+        es: "Código del modo API:",
+        pt_br: "Código do modo API:",
+        ru: "Источник режима API:",
+    )
+}
+
+pub fn tr_mcp_api_source_button() -> &'static str {
+    tr_lang!(
+        en: "Source",
+        zh_tw: "原始碼",
+        zh_cn: "源代码",
+        ja: "ソース",
+        ko: "소스",
+        de: "Quelle",
+        fr: "Source",
+        es: "Fuente",
+        pt_br: "Fonte",
+        ru: "Исходник",
+    )
+}
+
+pub fn tr_mcp_opened_source() -> &'static str {
+    tr_lang!(
+        en: "Opened discord-user-mcp on GitHub.",
+        zh_tw: "已在瀏覽器開啟 discord-user-mcp GitHub 頁面。",
+        zh_cn: "已在浏览器打开 discord-user-mcp GitHub 页面。",
+        ja: "GitHub で discord-user-mcp を開きました。",
+        ko: "GitHub에서 discord-user-mcp 페이지를 열었습니다.",
+        de: "discord-user-mcp wurde auf GitHub geöffnet.",
+        fr: "discord-user-mcp ouvert sur GitHub.",
+        es: "Se abrió discord-user-mcp en GitHub.",
+        pt_br: "discord-user-mcp aberto no GitHub.",
+        ru: "Открыт discord-user-mcp на GitHub.",
+    )
+}

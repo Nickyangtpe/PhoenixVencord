@@ -40,6 +40,12 @@ pub(super) fn handle_mcp_click(key: u64) -> bool {
             set_mcp_feedback(crate::embedded::i18n::tr_mcp_mode_set_api());
             notify_redraw();
         }
+        KEY_MCP_API_SRC => {
+            let url = std::path::Path::new("https://github.com/Nickyangtpe/discord-user-mcp");
+            open_path_in_shell(url);
+            set_mcp_feedback(crate::embedded::i18n::tr_mcp_opened_source().to_string());
+            notify_redraw();
+        }
         KEY_MCP_TOGGLE_READONLY => {
             let mut ro = false;
             if let Ok(mut s) = crate::embedded::mcp::mcp_state().lock() {

@@ -528,11 +528,27 @@ pub(super) unsafe fn build_tools_tab(
             api_hdr_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
             api_hdr_st.align = Some(ALIGN_CENTER);
             api_hdr_st.padding = Some([8.0, 10.0, 8.0, 10.0]);
+            let mut api_right_st = Style::row();
+            api_right_st.gap = Some(8.0);
+            api_right_st.align = Some(ALIGN_CENTER);
+            let api_src_btn = build_styled_button(
+                b,
+                crate::embedded::i18n::tr_mcp_api_source_button(),
+                KEY_MCP_API_SRC,
+                "pv_mcp_api_tl_src",
+                BG_PILL,
+            );
+            let api_right = b.div_box(
+                Some(false),
+                Some(&api_right_st),
+                None,
+                vec![api_src_btn, api_cat_cb],
+            );
             let api_hdr = b.div_box(
                 Some(false),
                 Some(&api_hdr_st),
                 None,
-                vec![api_cat_left, api_cat_cb],
+                vec![api_cat_left, api_right],
             );
             let mut api_card_children: Vec<AnySlot> = vec![api_hdr];
             if api_expanded {

@@ -145,6 +145,7 @@ pub const KEY_MCP_UI_TOOL_TOGGLE_BASE: u64 = 5500; // + ui_tool_idx (max 64)
 pub const KEY_MCP_SCOPE_REM_USER_BASE: u64 = 5600; // + idx (max 64)
 pub const KEY_MCP_SCOPE_REM_CHAN_BASE: u64 = 5670; // + idx (max 64)
 pub const KEY_MCP_SCOPE_REM_GUILD_BASE: u64 = 5740; // + idx (max 64)
+pub const KEY_MCP_API_SRC: u64 = 5810;
 pub const KEY_MCP_UI_SUBCAT_EXPAND_BASE: u64 = 5820; // + idx (max 16)
 pub const KEY_MCP_UI_SUBCAT_TOGGLE_BASE: u64 = 5840; // + idx (max 16)
 pub const KEY_ML_EDIT_HISTORY_BASE: u64 = 5900; // + slot (max 64)
