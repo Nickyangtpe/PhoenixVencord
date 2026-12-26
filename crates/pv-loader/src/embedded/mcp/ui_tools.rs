@@ -123,6 +123,81 @@ pub fn tool_definitions() -> Vec<Value> {
                 "openWorldHint": false
             }
         }),
+        json!({
+            "name": "ui_scroll",
+            "description": "Send an in-process mouse wheel scroll (WM_MOUSEWHEEL) at client coordinates (x, y) on the Discord Phoenix window. Positive delta_y scrolls up; negative scrolls down (e.g. -360). Respects MCP read_only mode.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "x": { "type": "integer", "description": "Client X coordinate (e.g. 36 for the guild rail)." },
+                    "y": { "type": "integer", "description": "Client Y coordinate (e.g. 350)." },
+                    "delta_y": { "type": "integer", "minimum": -2400, "maximum": 2400, "default": -360 },
+                    "steps": { "type": "integer", "minimum": 1, "maximum": 20, "default": 1 },
+                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "default": 250 }
+                },
+                "required": ["x", "y"],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "openWorldHint": false
+            }
+        }),
+        json!({
+            "name": "ui_type",
+            "description": "Post UTF-16 characters (WM_CHAR) directly to the focused input in the Discord Phoenix window (for testing autocomplete, search inputs, etc.). Respects MCP read_only mode.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "minLength": 1, "maxLength": 200 },
+                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "default": 200 }
+                },
+                "required": ["text"],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "openWorldHint": false
+            }
+        }),
+        json!({
+            "name": "ui_key",
+            "description": "Post a virtual key tap (WM_KEYDOWN + WM_KEYUP) to the Discord Phoenix window. Supports: escape, enter, tab, backspace, up, down, left, right, space, home, end. Respects MCP read_only mode.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string" },
+                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "default": 150 }
+                },
+                "required": ["key"],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "openWorldHint": false
+            }
+        }),
+        json!({
+            "name": "ui_set_draft",
+            "description": "Set the active chat composer draft text directly via GPUI RichTextState::replace_range WITHOUT submitting it (safe for testing :emoji / @mention autocomplete). Respects MCP read_only mode.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "maxLength": 200 },
+                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "default": 300 }
+                },
+                "required": ["text"],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "openWorldHint": false
+            }
+        }),
     ]
 }
 
@@ -132,6 +207,10 @@ pub fn try_dispatch(state: &mut McpState, name: &str, args: &Value) -> Option<Va
         "ui_snapshot" => Some(handle_snapshot(args)),
         "ui_action" => Some(handle_action(state, args)),
         "ui_wait_change" => Some(handle_wait_change(args)),
+        "ui_scroll" => Some(handle_scroll(state, args)),
+        "ui_type" => Some(handle_type(state, args)),
+        "ui_key" => Some(handle_key(state, args)),
+        "ui_set_draft" => Some(handle_set_draft(state, args)),
         _ => None,
     }
 }
@@ -398,10 +477,264 @@ fn handle_wait_change(args: &Value) -> Value {
     })
 }
 
+fn parse_virtual_key(name: &str) -> Option<u16> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "backspace" | "bs" => Some(0x08),
+        "tab" => Some(0x09),
+        "enter" | "return" => Some(0x0D),
+        "escape" | "esc" => Some(0x1B),
+        "space" => Some(0x20),
+        "end" => Some(0x23),
+        "home" => Some(0x24),
+        "left" => Some(0x25),
+        "up" => Some(0x26),
+        "right" => Some(0x27),
+        "down" => Some(0x28),
+        "delete" | "del" => Some(0x2E),
+        _ => None,
+    }
+}
+
+fn read_only_error(tool: &str) -> Value {
+    json!({
+        "status": "error",
+        "tool": tool,
+        "error": {
+            "code": "read_only",
+            "message": format!("MCP server is in read_only mode; {tool} is blocked.")
+        }
+    })
+}
+
+fn handle_scroll(state: &mut McpState, args: &Value) -> Value {
+    if state.config.read_only {
+        return read_only_error("ui_scroll");
+    }
+    let x = args.get("x").and_then(Value::as_i64).unwrap_or(36) as i32;
+    let y = args.get("y").and_then(Value::as_i64).unwrap_or(350) as i32;
+    let delta_y = args
+        .get("delta_y")
+        .and_then(Value::as_i64)
+        .unwrap_or(-360)
+        .clamp(-2400, 2400) as i16;
+    let steps = args
+        .get("steps")
+        .and_then(Value::as_i64)
+        .unwrap_or(1)
+        .clamp(1, 20) as u32;
+    let wait_ms = args
+        .get("wait_ms")
+        .and_then(Value::as_i64)
+        .unwrap_or(250)
+        .clamp(0, 5000) as u64;
+
+    let before = ui_accesskit::update_count();
+    for _ in 0..steps {
+        if let Err(msg) = ui_accesskit::scroll_at_client(x, y, delta_y) {
+            return json!({
+                "status": "error",
+                "tool": "ui_scroll",
+                "error": { "code": "ui_scroll_failed", "message": msg }
+            });
+        }
+    }
+    let after = if wait_ms > 0 {
+        ui_accesskit::wake_ui_thread();
+        ui_accesskit::wait_for_update_since(before, wait_ms)
+    } else {
+        ui_accesskit::update_count()
+    };
+    state.push_audit(
+        "ui_scroll",
+        json!({ "x": x, "y": y, "delta_y": delta_y, "steps": steps, "outcome": "ok" }),
+    );
+    json!({
+        "status": "ok",
+        "tool": "ui_scroll",
+        "data": {
+            "x": x,
+            "y": y,
+            "delta_y": delta_y,
+            "steps": steps,
+            "before_update": before,
+            "after_update": after,
+            "changed": after > before,
+        }
+    })
+}
+
+fn handle_type(state: &mut McpState, args: &Value) -> Value {
+    if state.config.read_only {
+        return read_only_error("ui_type");
+    }
+    let text = args.get("text").and_then(Value::as_str).unwrap_or("");
+    if text.is_empty() {
+        return json!({
+            "status": "error",
+            "tool": "ui_type",
+            "error": { "code": "missing_text", "message": "Argument 'text' must be a non-empty string." }
+        });
+    }
+    let wait_ms = args
+        .get("wait_ms")
+        .and_then(Value::as_i64)
+        .unwrap_or(200)
+        .clamp(0, 5000) as u64;
+    let before = ui_accesskit::update_count();
+    for ch in text.chars() {
+        if let Err(msg) = ui_accesskit::post_char(ch) {
+            return json!({
+                "status": "error",
+                "tool": "ui_type",
+                "error": { "code": "ui_type_failed", "message": msg }
+            });
+        }
+    }
+    let after = if wait_ms > 0 {
+        ui_accesskit::wait_for_update_since(before, wait_ms)
+    } else {
+        ui_accesskit::update_count()
+    };
+    state.push_audit(
+        "ui_type",
+        json!({ "char_count": text.chars().count(), "outcome": "ok" }),
+    );
+    json!({
+        "status": "ok",
+        "tool": "ui_type",
+        "data": {
+            "char_count": text.chars().count(),
+            "before_update": before,
+            "after_update": after,
+            "changed": after > before,
+        }
+    })
+}
+
+fn handle_set_draft(state: &mut McpState, args: &Value) -> Value {
+    if state.config.read_only {
+        return read_only_error("ui_set_draft");
+    }
+    let text = args.get("text").and_then(Value::as_str).unwrap_or("");
+    let wait_ms = args
+        .get("wait_ms")
+        .and_then(Value::as_i64)
+        .unwrap_or(300)
+        .clamp(0, 5000) as u64;
+    let before = ui_accesskit::update_count();
+    if let Err(msg) = ui_accesskit::dispatch_gpui_composer_set_draft(text) {
+        return json!({
+            "status": "error",
+            "tool": "ui_set_draft",
+            "error": { "code": "ui_set_draft_failed", "message": msg }
+        });
+    }
+    let after = if wait_ms > 0 {
+        ui_accesskit::wait_for_update_since(before, wait_ms)
+    } else {
+        ui_accesskit::update_count()
+    };
+    state.push_audit(
+        "ui_set_draft",
+        json!({ "char_count": text.chars().count(), "outcome": "ok" }),
+    );
+    json!({
+        "status": "ok",
+        "tool": "ui_set_draft",
+        "data": {
+            "char_count": text.chars().count(),
+            "before_update": before,
+            "after_update": after,
+            "changed": after > before,
+        }
+    })
+}
+
+fn handle_key(state: &mut McpState, args: &Value) -> Value {
+    if state.config.read_only {
+        return read_only_error("ui_key");
+    }
+    let raw = args.get("key").and_then(Value::as_str).unwrap_or("");
+    let Some(vk) = parse_virtual_key(raw) else {
+        return json!({
+            "status": "error",
+            "tool": "ui_key",
+            "error": { "code": "invalid_key", "message": format!("Unsupported key '{raw}'.") }
+        });
+    };
+    let wait_ms = args
+        .get("wait_ms")
+        .and_then(Value::as_i64)
+        .unwrap_or(150)
+        .clamp(0, 5000) as u64;
+    let before = ui_accesskit::update_count();
+    if let Err(msg) = ui_accesskit::post_key_tap(vk) {
+        return json!({
+            "status": "error",
+            "tool": "ui_key",
+            "error": { "code": "ui_key_failed", "message": msg }
+        });
+    }
+    let after = if wait_ms > 0 {
+        ui_accesskit::wait_for_update_since(before, wait_ms)
+    } else {
+        ui_accesskit::update_count()
+    };
+    state.push_audit(
+        "ui_key",
+        json!({ "key": raw, "vk": vk, "outcome": "ok" }),
+    );
+    json!({
+        "status": "ok",
+        "tool": "ui_key",
+        "data": {
+            "key": raw,
+            "vk": vk,
+            "before_update": before,
+            "after_update": after,
+            "changed": after > before,
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::embedded::mcp::McpConfig;
+
+    #[test]
+    fn parses_supported_virtual_keys() {
+        assert_eq!(parse_virtual_key("escape"), Some(0x1B));
+        assert_eq!(parse_virtual_key("Enter"), Some(0x0D));
+        assert_eq!(parse_virtual_key("backspace"), Some(0x08));
+        assert_eq!(parse_virtual_key("unknown_key"), None);
+    }
+
+    #[test]
+    fn read_only_blocks_scroll_type_and_key() {
+        let mut cfg = McpConfig::default();
+        cfg.read_only = true;
+        let mut state = McpState::new(cfg);
+        assert_eq!(
+            try_dispatch(&mut state, "ui_scroll", &json!({ "x": 36, "y": 350 })).unwrap()["error"]
+                ["code"],
+            "read_only"
+        );
+        assert_eq!(
+            try_dispatch(&mut state, "ui_type", &json!({ "text": ":" })).unwrap()["error"]["code"],
+            "read_only"
+        );
+        assert_eq!(
+            try_dispatch(&mut state, "ui_key", &json!({ "key": "escape" })).unwrap()["error"]
+                ["code"],
+            "read_only"
+        );
+        assert_eq!(
+            try_dispatch(&mut state, "ui_set_draft", &json!({ "text": ":a" })).unwrap()["error"]
+                ["code"],
+            "read_only"
+        );
+    }
 
     fn sample_nodes() -> Vec<CachedNode> {
         vec![
@@ -504,12 +837,16 @@ mod tests {
     }
 
     #[test]
-    fn ui_tools_expose_three_definitions_and_wait_change() {
+    fn ui_tools_expose_definitions_and_wait_change() {
         let defs = tool_definitions();
-        assert_eq!(defs.len(), 3);
+        assert_eq!(defs.len(), 7);
         assert!(defs.iter().any(|d| d["name"] == "ui_snapshot"));
         assert!(defs.iter().any(|d| d["name"] == "ui_action"));
         assert!(defs.iter().any(|d| d["name"] == "ui_wait_change"));
+        assert!(defs.iter().any(|d| d["name"] == "ui_scroll"));
+        assert!(defs.iter().any(|d| d["name"] == "ui_type"));
+        assert!(defs.iter().any(|d| d["name"] == "ui_key"));
+        assert!(defs.iter().any(|d| d["name"] == "ui_set_draft"));
 
         let mut state = McpState::new(McpConfig::default());
         let wait = try_dispatch(

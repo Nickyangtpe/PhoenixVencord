@@ -330,6 +330,7 @@ enum PendingGpuiAction {
     JumpToGuild(u64),
     ComposerSubmit,
     ComposerSendText(String),
+    ComposerSetDraft(String),
 }
 
 static STATE: OnceLock<RwLock<AccessKitState>> = OnceLock::new();
@@ -387,6 +388,68 @@ pub fn focus_node_id() -> u64 {
 
 pub fn update_count() -> u64 {
     UPDATE_HITS.load(Ordering::Relaxed)
+}
+
+/// Sends a UTF-16 character (`WM_CHAR`) directly to the captured in-process window `HWND`.
+pub fn post_char(ch: char) -> Result<(), String> {
+    let hwnd = LAST_HWND.load(Ordering::Acquire);
+    if hwnd == 0 {
+        return Err("In-process window HWND not yet captured.".to_string());
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+        }
+        const WM_CHAR: u32 = 0x0102;
+        let mut buf = [0u16; 2];
+        for &unit in ch.encode_utf16(&mut buf).iter() {
+            unsafe {
+                if PostMessageW(hwnd as isize, WM_CHAR, unit as usize, 1) == 0 {
+                    return Err("PostMessageW(WM_CHAR) failed.".to_string());
+                }
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = ch;
+        Err("post_char is only supported on Windows.".to_string())
+    }
+}
+
+/// Posts a `WM_KEYDOWN`/`WM_KEYUP` pair for a virtual key code (`vk`) directly
+/// to the captured in-process window `HWND`.
+pub fn post_key_tap(vk: u16) -> Result<(), String> {
+    let hwnd = LAST_HWND.load(Ordering::Acquire);
+    if hwnd == 0 {
+        return Err("In-process window HWND not yet captured.".to_string());
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+        }
+        const WM_KEYDOWN: u32 = 0x0100;
+        const WM_KEYUP: u32 = 0x0101;
+        unsafe {
+            if PostMessageW(hwnd as isize, WM_KEYDOWN, vk as usize, 1) == 0 {
+                return Err("PostMessageW(WM_KEYDOWN) failed.".to_string());
+            }
+            if PostMessageW(hwnd as isize, WM_KEYUP, vk as usize, 0xC000_0001u32 as isize) == 0 {
+                return Err("PostMessageW(WM_KEYUP) failed.".to_string());
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = vk;
+        Err("post_key_tap is only supported on Windows.".to_string())
+    }
 }
 
 /// Posts a `WM_MOUSEWHEEL` message directly to the captured in-process window
@@ -1097,6 +1160,7 @@ pub fn dispatch_action(
         let do_action: DoActionFn = std::mem::transmute(do_action_ptr);
         do_action(receiver, &req);
     }
+    wake_ui_thread();
 
     Ok(())
 }
@@ -1136,6 +1200,27 @@ pub fn dispatch_gpui_composer_submit() -> Result<(), String> {
     dispatch_action(SENTINEL_WAKE_NODE_ID, ActionKind::HideTooltip, None)
 }
 
+/// Posts a benign `WM_NULL` wake message to the captured in-process window
+/// `HWND` so GPUI immediately processes queued AccessKit actions and flushes
+/// a fresh `TreeUpdate` without waiting for external keyboard/mouse input.
+pub fn wake_ui_thread() {
+    let hwnd = LAST_HWND.load(Ordering::Acquire);
+    if hwnd == 0 {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+        }
+        const WM_NULL: u32 = 0x0000;
+        unsafe {
+            let _ = PostMessageW(hwnd as isize, WM_NULL, 0, 0);
+        }
+    }
+}
+
 /// Inserts `content` into the active `ChatPaneView`'s `RichTextState` via
 /// `RichTextState::replace_range` (`0xb2e1000`) and dispatches `chat::ComposerSubmit`
 /// on the GPUI UI thread.
@@ -1146,6 +1231,19 @@ pub fn dispatch_gpui_composer_send_text(content: &str) -> Result<(), String> {
     if let Ok(mut s) = state().write() {
         s.pending_gpui_actions
             .push(PendingGpuiAction::ComposerSendText(content.to_string()));
+    }
+    dispatch_action(SENTINEL_WAKE_NODE_ID, ActionKind::HideTooltip, None)
+}
+
+/// Sets the active `ChatPaneView`'s composer draft text WITHOUT submitting it,
+/// useful for testing autocomplete (`:emoji`, `@mention`, `/command`) safely.
+pub fn dispatch_gpui_composer_set_draft(content: &str) -> Result<(), String> {
+    if HANDLE_A11Y_TRAMP.load(Ordering::Acquire) == 0 {
+        return Err("handle_accessibility_action hook not installed.".to_string());
+    }
+    if let Ok(mut s) = state().write() {
+        s.pending_gpui_actions
+            .push(PendingGpuiAction::ComposerSetDraft(content.to_string()));
     }
     dispatch_action(SENTINEL_WAKE_NODE_ID, ActionKind::HideTooltip, None)
 }
@@ -1393,9 +1491,12 @@ unsafe extern "C" fn handle_a11y_action_detour(
                             );
                         }
                     }
-                    PendingGpuiAction::ComposerSendText(ref text) => {
+                    PendingGpuiAction::ComposerSetDraft(ref text)
+                    | PendingGpuiAction::ComposerSendText(ref text) => {
+                        let should_submit = matches!(act, PendingGpuiAction::ComposerSendText(_));
                         crate::abi_log(format!(
-                            "[ak-gpui] #{n}: ComposerSendText len={} cs_nodes={cs_nodes:?} view_eids={cs_view_entities:?}",
+                            "[ak-gpui] #{n}: {} len={} cs_nodes={cs_nodes:?} view_eids={cs_view_entities:?}",
+                            if should_submit { "ComposerSendText" } else { "ComposerSetDraft" },
                             text.len()
                         ));
                         let mut injected = false;
@@ -1532,7 +1633,7 @@ unsafe extern "C" fn handle_a11y_action_detour(
                                 ));
                             }
                         }
-                        if injected {
+                        if injected && should_submit {
                             let target_nodes: Vec<usize> = if cs_nodes.is_empty() {
                                 vec![0]
                             } else {
