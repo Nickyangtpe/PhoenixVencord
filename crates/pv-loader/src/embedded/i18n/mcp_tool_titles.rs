@@ -265,6 +265,13 @@ const ENTRIES: &[ToolTitleRow] = &[
     ("create_notification_settings_snapshot", ["建立通知設定快照", "创建通知设置快照", "通知スナップショット作成", "알림 스냅샷 생성", "Snapshot erstellen", "Créer un instantané", "Crear instantánea", "Criar instantâneo", "Создать снимок"]),
     ("delete_notification_settings_snapshot", ["刪除通知設定快照", "删除通知设置快照", "通知スナップショット削除", "알림 스냅샷 삭제", "Snapshot löschen", "Supprimer l'instantané", "Eliminar instantánea", "Excluir instantâneo", "Удалить снимок"]),
     ("restore_notification_settings_snapshot", ["還原通知設定快照", "还原通知设置快照", "通知スナップショット復元", "알림 스냅샷 복원", "Snapshot wiederherstellen", "Restaurer l'instantané", "Restaurar instantánea", "Restaurar instantâneo", "Восстановить снимок"]),
+    ("ui_snapshot", ["擷取 UI 快照", "获取 UI 快照", "UI スナップショット取得", "UI 스냅샷 조회", "UI-Schnappschuss", "Capture UI", "Instantánea de UI", "Captura da UI", "Снимок UI"]),
+    ("ui_action", ["執行 UI 操作", "执行 UI 操作", "UI 操作を実行", "UI 작업 실행", "UI-Aktion ausführen", "Exécuter une action UI", "Ejecutar acción de UI", "Executar ação da UI", "Выполнить действие UI"]),
+    ("ui_wait_change", ["等待 UI 變更", "等待 UI 变更", "UI 変更を待機", "UI 변경 대기", "Auf UI-Änderung warten", "Attendre un changement UI", "Esperar cambio de UI", "Aguardar mudança da UI", "Ожидать изменения UI"]),
+    ("ui_scroll", ["捲動 UI 元素", "滚动 UI 元素", "UI 要素をスクロール", "UI 요소 스크롤", "UI-Element scrollen", "Faire défiler l'élément UI", "Desplazar elemento de UI", "Rolar elemento da UI", "Прокрутить элемент UI"]),
+    ("ui_type", ["輸入 UI 文字", "输入 UI 文字", "UI テキスト入力", "UI 텍스트 입력", "UI-Text eingeben", "Saisir du texte UI", "Escribir texto de UI", "Digitar texto na UI", "Ввести текст в UI"]),
+    ("ui_key", ["傳送 UI 按鍵", "发送 UI 按键", "UI キー送信", "UI 키 전송", "UI-Taste senden", "Envoyer une touche UI", "Enviar tecla de UI", "Enviar tecla na UI", "Отправить клавишу UI"]),
+    ("ui_set_draft", ["設定草稿內容", "设置草稿内容", "下書きを設定", "초안 설정", "Entwurf setzen", "Définir le brouillon", "Establecer borrador", "Definir rascunho", "Задать черновик"]),
 ];
 
 fn lang_slot(lang: Lang) -> Option<usize> {
