@@ -45,6 +45,15 @@
     - L92–97 透過 `sub_14CC57050(a2 + 1886, &channel_id)` 取得目前頻道所屬 `guild_id`（`*(v11 + 8)`），再於 `a2[6077..6081]` hashbrown 表查詢該 guild（stride `968` bytes）。
     - L155–178 取出該 guild emoji 清單（`*(entry - 224) + 16`），經 `sub_14E4888B2`、`sub_14E8A645F`、`sub_14BD31680`、`sub_14E8920F0` 篩選後交給 `sub_14E8ABC5B` → `sub_14E88A2B8` 填入 `v60`。
   - `sub_14BA689F0` 確認將 `v17 + 32` 交給 `sub_14D3AF580` / `sub_14BAA5550` 格式化輸出（`p24`）。
+- `p26` / `p27` / `p28` / `p29` **重要修正（排除誤認）**：
+  - `sub_14FBD2028` 尾端 L200–384 確認回傳值 `a1` 為標準 Rust `Vec`（`(cap, ptr, len)`，元素 stride `304` / `0x130` bytes，`Src[18].i8[10]` 即 offset `0x12A` 為類型 tag）。
+  - 但 `p28` / `p29` 驗證 `.rdata` 字串與 callers 後**證實 `sub_14FBD2028` 為 `@mention` 自動完成，並非 emoji 自動完成**：
+    - `unk_159599F27` (8) = `"everyone"`
+    - `unk_159599F2F` (4) = `"here"`
+    - `sub_14FBD52E3` `case 0` 以 `(sub_14CCEBCF0(a2, a3) & 0x20000) != 0`（`MENTION_EVERYONE` 權限）決定 `a7 + 0x2B`（`43`）。
+    - `sub_14FBD9CFC` 依 `a4`（`6`/`8`/`9`）切換 `opts[0]` 與 `opts[43]`（`2 - v8`）。
+    - `sub_14E8A232B`、`sub_14FBD52E3`、`sub_14FBD7B63` 亦引用 `"@game:"` / `"@time:"`；同 `.rdata` 鄰近處出現 `"top guild emoji"`（`0x15959970e`），真正的 emoji 自動完成應在 `sub_14FBD52E3` 其他 `switch` 分支或鄰近函式。
+  - `sub_14E8ABC5B` 僅負責預先配置 stride `304` 的 `Vec` 並將 `a2[0..6]` 轉交給 `sub_14E88A2B8`。
 - 相關索引映射 helper：`sub_147B4184C`（RVA `0x7b4184c`）、`sub_14FBC243B`（RVA `0xfbc243b`）。
 
 ### 1.3 `hideAttachments`（每則訊息附件隱藏／切換）
@@ -55,6 +64,13 @@
   - `a2`：`*(a2 + 168)`（ptr）、`*(a2 + 176)`（len），stride `560` bytes。
   - `a3`：`a3[0]`（ptr，stride `728` bytes）、`a3[1]`（len）、`a3[2]`、`a3[3]`。
   - `a4`：`_BYTE*` 旗標（`*a4 != 0`）。
+- `p26` / `p27` / `p28` **重要修正（排除誤認）**：
+  - `sub_14E7590A5` 僅由 `sub_147F1DBC7`（`0x147f1ddef`）呼叫；`sub_14F292280` 由 `sub_1464EF070` 與 `sub_147F1DBC7` 呼叫。
+  - `sub_14F291FD0` 與 `sub_14E784CC8` 皆讀取 `a2 + 96`（`u32` 狀態：`1`/`2`）、`a2 + 100`（`u32` `prepared`）、`a2 + 104`（`u32` `total`）、`a2 + 108`（`u8` failed 旗標）、`a2 + 109`（`u8` 進度旗標，當 `== 1` 時對 `+48/+56` stride-208 陣列加總 `+184` 並呼叫 `sub_151F833D0` 除以 `100`）。
+  - `p28` 讀出 `sub_14E784CC8` `.rdata` 字串，**證實 `a2` 為上傳區（upload area）狀態結構，而非已送出訊息的附件隱藏結構**：
+    - `0x15882f68b` / `0x15882f698`：`"Upload Failed"` / `"UPLOAD_AREA_UPLOAD_FAILED_TITLE"`
+    - `0x15882f61f` / `0x15882f62c`：`"Processing..."` / `"ATTACHMENT_PROCESSING"`
+    - `0x15882f663` / `0x15882f66b`：`"prepared"` / `"total"`
 
 ### 1.4 `silentTyping`（輸入中請求與聊天列按鈕）
 - `"/channels/{}/typing"`（`.rdata` VA `0x157f2e188`）唯一 xref 位於 `sub_14C5A3DC0`（RVA `0xc5a3dc0`，697 行），`p25` 確認為 async `Future::poll` 狀態機（`switch (*(u8*)(a1 + 32))`，內部含 `HWINEVENTHOOK`），僅有 data xref（`0x157f14650`、`0x15ae8ce3c`），失敗時記錄 `"typing failed"`。
@@ -81,4 +97,4 @@
 - `local/ida/find_gpui_ui_hooks.py` → `local/notes/gpui_ui_hooks_xrefs_102170.txt`
 - `local/ida/decompile_gpui_ui_hooks.py` → `local/notes/gpui_ui_hooks_102170.c`
 - `local/ida/find_gpui_ui_hooks_p2.py`..`p6.py` → `local/notes/gpui_ui_hooks_p2..p6_102170.txt`
-- `local/ida/trace_gpui_offsets_p10.py`..`p25.py` → `local/notes/gpui_offsets_p10..p25_102170.txt`
+- `local/ida/trace_gpui_offsets_p10.py`..`p29.py` → `local/notes/gpui_offsets_p10..p29_102170.txt`
