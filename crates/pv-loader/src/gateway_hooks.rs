@@ -344,7 +344,7 @@ pub(crate) extern "C" fn observe_gateway_frame(
                         .unwrap_or(0);
                     crate::abi_log(format!("[foc] READY indexed {owners} guild owners"));
                 }
-                if *ev_name == "GUILD_MEMBER_LIST_UPDATE" {
+                if pvlog::payloads_enabled() && *ev_name == "GUILD_MEMBER_LIST_UPDATE" {
                     let gid = d_val.get("guild_id").and_then(|x| x.as_str()).unwrap_or("?");
                     let lid = d_val.get("id").and_then(|x| x.as_str()).unwrap_or("everyone");
                     let ops_summary: Vec<String> = d_val
