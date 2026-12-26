@@ -766,13 +766,14 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
         ],
         fallback_sig: None,
     },
-    // Verified 24-byte instruction-aligned prologue for `sub_14E89B36D` (custom emoji filter).
+    // Verified 19-byte instruction-aligned prologue for `sub_14E89B36D` (custom emoji filter):
+    // `push rbp..rbx` (12B) + `sub rsp, 0xe8` (7B). (Previously truncated mid-`lea rbp, [rsp+0x80]` at 24B.)
     emoji_filter: HookSpec {
         name: "emoji_filter",
         rva: 0x0e89_b36d,
         expected_prologue: &[
             0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81,
-            0xec, 0xe8, 0x00, 0x00, 0x00, 0x48, 0x8d, 0xac, 0x24, 0x80,
+            0xec, 0xe8, 0x00, 0x00, 0x00,
         ],
         fallback_sig: None,
     },
