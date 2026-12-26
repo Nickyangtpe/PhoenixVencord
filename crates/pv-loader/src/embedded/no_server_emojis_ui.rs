@@ -21,6 +21,15 @@ const CTX_INTENTION_OFFSET: usize = 0x1C;
 const CTX_MIN_READ_LEN: usize = 0x1D;
 const EMOJI_DISALLOWED: u8 = 0;
 
+/// On Discord Phoenix `2.0.102170`, `sub_14E89B36D` returns an `EmojiDisabledReason`-like
+/// enum byte:
+/// - `0xFF`: enabled / fully usable
+/// - `0`: disallowed (e.g. `DISALLOW_EXTERNAL` / role restriction)
+/// - `1`: disallowed in `sub_1500066F0` (returns `0`) and skipped in `sub_14E899B8D`
+/// - `2`: premium-locked / usable-in-picker-only in some callers (`sub_14E899B8D` treats `2|4` as visible!)
+/// Returning `0` ensures every known caller (`sub_14E899B8D`, `sub_14ECF58A0`, `sub_14FBD8851`)
+/// treats the emoji as disallowed. (`sub_1500066F0` only rejects `1` or `2`.)
+
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 static TRAMP: AtomicU64 = AtomicU64::new(0);
 static HITS: AtomicU64 = AtomicU64::new(0);
