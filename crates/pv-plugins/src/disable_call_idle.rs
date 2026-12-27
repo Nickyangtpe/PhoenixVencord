@@ -8,7 +8,7 @@ use serde_json::Value;
 
 static SETTINGS: &[SettingDef] = &[SettingDef {
     key: "blockIdleStatus",
-    description: "Keep status from switching to idle on Gateway op 3",
+    description: "Keep your status from automatically switching to idle",
     default: SettingValue::Bool(true),
 }];
 

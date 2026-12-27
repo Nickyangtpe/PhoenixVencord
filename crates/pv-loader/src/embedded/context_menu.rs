@@ -103,14 +103,18 @@ unsafe extern "C-unwind" fn on_menu_item_click(
                     target.id
                 );
                 let handled = if let Some(pid) = plugin_id {
-                    match crate::host_state().lock() {
-                        Ok(mut hs) => {
-                            let ok = crate::plugin_chain().dispatch_context_menu_action(
-                                &mut hs,
-                                pid,
-                                item.id,
-                                &target,
-                            );
+                    if pid == "viewRaw" && item.id == "vc_view_raw" {
+                        crate::embedded::view_raw_ui::open(&target);
+                        true
+                    } else {
+                        match crate::host_state().lock() {
+                            Ok(mut hs) => {
+                                let ok = crate::plugin_chain().dispatch_context_menu_action(
+                                    &mut hs,
+                                    pid,
+                                    item.id,
+                                    &target,
+                                );
                             if pid == "messageLogger" {
                                 crate::embedded::message_logger_ui::drain_host_ui_signals(&mut hs);
                             } else if pid == "hideAttachments" && item.id == "vc_hide_media" {
@@ -139,6 +143,7 @@ unsafe extern "C-unwind" fn on_menu_item_click(
                             );
                             false
                         }
+                    }
                     }
                 } else {
                     false
@@ -429,6 +434,7 @@ fn icon_index_for_menu_item(id: &str) -> u16 {
         "ml-view-history" => 449,    // PaperClock
         "ml-remove-history" => 138,  // ClockX
         "vc-ml-clear-channel" => 648, // Trash
+        "vc_view_raw" => 448,         // Paper
         _ => 0xFFFF,                 // None
     }
 }

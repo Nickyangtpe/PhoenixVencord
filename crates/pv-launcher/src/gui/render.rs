@@ -76,7 +76,8 @@ impl AppState {
         let dest_str = default_installed_dir()
             .map(|d| d.display().to_string())
             .unwrap_or_else(|| "%LOCALAPPDATA%\\PhoenixVencord".into());
-        let meta = lang.header_meta(env!("CARGO_PKG_VERSION"), &dest_str);
+        let ver_str = crate::installer_version_label();
+        let meta = lang.header_meta(&ver_str, &dest_str);
         canvas.draw_text(
             &meta,
             RectF::new(title_x, meta_y, content_w - icon_sz - 56.0, 20.0),

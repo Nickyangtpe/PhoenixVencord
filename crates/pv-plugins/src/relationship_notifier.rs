@@ -33,7 +33,7 @@ static SETTINGS: &[SettingDef] = &[
     },
     SettingDef {
         key: "offlineRemovals",
-        description: "Notify if removed while offline (on READY)",
+        description: "Notify when you log in if someone removed you while you were offline",
         default: SettingValue::Bool(true),
     },
     SettingDef {

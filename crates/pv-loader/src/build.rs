@@ -217,6 +217,9 @@ pub struct BuildProfile {
     /// `sub_147FDFEC9` when no attachment element is produced.
     pub rva_attachments_empty_vtable: usize,
 
+    // Composer button slot 5 (`SEND_MESSAGE`, `embedded/composer_buttons_ui.rs`)
+    pub composer_send_slot: HookSpec,
+
     // Auto-relocation signatures for context menu & settings hooks
     pub open_context_menu_sig: Option<&'static str>,
     pub settings_section_sig: Option<&'static str>,
@@ -472,6 +475,12 @@ pub static PROFILE_101652: BuildProfile = BuildProfile {
     },
     rva_empty_element: 0,
     rva_attachments_empty_vtable: 0,
+    composer_send_slot: HookSpec {
+        name: "composer_send_slot",
+        rva: 0,
+        expected_prologue: &[],
+        fallback_sig: None,
+    },
 
     open_context_menu_sig: None,
     settings_section_sig: None,
@@ -723,6 +732,12 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
     },
     rva_empty_element: 0,
     rva_attachments_empty_vtable: 0,
+    composer_send_slot: HookSpec {
+        name: "composer_send_slot",
+        rva: 0,
+        expected_prologue: &[],
+        fallback_sig: None,
+    },
 
     open_context_menu_sig: Some("55 56 48 83 ec 68 48 8d 6c 24 60 48 c7 45 00 fe ff ff ff 48 89 ce 48 8d 45 f0 4c 89 00 4c 89 48 08 48 8b 0a 4c 69 42 10 20 02 00 00 4c 8b 4a 08 4d 01 c8 48 8d 55 c8 4c 89 0a 4c 89 4a 08 48 89 4a 10 4c 89 42 18 48 89 42 20 48 89 f1 e8 ? ?"),
     settings_section_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 98 02 00 00 48 8d ac 24 80 00 00 00 48 c7 85 10 02 00 00 fe ff ff ff 4d 89 cd 4c 89 85 00 02 00 00"),
@@ -889,6 +904,17 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
     // `lea rdx, [rip+0xf16c50d]` at `0x147fdff1c` in `sub_147FDFEC9` resolves to
     // `off_15714C430` (`RVA 0x1714_c430`), the vtable paired with a null data pointer.
     rva_attachments_empty_vtable: 0x1714_c430,
+
+    // Verified 19-byte instruction-aligned prologue for `sub_1460FA300` (composer slot 5 `SEND_MESSAGE`).
+    composer_send_slot: HookSpec {
+        name: "composer_send_slot",
+        rva: 0x060f_a300,
+        expected_prologue: &[
+            0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81,
+            0xec, 0x58, 0x0c, 0x00, 0x00,
+        ],
+        fallback_sig: None,
+    },
 
     ..PROFILE_101989
 };

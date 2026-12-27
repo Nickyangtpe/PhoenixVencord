@@ -1,7 +1,10 @@
 //! Plugin settings modal overlay (translation of upstream PluginModal.tsx + PluginModal.css).
 
 use super::*;
-use super::plugins::{build_round_icon_button, plugin_modal_anim_step, plugin_upstream_meta};
+use super::plugins::{
+    build_round_icon_button, build_verified_badge, is_verified_plugin, plugin_modal_anim_step,
+    plugin_upstream_meta,
+};
 use crate::embedded::gpui::{AnySlot, Builders, SharedString};
 use crate::embedded::keys::*;
 use crate::embedded::style::{Length, Style, ALIGN_CENTER, JUSTIFY_CENTER, JUSTIFY_SPACE_BETWEEN};
@@ -112,6 +115,9 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
 
     // 2. Subtitle: description + .vc-plugin-modal-tags pills.
     let mut tag_items = Vec::new();
+    if is_verified_plugin(meta.id) {
+        tag_items.push(build_verified_badge(b));
+    }
     if meta.required {
         let mut req_tag_st = Style::row();
         req_tag_st.align = Some(ALIGN_CENTER);

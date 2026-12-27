@@ -19,7 +19,7 @@ const STAFF_FLAG: u64 = 1 << 0;
 
 static SETTINGS: &[SettingDef] = &[SettingDef {
     key: "enableStaffFlag",
-    description: "Set STAFF flag on READY user object to unlock Experiments & Developer Options",
+    description: "Enable staff-only Experiments and Developer Options",
     default: SettingValue::Bool(true),
 }];
 

@@ -18,7 +18,7 @@ static SETTINGS: &[SettingDef] = &[
 static META: PluginMeta = PluginMeta {
     id: "fixImagesQuality",
     name: "FixImagesQuality",
-    description: "Load images at their original resolution instead of downscaled WebP proxies",
+    description: "Load images in full original quality instead of compressed previews",
     vencord_source: "../Vencord/src/plugins/fixImagesQuality/index.tsx",
     required: false,
     settings: SETTINGS,

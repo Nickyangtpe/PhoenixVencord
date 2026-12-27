@@ -14,6 +14,9 @@ pub(super) fn handle_click(key: u64) {
     if crate::embedded::modal::handle_modal_click(key) {
         return;
     }
+    if crate::embedded::view_raw_ui::handle_click(key) {
+        return;
+    }
     if crate::embedded::notifications::handle_click(key) {
         return;
     }
@@ -33,6 +36,14 @@ pub(super) fn handle_click(key: u64) {
         return;
     }
     match key {
+        KEY_COMPOSER_SILENT_TYPING_TOGGLE => {
+            crate::embedded::composer_buttons_ui::handle_toggle_click("silentTyping", "isEnabled");
+            save_config_to_env();
+        }
+        KEY_COMPOSER_SILENT_MESSAGE_TOGGLE => {
+            crate::embedded::composer_buttons_ui::handle_toggle_click("silentMessageToggle", "enabled");
+            save_config_to_env();
+        }
         KEY_PLUGIN_SEARCH_FOCUS => {
             ensure_search_wndproc_installed();
             PLUGIN_SEARCH_FOCUSED.store(true, Ordering::Release);
@@ -345,6 +356,29 @@ pub(super) fn handle_click(key: u64) {
         k if (KEY_FILTER_TAG_BASE..=KEY_FILTER_TAG_BASE + 4).contains(&k) => {
             PLUGIN_TAG_FILTER.store((k - KEY_FILTER_TAG_BASE) as u8, Ordering::Release);
             TAG_DROPDOWN_OPEN.store(false, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_PLUGINS_EXPAND_TOGGLE => {
+            let cur = PLUGINS_LIST_EXPANDED.load(Ordering::Acquire);
+            PLUGINS_LIST_EXPANDED.store(!cur, Ordering::Release);
+            if cur {
+                PLUGINS_SCROLL_SEGMENT.store(0, Ordering::Release);
+                PLUGINS_SCROLL_RATIO_MILLI.store(0, Ordering::Release);
+                PLUGINS_SCROLL_TOP_NONCE.fetch_add(1, Ordering::AcqRel);
+            }
+            notify_redraw();
+        }
+        KEY_PLUGINS_SCROLL_TOP => {
+            PLUGINS_SCROLL_TOP_NONCE.fetch_add(1, Ordering::AcqRel);
+            PLUGINS_SCROLL_SEGMENT.store(0, Ordering::Release);
+            PLUGINS_SCROLL_RATIO_MILLI.store(0, Ordering::Release);
+            notify_redraw();
+        }
+        k if (KEY_PLUGINS_SCROLLBAR_STEP_BASE..=KEY_PLUGINS_SCROLLBAR_STEP_BASE + 7).contains(&k) => {
+            let seg = (k - KEY_PLUGINS_SCROLLBAR_STEP_BASE) as u8;
+            let target_ratio = (seg as f32 / 7.0).clamp(0.0, 1.0);
+            PLUGINS_SCROLL_SEGMENT.store(seg, Ordering::Release);
+            PLUGINS_SCROLL_RATIO_MILLI.store((target_ratio * 1000.0).round() as u32, Ordering::Release);
             notify_redraw();
         }
         KEY_PLUGIN_MODAL_CLOSE => {

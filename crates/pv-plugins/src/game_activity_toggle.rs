@@ -15,7 +15,7 @@ use serde_json::Value;
 
 static SETTINGS: &[SettingDef] = &[SettingDef {
     key: "hideActivity",
-    description: "Strip activities from outgoing Gateway PRESENCE_UPDATE frames",
+    description: "Hide your current game or app activity from your status",
     default: SettingValue::Bool(true),
 }];
 

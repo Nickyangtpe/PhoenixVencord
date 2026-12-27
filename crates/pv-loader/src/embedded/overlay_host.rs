@@ -178,10 +178,11 @@ unsafe extern "C" fn layer_host_render_detour(
             super::message_logger_ui::drain_host_ui_signals(&mut hs);
         }
 
-        // Only wrap when a modal or active toast is present so idle frames have zero overhead.
+        // Only wrap when a modal, raw viewer, or active toast is present so idle frames have zero overhead.
         let top_modal = pv_core::get_top_modal();
         let has_toasts = super::notifications::has_active_toasts();
-        if top_modal.is_none() && !has_toasts {
+        let has_view_raw = super::view_raw_ui::is_open();
+        if top_modal.is_none() && !has_toasts && !has_view_raw {
             return;
         }
         if !is_writable(sret, std::mem::size_of::<AnySlot>()) || !holds_element(sret) {
@@ -196,6 +197,12 @@ unsafe extern "C" fn layer_host_render_detour(
             if let Some(toast_overlay) = super::notifications::build_toast_layer(&b) {
                 let toast_layer = wrap_deferred_priority(base, toast_overlay, 999_900);
                 overlay_children.push(toast_layer.unwrap_or(toast_overlay));
+            }
+        }
+        if has_view_raw {
+            if let Some(raw_overlay) = super::view_raw_ui::build_layer(&b) {
+                let raw_layer = wrap_deferred_priority(base, raw_overlay, 1_000_010);
+                overlay_children.push(raw_layer.unwrap_or(raw_overlay));
             }
         }
 

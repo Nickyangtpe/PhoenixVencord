@@ -16,7 +16,7 @@ const SUPPRESS_EMBEDS_FLAG: u64 = 1 << 2;
 
 static SETTINGS: &[SettingDef] = &[SettingDef {
     key: "autoUnsuppress",
-    description: "Automatically clear SUPPRESS_EMBEDS flag on incoming messages",
+    description: "Automatically restore hidden link previews on incoming messages",
     default: SettingValue::Bool(false),
 }];
 

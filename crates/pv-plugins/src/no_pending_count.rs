@@ -8,7 +8,7 @@ use serde_json::Value;
 
 static SETTINGS: &[SettingDef] = &[SettingDef {
     key: "hideFriendRequestsCount",
-    description: "Hide pending incoming friend request relationships in READY",
+    description: "Hide the unread badge for incoming friend requests",
     default: SettingValue::Bool(true),
 }];
 

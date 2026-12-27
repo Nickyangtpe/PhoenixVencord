@@ -107,10 +107,14 @@
 - 目前 `pv-plugins/src/silent_typing.rs` 已在網路層攔截 `POST /channels/*/typing` 回傳 204；若要加上聊天列切換按鈕，需從 `composer_buttons` / `composer_slots` 切入。
 
 ### 1.5 `composer_buttons` / `composer_slots` / `silentMessageToggle`
-- `sub_1460FA300`（RVA `0x60fa300`，end `0x1460fa6e5`，`discord-desktop-chat/src/chat/composer_buttons.rs`）：建立 `"Send Message"`（`SEND_MESSAGE`）按鈕，由 `sub_146448475`（RVA `0x6448475`，模組註冊函式，亦含 `discord-desktop-chat/src/nav/pins.rs` 註冊與 `0x15496cd80`）以 `sub_14625C028(a1, sub_1460FA300, 5)` 註冊（非 layout/slot builder）。
+- `sub_1460FA300`（RVA `0x60fa300`，end `0x1460fa6e5`，`discord-desktop-chat/src/chat/composer_buttons.rs`，19-byte prologue `55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 48 03 00 00`）：建立 slot 5（`SEND_MESSAGE`）元件。簽章為 `_QWORD *__fastcall sub_1460FA300(_QWORD *sret, a2, a3, a4, a5)`：
+  - 當 `*(_BYTE *)(a3 + 47) == 0` 時寫入 `*sret = 0` 並直接回傳 `sret`；否則建立 32-byte `AnyElement`（`sub_14B5241E0(sret, v15)`）並回傳 `sret`。
+  - 呼叫端迴圈 `sub_146182557` 逐一呼叫各 composer slot 註冊函式，並僅將 `*sret != 0` 的 32-byte `AnyElement` push 進 composer button `Vec<AnyElement>`。
+  - 因此可透過 detour `sub_1460FA300`（`BuildProfile::composer_send_slot` + `embedded/composer_buttons_ui.rs`），在 `silentTyping` 或 `silentMessageToggle` 啟用時，以水平 `div_box` 包裝 `[icon_only_button(silentTyping), icon_only_button(silentMessageToggle), (若 *orig != 0 則附上原 Send 按鈕)]` 回寫 `sret`。
+- `.rdata` 內建 SVG 路徑確認：`icons/Keyboard.svg`（`silentTyping`）、`icons/BellSlash.svg`（`silentMessageToggle`）、`icons/ChatEye.svg`、`icons/EyeSlash.svg`。
 - `sub_1461FABC0`（RVA `0x61fabc0`，`discord-desktop-chat/src/chat/composer_slots.rs`）：`p22` 確認為 async `Future::poll` 狀態機（`a1 + 296` / `a1 + 288` / `a1 + 280` 狀態 byte）。
 - `sub_1424E0006`（RVA `0x24e0006`，`discord-desktop-chat-editor-view/src/composer_slots.rs`）：`p23` 確認當 `a6 < 0 && sub_147B76618(a4, a5, a7) != 0` 時將 `-a6` 格式化為負數字串後交給 `sub_151F67D6E`；`sub_1460FA300` 的直接程式碼 xref 位於 `sub_146448475`（`0x146448792`）。
-- `sub_150FE6310`（RVA `0x10fe6310`）：讀取 `"suppress_notifications"` 與 `"target_user_id"` 欄位（`silentMessageToggle` 已在網路層設定 `flags |= 4096`）。
+- `sub_150FE6310`（RVA `0x10fe6310`）：讀取 `"suppress_notifications"` 與 `"target_user_id"` 欄位（`silentMessageToggle` 已在網路層依 `host.get_bool("enabled", true)` 設定 `flags |= 4096`）。
 
 ## 2. 推論
 - `hideAttachments` 最乾淨的實作路徑是比照 `message_logger_ui`：在 hover bar 既有 hook 新增切換按鈕，並在 `sub_14656FA20` / `sub_147F1DBC7` 依訊息 ID 略過或折疊附件渲染。

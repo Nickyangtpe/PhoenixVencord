@@ -12,6 +12,7 @@
 
 #![allow(dead_code)]
 
+pub mod composer_buttons_ui;
 pub mod force_owner_crown_ui;
 pub mod gpui;
 pub mod hide_attachments_ui;
@@ -31,6 +32,7 @@ pub mod sidebar;
 pub mod stub;
 pub mod style;
 pub mod context_menu;
+pub mod view_raw_ui;
 pub mod ui_accesskit;
 pub mod widgets;
 
@@ -199,6 +201,22 @@ pub fn install(base: usize) -> Result<(), String> {
             LogLevel::Info,
             "pv-loader/embedded",
             "hide_attachments_ui hook installed"
+        );
+    }
+    if let Err(e) = composer_buttons_ui::install(base) {
+        crate::early_log(format!("composer_buttons_ui hook install note: {e}"));
+        pv_log!(
+            LogCategory::Hook,
+            LogLevel::Warn,
+            "pv-loader/embedded",
+            "composer_buttons_ui hook install note: {e}"
+        );
+    } else {
+        pv_log!(
+            LogCategory::Hook,
+            LogLevel::Info,
+            "pv-loader/embedded",
+            "composer_buttons_ui hook installed"
         );
     }
     pv_log!(

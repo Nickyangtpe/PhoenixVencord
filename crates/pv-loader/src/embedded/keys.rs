@@ -171,6 +171,20 @@ pub const KEY_LANG_DROPDOWN_TOGGLE: u64 = 6821;
 pub const KEY_LANG_OPTION_AUTO: u64 = 6822;
 pub const KEY_LANG_OPTION_BASE: u64 = 6823; // + idx (10 langs -> 6823..=6832)
 pub const KEY_NOTIF_TOAST_DISMISS_BASE: u64 = 6840; // + slot idx (max 10)
+pub const KEY_COMPOSER_SILENT_TYPING_TOGGLE: u64 = 6850;
+pub const KEY_COMPOSER_SILENT_MESSAGE_TOGGLE: u64 = 6851;
+pub const KEY_VIEW_RAW_BACKDROP: u64 = 6860;
+pub const KEY_VIEW_RAW_CLOSE: u64 = 6861;
+pub const KEY_VIEW_RAW_COPY_JSON: u64 = 6862;
+pub const KEY_VIEW_RAW_COPY_ID: u64 = 6863;
+pub const KEY_VIEW_RAW_TOGGLE_SORT: u64 = 6864;
+pub const KEY_VIEW_RAW_TOGGLE_SENSITIVE: u64 = 6865;
+pub const KEY_VIEW_RAW_TOGGLE_MODE: u64 = 6866;
+pub const KEY_PLUGINS_EXPAND_TOGGLE: u64 = 6880;
+pub const KEY_PLUGINS_SHOW_VERIFIED_TOGGLE: u64 = 6881;
+pub const KEY_PLUGINS_SCROLL_TOP: u64 = 6882;
+pub const KEY_PLUGINS_SCROLLBAR_STEP_BASE: u64 = 6883; // + 0..=7 (8 segments)
+pub const KEY_PLUGINS_SHOW_TAGS_TOGGLE: u64 = 6891;
 
 #[cfg(test)]
 mod tests {
@@ -224,6 +238,10 @@ mod tests {
             ("plugin_extra_subview", KEY_PLUGIN_EXTRA_SUBVIEW_BASE, 6792),
             ("vencord_subview", KEY_VENCORD_SUBVIEW_BASE, 6816),
             ("lang_controls", KEY_LANG_CYCLE, 6835),
+            ("notif_toast_dismiss", KEY_NOTIF_TOAST_DISMISS_BASE, 6849),
+            ("composer_toggles", KEY_COMPOSER_SILENT_TYPING_TOGGLE, 6859),
+            ("view_raw_viewer", KEY_VIEW_RAW_BACKDROP, 6879),
+            ("plugins_ui_controls", KEY_PLUGINS_EXPAND_TOGGLE, 6899),
         ];
         for i in 0..ranges.len() {
             for j in (i + 1)..ranges.len() {

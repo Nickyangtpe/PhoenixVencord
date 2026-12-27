@@ -27,7 +27,7 @@ static SETTINGS: &[SettingDef] = &[
     },
     SettingDef {
         key: "preventAutoIdle",
-        description: "Rewrite outgoing Gateway auto-idle presence updates to online",
+        description: "Keep your status online when Discord tries to auto-idle",
         default: SettingValue::Bool(true),
     },
 ];

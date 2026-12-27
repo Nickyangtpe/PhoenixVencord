@@ -9,6 +9,16 @@ pub(super) fn handle_switch(key: u64, on: bool) {
         "pv-loader/settings",
         "handle_switch key={key} on={on}"
     );
+    if key == KEY_PLUGINS_SHOW_TAGS_TOGGLE {
+        SHOW_PLUGIN_TAGS.store(on, Ordering::Release);
+        notify_redraw();
+        return;
+    }
+    if key == KEY_PLUGINS_SHOW_VERIFIED_TOGGLE {
+        SHOW_VERIFIED_BADGES.store(on, Ordering::Release);
+        notify_redraw();
+        return;
+    }
     if key == KEY_LOG_TOGGLE_ENABLED {
         update_logging_config(crate::embedded::i18n::tr_log_file_logging(on), |cfg| {
             cfg.enabled = on

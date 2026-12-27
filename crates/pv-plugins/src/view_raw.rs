@@ -97,7 +97,7 @@ fn sort_json_keys(val: serde_json::Value) -> serde_json::Value {
     }
 }
 
-fn resolve_raw_data(
+pub fn resolve_raw_data(
     target: &ContextMenuTarget,
     sort_keys: bool,
     strip_sensitive: bool,
@@ -142,7 +142,7 @@ fn resolve_raw_data(
     data
 }
 
-fn localized_type_name(kind: &ContextMenuKind) -> &'static str {
+pub fn localized_type_name(kind: &ContextMenuKind) -> &'static str {
     match kind {
         ContextMenuKind::Message => crate::i18n::tr_raw_type_message(),
         ContextMenuKind::User => crate::i18n::tr_raw_type_user(),
@@ -219,6 +219,15 @@ impl Plugin for ViewRaw {
     }
 
     fn context_menu_items(&self, target: &ContextMenuTarget) -> Vec<ContextMenuItem> {
+        if !matches!(
+            target.kind,
+            ContextMenuKind::Message
+                | ContextMenuKind::User
+                | ContextMenuKind::Channel
+                | ContextMenuKind::Guild
+        ) {
+            return Vec::new();
+        }
         let type_name = localized_type_name(&target.kind);
         let label = crate::i18n::tr_ctx_view_raw(type_name);
         let target_clone = target.clone();
@@ -273,6 +282,13 @@ mod tests {
         });
         assert_eq!(guild_items.len(), 1);
         assert_eq!(guild_items[0].label, "View Raw Server");
+
+        let unknown_items = plugin.context_menu_items(&ContextMenuTarget {
+            kind: ContextMenuKind::Unknown("generic".into()),
+            id: None,
+            secondary_id: None,
+        });
+        assert!(unknown_items.is_empty());
     }
 
     #[test]

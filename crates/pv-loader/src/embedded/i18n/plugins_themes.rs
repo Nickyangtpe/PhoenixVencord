@@ -705,6 +705,112 @@ pub fn tr_plugin_tag(tag: &str) -> &'static str {
     }
 }
 
+pub fn tr_show_plugin_tags() -> &'static str {
+    tr_lang!(
+        en: "Show Plugin Tags",
+        zh_tw: "顯示插件標籤",
+        zh_cn: "显示插件标签",
+        ja: "プラグインタグを表示",
+        ko: "플러그인 태그 표시",
+        de: "Plugin-Tags anzeigen",
+        fr: "Afficher les tags des plugins",
+        es: "Mostrar etiquetas de plugins",
+        pt_br: "Mostrar tags de plugins",
+        ru: "Показывать теги плагинов",
+    )
+}
+
+pub fn tr_show_plugin_tags_desc() -> &'static str {
+    tr_lang!(
+        en: "Display category tags next to each plugin's settings button (off by default)",
+        zh_tw: "在插件設定按鈕左側顯示分類標籤（預設關閉）",
+        zh_cn: "在插件设置按钮左侧显示分类标签（默认关闭）",
+        ja: "プラグイン設定ボタンの左側にカテゴリタグを表示します（既定でオフ）",
+        ko: "플러그인 설정 버튼 왼쪽에 카테고리 태그를 표시합니다 (기본값 꺼짐)",
+        de: "Zeigt Kategorie-Tags links neben den Plugin-Einstellungen an (standardmäßig aus)",
+        fr: "Afficher les tags de catégorie à gauche du bouton des paramètres (désactivé par défaut)",
+        es: "Mostrar etiquetas de categoría junto al botón de ajustes (desactivado por defecto)",
+        pt_br: "Exibir tags de categoria ao lado do botão de configurações (desativado por padrão)",
+        ru: "Показывать теги категорий слева от кнопки настроек плагина (выключено по умолчанию)",
+    )
+}
+
+pub fn tr_show_verified_badges() -> &'static str {
+    tr_lang!(
+        en: "Show Verified Badges",
+        zh_tw: "顯示已驗證標籤",
+        zh_cn: "显示已验证标签",
+        ja: "認証済みバッジを表示",
+        ko: "인증됨 배지 표시",
+        de: "Verifiziert-Abzeichen anzeigen",
+        fr: "Afficher les badges vérifiés",
+        es: "Mostrar etiquetas verificadas",
+        pt_br: "Mostrar selos verificados",
+        ru: "Показывать значки проверки",
+    )
+}
+
+pub fn tr_show_verified_badges_desc() -> &'static str {
+    tr_lang!(
+        en: "Display the Verified badge next to each plugin's settings button",
+        zh_tw: "在插件設定按鈕左側顯示已驗證標記（預設關閉）",
+        zh_cn: "在插件设置按钮左侧显示已验证标记（默认关闭）",
+        ja: "プラグイン設定ボタンの左側に認証済みバッジを表示します",
+        ko: "플러그인 설정 버튼 왼쪽에 인증됨 배지를 표시합니다",
+        de: "Zeigt das Verifiziert-Abzeichen links neben den Plugin-Einstellungen an",
+        fr: "Afficher le badge vérifié à gauche du bouton des paramètres",
+        es: "Mostrar la insignia verificada junto al botón de ajustes",
+        pt_br: "Exibir o selo verificado ao lado do botão de configurações",
+        ru: "Показывать значок проверки слева от кнопки настроек плагина",
+    )
+}
+
+pub fn tr_expand_plugins(count: usize) -> String {
+    let tpl = tr_lang!(
+        en: "Show all {n} plugins",
+        zh_tw: "展開全部 {n} 個插件",
+        zh_cn: "展开全部 {n} 个插件",
+        ja: "すべての {n} 個のプラグインを表示",
+        ko: "전체 {n}개 플러그인 펼치기",
+        de: "Alle {n} Plugins anzeigen",
+        fr: "Afficher les {n} extensions",
+        es: "Mostrar los {n} complementos",
+        pt_br: "Mostrar todos os {n} plugins",
+        ru: "Показать все {n} плагинов",
+    );
+    tpl.replace("{n}", &count.to_string())
+}
+
+pub fn tr_collapse_plugins() -> &'static str {
+    tr_lang!(
+        en: "Collapse plugin list",
+        zh_tw: "收合插件列表",
+        zh_cn: "收起插件列表",
+        ja: "プラグイン一覧を折りたたむ",
+        ko: "플러그인 목록 접기",
+        de: "Plugin-Liste einklappen",
+        fr: "Réduire la liste des extensions",
+        es: "Contraer lista de complementos",
+        pt_br: "Recolher lista de plugins",
+        ru: "Свернуть список плагинов",
+    )
+}
+
+pub fn tr_scroll_to_top() -> &'static str {
+    tr_lang!(
+        en: "Back to Top",
+        zh_tw: "回到最上面",
+        zh_cn: "回到顶部",
+        ja: "一番上に戻る",
+        ko: "맨 위로",
+        de: "Nach oben",
+        fr: "Haut de page",
+        es: "Volver arriba",
+        pt_br: "Voltar ao topo",
+        ru: "Наверх",
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Theme presets & overrides
 // ---------------------------------------------------------------------------
@@ -777,6 +883,126 @@ pub fn tr_theme_overrides_summary(css_file: &str, base_theme: &str, accent: &str
         css_file = css_file,
         base_theme = base_theme,
         accent = accent,
+    )
+}
+
+pub fn tr_verified_badge() -> &'static str {
+    tr_lang!(
+        en: "Verified",
+        zh_tw: "已驗證",
+        zh_cn: "已验证",
+        ja: "検証済み",
+        ko: "검증됨",
+        de: "Verifiziert",
+        fr: "Vérifié",
+        es: "Verificado",
+        pt_br: "Verificado",
+        ru: "Проверено",
+    )
+}
+
+pub fn tr_view_raw_sort_keys() -> &'static str {
+    tr_lang!(
+        en: "Sort Keys",
+        zh_tw: "排序鍵名",
+        zh_cn: "排序键名",
+        ja: "キーを並べ替え",
+        ko: "키 정렬",
+        de: "Schlüssel sortieren",
+        fr: "Trier les clés",
+        es: "Ordenar claves",
+        pt_br: "Ordenar chaves",
+        ru: "Сортировать ключи",
+    )
+}
+
+pub fn tr_view_raw_strip_sensitive() -> &'static str {
+    tr_lang!(
+        en: "Hide Sensitive",
+        zh_tw: "隱藏敏感欄位",
+        zh_cn: "隐藏敏感字段",
+        ja: "機密を非表示",
+        ko: "민감 정보 숨기기",
+        de: "Sensible ausblenden",
+        fr: "Masquer sensibles",
+        es: "Ocultar sensibles",
+        pt_br: "Ocultar sensíveis",
+        ru: "Скрыть личное",
+    )
+}
+
+pub fn tr_view_raw_compact() -> &'static str {
+    tr_lang!(
+        en: "Compact",
+        zh_tw: "精簡模式",
+        zh_cn: "紧凑模式",
+        ja: "コンパクト",
+        ko: "간략히",
+        de: "Kompakt",
+        fr: "Compact",
+        es: "Compacto",
+        pt_br: "Compacto",
+        ru: "Компактно",
+    )
+}
+
+pub fn tr_view_raw_copy_id() -> &'static str {
+    tr_lang!(
+        en: "Copy ID",
+        zh_tw: "複製 ID",
+        zh_cn: "复制 ID",
+        ja: "ID をコピー",
+        ko: "ID 복사",
+        de: "ID kopieren",
+        fr: "Copier l'ID",
+        es: "Copiar ID",
+        pt_br: "Copiar ID",
+        ru: "Копировать ID",
+    )
+}
+
+pub fn tr_view_raw_copy_json() -> &'static str {
+    tr_lang!(
+        en: "Copy JSON",
+        zh_tw: "複製 JSON",
+        zh_cn: "复制 JSON",
+        ja: "JSON をコピー",
+        ko: "JSON 복사",
+        de: "JSON kopieren",
+        fr: "Copier JSON",
+        es: "Copiar JSON",
+        pt_br: "Copiar JSON",
+        ru: "Копировать JSON",
+    )
+}
+
+pub fn tr_view_raw_copied() -> &'static str {
+    tr_lang!(
+        en: "Copied!",
+        zh_tw: "已複製！",
+        zh_cn: "已复制！",
+        ja: "コピー完了",
+        ko: "복사됨!",
+        de: "Kopiert!",
+        fr: "Copié !",
+        es: "¡Copiado!",
+        pt_br: "Copiado!",
+        ru: "Скопировано!",
+    )
+}
+
+pub fn tr_view_raw_truncated() -> &'static str {
+    tr_lang!(
+        en: "... Output truncated in preview. Click 'Copy JSON' for full data.",
+        zh_tw: "... 預覽已截斷，請點擊「複製 JSON」取得完整資料。",
+        zh_cn: "... 预览已截断，请点击“复制 JSON”获取完整数据。",
+        ja: "... プレビューは省略されました。「JSON をコピー」で全文を取得できます。",
+        ko: "... 미리보기가 잘렸습니다. 전체 내용은 'JSON 복사'를 누르세요.",
+        de: "... Vorschau gekürzt. Für vollständige Daten 'JSON kopieren' klicken.",
+        fr: "... Aperçu tronqué. Cliquez sur « Copier JSON » pour tout obtenir.",
+        es: "... Vista previa truncada. Pulsa «Copiar JSON» para ver todo.",
+        pt_br: "... Prévia truncada. Clique em 'Copiar JSON' para ver tudo.",
+        ru: "... Предпросмотр сокращён. Нажмите «Копировать JSON» для полных данных.",
     )
 }
 

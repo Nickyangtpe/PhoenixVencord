@@ -149,18 +149,8 @@ impl Lang {
     }
 
     pub fn header_meta(self, version: &str, target: &str) -> String {
-        match self {
-            Self::ZhTw => format!("非官方 Phoenix 移植版 v{version}  |  目標：{target}"),
-            Self::ZhCn => format!("非官方 Phoenix 移植版 v{version}  |  目标：{target}"),
-            Self::Ja => format!("非公式 Phoenix 移植版 v{version}  |  対象: {target}"),
-            Self::Ko => format!("비공식 Phoenix 포트 v{version}  |  대상: {target}"),
-            Self::De => format!("Inoffizieller Phoenix-Port v{version}  |  Ziel: {target}"),
-            Self::Fr => format!("Portage Phoenix non officiel v{version}  |  Cible : {target}"),
-            Self::Es => format!("Port no oficial de Phoenix v{version}  |  Destino: {target}"),
-            Self::PtBr => format!("Port não oficial do Phoenix v{version}  |  Destino: {target}"),
-            Self::Ru => format!("Неофициальный порт Phoenix v{version}  |  Путь: {target}"),
-            Self::En => format!("Unofficial Phoenix port v{version}  |  Target: {target}"),
-        }
+        let _ = self;
+        format!("v{version}  ·  {target}")
     }
 
     pub fn notice_title(self) -> &'static str {

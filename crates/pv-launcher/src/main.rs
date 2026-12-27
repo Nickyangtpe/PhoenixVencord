@@ -46,6 +46,28 @@ mod embedded_bundle {
     include!(concat!(env!("OUT_DIR"), "/embedded_bundle.rs"));
 }
 
+pub(crate) fn format_installer_version(
+    pkg_version: &str,
+    build_number: u64,
+    build_id: &str,
+) -> String {
+    if build_number > 0 && !build_id.is_empty() && build_id != "unknown" {
+        format!("{pkg_version} (#{build_number} {build_id})")
+    } else if build_number > 0 {
+        format!("{pkg_version} (#{build_number})")
+    } else {
+        pkg_version.to_string()
+    }
+}
+
+pub(crate) fn installer_version_label() -> String {
+    format_installer_version(
+        env!("CARGO_PKG_VERSION"),
+        embedded_bundle::BUILD_NUMBER,
+        embedded_bundle::BUILD_ID,
+    )
+}
+
 pub const EDITION_MARKER: &str = "pv-edition.txt";
 pub const VERSION_MARKER: &str = ".pv-version";
 
@@ -1789,5 +1811,15 @@ mod tests {
         ));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn formats_installer_version_with_build_metadata() {
+        assert_eq!(
+            format_installer_version("0.1.0", 197, "51fbbc6"),
+            "0.1.0 (#197 51fbbc6)"
+        );
+        assert_eq!(format_installer_version("0.1.0", 197, "unknown"), "0.1.0 (#197)");
+        assert_eq!(format_installer_version("0.1.0", 0, "unknown"), "0.1.0");
     }
 }

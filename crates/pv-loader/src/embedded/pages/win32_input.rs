@@ -23,8 +23,12 @@ const WM_KILLFOCUS: u32 = 0x0008;
 const WM_KEYDOWN: u32 = 0x0100;
 const WM_CHAR: u32 = 0x0102;
 const WM_TIMER: u32 = 0x0113;
+const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONDOWN: u32 = 0x0201;
+const WM_LBUTTONUP: u32 = 0x0202;
 const WM_RBUTTONDOWN: u32 = 0x0204;
+const WM_MOUSEWHEEL: u32 = 0x020A;
+const WM_CAPTURECHANGED: u32 = 0x0215;
 const ANIM_TIMER_ID: usize = 0x5056_414E;
 const ANIM_TIMER_INTERVAL_MS: u32 = 16; // ~60 Hz frame pump during active animations
 const ANIM_TIMER_IDLE_GRACE_MS: u64 = 220; // keep pumping while the next GPUI frame is pending
@@ -37,7 +41,7 @@ const CF_UNICODETEXT: u32 = 13;
 #[link(name = "user32")]
 extern "system" {
     fn GetActiveWindow() -> *mut std::ffi::c_void;
-    fn GetForegroundWindow() -> *mut std::ffi::c_void;
+    fn ScreenToClient(hwnd: isize, lp_point: *mut WinPoint) -> i32;
     fn SetWindowLongPtrW(
         hwnd: *mut std::ffi::c_void,
         n_index: i32,
@@ -61,7 +65,129 @@ extern "system" {
     fn OpenClipboard(hwnd: *mut std::ffi::c_void) -> i32;
     fn GetClipboardData(format: u32) -> *mut std::ffi::c_void;
     fn CloseClipboard() -> i32;
+    fn GetClientRect(hwnd: *mut std::ffi::c_void, lp_rect: *mut WinRect) -> i32;
+    fn ClientToScreen(hwnd: isize, lp_point: *mut WinPoint) -> i32;
+    fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+    fn SetCapture(hwnd: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+    fn ReleaseCapture() -> i32;
 }
+
+#[repr(C)]
+struct WinPoint {
+    x: i32,
+    y: i32,
+}
+
+#[repr(C)]
+struct WinRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+static SB_DRAG_ANCHOR_TOP: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static SB_DRAG_ANCHOR_H: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(220);
+static LAST_OBSERVED_COLLAPSE_BOTTOM: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(i32::MIN);
+static PENDING_OUTER_SCROLL_PX: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(0);
+static PENDING_OUTER_SCROLL_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+const WHEEL_PX_PER_NOTCH: f32 = 78.0;
+const PENDING_OUTER_SCROLL_TTL_MS: u64 = 250;
+
+struct PluginsListGeometry {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    collapse_bottom: Option<i32>,
+}
+
+/// Returns the expanded plugin list viewport bounds (and the collapse button
+/// bottom edge) in client coordinates by reading live AccessKit node bounds.
+fn plugins_list_geometry() -> Option<PluginsListGeometry> {
+    let nodes = crate::embedded::ui_accesskit::cached_nodes();
+    let header_name = crate::embedded::i18n::tr_page_label(
+        crate::embedded::selection::VencordPage::Plugins.number(),
+    );
+    let required_name = crate::embedded::i18n::tr_required_plugins();
+    let collapse_name = crate::embedded::i18n::tr_collapse_plugins();
+    let mut header_b = None;
+    let mut required_b = None;
+    let mut collapse_b = None;
+    for n in &nodes {
+        let Some(b) = n.bounds else { continue };
+        let name = n.name.as_str();
+        if header_b.is_none() && name == header_name && b.x0 > 250.0 && b.width() > 200.0 {
+            header_b = Some(b);
+        } else if required_b.is_none() && name == required_name && b.x0 > 250.0 && b.width() > 200.0 {
+            required_b = Some(b);
+        } else if collapse_b.is_none() && name == collapse_name && b.x0 > 250.0 {
+            collapse_b = Some(b);
+        }
+    }
+    let x_ref = header_b.or(required_b)?;
+    let left = x_ref.x0.round() as i32;
+    let right = x_ref.x1.round() as i32;
+    let list_h = plugins::SB_LIST_HEIGHT as f64;
+    let (top, bottom, collapse_bottom) = if let Some(cb) = collapse_b {
+        let b = cb.y0 - 20.0;
+        (
+            (b - list_h).round() as i32,
+            b.round() as i32,
+            // Include the settings modal bottom frame inset so the collapse
+            // button sits cleanly inside the visible panel with breathing room.
+            Some((cb.y1 + 88.0).round() as i32),
+        )
+    } else if let Some(hb) = header_b {
+        let t = hb.y1 + 16.0;
+        (t.round() as i32, (t + list_h).round() as i32, None)
+    } else {
+        return None;
+    };
+    Some(PluginsListGeometry {
+        left,
+        top,
+        right,
+        bottom,
+        collapse_bottom,
+    })
+}
+
+fn is_on_plugins_grid() -> bool {
+    SELECTION.current() == Some(VencordPage::Plugins)
+        && current_plugins_subview() == PluginsSubView::Grid
+        && SELECTED_PLUGIN.lock().ok().and_then(|g| *g).is_none()
+}
+
+/// Returns `(hit_left, track_top, hit_right, track_bottom)` in client coordinates
+/// matching the scrollbar rail embedded on the right edge of the plugin list.
+unsafe fn plugins_scrollbar_rect(_hwnd: *mut std::ffi::c_void) -> Option<(i32, i32, i32, i32)> {
+    let geo = plugins_list_geometry()?;
+    let (gt, gr, gb) = (geo.top, geo.right, geo.bottom);
+    let list_h = (gb - gt).max(1);
+    let track_h = (plugins::SB_TRACK_H.round() as i32).min((list_h - 16).max(60));
+    let center_y = (gt + gb) / 2;
+    let top = center_y - track_h / 2;
+    let bottom = top + track_h;
+    let left = gr - (plugins::SB_HIT_W.round() as i32) - 12;
+    let right = gr + 16;
+    Some((left, top, right, bottom))
+}
+
+unsafe fn apply_scrollbar_drag_y(y_client: i32) {
+    let top = SB_DRAG_ANCHOR_TOP.load(Ordering::Acquire);
+    let track_h = SB_DRAG_ANCHOR_H.load(Ordering::Acquire).max(1) as f32;
+    let usable = (track_h - plugins::SB_THUMB_H).max(1.0);
+    let target_ratio = (((y_client as f32) - (top as f32) - plugins::SB_THUMB_H * 0.5) / usable)
+        .clamp(0.0, 1.0);
+    PLUGINS_SCROLL_RATIO_MILLI.store((target_ratio * 1000.0).round() as u32, Ordering::Release);
+    PLUGINS_SCROLL_SEGMENT.store(((target_ratio * 7.0).round() as u8).min(7), Ordering::Release);
+    notify_redraw();
+}
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -262,6 +388,123 @@ unsafe extern "system" fn search_wnd_proc(
         return 0;
     }
 
+    if msg == WM_LBUTTONDOWN && is_on_plugins_grid() && PLUGINS_SHOW_SCROLLBAR.load(Ordering::Acquire) {
+        let x = (lparam as u16) as i16 as i32;
+        let y = ((lparam >> 16) as u16) as i16 as i32;
+        if let Some((left, top, right, bottom)) = plugins_scrollbar_rect(hwnd) {
+            if x >= left && x <= right && y >= top - 8 && y <= bottom + 8 {
+                unfocus_text_inputs();
+                SB_DRAG_ANCHOR_TOP.store(top, Ordering::Release);
+                SB_DRAG_ANCHOR_H.store((bottom - top).max(1), Ordering::Release);
+                PLUGINS_SB_DRAGGING.store(true, Ordering::Release);
+                let _ = SetCapture(hwnd);
+                apply_scrollbar_drag_y(y);
+                return 0;
+            }
+        }
+    }
+
+    if msg == WM_MOUSEMOVE && PLUGINS_SB_DRAGGING.load(Ordering::Acquire) {
+        if !is_on_plugins_grid() {
+            PLUGINS_SB_DRAGGING.store(false, Ordering::Release);
+            let _ = ReleaseCapture();
+            notify_redraw();
+        } else {
+            let y = ((lparam >> 16) as u16) as i16 as i32;
+            apply_scrollbar_drag_y(y);
+            return 0;
+        }
+    }
+
+    if (msg == WM_LBUTTONUP || msg == WM_CAPTURECHANGED || msg == WM_KILLFOCUS)
+        && PLUGINS_SB_DRAGGING.load(Ordering::Acquire)
+    {
+        PLUGINS_SB_DRAGGING.store(false, Ordering::Release);
+        if msg == WM_LBUTTONUP {
+            let _ = ReleaseCapture();
+        }
+        notify_redraw();
+        if msg == WM_LBUTTONUP {
+            return 0;
+        }
+    }
+
+    if msg == WM_MOUSEWHEEL && is_on_plugins_grid() && PLUGINS_SHOW_SCROLLBAR.load(Ordering::Acquire) {
+        let mut pt = WinPoint {
+            x: (lparam as u16) as i16 as i32,
+            y: ((lparam >> 16) as u16) as i16 as i32,
+        };
+        if ScreenToClient(hwnd as isize, &mut pt) != 0 {
+            if let Some(geo) = plugins_list_geometry() {
+                let in_plugin_list =
+                    pt.x >= geo.left && pt.x <= geo.right + 16 && pt.y >= geo.top && pt.y <= geo.bottom;
+                if in_plugin_list {
+                    let wheel_delta = ((wparam >> 16) as u16) as i16 as f32;
+                    // When scrolling down before the collapse button is visible,
+                    // let the outer page scroll first until the collapse button
+                    // sits cleanly inside the bottom of the viewport.
+                    // Track pending in-flight outer scroll synchronously so fast
+                    // wheel bursts cannot overshoot while AccessKit lags a frame,
+                    // and clamp the final wheel step to the exact remaining pixels.
+                    if wheel_delta < 0.0 {
+                        let mut rc = WinRect { left: 0, top: 0, right: 0, bottom: 0 };
+                        if GetClientRect(hwnd, &mut rc) != 0 {
+                            let client_h = rc.bottom - rc.top;
+                            if let Some(obs_cb) = geo.collapse_bottom {
+                                let now = now_ms();
+                                let last_obs = LAST_OBSERVED_COLLAPSE_BOTTOM.load(Ordering::Acquire);
+                                let last_ms = PENDING_OUTER_SCROLL_MS.load(Ordering::Acquire);
+                                let mut pending = if obs_cb != last_obs
+                                    || now.saturating_sub(last_ms) > PENDING_OUTER_SCROLL_TTL_MS
+                                {
+                                    LAST_OBSERVED_COLLAPSE_BOTTOM.store(obs_cb, Ordering::Release);
+                                    PENDING_OUTER_SCROLL_PX.store(0, Ordering::Release);
+                                    0
+                                } else {
+                                    PENDING_OUTER_SCROLL_PX.load(Ordering::Acquire)
+                                };
+                                let remaining_px = (obs_cb - pending) - client_h;
+                                if remaining_px > 0 {
+                                    let step_px = ((-wheel_delta) / 120.0 * WHEEL_PX_PER_NOTCH)
+                                        .round() as i32;
+                                    let send_px = step_px.min(remaining_px).max(1);
+                                    pending = pending.saturating_add(send_px);
+                                    PENDING_OUTER_SCROLL_PX.store(pending, Ordering::Release);
+                                    PENDING_OUTER_SCROLL_MS.store(now, Ordering::Release);
+                                    let clamped_units = -((send_px as f32)
+                                        * (120.0 / WHEEL_PX_PER_NOTCH))
+                                        .round()
+                                        .clamp(1.0, 32767.0) as i16;
+                                    let clamped_wparam =
+                                        ((clamped_units as u16 as usize) << 16) | (wparam & 0xFFFF);
+                                    return if orig != 0 {
+                                        CallWindowProcW(orig, hwnd, msg, clamped_wparam, lparam)
+                                    } else {
+                                        0
+                                    };
+                                }
+                            }
+                        }
+                    } else if wheel_delta > 0.0 {
+                        PENDING_OUTER_SCROLL_PX.store(0, Ordering::Release);
+                    }
+                    let max_scroll = PLUGINS_EST_MAX_SCROLL_PX.load(Ordering::Acquire).max(1) as f32;
+                    let cur_ratio = (PLUGINS_SCROLL_RATIO_MILLI.load(Ordering::Acquire) as f32 / 1000.0).clamp(0.0, 1.0);
+                    let at_top_going_up = wheel_delta > 0.0 && cur_ratio <= 0.0005;
+                    let at_bot_going_down = wheel_delta < 0.0 && cur_ratio >= 0.9995;
+                    if !at_top_going_up && !at_bot_going_down {
+                        let dy_px = -(wheel_delta / 120.0) * WHEEL_PX_PER_NOTCH;
+                        let next_ratio = (cur_ratio + dy_px / max_scroll).clamp(0.0, 1.0);
+                        PLUGINS_SCROLL_RATIO_MILLI.store((next_ratio * 1000.0).round() as u32, Ordering::Release);
+                        PLUGINS_SCROLL_SEGMENT.store(((next_ratio * 7.0).round() as u8).min(7), Ordering::Release);
+                        notify_redraw();
+                        return 0;
+                    }
+                }
+            }
+        }
+    }
+
     let search_focused = PLUGIN_SEARCH_FOCUSED.load(Ordering::Acquire);
     let mcp_focused = MCP_PHRASE_FOCUSED.load(Ordering::Acquire);
     let scope_focused = MCP_SCOPE_INPUT_FOCUSED.load(Ordering::Acquire);
@@ -450,7 +693,10 @@ pub(super) fn ensure_search_wndproc_installed() -> usize {
     unsafe {
         let mut hwnd = GetActiveWindow();
         if hwnd.is_null() {
-            hwnd = GetForegroundWindow();
+            let last = crate::embedded::ui_accesskit::last_hwnd();
+            if last != 0 {
+                hwnd = last as *mut std::ffi::c_void;
+            }
         }
         if hwnd.is_null() {
             return 0;

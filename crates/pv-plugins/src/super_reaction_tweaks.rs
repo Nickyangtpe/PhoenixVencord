@@ -12,7 +12,7 @@ use serde_json::Value;
 static SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "disableSuperReactions",
-        description: "Strip super reaction burst metadata from incoming messages/reactions",
+        description: "Disable animated super reaction burst effects",
         default: SettingValue::Bool(true),
     },
     SettingDef {
@@ -35,7 +35,7 @@ static SETTINGS: &[SettingDef] = &[
 static META: PluginMeta = PluginMeta {
     id: "superReactionTweaks",
     name: "SuperReactionTweaks",
-    description: "Customize super reaction animations, limits, and burst effects",
+    description: "Customize super reaction animations and limits",
     vencord_source: "../Vencord/src/plugins/superReactionTweaks/index.ts",
     required: false,
     settings: SETTINGS,

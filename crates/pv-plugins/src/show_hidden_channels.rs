@@ -16,14 +16,14 @@ const VIEW_CHANNEL_BIT: u64 = 1 << 10;
 
 static SETTINGS: &[SettingDef] = &[SettingDef {
     key: "showInReady",
-    description: "Strip VIEW_CHANNEL deny overwrites in READY and GUILD_CREATE",
+    description: "Show hidden channels in the server channel list",
     default: SettingValue::Bool(true),
 }];
 
 static META: PluginMeta = PluginMeta {
     id: "showHiddenChannels",
     name: "ShowHiddenChannels",
-    description: "Show channels that are hidden by role/member permission overwrites",
+    description: "Show channels that are normally hidden from your role",
     vencord_source: "../Vencord/src/plugins/showHiddenChannels/index.ts",
     required: false,
     settings: SETTINGS,

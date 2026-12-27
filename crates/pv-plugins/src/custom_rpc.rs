@@ -62,12 +62,12 @@ static SETTINGS: &[SettingDef] = &[
     },
     SettingDef {
         key: "startTime",
-        description: "Custom start timestamp (epoch ms) when timestampMode=custom",
+        description: "Custom start time (in milliseconds) when using custom timestamp",
         default: SettingValue::Integer(0),
     },
     SettingDef {
         key: "endTime",
-        description: "Custom end timestamp (epoch ms) when timestampMode=custom",
+        description: "Custom end time (in milliseconds) when using custom timestamp",
         default: SettingValue::Integer(0),
     },
     SettingDef {

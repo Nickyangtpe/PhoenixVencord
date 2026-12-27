@@ -156,6 +156,19 @@ static ML_HIST_SELECTED_MSG_ID: Mutex<Option<String>> = Mutex::new(None);
 static ML_HIST_VER_IDX: AtomicUsize = AtomicUsize::new(0);
 static FILTER_DROPDOWN_OPEN: AtomicBool = AtomicBool::new(false);
 static TAG_DROPDOWN_OPEN: AtomicBool = AtomicBool::new(false);
+pub(super) static PLUGINS_LIST_EXPANDED: AtomicBool = AtomicBool::new(false);
+pub(super) static PLUGINS_SHOW_SCROLLBAR: AtomicBool = AtomicBool::new(false);
+pub(super) static SHOW_PLUGIN_TAGS: AtomicBool = AtomicBool::new(false);
+pub(super) static SHOW_VERIFIED_BADGES: AtomicBool = AtomicBool::new(false);
+pub(super) static PLUGINS_SCROLL_TOP_NONCE: AtomicUsize = AtomicUsize::new(0);
+pub(super) static PLUGINS_SCROLL_SEGMENT: AtomicU8 = AtomicU8::new(0);
+pub(super) static PLUGINS_SCROLL_RATIO_MILLI: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+pub(super) static PLUGINS_EST_MAX_SCROLL_PX: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(360);
+pub(super) static PLUGINS_SYNTH_WHEEL_IGNORE: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(0);
+pub(super) static PLUGINS_SB_DRAGGING: AtomicBool = AtomicBool::new(false);
 static LANG_DROPDOWN_OPEN: AtomicBool = AtomicBool::new(false);
 pub(super) static THEME_SUBTAB: AtomicU8 = AtomicU8::new(0); // 0 = Local, 1 = Online
 static RESTART_REQUIRED: AtomicBool = AtomicBool::new(false);
@@ -188,6 +201,11 @@ pub(super) fn reset_view_state() {
     VENCORD_SUBVIEW.store(0, Ordering::Release);
     FILTER_DROPDOWN_OPEN.store(false, Ordering::Release);
     TAG_DROPDOWN_OPEN.store(false, Ordering::Release);
+    PLUGINS_LIST_EXPANDED.store(false, Ordering::Release);
+    PLUGINS_SHOW_SCROLLBAR.store(false, Ordering::Release);
+    PLUGINS_SCROLL_SEGMENT.store(0, Ordering::Release);
+    PLUGINS_SCROLL_RATIO_MILLI.store(0, Ordering::Release);
+    PLUGINS_SB_DRAGGING.store(false, Ordering::Release);
     PLUGIN_FILTER.store(0, Ordering::Release);
     PLUGIN_TAG_FILTER.store(0, Ordering::Release);
     ML_LOG_FILTER.store(0, Ordering::Release);
@@ -651,7 +669,19 @@ pub unsafe fn build_page(b: &Builders, page: VencordPage) -> AnySlot {
     root_st.background = Some(BG_SURFACE);
     root_st.scroll_y = true;
     root_st.clip = true;
-    let page_content = b.div_scroll_box("pv_settings_page_scroll", &root_st, vec![page_inner]);
+    let is_plugins_grid =
+        page == VencordPage::Plugins && current_plugins_subview() == PluginsSubView::Grid;
+    let scroll_id = if is_plugins_grid {
+        match PLUGINS_SCROLL_TOP_NONCE.load(Ordering::Acquire) % 4 {
+            0 => "pv_settings_page_scroll_0",
+            1 => "pv_settings_page_scroll_1",
+            2 => "pv_settings_page_scroll_2",
+            _ => "pv_settings_page_scroll_3",
+        }
+    } else {
+        "pv_settings_page_scroll"
+    };
+    let page_content = b.div_scroll_box(scroll_id, &root_st, vec![page_inner]);
 
     let overlay = if super::overlay_host::is_installed() {
         // Global `layer_host_render` renders `modal::build_modal_layer` on top of the
@@ -671,6 +701,9 @@ pub unsafe fn build_page(b: &Builders, page: VencordPage) -> AnySlot {
         })
     };
 
+    if is_plugins_grid {
+        ensure_search_wndproc_installed();
+    }
     if let Some(modal_overlay) = overlay {
         let mut stack_st = Style::column();
         stack_st.width = Some(Length::Fraction(1.0));

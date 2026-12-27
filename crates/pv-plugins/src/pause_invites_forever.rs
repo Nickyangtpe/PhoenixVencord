@@ -17,7 +17,7 @@ use serde_json::Value;
 
 static SETTINGS: &[SettingDef] = &[SettingDef {
     key: "keepPaused",
-    description: "Ensure INVITES_DISABLED stays present when patching guild features",
+    description: "Keep server invites paused even when other server settings change",
     default: SettingValue::Bool(false),
 }];
 

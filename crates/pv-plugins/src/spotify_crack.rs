@@ -25,7 +25,7 @@ static SETTINGS: &[SettingDef] = &[
     },
     SettingDef {
         key: "keepSpotifyActivityOnIdle",
-        description: "Keep Spotify activity visible by clearing idle/afk on op 3",
+        description: "Keep your Spotify listening status visible even when idle",
         default: SettingValue::Bool(false),
     },
 ];

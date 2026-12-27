@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 
 static SETTINGS: &[SettingDef] = &[SettingDef {
     key: "nitroFirst",
-    description: "Prefer real Nitro theme_colors if already present",
+    description: "Keep the user's real Nitro profile colors if they have them",
     default: SettingValue::Bool(true),
 }];
 

@@ -360,6 +360,10 @@ pub fn is_installed() -> bool {
             || ADAPTER_NEW_TRAMP.load(Ordering::Acquire) != 0)
 }
 
+pub fn last_hwnd() -> usize {
+    LAST_HWND.load(Ordering::Acquire)
+}
+
 pub fn has_action_handler() -> bool {
     if let Ok(s) = state().read() {
         s.action_data != 0 && s.action_vtable != 0

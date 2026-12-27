@@ -24,6 +24,7 @@ mod http_poll;
 mod crash_diag;
 mod gateway_hooks;
 mod http_send;
+mod isolated_singleton;
 mod no_activate;
 
 pub(crate) use crash_diag::{install_crash_diagnostics, process_memory_bytes, ExceptionPointers};
@@ -1122,6 +1123,7 @@ fn early_install(mode: &str) -> Result<(), String> {
     if std::env::var_os("PV_NO_ACTIVATE").is_some() {
         no_activate::install_iat_hooks(base);
     }
+    isolated_singleton::install_if_isolated(base);
     let prof = build::detect_and_latch(base)?;
     early_log(format!("detected Phoenix build {}", prof.build.as_str()));
     pv_log!(

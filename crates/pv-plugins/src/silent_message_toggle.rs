@@ -16,16 +16,23 @@ use serde_json::Value;
 
 const SUPPRESS_NOTIFICATIONS: u64 = 1 << 12; // 4096
 
-static SETTINGS: &[SettingDef] = &[SettingDef {
-    key: "autoDisable",
-    description: "Automatically disable silent mode after sending one message",
-    default: SettingValue::Bool(false),
-}];
+static SETTINGS: &[SettingDef] = &[
+    SettingDef {
+        key: "enabled",
+        description: "Send messages silently (toggled by chat bar button)",
+        default: SettingValue::Bool(true),
+    },
+    SettingDef {
+        key: "autoDisable",
+        description: "Automatically disable silent mode after sending one message",
+        default: SettingValue::Bool(false),
+    },
+];
 
 static META: PluginMeta = PluginMeta {
     id: "silentMessageToggle",
     name: "SilentMessageToggle",
-    description: "Send messages silently without notifying recipients (flags |= 4096)",
+    description: "Send messages silently without triggering notifications",
     vencord_source: "../Vencord/src/plugins/silentMessageToggle/index.tsx",
     required: false,
     settings: SETTINGS,
@@ -58,6 +65,10 @@ impl Plugin for SilentMessageToggle {
         };
 
         if !route_matches("/channels/*/messages", route) {
+            return Verdict::Pass;
+        }
+
+        if !host.get_bool("enabled", true) {
             return Verdict::Pass;
         }
 
@@ -114,5 +125,29 @@ mod tests {
         );
         assert_eq!(out, ChainOutcome::Changed);
         assert_eq!(body.unwrap()["flags"], 4096);
+    }
+
+    #[test]
+    fn disabled_toggle_passes_through() {
+        let mut cfg = Config::default();
+        cfg.set_enabled("silentMessageToggle", true);
+        cfg.set_setting(
+            "silentMessageToggle",
+            "enabled",
+            SettingValue::Bool(false),
+        );
+        let mut host = HostState::new(cfg);
+        let chain = Chain::new(vec![Box::new(SilentMessageToggle)]);
+
+        let mut body = Some(json!({ "content": "hey" }));
+        let out = chain.run_rest_request(
+            &mut host,
+            HttpMethod::Post,
+            "/channels/123/messages",
+            None,
+            &mut body,
+        );
+        assert_eq!(out, ChainOutcome::Pass);
+        assert!(body.unwrap().get("flags").is_none());
     }
 }

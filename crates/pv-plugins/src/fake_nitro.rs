@@ -13,7 +13,7 @@ use serde_json::Value;
 static SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "enableEmojiBypass",
-        description: "Allow sending fake emojis as CDN links",
+        description: "Send custom emojis from other servers as image links",
         default: SettingValue::Bool(true),
     },
     SettingDef {
@@ -23,7 +23,7 @@ static SETTINGS: &[SettingDef] = &[
     },
     SettingDef {
         key: "enableStickerBypass",
-        description: "Allow sending fake stickers as CDN links",
+        description: "Send custom stickers as image links",
         default: SettingValue::Bool(true),
     },
     SettingDef {
@@ -33,7 +33,7 @@ static SETTINGS: &[SettingDef] = &[
     },
     SettingDef {
         key: "transformEmojis",
-        description: "Convert <:name:id> and <a:name:id> in outgoing messages into CDN emoji links",
+        description: "Automatically turn custom emoji codes into image links when sending",
         default: SettingValue::Bool(true),
     },
     SettingDef {
@@ -53,7 +53,7 @@ static SETTINGS: &[SettingDef] = &[
     },
     SettingDef {
         key: "unlockClientThemes",
-        description: "Set user.premium_type = 2 on READY to unlock client-side Nitro themes",
+        description: "Unlock local Nitro client themes",
         default: SettingValue::Bool(true),
     },
 ];
@@ -61,7 +61,7 @@ static SETTINGS: &[SettingDef] = &[
 static META: PluginMeta = PluginMeta {
     id: "fakeNitro",
     name: "FakeNitro",
-    description: "Send custom emojis as CDN links and unlock client-side Nitro themes",
+    description: "Send custom emojis & stickers without Nitro and unlock local Nitro themes",
     vencord_source: "../Vencord/src/plugins/fakeNitro/index.tsx",
     required: false,
     settings: SETTINGS,
