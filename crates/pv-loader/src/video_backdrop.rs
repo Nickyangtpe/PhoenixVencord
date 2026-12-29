@@ -884,6 +884,7 @@ fn apply_video_effects_inplace(
     cfg: VideoEffectConfig,
     pb: &VideoPlaybackState,
     blur_tmp: &mut Vec<u8>,
+    bloom_tmp: &mut Vec<u8>,
     vig_x: &mut Vec<u32>,
     vig_y: &mut Vec<u32>,
 ) {
@@ -909,13 +910,14 @@ fn apply_video_effects_inplace(
     if radius > 0 && cfg.blur_mode != 3 {
         blur_tmp.resize(buf.len(), 0);
         if cfg.blur_mode == 2 {
-            // Soft Bloom on live video: fast 2-pass blur blended 45% over sharp frame
-            let sharp = buf.to_vec();
+            // Soft Bloom on live video: reuse scratch buffer to avoid per-frame 1MB+ allocs
+            bloom_tmp.clear();
+            bloom_tmp.extend_from_slice(buf);
             crate::backdrop::box_blur_h(buf, blur_tmp, w, h, radius);
             crate::backdrop::box_blur_v(blur_tmp, buf, w, h, radius);
             crate::backdrop::box_blur_h(buf, blur_tmp, w, h, radius);
             crate::backdrop::box_blur_v(blur_tmp, buf, w, h, radius);
-            for (d, s) in buf.chunks_exact_mut(4).zip(sharp.chunks_exact(4)) {
+            for (d, s) in buf.chunks_exact_mut(4).zip(bloom_tmp.chunks_exact(4)) {
                 d[0] = ((s[0] as u16 * 140 + d[0] as u16 * 116) >> 8).min(255) as u8;
                 d[1] = ((s[1] as u16 * 140 + d[1] as u16 * 116) >> 8).min(255) as u8;
                 d[2] = ((s[2] as u16 * 140 + d[2] as u16 * 116) >> 8).min(255) as u8;
@@ -1029,6 +1031,7 @@ pub(crate) fn apply_video_effects(
 ) -> Vec<u8> {
     let mut out = frame.bgra.clone();
     let mut tmp = Vec::new();
+    let mut bloom = Vec::new();
     let mut vx = Vec::new();
     let mut vy = Vec::new();
     apply_video_effects_inplace(
@@ -1038,6 +1041,7 @@ pub(crate) fn apply_video_effects(
         VideoEffectConfig::from_backdrop(cfg),
         pb,
         &mut tmp,
+        &mut bloom,
         &mut vx,
         &mut vy,
     );
@@ -1264,6 +1268,7 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
         // Reusable scratch buffers: zero per-frame 1MB+ heap allocations.
         let mut frame_buf: Vec<u8> = Vec::new();
         let mut blur_tmp: Vec<u8> = Vec::new();
+        let mut bloom_tmp: Vec<u8> = Vec::new();
         let mut vig_x: Vec<u32> = Vec::new();
         let mut vig_y: Vec<u32> = Vec::new();
         let mut x_offsets: Vec<usize> = Vec::new();
@@ -1472,6 +1477,7 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                         fx_cfg,
                         &pb,
                         &mut blur_tmp,
+                        &mut bloom_tmp,
                         &mut vig_x,
                         &mut vig_y,
                     );

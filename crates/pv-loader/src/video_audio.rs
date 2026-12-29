@@ -499,6 +499,20 @@ fn audio_worker(gen_id: u64, src_path: PathBuf) {
         let wave_out_set_vol: unsafe extern "system" fn(usize, u32) -> u32 =
             std::mem::transmute(GetProcAddress(winmm, b"waveOutSetVolume\0".as_ptr()));
 
+        // Raise audio worker priority slightly so UI redraw spikes do not
+        // starve PCM decoding and cause audible WinMM underrun crackling.
+        let k32 = LoadLibraryW(crate::backdrop::wide_z("kernel32.dll").as_ptr());
+        if !k32.is_null() {
+            let get_cur = GetProcAddress(k32, b"GetCurrentThread\0".as_ptr());
+            let set_prio = GetProcAddress(k32, b"SetThreadPriority\0".as_ptr());
+            if !get_cur.is_null() && !set_prio.is_null() {
+                let get_cur_fn: unsafe extern "system" fn() -> usize = std::mem::transmute(get_cur);
+                let set_prio_fn: unsafe extern "system" fn(usize, i32) -> i32 =
+                    std::mem::transmute(set_prio);
+                let _ = set_prio_fn(get_cur_fn(), 1); // THREAD_PRIORITY_ABOVE_NORMAL
+            }
+        }
+
         if mf_startup(MF_VERSION, MFSTARTUP_LITE) < 0 {
             return;
         }
@@ -580,7 +594,9 @@ fn audio_worker(gen_id: u64, src_path: PathBuf) {
 
         let mut h_wave_out: usize = 0;
         let mut wave_opened = false;
-        const RING_SLOTS: usize = 4;
+        // Larger ring buffer (16 slots x ~40ms = ~640ms cushion) prevents harsh
+        // WinMM underrun crackling/buzzing during heavy UI redraws or blur switches.
+        const RING_SLOTS: usize = 16;
         let mut ring_bufs: [Vec<u8>; RING_SLOTS] = std::array::from_fn(|_| Vec::new());
         let mut ring_hdrs: [WaveHdr; RING_SLOTS] = std::array::from_fn(|_| WaveHdr {
             lp_data: std::ptr::null_mut(),
@@ -593,6 +609,8 @@ fn audio_worker(gen_id: u64, src_path: PathBuf) {
             reserved: 0,
         });
         let mut ring_idx: usize = 0;
+        let mut need_fade_in = true;
+        let fade_frames = ((sample_rate as usize) / 125).max(1); // ~8ms linear fade-in
 
         let set_pos: unsafe extern "system" fn(*mut c_void, *const Guid, *const PropVariant) -> i32 =
             std::mem::transmute(*com_vtbl(reader).add(8));
@@ -609,6 +627,9 @@ fn audio_worker(gen_id: u64, src_path: PathBuf) {
         let mut was_muted = true;
         let mut seen_sync_seq = VIDEO_SYNC_SEQ.load(Ordering::Acquire);
         let mut last_audio_ts: i64 = 0;
+        let mut pending_pcm: Vec<u8> = Vec::new();
+        let chunk_bytes = ((sample_rate as usize) / 25 * (block_align as usize))
+            .max((block_align as usize) * 256);
 
         while AUDIO_GEN.load(Ordering::Acquire) == gen_id {
             let (_pause_vid, mute_audio) =
@@ -617,6 +638,8 @@ fn audio_worker(gen_id: u64, src_path: PathBuf) {
             if mute_audio {
                 if !was_muted {
                     was_muted = true;
+                    need_fade_in = true;
+                    pending_pcm.clear();
                     if wave_opened {
                         let _ = wave_out_reset(h_wave_out);
                     }
@@ -645,8 +668,14 @@ fn audio_worker(gen_id: u64, src_path: PathBuf) {
 
             let cur_sync_seq = VIDEO_SYNC_SEQ.load(Ordering::Acquire);
             let video_pts = VIDEO_PTS_100NS.load(Ordering::Acquire);
-            if was_muted || cur_sync_seq != seen_sync_seq || (video_pts - last_audio_ts).abs() > 3_500_000 {
+            let drift = (video_pts - last_audio_ts).abs();
+            // Only hard-reset on explicit loop/seek or severe (>1.5s) drift.
+            // Transient stalls during UI changes must NEVER call `waveOutReset`
+            // mid-waveform because aborting in-flight buffers causes crash-like crackling.
+            if was_muted || cur_sync_seq != seen_sync_seq || drift > 15_000_000 {
                 was_muted = false;
+                need_fade_in = true;
+                pending_pcm.clear();
                 seen_sync_seq = cur_sync_seq;
                 if wave_opened {
                     let _ = wave_out_reset(h_wave_out);
@@ -661,9 +690,15 @@ fn audio_worker(gen_id: u64, src_path: PathBuf) {
                 };
                 let _ = set_pos(reader, &GUID_NULL, &pv);
                 last_audio_ts = video_pts;
-            } else if last_audio_ts - video_pts > 1_200_000 {
-                // Audio is ahead of video by >120ms: wait briefly so they stay in sync.
-                std::thread::sleep(Duration::from_millis(20));
+            }
+
+            let queued_count = ring_hdrs
+                .iter()
+                .filter(|h| (h.dw_flags & WHDR_DONE) == 0)
+                .count();
+            // Only throttle gently when audio is well ahead AND a healthy buffer cushion is queued.
+            if last_audio_ts - video_pts > 4_000_000 && queued_count >= 6 {
+                std::thread::sleep(Duration::from_millis(12));
                 continue;
             }
 
@@ -676,7 +711,7 @@ fn audio_worker(gen_id: u64, src_path: PathBuf) {
                 if m_now {
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(10));
+                std::thread::sleep(Duration::from_millis(6));
             }
             if AUDIO_GEN.load(Ordering::Acquire) != gen_id {
                 break;
@@ -688,96 +723,135 @@ fn audio_worker(gen_id: u64, src_path: PathBuf) {
                 let _ = wave_out_unprep(h_wave_out, hdr, std::mem::size_of::<WaveHdr>() as u32);
             }
 
-            let mut stream_idx: u32 = 0;
-            let mut flags: u32 = 0;
-            let mut ts: i64 = 0;
-            let mut sample: *mut c_void = std::ptr::null_mut();
-            let hr = read_sample(
-                reader,
-                MF_SOURCE_READER_FIRST_AUDIO_STREAM,
-                0,
-                &mut stream_idx,
-                &mut flags,
-                &mut ts,
-                &mut sample,
-            );
-            if hr < 0 {
-                if !sample.is_null() {
-                    com_release(sample);
-                }
-                std::thread::sleep(Duration::from_millis(30));
-                continue;
-            }
-            if (flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0 {
-                if !sample.is_null() {
-                    com_release(sample);
-                }
-                let pv = PropVariant {
-                    vt: VT_I8,
-                    w1: 0,
-                    w2: 0,
-                    w3: 0,
-                    val: 0,
-                    pad: 0,
-                };
-                let _ = set_pos(reader, &GUID_NULL, &pv);
-                continue;
-            }
-            if !sample.is_null() {
-                let mut media_buf: *mut c_void = std::ptr::null_mut();
-                let to_buf: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
-                    std::mem::transmute(*com_vtbl(sample).add(41));
-                if to_buf(sample, &mut media_buf) >= 0 && !media_buf.is_null() {
-                    let lock_fn: unsafe extern "system" fn(
-                        *mut c_void,
-                        *mut *mut u8,
-                        *mut u32,
-                        *mut u32,
-                    ) -> i32 = std::mem::transmute(*com_vtbl(media_buf).add(3));
-                    let unlock_fn: unsafe extern "system" fn(*mut c_void) -> i32 =
-                        std::mem::transmute(*com_vtbl(media_buf).add(4));
-                    let mut ptr: *mut u8 = std::ptr::null_mut();
-                    let mut max_len: u32 = 0;
-                    let mut cur_len: u32 = 0;
-                    if lock_fn(media_buf, &mut ptr, &mut max_len, &mut cur_len) >= 0
-                        && !ptr.is_null()
-                        && cur_len > 0
-                    {
-                        let buf = &mut ring_bufs[ring_idx];
-                        buf.clear();
-                        buf.extend_from_slice(std::slice::from_raw_parts(ptr, cur_len as usize));
-                        let _ = unlock_fn(media_buf);
-                        last_audio_ts = ts;
-
-                        if bits_per_sample == 16 && vol_pct < 100 {
-                            let gain = (vol_pct as i32) * 256 / 100;
-                            for chunk in buf.chunks_exact_mut(2) {
-                                let s = i16::from_le_bytes([chunk[0], chunk[1]]) as i32;
-                                let scaled = ((s * gain) >> 8).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-                                let bytes = scaled.to_le_bytes();
-                                chunk[0] = bytes[0];
-                                chunk[1] = bytes[1];
-                            }
-                        }
-
-                        hdr.lp_data = buf.as_mut_ptr();
-                        hdr.dw_buffer_length = buf.len() as u32;
-                        hdr.dw_flags = 0;
-                        if wave_out_prep(h_wave_out, hdr, std::mem::size_of::<WaveHdr>() as u32) == 0
-                        {
-                            let _ = wave_out_write(
-                                h_wave_out,
-                                hdr,
-                                std::mem::size_of::<WaveHdr>() as u32,
-                            );
-                            ring_idx = (ring_idx + 1) % RING_SLOTS;
-                        }
-                    } else {
-                        let _ = unlock_fn(media_buf);
+            while pending_pcm.len() < chunk_bytes && AUDIO_GEN.load(Ordering::Acquire) == gen_id {
+                let mut stream_idx: u32 = 0;
+                let mut flags: u32 = 0;
+                let mut ts: i64 = 0;
+                let mut sample: *mut c_void = std::ptr::null_mut();
+                let hr = read_sample(
+                    reader,
+                    MF_SOURCE_READER_FIRST_AUDIO_STREAM,
+                    0,
+                    &mut stream_idx,
+                    &mut flags,
+                    &mut ts,
+                    &mut sample,
+                );
+                if hr < 0 {
+                    if !sample.is_null() {
+                        com_release(sample);
                     }
-                    com_release(media_buf);
+                    std::thread::sleep(Duration::from_millis(20));
+                    break;
                 }
-                com_release(sample);
+                if (flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0 {
+                    if !sample.is_null() {
+                        com_release(sample);
+                    }
+                    let pv = PropVariant {
+                        vt: VT_I8,
+                        w1: 0,
+                        w2: 0,
+                        w3: 0,
+                        val: 0,
+                        pad: 0,
+                    };
+                    let _ = set_pos(reader, &GUID_NULL, &pv);
+                    need_fade_in = true;
+                    break;
+                }
+                if !sample.is_null() {
+                    let mut media_buf: *mut c_void = std::ptr::null_mut();
+                    let to_buf: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
+                        std::mem::transmute(*com_vtbl(sample).add(41));
+                    if to_buf(sample, &mut media_buf) >= 0 && !media_buf.is_null() {
+                        let lock_fn: unsafe extern "system" fn(
+                            *mut c_void,
+                            *mut *mut u8,
+                            *mut u32,
+                            *mut u32,
+                        ) -> i32 = std::mem::transmute(*com_vtbl(media_buf).add(3));
+                        let unlock_fn: unsafe extern "system" fn(*mut c_void) -> i32 =
+                            std::mem::transmute(*com_vtbl(media_buf).add(4));
+                        let mut ptr: *mut u8 = std::ptr::null_mut();
+                        let mut max_len: u32 = 0;
+                        let mut cur_len: u32 = 0;
+                        if lock_fn(media_buf, &mut ptr, &mut max_len, &mut cur_len) >= 0
+                            && !ptr.is_null()
+                            && cur_len > 0
+                        {
+                            pending_pcm.extend_from_slice(std::slice::from_raw_parts(
+                                ptr,
+                                cur_len as usize,
+                            ));
+                            let _ = unlock_fn(media_buf);
+                            last_audio_ts = ts;
+                        } else {
+                            let _ = unlock_fn(media_buf);
+                        }
+                        com_release(media_buf);
+                    }
+                    com_release(sample);
+                }
+            }
+
+            if pending_pcm.is_empty() {
+                continue;
+            }
+            let take_len = pending_pcm.len().min(chunk_bytes);
+            let ba = (block_align as usize).max(1);
+            let take_aligned = (take_len / ba) * ba;
+            if take_aligned == 0 {
+                continue;
+            }
+            let buf = &mut ring_bufs[ring_idx];
+            buf.clear();
+            buf.extend_from_slice(&pending_pcm[..take_aligned]);
+            pending_pcm.drain(..take_aligned);
+
+            if bits_per_sample == 16 {
+                let gain = if vol_pct < 100 {
+                    (vol_pct as i32) * 256 / 100
+                } else {
+                    256
+                };
+                let ch = (channels as usize).max(1);
+                let frames = buf.len() / (ch * 2);
+                for frame in 0..frames {
+                    let env = if need_fade_in && frame < fade_frames {
+                        ((frame as i32 + 1) * 256) / (fade_frames as i32)
+                    } else {
+                        256
+                    };
+                    let eff_gain = (gain * env) >> 8;
+                    if eff_gain == 256 {
+                        continue;
+                    }
+                    let base = frame * ch * 2;
+                    for c in 0..ch {
+                        let off = base + c * 2;
+                        let s = i16::from_le_bytes([buf[off], buf[off + 1]]) as i32;
+                        let scaled = ((s * eff_gain) >> 8)
+                            .clamp(i16::MIN as i32, i16::MAX as i32)
+                            as i16;
+                        let bytes = scaled.to_le_bytes();
+                        buf[off] = bytes[0];
+                        buf[off + 1] = bytes[1];
+                    }
+                }
+                need_fade_in = false;
+            }
+
+            hdr.lp_data = buf.as_mut_ptr();
+            hdr.dw_buffer_length = buf.len() as u32;
+            hdr.dw_flags = 0;
+            if wave_out_prep(h_wave_out, hdr, std::mem::size_of::<WaveHdr>() as u32) == 0 {
+                let _ = wave_out_write(
+                    h_wave_out,
+                    hdr,
+                    std::mem::size_of::<WaveHdr>() as u32,
+                );
+                ring_idx = (ring_idx + 1) % RING_SLOTS;
             }
         }
 
