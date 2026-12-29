@@ -8,7 +8,7 @@
 // ---------------------------------------------------------------------------
 // Top-level navigation & general controls (100..=239)
 // ---------------------------------------------------------------------------
-pub const KEY_TAB_BASE: u64 = 100; // + 1..=9
+pub const KEY_TAB_BASE: u64 = 100; // + 1..=12 (1..=9 core + 10..=12 Appearance split pages)
 pub const KEY_QUICK_LOG: u64 = 200;
 pub const KEY_QUICK_WIN32_UI: u64 = 201;
 pub const KEY_QUICK_ANALYTICS: u64 = 202;
@@ -41,6 +41,7 @@ pub const KEY_BACKUP_IMPORT: u64 = 228;
 pub const KEY_PLUGIN_SEARCH_FOCUS: u64 = 229;
 pub const KEY_PLUGIN_SEARCH_CLEAR: u64 = 230;
 pub const KEY_SIDEBAR_CAT_BASE: u64 = 231; // + 0..=1 (Appearance, Other)
+pub const KEY_RELOAD_QUICKCSS: u64 = 232;
 pub const KEY_FILTER_TAGS_TOGGLE: u64 = 233;
 pub const KEY_FILTER_TAG_BASE: u64 = 234; // + 0..=4 (All, HasSettings, Required, Optional, Modified)
 
@@ -123,7 +124,9 @@ pub const KEY_NOTIF_TEST_SEND: u64 = 299;
 // ---------------------------------------------------------------------------
 // Indexed ranges (disjoint; modal.rs reserves 500..=582)
 // ---------------------------------------------------------------------------
-pub const KEY_THEME_PRESET_BASE: u64 = 300; // + idx (4 presets)
+pub const KEY_THEME_PRESET_BASE: u64 = 300; // + idx (5 base theme presets)
+pub const KEY_THEME_ACCENT_BASE: u64 = 310; // + idx (6 accent swatches)
+pub const KEY_THEME_CLEAR_ACCENT: u64 = 320;
 pub const KEY_THEME_FILE_BASE: u64 = 600; // + idx in list_local_themes()
 pub const KEY_MCP_APPROVE_BASE: u64 = 700; // + idx (max 50)
 pub const KEY_MCP_DENY_BASE: u64 = 760; // + idx (max 50)
@@ -185,6 +188,94 @@ pub const KEY_PLUGINS_SHOW_VERIFIED_TOGGLE: u64 = 6881;
 pub const KEY_PLUGINS_SCROLL_TOP: u64 = 6882;
 pub const KEY_PLUGINS_SCROLLBAR_STEP_BASE: u64 = 6883; // + 0..=7 (8 segments)
 pub const KEY_PLUGINS_SHOW_TAGS_TOGGLE: u64 = 6891;
+pub const KEY_THEME_TARGET_BASE: u64 = 6900; // + 0..=7 (8 customizable color targets)
+pub const KEY_THEME_PICKER_SWATCH_BASE: u64 = 6910; // + 0..=11 (12 curated swatches)
+pub const KEY_THEME_HEX_FOCUS: u64 = 6925;
+pub const KEY_THEME_HEX_APPLY: u64 = 6926;
+pub const KEY_THEME_HEX_CLEAR: u64 = 6927;
+pub const KEY_THEME_RGB_DEC_BASE: u64 = 6930; // + 0..=2 (R, G, B)
+pub const KEY_THEME_RGB_INC_BASE: u64 = 6933; // + 0..=2 (R, G, B)
+pub const KEY_THEME_RGB_STEP_BASE: u64 = 6940; // + ch * 16 + seg (0..48 -> 6940..=6987)
+pub const KEY_THEME_PACK_EXPORT: u64 = 6988; // export current theme + backdrop to .pvtheme package
+pub const KEY_THEME_PACK_IMPORT: u64 = 6989; // import a .pvtheme / .pvtheme.zip package
+pub const KEY_THEME_PACK_NEW: u64 = 6990; // scaffold editable custom theme folder (manifest.json, theme.css, assets/)
+pub const KEY_THEME_PACK_EDIT_CSS: u64 = 6991; // open theme.css inside active custom theme workspace
+pub const KEY_THEME_PACK_BUILD: u64 = 6992; // export custom theme workspace folder into .pvtheme
+pub const KEY_THEME_PACK_UNPACK: u64 = 6993; // unpack .pvtheme archive into editable workspace folder
+// Theme subtabs & visual Studio builder controls (7000..=7099)
+pub const KEY_THEME_TAB_COLORS: u64 = 7000;
+pub const KEY_THEME_TAB_STUDIO: u64 = 7001;
+pub const KEY_THEME_STUDIO_DEC_BASE: u64 = 7010; // + 0..=15 (full CSS visual parameters)
+pub const KEY_THEME_STUDIO_INC_BASE: u64 = 7030; // + 0..=15
+pub const KEY_THEME_STUDIO_PRESET_BASE: u64 = 7050; // + 0..=7 (8 Studio presets)
+pub const KEY_THEME_STUDIO_ACCENT_BASE: u64 = 7060; // + 0..=7 (8 accent swatches)
+pub const KEY_THEME_STUDIO_TINT_BASE: u64 = 7070; // + 0..=7 (8 tint swatches)
+pub const KEY_THEME_STUDIO_PANEL_BASE: u64 = 7080; // + 0..=7 (8 user panel swatches)
+pub const KEY_THEME_STUDIO_OPEN_ASSETS: u64 = 7090;
+pub const KEY_THEME_STUDIO_APPLY_PREVIEW: u64 = 7091;
+pub const KEY_THEME_STUDIO_RESET: u64 = 7092;
+pub const KEY_THEME_STUDIO_BLUR_MODE_BASE: u64 = 7093; // + 0..=3 (Gaussian, Acrylic, Bloom, Off)
+// Studio media upload & video backdrop controls (7100..=7149)
+pub const KEY_THEME_STUDIO_UPLOAD_MEDIA: u64 = 7100;
+pub const KEY_THEME_STUDIO_CLEAR_MEDIA: u64 = 7101;
+pub const KEY_THEME_VIDEO_PLAY_PAUSE: u64 = 7102;
+pub const KEY_THEME_VIDEO_LOOP_BASE: u64 = 7103; // + 0..=2 (Loop, PingPong, Once)
+pub const KEY_THEME_VIDEO_SPEED_DEC: u64 = 7106;
+pub const KEY_THEME_VIDEO_SPEED_INC: u64 = 7107;
+pub const KEY_THEME_VIDEO_MIRROR: u64 = 7108;
+pub const KEY_THEME_VIDEO_GRAYSCALE: u64 = 7109;
+pub const KEY_THEME_VIDEO_VIGNETTE_DEC: u64 = 7110;
+pub const KEY_THEME_VIDEO_VIGNETTE_INC: u64 = 7111;
+pub const KEY_THEME_VIDEO_FPS_BASE: u64 = 7112;     // + 0..=7 (Auto, 15, 24, 30, 60, 120, 144, 240)
+pub const KEY_THEME_VIDEO_QUALITY_BASE: u64 = 7120; // + 0..=6 (270p, 360p, 540p, 720p, 1080p, 1440p, 2160p)
+pub const KEY_VIDEO_AUDIO_TOGGLE: u64 = 7127;
+pub const KEY_VIDEO_AUDIO_VOL_DEC: u64 = 7128;
+pub const KEY_VIDEO_AUDIO_VOL_INC: u64 = 7129;
+pub const KEY_VIDEO_VC_MODE_BASE: u64 = 7130;     // + 0..=2 (Keep, Mute, Pause)
+pub const KEY_VIDEO_OTHER_APP_BASE: u64 = 7133;   // + 0..=2 (Keep, Mute, Pause)
+pub const KEY_VIDEO_AUTOPAUSE_BASE: u64 = 7136;   // + 0..=2 (Never, Minimized, Unfocused)
+// Forced Nitro base themes & custom Nitro gradient (7150..=7249)
+pub const KEY_THEME_NITRO_PRESET_BASE: u64 = 7150; // + 0..=23 (24 Discord Nitro presets)
+pub const KEY_THEME_NITRO_CUSTOM_APPLY: u64 = 7180;
+pub const KEY_THEME_NITRO_CUSTOM_DARK_TOGGLE: u64 = 7181;
+pub const KEY_THEME_NITRO_CUSTOM_ANGLE_BASE: u64 = 7182; // + 0..=7 (8 angle presets)
+pub const KEY_THEME_NITRO_CUSTOM_INTENSITY_DEC: u64 = 7190;
+pub const KEY_THEME_NITRO_CUSTOM_INTENSITY_INC: u64 = 7191;
+pub const KEY_THEME_NITRO_CUSTOM_TARGET_C1: u64 = 7192;
+pub const KEY_THEME_NITRO_CUSTOM_TARGET_C2: u64 = 7193;
+pub const KEY_THEME_NITRO_CLEAR: u64 = 7194;
+// Target selector & auto-reset keys for Studio / Custom Nitro color picker (7250..=7349)
+pub const KEY_PALETTE_TARGET_BASE: u64 = 7250; // + 0..=4 (Studio Accent/Tint/Panel, Nitro C1/C2)
+pub const KEY_PALETTE_PANEL_AUTO: u64 = 7335;
+// Collapsible section headers for Themes & Studio pages (7350..=7369)
+pub const KEY_SECTION_NITRO_TOGGLE: u64 = 7350;
+pub const KEY_SECTION_NITRO_CUSTOM_TOGGLE: u64 = 7351;
+pub const KEY_SECTION_COLOR_PICKER_TOGGLE: u64 = 7352;
+pub const KEY_SECTION_STUDIO_MEDIA_TOGGLE: u64 = 7353;
+pub const KEY_SECTION_STUDIO_COLORS_TOGGLE: u64 = 7354;
+pub const KEY_SECTION_STUDIO_SLIDERS_TOGGLE: u64 = 7355;
+pub const KEY_SECTION_STUDIO_PACK_TOGGLE: u64 = 7356;
+pub const KEY_SECTION_VIDEO_VFX_TOGGLE: u64 = 7357;
+// Original-style swatch/RGB picker controls for Studio & Custom Nitro (7370..=7439)
+pub const KEY_COLOR_SWATCH_EXTRA_BASE: u64 = 7370; // + 0..=11
+pub const KEY_COLOR_RGB_DEC_EXTRA_BASE: u64 = 7385; // + 0..=2
+pub const KEY_COLOR_RGB_INC_EXTRA_BASE: u64 = 7388; // + 0..=2
+pub const KEY_COLOR_RGB_STEP_EXTRA_BASE: u64 = 7391; // + ch * 16 + seg (0..48 -> 7391..=7438)
+// Media Library & Performance Warning Modals (7440..=7599)
+pub const KEY_MEDIA_LIB_CLOSE: u64 = 7440;
+pub const KEY_MEDIA_LIB_IMPORT_NEW: u64 = 7441;
+pub const KEY_MEDIA_LIB_OPEN_PRESETS: u64 = 7442;
+pub const KEY_MEDIA_LIB_ITEM_BASE: u64 = 7450; // + 0..=99
+pub const KEY_PERF_WARN_CONTINUE: u64 = 7560;
+pub const KEY_PERF_WARN_CANCEL: u64 = 7561;
+pub const KEY_PERF_WARN_DONT_SHOW: u64 = 7562;
+// Studio project creation flow (7563..=7589)
+pub const KEY_THEME_STUDIO_PROJECT_ORIGINAL: u64 = 7563;
+pub const KEY_THEME_STUDIO_PROJECT_CSS: u64 = 7564;
+pub const KEY_THEME_STUDIO_PROJECT_CLOSE: u64 = 7565;
+pub const KEY_THEME_STUDIO_PROJECT_INSTALLED_BASE: u64 = 7570; // + 0..=19
+// Invisible modal click absorber (prevents click-through on non-button areas)
+pub const KEY_MODAL_ABSORB: u64 = 7590;
 
 #[cfg(test)]
 mod tests {
@@ -193,15 +284,17 @@ mod tests {
     #[test]
     fn key_ranges_do_not_overlap() {
         let ranges: &[(&str, u64, u64)] = &[
-            ("tab", KEY_TAB_BASE, KEY_TAB_BASE + 9),
+            ("tab", KEY_TAB_BASE, KEY_TAB_BASE + 12),
             ("general", KEY_QUICK_LOG, 239),
             ("mcp_single", KEY_MCP_TOGGLE_SERVER, 272),
             ("logging_single", KEY_LOG_OPEN_FOLDER, 279),
             ("ml_view_single", KEY_ML_VIEW_BACK, 286),
             ("notif_view_single", KEY_NOTIF_VIEW_BACK, 299),
-            ("theme_preset", KEY_THEME_PRESET_BASE, 399),
+            ("theme_presets", KEY_THEME_PRESET_BASE, KEY_THEME_PRESET_BASE + 9),
+            ("theme_accents", KEY_THEME_ACCENT_BASE, KEY_THEME_ACCENT_BASE + 5),
+            ("theme_clear_accent", KEY_THEME_CLEAR_ACCENT, KEY_THEME_CLEAR_ACCENT),
             ("modal_reserved", 500, 582),
-            ("theme_file", KEY_THEME_FILE_BASE, 699),
+            ("theme_file", KEY_THEME_FILE_BASE, KEY_THEME_FILE_BASE + 63),
             ("mcp_approve", KEY_MCP_APPROVE_BASE, 750),
             ("mcp_deny", KEY_MCP_DENY_BASE, 810),
             ("mcp_cat_toggle", KEY_MCP_CAT_TOGGLE_BASE, 884),
@@ -242,6 +335,14 @@ mod tests {
             ("composer_toggles", KEY_COMPOSER_SILENT_TYPING_TOGGLE, 6859),
             ("view_raw_viewer", KEY_VIEW_RAW_BACKDROP, 6879),
             ("plugins_ui_controls", KEY_PLUGINS_EXPAND_TOGGLE, 6899),
+            ("theme_custom_picker", KEY_THEME_TARGET_BASE, 6999),
+            ("theme_studio_builder", KEY_THEME_TAB_COLORS, 7099),
+            ("theme_studio_media", KEY_THEME_STUDIO_UPLOAD_MEDIA, 7149),
+            ("theme_nitro", KEY_THEME_NITRO_PRESET_BASE, 7249),
+            ("theme_palette", KEY_PALETTE_TARGET_BASE, 7349),
+            ("theme_sections", KEY_SECTION_NITRO_TOGGLE, 7369),
+            ("theme_extra_picker", KEY_COLOR_SWATCH_EXTRA_BASE, 7439),
+            ("media_lib_and_warn", KEY_MEDIA_LIB_CLOSE, 7599),
         ];
         for i in 0..ranges.len() {
             for j in (i + 1)..ranges.len() {

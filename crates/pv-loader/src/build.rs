@@ -67,6 +67,18 @@ pub struct BuildProfile {
     pub rva_bytes_static_vtable: usize,
     pub rva_mana_theme_get_mut: usize,
     pub rva_mana_get_global: usize,
+    /// `mana_gpui::set_base_theme(code: u8, cx: usize)` — swaps the static
+    /// built-in `ManaThemeColors` palette, sets `+0xb8`, calls `mana_set_global`,
+    /// `mana_theme_sync`, updates window themes, and triggers refresh.
+    pub rva_mana_set_base_theme: usize,
+    /// `sub_14B6D8BB0(theme_104B_ptr: usize, cx: usize)` — applies a 104-byte
+    /// Nitro preset or custom gradient `RawNitroTheme` struct directly to GPUI.
+    pub rva_mana_set_nitro_theme: usize,
+    /// `sub_14D3BD606(out_104b, colors_ptr, colors_len, angle_deg, intensity, is_dark)`
+    /// — builds a 104-byte custom gradient `RawNitroTheme` struct.
+    pub rva_mana_build_custom_theme: usize,
+    /// Static table of 24 Nitro gradient presets (`off_1580436D8`, stride 104).
+    pub rva_nitro_presets_table: usize,
 
     // Sidebar (`embedded/sidebar.rs`)
     pub rva_list_call: usize,
@@ -93,6 +105,10 @@ pub struct BuildProfile {
     pub rva_into_any: usize,
     pub rva_push_child: usize,
     pub rva_element_style: usize,
+    pub rva_render_effects_mut: usize,
+    /// `mana_gpui::components::render_effects::BackdropBlurred::into_any`
+    /// (`fn(sret: *mut AnyElement, input: *const BackdropBlurred64)`).
+    pub rva_backdrop_blur_into_any: usize,
     pub rva_element_group: usize,
     pub rva_element_text: usize,
     pub rva_svg_new: usize,
@@ -100,6 +116,11 @@ pub struct BuildProfile {
     pub rva_svg_into_any: usize,
     pub svg_size: usize,
     pub svg_style_box: usize,
+    pub rva_img_new: usize,
+    #[allow(dead_code)]
+    pub rva_img_from_src: usize,
+    pub rva_img_into_any: usize,
+    pub img_style_offset: usize,
     pub rva_app_notify: usize,
     pub rva_switch_new: usize,
     pub rva_switch_label: usize,
@@ -198,6 +219,8 @@ pub struct BuildProfile {
     // Global root overlay host (`embedded/overlay_host.rs`)
     pub rva_layer_host_render: usize,
     pub layer_host_render_sig: Option<&'static str>,
+    pub rva_window_chrome_render: usize,
+    pub window_chrome_render_sig: Option<&'static str>,
     pub rva_deferred_vt: usize,
 
     // Member row owner-crown UI hooks (`embedded/force_owner_crown_ui.rs`)
@@ -310,6 +333,10 @@ pub static PROFILE_101652: BuildProfile = BuildProfile {
     rva_bytes_static_vtable: 0x181f_b770,
     rva_mana_theme_get_mut: 0x0d5c_e177,
     rva_mana_get_global: 0x0a0e_75a0,
+    rva_mana_set_base_theme: 0,
+    rva_mana_set_nitro_theme: 0,
+    rva_mana_build_custom_theme: 0,
+    rva_nitro_presets_table: 0,
 
     rva_list_call: 0x0015_7393,
     expected_list_call: [0xFF, 0x15, 0xDF, 0xFA, 0x35, 0x19],
@@ -335,6 +362,8 @@ pub static PROFILE_101652: BuildProfile = BuildProfile {
     rva_into_any: 0x0a74_13f0,
     rva_push_child: 0x0a65_bf20,
     rva_element_style: 0x0a72_dc70,
+    rva_render_effects_mut: 0,
+    rva_backdrop_blur_into_any: 0,
     rva_element_group: 0x0a72_e8c0,
     rva_element_text: 0x0a60_4820,
     rva_svg_new: 0x0a71_7b20,
@@ -342,6 +371,10 @@ pub static PROFILE_101652: BuildProfile = BuildProfile {
     rva_svg_into_any: 0x0a59_fe40,
     svg_size: 0x560,
     svg_style_box: 0x410,
+    rva_img_new: 0,
+    rva_img_from_src: 0,
+    rva_img_into_any: 0,
+    img_style_offset: 0,
     rva_app_notify: 0x0a8f_9b60,
     rva_switch_new: 0x0de9_be1b,
     rva_switch_label: 0x0984_8c40,
@@ -429,6 +462,8 @@ pub static PROFILE_101652: BuildProfile = BuildProfile {
 
     rva_layer_host_render: 0,
     layer_host_render_sig: None,
+    rva_window_chrome_render: 0,
+    window_chrome_render_sig: None,
     rva_deferred_vt: 0,
 
     member_row_crown_a: HookSpec {
@@ -553,6 +588,10 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
     rva_bytes_static_vtable: 0x19a6_8878,
     rva_mana_theme_get_mut: 0x0d3b_deff,
     rva_mana_get_global: 0x0b12_9680,
+    rva_mana_set_base_theme: 0,
+    rva_mana_set_nitro_theme: 0,
+    rva_mana_build_custom_theme: 0,
+    rva_nitro_presets_table: 0,
 
     rva_list_call: 0x0017_6225,
     expected_list_call: [0xE8, 0x3E, 0x01, 0x0E, 0x00, 0x90],
@@ -578,6 +617,8 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
     rva_into_any: 0x0cff_dc80,
     rva_push_child: 0x0cf3_94b0,
     rva_element_style: 0x0cfe_9580,
+    rva_render_effects_mut: 0,
+    rva_backdrop_blur_into_any: 0,
     rva_element_group: 0x0cfe_a780,
     rva_element_text: 0x0ce9_dfe0,
     rva_svg_new: 0x0cfd_52a0,
@@ -585,6 +626,10 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
     rva_svg_into_any: 0x0b52_6590,
     svg_size: 0x5a8,
     svg_style_box: 0x448,
+    rva_img_new: 0,
+    rva_img_from_src: 0,
+    rva_img_into_any: 0,
+    img_style_offset: 0,
     rva_app_notify: 0x0b92_9330,
     rva_switch_new: 0x0f52_a588,
     rva_switch_label: 0x0ab4_2510,
@@ -686,6 +731,8 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
 
     rva_layer_host_render: 0x0894_7000,
     layer_host_render_sig: Some("55 56 57 53 48 81 ec 28 03 00 00 48 8d ac 24 80 00 00 00 48 c7 85 a0 02 00 00 fe ff ff ff 48 8b 01 48 83 38 00 48 c7 00 00 00 00 00 0f 84 ? ? ? ? 4c 89 cf 48 89 ce 49 8b 40 18 48 8d 5d a0 48 89 d9"),
+    rva_window_chrome_render: 0x08da_49ed,
+    window_chrome_render_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec a8 04 00 00 48 8d ac 24 80 00 00 00 48 c7 85 20 04 00 00 fe ff ff ff 4c 89 ce 4c 89 c3 49 89 d5 48 89 cf 48 81 c2 d8 02 00 00 4c 8d bd f0 01 00 00"),
     rva_deferred_vt: 0x1759_7c58,
 
     member_row_crown_a: HookSpec {
@@ -778,6 +825,19 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
     },
     rva_bytes_static_vtable: 0x19a6_d988,
     rva_mana_theme_get_mut: 0x0d3c_883f,
+    // Verified in `2.0.102170`: `sub_140b6d8f80(cx)` resolves the `ManaTheme`
+    // singleton via `0x14b11b1d0` / `[rcx+8] + idx*0x180 - 0x180`. The inherited
+    // `0x0b12_9680` value belongs to an unrelated internal fallback.
+    rva_mana_get_global: 0x0b6d_8f80,
+    // Verified in `2.0.102170` via IDA (`sub_14B6D8F60`) and live memory:
+    // `sub_14B6D8F60(base_theme: u8, cx: usize)` calls `sub_14D3BB942(code)`
+    // (static table at `0x160568638`, stride `3112`) and `sub_14B5688D0(cx, 0, pal)`.
+    rva_mana_set_base_theme: 0x0b6d_8f60,
+    // Verified in `2.0.102170` via IDA (`sub_14B6D8BB0` -> `sub_14B56C730`) and
+    // `off_1580436D8` (24 presets, stride 104 bytes).
+    rva_mana_set_nitro_theme: 0x0b6d_8bb0,
+    rva_mana_build_custom_theme: 0x0d3b_d606,
+    rva_nitro_presets_table: 0x1804_36d8,
 
     rva_row_vtable: 0x1413_8d78,
     rva_settings_title_jt: 0x174e_37ac,
@@ -788,9 +848,21 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
     rva_into_any: 0x0cff_f9f0,
     rva_push_child: 0x0cf3_b220,
     rva_element_style: 0x0cfe_b2f0,
+    // NOTE: `0x0ae9_2b60` (`sub_14AE92B60`) is `leyline::ElStyle::render_effects_mut`
+    // (`+0x70` on `leyline::ElStyle`, where `+0x68` is `Option<Arc<gpui::StyleRefinement>>`),
+    // NOT `gpui::StyleRefinement::render_effects_mut`. Leave 0 so `apply_backdrop_blur`
+    // never calls it on a `gpui::StyleRefinement*`.
+    rva_render_effects_mut: 0,
+    // Verified `sub_14B112430` (`BackdropBlurred::into_any`, 64B input -> 32B `AnyElement`).
+    // Prologue: `55 56 53 48 81 ec d0 00 00 00 48 8d ac 24 80 00`.
+    rva_backdrop_blur_into_any: 0x0b11_2430,
     rva_element_group: 0x0cfe_c4f0,
     rva_element_text: 0x0ce9_fd50,
     rva_svg_new: 0x0cfd_7010,
+    rva_img_new: 0x0dcd_44c0,
+    rva_img_from_src: 0x0b5d_33e0,
+    rva_img_into_any: 0x0d26_4352,
+    img_style_offset: 0x448,
     rva_switch_new: 0x0f53_d388,
     rva_switch_desc: 0x0f51_b1ea,
 
@@ -832,7 +904,7 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
             0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81,
             0xec, 0x18, 0x09, 0x00, 0x00,
         ],
-        fallback_sig: None,
+        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 18 09 00 00 48 8d ac 24 80 00 00 00 0f 29 b5 80 08 00 00 48 c7 85 78 08 00 00 fe ff ff ff 4c 89 8d"),
     },
     member_row_crown_b: HookSpec {
         name: "member_row_crown_b",
@@ -841,7 +913,7 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
             0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81,
             0xec, 0x08, 0x09, 0x00, 0x00,
         ],
-        fallback_sig: None,
+        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 08 09 00 00 48 8d ac 24 80 00 00 00 0f 29 b5 70 08 00 00 48 c7 85 68 08 00 00 fe ff ff ff 4c 89 8d"),
     },
     // Verified 19-byte instruction-aligned prologue for `sub_14E89B36D` (custom emoji filter):
     // `push rbp..rbx` (12B) + `sub rsp, 0xe8` (7B). (Previously truncated mid-`lea rbp, [rsp+0x80]` at 24B.)
@@ -852,7 +924,7 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
             0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81,
             0xec, 0xe8, 0x00, 0x00, 0x00,
         ],
-        fallback_sig: None,
+        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec e8 00 00 00 48 8d ac 24 80 00 00 00 66 44 0f 7f 45 50 66 0f 7f 7d 40 66 0f 7f 75 30 48 c7 45 28 fe ff ff ff 4c 89 4d 00 4c"),
     },
     // Verified 19-byte instruction-aligned prologue for `sub_147EC3830` (`row_attachments\tiles.rs`):
     // `push rbp..rbx` (12B) + `sub rsp, 0x2b8` (7B).
@@ -863,7 +935,7 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
             0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81,
             0xec, 0xb8, 0x02, 0x00, 0x00,
         ],
-        fallback_sig: None,
+        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec b8 02 00 00 48 8d ac 24 80 00 00 00 44 0f 29 85 20 02 00 00 0f 29 bd 10 02 00 00 0f 29 b5 00 02 00 00 48 c7 85 f8 01 00 00 fe ff ff ff 4c 89 8d e0"),
     },
     // Verified 17-byte instruction-aligned prologue for `sub_147F17CC9` (`row_embeds_hooks.rs`):
     // `push rbp..rbx` (12B) + `mov eax, 0x2038` (5B).
@@ -874,7 +946,7 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
             0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0xb8, 0x38,
             0x20, 0x00, 0x00,
         ],
-        fallback_sig: None,
+        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 b8 38 20 00 00 e8 ? ? ? ? 48 29"),
     },
     // Verified 19-byte instruction-aligned prologue for `sub_14656FA20` (`row_attachments\hooks.rs`, 8 args):
     // `push rbp..rbx` (12B) + `sub rsp, 0x118` (7B).
@@ -885,7 +957,7 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
             0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81,
             0xec, 0x18, 0x01, 0x00, 0x00,
         ],
-        fallback_sig: None,
+        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 18 01 00 00 48 8d ac 24 80 00 00 00 0f 29 b5 80 00 00 00 48 c7 45 78 fe ff ff ff 4c 89 cb 4c 89 c0"),
     },
     // Verified 17-byte instruction-aligned prologue for `sub_14656F9D0` (`row_attachments\hooks.rs`, 4 args):
     // `push rsi; push rdi; sub rsp, 0xd8; mov rax, r8; mov r8, rdx` (15B) + `mov rdx, rcx` (3B) -> 15B?
@@ -897,7 +969,7 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
             0x56, 0x57, 0x48, 0x81, 0xec, 0xd8, 0x00, 0x00, 0x00, 0x4c, 0x89, 0xc0, 0x49, 0x89,
             0xd0,
         ],
-        fallback_sig: None,
+        fallback_sig: Some("56 57 48 81 ec d8 00 00 00 4c 89 c0 49 89 d0 48 89 ca 48 8b b1 e8 01 00"),
     },
     // `sub_14A636360` (thunk -> `0x0ce9_fbd0`) builds an empty `AnyElement` / `gpui::Empty`.
     rva_empty_element: 0x0a63_6360,
@@ -913,7 +985,7 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
             0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81,
             0xec, 0x58, 0x0c, 0x00, 0x00,
         ],
-        fallback_sig: None,
+        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 58 0c 00 00 48 8d ac 24 80 00 00 00 48 c7 85 d0 0b 00 00 fe ff ff ff 48 89 ce 45 8a 60 30 45 8b 68"),
     },
 
     ..PROFILE_101989

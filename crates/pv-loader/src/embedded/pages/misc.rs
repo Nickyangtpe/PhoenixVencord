@@ -9,8 +9,8 @@ use crate::{build, host_state};
 
 use super::{
     build_card, build_colored_card, build_styled_button, label_text, label_text_semibold,
-    styled_text, BG_ACCENT, BG_CARD, BG_DANGER, BG_INFO_GREEN, BG_INPUT, BG_SUCCESS,
-    BORDER_INFO_GREEN, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
+    styled_text, bg_accent, bg_card, bg_danger, bg_info_green, bg_input, bg_success,
+    border_info_green, border_subtle, text_muted, text_primary,
 };
 
 pub(super) unsafe fn build_updater_tab(b: &Builders) -> AnySlot {
@@ -32,7 +32,7 @@ pub(super) unsafe fn build_updater_tab(b: &Builders) -> AnySlot {
             crate::embedded::i18n::tr_show_build_info(),
             KEY_UPDATER_BUILD_INFO,
             "pv_updater_log",
-            BG_ACCENT,
+            bg_accent(),
         )],
     );
     let mut col_st = Style::column();
@@ -54,13 +54,13 @@ pub(super) unsafe fn build_cloud_tab(b: &Builders) -> AnySlot {
             let mut st = Style::column();
             st.padding = Some([10.0, 14.0, 10.0, 14.0]);
             st.radius = Some(6.0);
-            st.background = Some(BG_INPUT);
-            st.border = Some((1.0, BORDER_SUBTLE));
+            st.background = Some(bg_input());
+            st.border = Some((1.0, border_subtle()));
             b.div_box(
                 Some(true),
                 Some(&st),
                 None,
-                vec![label_text(b, "https://api.vencord.dev/", 13.0, TEXT_PRIMARY)],
+                vec![label_text(b, "https://api.vencord.dev/", 13.0, text_primary())],
             )
         };
 
@@ -68,29 +68,29 @@ pub(super) unsafe fn build_cloud_tab(b: &Builders) -> AnySlot {
         sec_st.gap = Some(10.0);
         sec_st.padding = Some([16.0, 18.0, 16.0, 18.0]);
         sec_st.radius = Some(8.0);
-        sec_st.background = Some(BG_CARD);
-        sec_st.border = Some((1.0, BORDER_SUBTLE));
+        sec_st.background = Some(bg_card());
+        sec_st.border = Some((1.0, border_subtle()));
         b.div_box(
             Some(true),
             Some(&sec_st),
             None,
             vec![
-                label_text_semibold(b, crate::embedded::i18n::tr_cloud_integrations(), 15.0, TEXT_PRIMARY),
+                label_text_semibold(b, crate::embedded::i18n::tr_cloud_integrations(), 15.0, text_primary()),
                 label_text(
                     b,
                     crate::embedded::i18n::tr_cloud_desc(),
                     13.0,
-                    TEXT_MUTED,
+                    text_muted(),
                 ),
                 sw_cloud,
-                label_text_semibold(b, crate::embedded::i18n::tr_backend_url(), 13.0, TEXT_PRIMARY),
+                label_text_semibold(b, crate::embedded::i18n::tr_backend_url(), 13.0, text_primary()),
                 backend_box,
                 build_styled_button(
                     b,
                     crate::embedded::i18n::tr_cloud_reauth(),
                     KEY_CLOUD_INFO,
                     "pv_cloud_reauth",
-                    BG_ACCENT,
+                    bg_accent(),
                 ),
             ],
         )
@@ -116,14 +116,14 @@ pub(super) unsafe fn build_cloud_tab(b: &Builders) -> AnySlot {
                     crate::embedded::i18n::tr_upload_settings(),
                     KEY_TAB_BASE + VencordPage::Backup.number() as u64,
                     "pv_cloud_upload",
-                    BG_SUCCESS,
+                    bg_success(),
                 ),
                 build_styled_button(
                     b,
                     crate::embedded::i18n::tr_download_settings(),
                     KEY_TAB_BASE + VencordPage::Backup.number() as u64,
                     "pv_cloud_download",
-                    BG_DANGER,
+                    bg_danger(),
                 ),
             ],
         );
@@ -132,14 +132,14 @@ pub(super) unsafe fn build_cloud_tab(b: &Builders) -> AnySlot {
         sec_st.gap = Some(10.0);
         sec_st.padding = Some([16.0, 18.0, 16.0, 18.0]);
         sec_st.radius = Some(8.0);
-        sec_st.background = Some(BG_CARD);
-        sec_st.border = Some((1.0, BORDER_SUBTLE));
+        sec_st.background = Some(bg_card());
+        sec_st.border = Some((1.0, border_subtle()));
         b.div_box(
             Some(true),
             Some(&sec_st),
             None,
             vec![
-                label_text_semibold(b, crate::embedded::i18n::tr_settings_sync(), 15.0, TEXT_PRIMARY),
+                label_text_semibold(b, crate::embedded::i18n::tr_settings_sync(), 15.0, text_primary()),
                 sw_sync,
                 sync_btns,
             ],
@@ -159,14 +159,14 @@ pub(super) unsafe fn build_cloud_tab(b: &Builders) -> AnySlot {
                     crate::embedded::i18n::tr_delete_cloud_settings(),
                     KEY_CLOUD_INFO,
                     "pv_cloud_del_settings",
-                    BG_DANGER,
+                    bg_danger(),
                 ),
                 build_styled_button(
                     b,
                     crate::embedded::i18n::tr_delete_cloud_account(),
                     KEY_CLOUD_INFO,
                     "pv_cloud_del_acct",
-                    BG_DANGER,
+                    bg_danger(),
                 ),
             ],
         );
@@ -174,14 +174,14 @@ pub(super) unsafe fn build_cloud_tab(b: &Builders) -> AnySlot {
         sec_st.gap = Some(10.0);
         sec_st.padding = Some([16.0, 18.0, 16.0, 18.0]);
         sec_st.radius = Some(8.0);
-        sec_st.background = Some(BG_CARD);
-        sec_st.border = Some((1.0, BORDER_SUBTLE));
+        sec_st.background = Some(bg_card());
+        sec_st.border = Some((1.0, border_subtle()));
         b.div_box(
             Some(true),
             Some(&sec_st),
             None,
             vec![
-                label_text_semibold(b, crate::embedded::i18n::tr_reset_cloud_data(), 15.0, TEXT_PRIMARY),
+                label_text_semibold(b, crate::embedded::i18n::tr_reset_cloud_data(), 15.0, text_primary()),
                 reset_btns,
             ],
         )
@@ -248,8 +248,8 @@ pub(super) unsafe fn build_backup_tab(b: &Builders) -> AnySlot {
         b,
         crate::embedded::i18n::tr_warning(),
         Some(SharedString::of(crate::embedded::i18n::tr_backup_warning_desc())),
-        BG_INFO_GREEN,
-        BORDER_INFO_GREEN,
+        bg_info_green(),
+        border_info_green(),
         Vec::new(),
     );
     let desc = crate::embedded::i18n::tr_backup_desc(json_len);
@@ -267,14 +267,14 @@ pub(super) unsafe fn build_backup_tab(b: &Builders) -> AnySlot {
                 crate::embedded::i18n::tr_import_settings(),
                 KEY_BACKUP_IMPORT,
                 "pv_backup_import",
-                BG_ACCENT,
+                bg_accent(),
             ),
             build_styled_button(
                 b,
                 crate::embedded::i18n::tr_export_settings(),
                 KEY_BACKUP_EXPORT,
                 "pv_backup_export",
-                BG_ACCENT,
+                bg_accent(),
             ),
         ],
     );
@@ -287,9 +287,9 @@ pub(super) unsafe fn build_backup_tab(b: &Builders) -> AnySlot {
         None,
         vec![
             warn_card,
-            styled_text(b, SharedString::from_owned(desc), 13.0, TEXT_MUTED),
-            label_text(b, crate::embedded::i18n::tr_settings_export_contains(), 13.0, TEXT_PRIMARY),
-            label_text(b, list_text, 13.0, TEXT_MUTED),
+            styled_text(b, SharedString::from_owned(desc), 13.0, text_muted()),
+            label_text(b, crate::embedded::i18n::tr_settings_export_contains(), 13.0, text_primary()),
+            label_text(b, list_text, 13.0, text_muted()),
             btns,
         ],
     )

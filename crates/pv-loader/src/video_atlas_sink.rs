@@ -1,0 +1,635 @@
+//! Zero-disk, zero-leak in-memory video texture sink for GPUI's `DirectXAtlas`.
+//!
+//! How it works (Discord Phoenix `2.0.102170`, verified in IDA):
+//! 1. `video_backdrop` writes **one** static `poster_{gen_id}.bmp` per loaded
+//!    video and calls [`arm_poster`] with the exact BGRA pixels.
+//! 2. `DirectXAtlasTexture::upload` (`sub_152E4D4B0`, RVA `0x12e4_d4b0`) is
+//!    hooked to match that poster's dimensions and pixel fingerprint (in both
+//!    BGRA and RGBA channel orders) and record its `(storage, tex_id, kind,
+//!    bounds, swap_rb)` atlas tile.
+//! 3. `DirectXAtlas::free_tile` (`sub_152E70520`, RVA `0x12e7_0520`) is hooked
+//!    to immediately invalidate the recorded tile if GPUI frees/evicts it.
+//! 4. `DirectXRenderer::draw` (`sub_1519F6820`, RVA `0x119f_6820`) is observed
+//!    on the exact D3D11 render thread. When a newly decoded video frame is
+//!    pending, it try-locks `DirectXAtlas`'s mutex (`storage - 8`), validates
+//!    the tile slot is still live with `bpp == 4`, and calls the original
+//!    `upload` trampoline to update the GPU texture region **in-place**.
+//!
+//! Result: zero per-frame disk writes, zero `intern_arc_path` growth, zero
+//! `ImageCache` growth, zero flicker, bounded single-frame staging buffer, and
+//! both the window backdrop and Studio preview animate from the shared tile.
+
+use crate::build::{self, PhoenixBuild};
+use crate::detour::{self, HookTarget};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+// Verified RVAs and prologues for Discord Phoenix 2.0.102170 (base 0x140000000).
+const RVA_ATLAS_UPLOAD_102170: usize = 0x12e4_d4b0; // sub_152E4D4B0
+const RVA_ATLAS_FREE_TILE_102170: usize = 0x12e7_0520; // sub_152E70520
+const RVA_RENDERER_DRAW_102170: usize = 0x119f_6820; // sub_1519F6820
+const RVA_MUTEX_UNLOCK_SLOW_102170: usize = 0x1403_b102; // sub_15403B102
+
+const UPLOAD_PROLOGUE_102170: [u8; 14] = [
+    0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xb0, 0x00, 0x00, 0x00,
+];
+const FREE_TILE_PROLOGUE_102170: [u8; 19] = [
+    0x55, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x38, 0x01, 0x00, 0x00, 0x48, 0x8d, 0xac, 0x24, 0x80,
+    0x00, 0x00, 0x00,
+];
+const DRAW_PROLOGUE_102170: [u8; 19] = [
+    0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x58,
+    0x03, 0x00, 0x00,
+];
+
+type AtlasUploadFn = unsafe extern "C" fn(usize, u32, u32, *const [i32; 4], *const u8, usize) -> usize;
+type AtlasFreeTileFn = unsafe extern "C" fn(usize, *const [u32; 2]) -> usize;
+type MutexUnlockSlowFn = unsafe extern "C" fn(*mut u8, u32);
+
+static INSTALLED: AtomicBool = AtomicBool::new(false);
+static UPLOAD_TRAMPOLINE: AtomicU64 = AtomicU64::new(0);
+static FREE_TILE_TRAMPOLINE: AtomicU64 = AtomicU64::new(0);
+static UNLOCK_SLOW_ADDR: AtomicU64 = AtomicU64::new(0);
+static DRAW_OBSERVER_HITS: AtomicU64 = AtomicU64::new(0);
+
+/// Fast-path atomic gates so idle frames pay almost zero overhead.
+static POSTER_ARMED: AtomicBool = AtomicBool::new(false);
+static TILE_BOUND: AtomicBool = AtomicBool::new(false);
+static PENDING_READY: AtomicBool = AtomicBool::new(false);
+
+static SINK_STATE: OnceLock<Mutex<SinkState>> = OnceLock::new();
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PosterFingerprint {
+    gen_id: u64,
+    w: usize,
+    h: usize,
+    hash_bgra: u64,
+    hash_rgba: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ActiveTile {
+    gen_id: u64,
+    storage: usize,
+    tex_id: u32,
+    kind: u32,
+    bounds: [i32; 4], // [x, y, w, h]
+    swap_rb: bool,
+}
+
+#[derive(Default)]
+struct PendingFrame {
+    gen_id: u64,
+    w: usize,
+    h: usize,
+    bgra: Vec<u8>,
+}
+
+#[derive(Default)]
+struct SinkState {
+    poster: Option<PosterFingerprint>,
+    tile: Option<ActiveTile>,
+    pending: PendingFrame,
+    /// Reusable swap buffer used only if the atlas texture expects RGBA.
+    swap_buf: Vec<u8>,
+    logged_bind: bool,
+    uploaded_count: u64,
+    last_uploaded_hash: u64,
+    last_presented_count: u64,
+    upload_total_us: u64,
+    upload_max_us: u64,
+    last_log_at: Option<std::time::Instant>,
+}
+
+fn state_lock() -> &'static Mutex<SinkState> {
+    SINK_STATE.get_or_init(|| Mutex::new(SinkState::default()))
+}
+
+/// Computes a fast, stable FNV-1a fingerprint over evenly spaced RGB samples
+/// across the frame. `swap_rb = true` hashes as if B and R were swapped so we
+/// can match either BGRA or RGBA GPU uploads deterministically.
+fn sample_rgb_fingerprint(bytes: &[u8], w: usize, h: usize, swap_rb: bool) -> u64 {
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0100_0000_01b3;
+    let pixels = w.saturating_mul(h);
+    if pixels == 0 || bytes.len() < pixels.saturating_mul(4) {
+        return 0;
+    }
+    let samples = pixels.min(64);
+    let mut hash = FNV_OFFSET;
+    let feed = |h: &mut u64, b: u8| {
+        *h ^= b as u64;
+        *h = h.wrapping_mul(FNV_PRIME);
+    };
+    for i in 0..samples {
+        let px_idx = (i * pixels) / samples;
+        let off = px_idx * 4;
+        let (c0, c1, c2) = if swap_rb {
+            (bytes[off + 2], bytes[off + 1], bytes[off])
+        } else {
+            (bytes[off], bytes[off + 1], bytes[off + 2])
+        };
+        feed(&mut hash, c0);
+        feed(&mut hash, c1);
+        feed(&mut hash, c2);
+    }
+    hash
+}
+
+fn bgra_to_rgba_into(src: &[u8], dst: &mut Vec<u8>) {
+    let len = src.len() & !3;
+    dst.resize(len, 0);
+    for (sp, dp) in src[..len].chunks_exact(4).zip(dst[..len].chunks_exact_mut(4)) {
+        let px = u32::from_le_bytes([sp[0], sp[1], sp[2], sp[3]]);
+        let swapped = (px & 0xFF00_FF00) | ((px & 0x00FF_0000) >> 16) | ((px & 0x0000_00FF) << 16);
+        dp.copy_from_slice(&swapped.to_le_bytes());
+    }
+}
+
+/// Arms the sink to capture the atlas tile uploaded for `poster_{gen_id}.bmp`.
+/// Must be called **before** exposing the poster path to GPUI.
+pub fn arm_poster(gen_id: u64, w: usize, h: usize, bgra: &[u8]) {
+    if w == 0 || h == 0 || bgra.len() != w.saturating_mul(h).saturating_mul(4) {
+        return;
+    }
+    let hash_bgra = sample_rgb_fingerprint(bgra, w, h, false);
+    let hash_rgba = sample_rgb_fingerprint(bgra, w, h, true);
+    if let Ok(mut st) = state_lock().lock() {
+        st.poster = Some(PosterFingerprint {
+            gen_id,
+            w,
+            h,
+            hash_bgra,
+            hash_rgba,
+        });
+        st.tile = None;
+        st.pending.bgra.clear();
+        st.pending.gen_id = gen_id;
+        st.pending.w = w;
+        st.pending.h = h;
+        st.logged_bind = false;
+        st.uploaded_count = 0;
+        st.last_uploaded_hash = 0;
+        st.last_presented_count = 0;
+        st.upload_total_us = 0;
+        st.upload_max_us = 0;
+        st.last_log_at = None;
+        POSTER_ARMED.store(true, Ordering::Release);
+        TILE_BOUND.store(false, Ordering::Release);
+        PENDING_READY.store(false, Ordering::Release);
+    }
+}
+
+/// Stages the latest decoded video frame by swapping buffers in O(1) (zero
+/// per-frame memcpy, zero heap churn after warmup). Returns `true` if a tile
+/// is currently bound and ready for the render thread to upload.
+pub fn submit_frame_swap(gen_id: u64, w: usize, h: usize, bgra: &mut Vec<u8>) -> bool {
+    let expected = w.saturating_mul(h).saturating_mul(4);
+    if w == 0 || h == 0 || bgra.len() != expected {
+        return false;
+    }
+    if let Ok(mut st) = state_lock().lock() {
+        // Ignore stale frames from a superseded video generation.
+        if let Some(p) = st.poster {
+            if p.gen_id != gen_id || p.w != w || p.h != h {
+                return false;
+            }
+        } else {
+            return false;
+        }
+        st.pending.gen_id = gen_id;
+        st.pending.w = w;
+        st.pending.h = h;
+        std::mem::swap(&mut st.pending.bgra, bgra);
+        let has_tile = st.tile.is_some_and(|t| t.gen_id == gen_id);
+        PENDING_READY.store(has_tile, Ordering::Release);
+        has_tile
+    } else {
+        false
+    }
+}
+
+/// Stages the latest decoded video frame (reusing a single buffer, zero heap
+/// churn after warmup). Returns `true` if a tile is currently bound.
+#[cfg(test)]
+pub fn submit_frame(gen_id: u64, w: usize, h: usize, bgra: &[u8]) -> bool {
+    let expected = w.saturating_mul(h).saturating_mul(4);
+    if w == 0 || h == 0 || bgra.len() != expected {
+        return false;
+    }
+    if let Ok(mut st) = state_lock().lock() {
+        if let Some(p) = st.poster {
+            if p.gen_id != gen_id || p.w != w || p.h != h {
+                return false;
+            }
+        } else {
+            return false;
+        }
+        st.pending.gen_id = gen_id;
+        st.pending.w = w;
+        st.pending.h = h;
+        st.pending.bgra.clear();
+        st.pending.bgra.extend_from_slice(bgra);
+        let has_tile = st.tile.is_some_and(|t| t.gen_id == gen_id);
+        PENDING_READY.store(has_tile, Ordering::Release);
+        has_tile
+    } else {
+        false
+    }
+}
+
+/// Clears any armed poster, bound tile, and pending frame (called on stop or
+/// when switching videos).
+pub fn clear() {
+    POSTER_ARMED.store(false, Ordering::Release);
+    TILE_BOUND.store(false, Ordering::Release);
+    PENDING_READY.store(false, Ordering::Release);
+    if let Ok(mut st) = state_lock().lock() {
+        st.poster = None;
+        st.tile = None;
+        st.pending.bgra.clear();
+        st.pending.w = 0;
+        st.pending.h = 0;
+        st.logged_bind = false;
+        st.uploaded_count = 0;
+        st.last_uploaded_hash = 0;
+        st.last_presented_count = 0;
+        st.upload_total_us = 0;
+        st.upload_max_us = 0;
+        st.last_log_at = None;
+    }
+}
+
+unsafe fn is_tile_slot_live(storage: usize, tex_id: u32, kind: u32) -> bool {
+    if storage == 0 || kind > 2 {
+        return false;
+    }
+    let bucket = storage + (kind as usize) * 48;
+    let table_ptr = *((bucket + 8) as *const usize);
+    let table_len = *((bucket + 16) as *const usize);
+    if table_ptr == 0 || (tex_id as usize) >= table_len {
+        return false;
+    }
+    let entry = table_ptr + (tex_id as usize) * 128;
+    let tag = *(entry as *const u64);
+    if tag == u64::MAX {
+        return false;
+    }
+    let d3d_tex = *((entry + 88) as *const usize);
+    let bpp = *((entry + 112) as *const u8);
+    d3d_tex != 0 && bpp == 4
+}
+
+unsafe extern "C" fn atlas_upload_detour(
+    storage: usize,
+    tex_id: u32,
+    kind: u32,
+    bounds_ptr: *const [i32; 4],
+    data_ptr: *const u8,
+    data_len: usize,
+) -> usize {
+    let tramp = UPLOAD_TRAMPOLINE.load(Ordering::Acquire);
+    let orig: AtlasUploadFn = std::mem::transmute(tramp);
+    let ret = orig(storage, tex_id, kind, bounds_ptr, data_ptr, data_len);
+
+    if ret == 0 && POSTER_ARMED.load(Ordering::Acquire) && !bounds_ptr.is_null() && !data_ptr.is_null() {
+        let _ = std::panic::catch_unwind(|| {
+            let bounds = *bounds_ptr;
+            let (bw, bh) = (bounds[2].max(0) as usize, bounds[3].max(0) as usize);
+            let expected = bw.saturating_mul(bh).saturating_mul(4);
+            if expected == 0 || data_len < expected {
+                return;
+            }
+            let uploaded = std::slice::from_raw_parts(data_ptr, expected);
+            let Ok(mut st) = state_lock().try_lock() else {
+                return;
+            };
+            let Some(poster) = st.poster else {
+                return;
+            };
+            if poster.w != bw || poster.h != bh {
+                return;
+            }
+            // Match pixel fingerprint in either BGRA or RGBA order.
+            let h_uploaded = sample_rgb_fingerprint(uploaded, bw, bh, false);
+            let swap_rb = if h_uploaded == poster.hash_bgra {
+                false
+            } else if h_uploaded == poster.hash_rgba {
+                true
+            } else {
+                return;
+            };
+            if !is_tile_slot_live(storage, tex_id, kind) {
+                return;
+            }
+            st.tile = Some(ActiveTile {
+                gen_id: poster.gen_id,
+                storage,
+                tex_id,
+                kind,
+                bounds,
+                swap_rb,
+            });
+            TILE_BOUND.store(true, Ordering::Release);
+            if !st.pending.bgra.is_empty() && st.pending.gen_id == poster.gen_id {
+                PENDING_READY.store(true, Ordering::Release);
+            }
+            if !st.logged_bind {
+                st.logged_bind = true;
+                crate::abi_log(format!(
+                    "[video-sink] bound atlas tile gen={} storage={storage:#x} tex_id={tex_id} kind={kind} bounds={bounds:?} swap_rb={swap_rb}",
+                    poster.gen_id
+                ));
+            }
+        });
+    }
+
+    ret
+}
+
+unsafe extern "C" fn atlas_free_tile_detour(storage: usize, tile_id_ptr: *const [u32; 2]) -> usize {
+    if TILE_BOUND.load(Ordering::Acquire) && !tile_id_ptr.is_null() {
+        let _ = std::panic::catch_unwind(|| {
+            let tile_id = *tile_id_ptr;
+            if let Ok(mut st) = state_lock().try_lock() {
+                if let Some(tile) = st.tile {
+                    if tile.storage == storage && tile.tex_id == tile_id[0] && tile.kind == tile_id[1] {
+                        st.tile = None;
+                        st.logged_bind = false;
+                        TILE_BOUND.store(false, Ordering::Release);
+                        PENDING_READY.store(false, Ordering::Release);
+                        crate::abi_log(format!(
+                            "[video-sink] tile freed/invalidated gen={} tex_id={} kind={} (re-arming poster)",
+                            tile.gen_id, tile.tex_id, tile.kind
+                        ));
+                        if st.poster.is_some() {
+                            POSTER_ARMED.store(true, Ordering::Release);
+                            crate::embedded::gpui::request_redraw_from_worker();
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    let tramp = FREE_TILE_TRAMPOLINE.load(Ordering::Acquire);
+    let orig: AtlasFreeTileFn = std::mem::transmute(tramp);
+    orig(storage, tile_id_ptr)
+}
+
+/// Runs on the D3D11 render thread inside `DirectXRenderer::draw`.
+extern "C" fn renderer_draw_observer(rcx: usize, _rdx: usize, _r8: usize, _r9: usize) {
+    DRAW_OBSERVER_HITS.fetch_add(1, Ordering::Relaxed);
+    crate::embedded::pages::win32_input::notify_draw_completed();
+    if !TILE_BOUND.load(Ordering::Acquire) || !PENDING_READY.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    let tramp = UPLOAD_TRAMPOLINE.load(Ordering::Acquire);
+    if tramp == 0 {
+        return;
+    }
+    let _ = std::panic::catch_unwind(|| unsafe {
+        let Ok(mut st) = state_lock().try_lock() else {
+            PENDING_READY.store(true, Ordering::Release);
+            return;
+        };
+        let Some(tile) = st.tile else {
+            return;
+        };
+        if st.pending.gen_id != tile.gen_id
+            || st.pending.w != tile.bounds[2].max(0) as usize
+            || st.pending.h != tile.bounds[3].max(0) as usize
+            || st.pending.bgra.len() != st.pending.w.saturating_mul(st.pending.h).saturating_mul(4)
+        {
+            return;
+        }
+        // Non-blocking try-lock on DirectXAtlas mutex byte at `storage - 8`.
+        if tile.storage < 16 {
+            return;
+        }
+        let lock_ptr = (tile.storage - 8) as *mut u8;
+        let lock = AtomicU8::from_ptr(lock_ptr);
+        if lock
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            // Atlas is busy on another thread; retry on next draw call.
+            PENDING_READY.store(true, Ordering::Release);
+            return;
+        }
+
+        if is_tile_slot_live(tile.storage, tile.tex_id, tile.kind) {
+            let (data_ptr, data_len) = if tile.swap_rb {
+                let mut tmp = std::mem::take(&mut st.swap_buf);
+                bgra_to_rgba_into(&st.pending.bgra, &mut tmp);
+                let pair = (tmp.as_ptr(), tmp.len());
+                st.swap_buf = tmp;
+                pair
+            } else {
+                (st.pending.bgra.as_ptr(), st.pending.bgra.len())
+            };
+            let upload_orig: AtlasUploadFn = std::mem::transmute(tramp);
+            let t_up = std::time::Instant::now();
+            let rc = upload_orig(
+                tile.storage,
+                tile.tex_id,
+                tile.kind,
+                &tile.bounds,
+                data_ptr,
+                data_len,
+            );
+            let up_us = t_up.elapsed().as_micros() as u64;
+            if rc == 0 {
+                st.upload_total_us = st.upload_total_us.saturating_add(up_us);
+                if up_us > st.upload_max_us {
+                    st.upload_max_us = up_us;
+                }
+                // Verified in `dx_renderer_draw_102170.c:430-447`: setting
+                // `*(self + 2024) = 1` is Discord's own native full-redraw flag.
+                // When `*(self + 5456) != 0`, `DirectXRenderer::draw` clears it,
+                // calls `sub_14B92A510(self + 2440)` to cleanly reset the damage
+                // tracker, and sets `*(self + 2742) = 1` to drop stale `Present1`
+                // dirty rects and perform a full-screen `Present(0, 0)`.
+                let mut forced_full = false;
+                let (vp_w, vp_h, sc_ptr, f4560, f5176, f5336, f5456, f3284, f2024, presented, occluded, skip_flag, ok_flag) =
+        if rcx != 0 {
+            let vw = *((rcx + 5644) as *const u32);
+            let vh = *((rcx + 5648) as *const u32);
+            let sc = *((rcx + 4576) as *const usize);
+            let m4 = *((rcx + 4560) as *const u32);
+            let dc = *((rcx + 5176) as *const i64);
+            let ds = *((rcx + 5336) as *const u8);
+            let w5 = *((rcx + 5456) as *const usize);
+            let d3 = *((rcx + 3284) as *const u8);
+            let f2 = *((rcx + 2024) as *const u8);
+            let p = *((rcx + 2424) as *const u64);
+            let o = *((rcx + 2740) as *const u8);
+            let s = *((rcx + 2742) as *const u8);
+            let k = *((rcx + 2744) as *const u8);
+            if (100..=16384).contains(&vw) && (100..=16384).contains(&vh) {
+                // Only set `skip_dirty_rects` (`+2742 = 1`) so DirectXRenderer drops
+                // stale Present1 dirty rects and presents the updated video frame.
+                // Do NOT set `*(rcx + 2024) = 1` on every single frame: that flag
+                // calls `sub_14B92A510(self + 2440)` and tears down/resets the entire
+                // damage tracker on every video frame, stalling the UI/GPU pipeline.
+                *((rcx + 2742) as *mut u8) = 1;
+                forced_full = true;
+            }
+            (vw, vh, sc, m4, dc, ds, w5, d3, f2, p, o, s, k)
+        } else {
+            (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        };
+                st.uploaded_count += 1;
+                if st.uploaded_count == 1 || st.uploaded_count % 120 == 0 {
+                    let draws = DRAW_OBSERVER_HITS.load(Ordering::Relaxed);
+                    let frame_hash = sample_rgb_fingerprint(
+                        &st.pending.bgra,
+                        st.pending.w,
+                        st.pending.h,
+                        false,
+                    );
+                    let hash_changed = frame_hash != st.last_uploaded_hash;
+                    st.last_uploaded_hash = frame_hash;
+                    let presented_delta = presented.saturating_sub(st.last_presented_count);
+                    st.last_presented_count = presented;
+                    let now = std::time::Instant::now();
+                    let span_ms = st
+                        .last_log_at
+                        .map(|prev| now.duration_since(prev).as_millis() as u64)
+                        .unwrap_or(0);
+                    st.last_log_at = Some(now);
+                    let avg_up_us = st.upload_total_us / st.uploaded_count;
+                    let max_up_us = st.upload_max_us;
+                    st.upload_max_us = 0;
+                    crate::abi_log(format!(
+                        "[video-sink] uploaded frame #{} (draws={draws} span_ms={span_ms} up_us={up_us} avg_up_us={avg_up_us} max_up_us={max_up_us} rcx={rcx:#x} vp={vp_w}x{vp_h} sc={sc_ptr:#x} f4560={f4560} f5176={f5176:#x} f5336={f5336} f5456={f5456:#x} f3284={f3284} f2024={f2024} forced={forced_full} presented={presented} +{presented_delta} occ={occluded} skip={skip_flag} ok={ok_flag} hash={frame_hash:#018x} changed={hash_changed}) gen={} tex_id={} kind={} bounds={:?}",
+                        st.uploaded_count, tile.gen_id, tile.tex_id, tile.kind, tile.bounds
+                    ));
+                }
+            }
+        } else {
+            st.tile = None;
+            st.logged_bind = false;
+            TILE_BOUND.store(false, Ordering::Release);
+            PENDING_READY.store(false, Ordering::Release);
+            if st.poster.is_some() {
+                POSTER_ARMED.store(true, Ordering::Release);
+            }
+        }
+
+        if lock
+            .compare_exchange(1, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            let unlock_slow = UNLOCK_SLOW_ADDR.load(Ordering::Acquire);
+            if unlock_slow != 0 {
+                let f: MutexUnlockSlowFn = std::mem::transmute(unlock_slow);
+                f(lock_ptr, 0);
+            }
+        }
+    });
+}
+
+/// Installs the 3 `DirectXAtlas` hooks on Discord Phoenix `2.0.102170`.
+/// Only enables `video_backdrop::set_live_texture_sink(true)` if every hook
+/// verifies its prologue and installs cleanly.
+pub fn install(base: usize) {
+    if build::current().build != PhoenixBuild::V2_0_102170 {
+        return;
+    }
+    if INSTALLED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let upload_spec = HookTarget {
+        name: "atlas_upload",
+        rva: RVA_ATLAS_UPLOAD_102170,
+        expected_prologue: &UPLOAD_PROLOGUE_102170,
+        fallback_sig: Some("41 57 41 56 56 57 53 48 81 ec b0 00 00 00 4c 89 ce 48 89 cf 48 89 c8 45"),
+    };
+    let free_spec = HookTarget {
+        name: "atlas_free_tile",
+        rva: RVA_ATLAS_FREE_TILE_102170,
+        expected_prologue: &FREE_TILE_PROLOGUE_102170,
+        fallback_sig: Some("55 56 57 53 48 81 ec 38 01 00 00 48 8d ac 24 80 00 00 00 48 c7 85 b0 00 00 00 fe ff ff ff 8b 02 44 8b 42 04 4d 85 c0 74"),
+    };
+    let draw_spec = HookTarget {
+        name: "directx_renderer_draw",
+        rva: RVA_RENDERER_DRAW_102170,
+        expected_prologue: &DRAW_PROLOGUE_102170,
+        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 58 03 00 00 48 8d ac 24 80 00 00 00 66 44 0f 7f 8d"),
+    };
+
+    let Ok((_, upload_tramp)) = detour::install_wrapper_detour(
+        base,
+        &upload_spec,
+        atlas_upload_detour as *const () as usize,
+    ) else {
+        crate::abi_log("[video-sink] failed to install atlas_upload detour".into());
+        return;
+    };
+    UPLOAD_TRAMPOLINE.store(upload_tramp as u64, Ordering::Release);
+    UNLOCK_SLOW_ADDR.store((base + RVA_MUTEX_UNLOCK_SLOW_102170) as u64, Ordering::Release);
+
+    let Ok((_, free_tramp)) = detour::install_wrapper_detour(
+        base,
+        &free_spec,
+        atlas_free_tile_detour as *const () as usize,
+    ) else {
+        crate::abi_log("[video-sink] failed to install atlas_free_tile detour".into());
+        return;
+    };
+    FREE_TILE_TRAMPOLINE.store(free_tramp as u64, Ordering::Release);
+
+    if let Err(e) = detour::install_observer_detour(base, &draw_spec, renderer_draw_observer) {
+        crate::abi_log(format!("[video-sink] failed to install directx_renderer_draw observer: {e}"));
+        return;
+    }
+
+    crate::video_backdrop::set_live_texture_sink(true);
+    crate::abi_log(format!(
+        "[video-sink] installed live in-memory atlas sink (upload={RVA_ATLAS_UPLOAD_102170:#x} free={RVA_ATLAS_FREE_TILE_102170:#x} draw={RVA_RENDERER_DRAW_102170:#x})"
+    ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sample_rgb_fingerprint_distinguishes_bgra_and_rgba() {
+        // Pure red in BGRA: (B=0, G=0, R=255, A=255)
+        let bgra = vec![0u8, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255];
+        let rgba = vec![255u8, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255];
+        let h_bgra = sample_rgb_fingerprint(&bgra, 2, 2, false);
+        let h_bgra_as_rgba = sample_rgb_fingerprint(&bgra, 2, 2, true);
+        let h_rgba = sample_rgb_fingerprint(&rgba, 2, 2, false);
+        assert_ne!(h_bgra, h_rgba);
+        assert_eq!(h_bgra_as_rgba, h_rgba);
+    }
+
+    #[test]
+    fn bgra_to_rgba_into_reuses_buffer_and_swaps_channels() {
+        let src = [10u8, 20, 30, 255, 40, 50, 60, 128];
+        let mut dst = Vec::with_capacity(8);
+        let ptr_before = dst.as_ptr();
+        bgra_to_rgba_into(&src, &mut dst);
+        assert_eq!(dst.as_ptr(), ptr_before);
+        assert_eq!(dst, vec![30, 20, 10, 255, 60, 50, 40, 128]);
+    }
+
+    #[test]
+    fn arm_submit_clear_lifecycle_is_consistent() {
+        let mut frame = vec![0x33u8; 4 * 2 * 4];
+        arm_poster(99, 4, 2, &frame);
+        assert!(POSTER_ARMED.load(Ordering::Acquire));
+        assert!(!TILE_BOUND.load(Ordering::Acquire));
+        // Wrong gen_id is rejected without disturbing `frame`.
+        assert!(!submit_frame_swap(100, 4, 2, &mut frame));
+        assert_eq!(frame.len(), 4 * 2 * 4);
+        assert!(!submit_frame(100, 4, 2, &frame));
+        clear();
+        assert!(!POSTER_ARMED.load(Ordering::Acquire));
+        assert!(!PENDING_READY.load(Ordering::Acquire));
+    }
+}

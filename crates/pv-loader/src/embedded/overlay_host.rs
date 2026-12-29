@@ -26,12 +26,19 @@ const EXPECTED_PROLOGUE: [u8; 19] = [
     0x55, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x28, 0x03, 0x00, 0x00, 0x48, 0x8d, 0xac, 0x24, 0x80,
     0x00, 0x00, 0x00,
 ];
+const CHROME_EXPECTED_PROLOGUE: [u8; 19] = [
+    0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xa8,
+    0x04, 0x00, 0x00,
+];
 
 type RootRenderFn = unsafe extern "C" fn(usize, usize, usize, usize) -> usize;
 
 static BASE_ADDR: AtomicU64 = AtomicU64::new(0);
 static TRAMPOLINE: AtomicU64 = AtomicU64::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
+static CHROME_TRAMPOLINE: AtomicU64 = AtomicU64::new(0);
+static CHROME_INSTALLED: AtomicBool = AtomicBool::new(false);
+static CHROME_HITS: AtomicU64 = AtomicU64::new(0);
 static HOOK_HITS: AtomicU64 = AtomicU64::new(0);
 static MODAL_PAINTS: AtomicU64 = AtomicU64::new(0);
 
@@ -178,20 +185,23 @@ unsafe extern "C" fn layer_host_render_detour(
             super::message_logger_ui::drain_host_ui_signals(&mut hs);
         }
 
-        // Only wrap when a modal, raw viewer, or active toast is present so idle frames have zero overhead.
+        // Only wrap when a modal, raw viewer, or toast is present so idle frames have zero overhead.
+        // NOTE: `layer_host_render` (`0x0894_7000`) returns an empty overlay host layered *above* the
+        // main Discord UI, so backdrop images are mounted in `window_chrome_render_detour` instead.
         let top_modal = pv_core::get_top_modal();
+        let has_media_lib = super::modal::is_media_library_modal_open();
+        let has_perf_warn = super::modal::is_perf_warn_modal_open();
         let has_toasts = super::notifications::has_active_toasts();
         let has_view_raw = super::view_raw_ui::is_open();
-        if top_modal.is_none() && !has_toasts && !has_view_raw {
+        if top_modal.is_none() && !has_media_lib && !has_perf_warn && !has_toasts && !has_view_raw {
             return;
         }
         if !is_writable(sret, std::mem::size_of::<AnySlot>()) || !holds_element(sret) {
             return;
         }
         let b = Builders::from_base(base);
-        let mut overlay_children: Vec<AnySlot> = Vec::new();
         let orig_elem = std::ptr::read_unaligned(sret as *const AnySlot);
-        overlay_children.push(orig_elem);
+        let mut overlay_children: Vec<AnySlot> = vec![orig_elem];
 
         if has_toasts {
             if let Some(toast_overlay) = super::notifications::build_toast_layer(&b) {
@@ -209,21 +219,29 @@ unsafe extern "C" fn layer_host_render_detour(
         let mut mounted_modal = false;
         let mut used_deferred = false;
         let mut modal_id = String::new();
-        if let Some(ref m) = top_modal {
-            modal_id = m.id.clone();
-            let modal_title = m.title.clone();
-            let n_seen = MODAL_PAINTS.load(Ordering::Relaxed);
-            if n_seen < 10 {
-                crate::abi_log(format!(
-                    "[overlay] active modal id={modal_id} title={modal_title:?} hit=#{hit} sret={sret:#x} cx={cx:#x}"
-                ));
+        if top_modal.is_some() || has_media_lib || has_perf_warn {
+            if let Some(ref m) = top_modal {
+                modal_id = m.id.clone();
+                let modal_title = m.title.clone();
+                let n_seen = MODAL_PAINTS.load(Ordering::Relaxed);
+                if n_seen < 10 {
+                    crate::abi_log(format!(
+                        "[overlay] active modal id={modal_id} title={modal_title:?} hit=#{hit} sret={sret:#x} cx={cx:#x}"
+                    ));
+                }
+                pv_log!(
+                    LogCategory::Modal,
+                    LogLevel::Debug,
+                    "pv-loader/overlay",
+                    "render frame has active modal id={modal_id} title={modal_title:?}"
+                );
+            } else {
+                modal_id = if has_perf_warn {
+                    "pv_perf_warn".to_string()
+                } else {
+                    "pv_media_library".to_string()
+                };
             }
-            pv_log!(
-                LogCategory::Modal,
-                LogLevel::Debug,
-                "pv-loader/overlay",
-                "render frame has active modal id={modal_id} title={modal_title:?}"
-            );
             if let Some(modal_overlay) = super::modal::build_modal_layer(&b) {
                 let modal_layer = wrap_deferred_priority(base, modal_overlay, 1_000_000);
                 used_deferred = modal_layer.is_some();
@@ -284,6 +302,397 @@ unsafe extern "C" fn layer_host_render_detour(
     });
 
     sret
+}
+
+/// Top-level window chrome render hook (`0x08da_49ed` on 2.0.101989 / 2.0.102170).
+///
+/// Unlike `layer_host_render` (`0x0894_7000`), which only returns an overlay host above
+/// the main UI, `window_chrome_render` wraps Discord's main window content (`ChromeView`,
+/// server rail, sidebar, workspace). Mounting the FrostedGlass backdrop `Img` as child 0
+/// and the original element as child 1 keeps the blurred wallpaper strictly behind the
+/// translucent Discord panels.
+///
+/// Calling convention (Windows x64): `(sret: *mut AnySlot, self, window, cx) -> sret`.
+unsafe extern "C" fn window_chrome_render_detour(
+    sret: usize,
+    self_ptr: usize,
+    window: usize,
+    cx: usize,
+) -> usize {
+    let tramp = CHROME_TRAMPOLINE.load(Ordering::Acquire);
+    let orig: RootRenderFn = std::mem::transmute(tramp);
+    let ret = orig(sret, self_ptr, window, cx);
+
+    let _ = std::panic::catch_unwind(|| {
+        let hit = CHROME_HITS.fetch_add(1, Ordering::Relaxed) + 1;
+        if hit <= 3 {
+            crate::abi_log(format!(
+                "[chrome] window_chrome_render #{hit} sret={sret:#x} ret={ret:#x} cx={cx:#x}"
+            ));
+        }
+        let base = BASE_ADDR.load(Ordering::Relaxed) as usize;
+        if base == 0 {
+            return;
+        }
+        super::gpui::record_chrome_redraw_context(base, cx);
+        if !super::pages::win32_input::has_search_wndproc_installed() {
+            super::pages::win32_input::ensure_search_wndproc_installed();
+        }
+        let _ = hit;
+        // Backdrop image is mounted in `window_root_detour` (`0x0661_bf7f`), which spans
+        // the full window (titlebar, rail, sidebar, workspace, and activity wall).
+        // When a theme requests `--window-padding` / `--window-roundness` (FrostedGlass),
+        // apply that inner framing ONLY around `ChromeView` (below the native Win32 caption
+        // buttons / titlebar) so the outer frame stays flush and buttons never float outside
+        // the rounded corner.
+        let cfg = crate::backdrop::active_config();
+        let pad = cfg
+            .as_ref()
+            .map(|c| c.window_padding_px.clamp(0.0, 48.0))
+            .unwrap_or(0.0);
+        let round = cfg
+            .as_ref()
+            .map(|c| c.window_roundness_px.clamp(0.0, 28.0))
+            .unwrap_or(0.0);
+        let liquid_active = false;
+        // NOTE: In Discord 2.0.102170, `window_chrome_render` renders ONLY the thin
+        // top titlebar strip (with native caption buttons `- [] X`), NOT the main
+        // workspace content below it. Wrapping it with `radius=20` / glass bevel rings
+        // produces a broken rounded capsule bar across the titlebar. Skip bevel/frame
+        // wrapping here until hooked onto the true workspace container inside `window_root_detour`.
+        let _ = (pad, round, liquid_active);
+        if false && is_writable(sret, std::mem::size_of::<AnySlot>()) && holds_element(sret) {
+            let b = Builders::from_base(base);
+            let content = std::ptr::read_unaligned(sret as *const AnySlot);
+
+            let mut inner_st = Style::column();
+            inner_st.width = Some(Length::Fraction(1.0));
+            inner_st.height = Some(Length::Fraction(1.0));
+            inner_st.min_height = Some(Length::Px(0.0));
+            inner_st.grow = Some(1.0);
+            inner_st.shrink = Some(1.0);
+            let liquid = false;
+            if round > 0.0 || liquid {
+                let r = if round > 0.0 { round } else { 20.0 };
+                inner_st.radius = Some(r);
+                inner_st.clip = true;
+                // Optical glass bevel inspired by kube.io squircle refraction & the-best-liquid-glass:
+                // 1) Crisp hairline outer specular rim (high contrast against backdrop)
+                // 2) Inner curved thickness ring (refracted contact shadow making the edge read thick)
+                // 3) Asymmetric light-facing Fresnel top-edge sheen + cool far-side internal reflection
+                // Single-pass GPUI primitives: zero per-frame shader or blur cost.
+                inner_st.border = Some(if liquid {
+                    (1.0, super::style::Hsla::rgba(0xffff_ff80))
+                } else {
+                    (1.0, super::style::Hsla::rgba(0xffff_ff22))
+                });
+            }
+            let inner = if liquid {
+                let r = if round > 0.0 { round } else { 20.0 };
+                // Layer A: Outer refracted thickness ring (subtle cool-grey inner bevel shadow)
+                let mut thickness_st = Style::default();
+                thickness_st.inset = Some([Some(1.0), Some(1.0), Some(1.0), Some(1.0)]);
+                thickness_st.radius = Some((r - 1.0).max(0.0));
+                thickness_st.border = Some((2.5, super::style::Hsla::rgba(0x0b12_2046)));
+                let thickness_ring = b.div_box(Some(false), Some(&thickness_st), None, Vec::new());
+
+                // Layer B: Secondary inner crisp highlight line (Fresnel edge reflection inside bezel)
+                let mut inner_rim_st = Style::default();
+                inner_rim_st.inset = Some([Some(3.0), Some(3.0), Some(3.0), Some(3.0)]);
+                inner_rim_st.radius = Some((r - 3.0).max(0.0));
+                inner_rim_st.border = Some((1.0, super::style::Hsla::rgba(0xe8f4_ff42)));
+                let inner_rim = b.div_box(Some(false), Some(&inner_rim_st), None, Vec::new());
+
+                // Layer C: Light-facing top bevel specular hairline (fades inward from curved corners)
+                let mut top_spec_st = Style::default();
+                top_spec_st.inset = Some([Some(0.5), Some(r * 0.8), None, Some(r * 0.8)]);
+                top_spec_st.height = Some(Length::Px(1.5));
+                top_spec_st.background = Some(super::style::Hsla::rgba(0xffff_ffa8));
+                let top_spec = b.div_box(Some(false), Some(&top_spec_st), None, Vec::new());
+
+                // Layer D: Soft cool bottom internal reflection hairline
+                let mut bot_spec_st = Style::default();
+                bot_spec_st.inset = Some([None, Some(r * 1.0), Some(0.5), Some(r * 1.0)]);
+                bot_spec_st.height = Some(Length::Px(1.0));
+                bot_spec_st.background = Some(super::style::Hsla::rgba(0x9fd0_ff58));
+                let bot_spec = b.div_box(Some(false), Some(&bot_spec_st), None, Vec::new());
+
+                // Layer E: Chromatic dispersion edge fringes (LiquidLens §03 Layer 5:
+                // faint cool blue on top-left and warm pink on bottom-right edge).
+                let mut chroma_cool_st = Style::default();
+                chroma_cool_st.inset = Some([Some(2.0), Some(r * 0.6), None, Some(2.0)]);
+                chroma_cool_st.height = Some(Length::Px(1.0));
+                chroma_cool_st.background = Some(super::style::Hsla::rgba(0x88cc_ff34));
+                let chroma_cool = b.div_box(Some(false), Some(&chroma_cool_st), None, Vec::new());
+
+                let mut chroma_warm_st = Style::default();
+                chroma_warm_st.inset = Some([None, Some(2.0), Some(2.0), Some(r * 0.6)]);
+                chroma_warm_st.height = Some(Length::Px(1.0));
+                chroma_warm_st.background = Some(super::style::Hsla::rgba(0xff9a_cc2e));
+                let chroma_warm = b.div_box(Some(false), Some(&chroma_warm_st), None, Vec::new());
+
+                b.div_box(
+                    Some(true),
+                    Some(&inner_st),
+                    None,
+                    vec![
+                        content,
+                        thickness_ring,
+                        inner_rim,
+                        top_spec,
+                        bot_spec,
+                        chroma_cool,
+                        chroma_warm,
+                    ],
+                )
+            } else {
+                b.div_box(Some(true), Some(&inner_st), None, vec![content])
+            };
+
+            let mut frame_st = Style::column();
+            frame_st.width = Some(Length::Fraction(1.0));
+            frame_st.height = Some(Length::Fraction(1.0));
+            frame_st.min_height = Some(Length::Px(0.0));
+            frame_st.grow = Some(1.0);
+            frame_st.shrink = Some(1.0);
+            if pad > 0.0 {
+                frame_st.padding = Some([pad, pad, pad, pad]);
+            }
+            let framed = b.div_box(Some(true), Some(&frame_st), None, vec![inner]);
+            if holds_element((&raw const framed) as usize) {
+                static LOGGED_CHROME_FRAME: AtomicBool = AtomicBool::new(false);
+                if !LOGGED_CHROME_FRAME.swap(true, Ordering::AcqRel) {
+                    crate::abi_log(format!(
+                        "[chrome] inner frame applied pad={pad} round={round}"
+                    ));
+                }
+                std::ptr::write_unaligned(sret as *mut AnySlot, framed);
+            }
+        }
+    });
+
+    ret
+}
+
+const WROOT_RVA_102170: usize = 0x0661_bf7f;
+const WROOT_EXPECTED_PROLOGUE: [u8; 15] = [
+    0x55, 0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x38, 0x02, 0x00, 0x00,
+];
+static WROOT_TRAMPOLINE: AtomicU64 = AtomicU64::new(0);
+static WROOT_INSTALLED: AtomicBool = AtomicBool::new(false);
+static WROOT_HITS: AtomicU64 = AtomicU64::new(0);
+
+unsafe extern "C" fn window_root_detour(
+    sret: usize,
+    app: usize,
+    entity_ptr: usize,
+    window: usize,
+) -> usize {
+    let tramp = WROOT_TRAMPOLINE.load(Ordering::Acquire);
+    let orig: RootRenderFn = std::mem::transmute(tramp);
+    let ret = orig(sret, app, entity_ptr, window);
+
+    let _ = std::panic::catch_unwind(|| {
+        let hit = WROOT_HITS.fetch_add(1, Ordering::Relaxed) + 1;
+        let base = BASE_ADDR.load(Ordering::Relaxed) as usize;
+        if base == 0 {
+            return;
+        }
+        // Note: `window_root_render` (0x0661_bf7f) does NOT receive `(app, entity_id_ptr)`
+        // in `(rdx, r8)` — `rdx` is a struct whose `[rdx+0x580]` is not `App`'s notify table,
+        // and calling `rva_app_notify` with it crashes with 0xC0000005 at +0xb9293d4.
+        // Do NOT call `record_wroot_app_entity(base, app, entity_ptr)` here!
+        let path_opt = crate::backdrop::cached_path();
+        if path_opt.is_none() && crate::backdrop::active_config().is_none() {
+            return;
+        }
+        if !is_writable(sret, std::mem::size_of::<AnySlot>()) || !holds_element(sret) {
+            return;
+        }
+        let b = Builders::from_base(base);
+        let mut bg_children = Vec::new();
+        if let Some(ref path) = path_opt {
+            let mut img_st = Style::default();
+            img_st.width = Some(Length::Fraction(1.0));
+            img_st.height = Some(Length::Fraction(1.0));
+            if let Some(bg_img) = b.img_from_path(path, Some(&img_st), 2) {
+                bg_children.push(bg_img);
+            }
+        }
+        let mut bg_wrap_st = Style::column();
+        bg_wrap_st.inset = Some([Some(0.0), Some(0.0), Some(0.0), Some(0.0)]);
+        bg_wrap_st.width = Some(Length::Fraction(1.0));
+        bg_wrap_st.height = Some(Length::Fraction(1.0));
+        bg_wrap_st.background = Some(super::style::Hsla::rgba(0x0b0c_10ff));
+        let bg_wrap = b.div_box(Some(true), Some(&bg_wrap_st), None, bg_children);
+        let path = path_opt.unwrap_or_else(|| "<pending-backdrop>".to_string());
+
+        // Keep the root wrapper flush with the OS window bounds (no outer padding/rounding)
+        // so Discord's native Win32 caption buttons (`— □ ×`) and titlebar never float
+        // outside a clipped inner rounded corner.
+        let content = std::ptr::read_unaligned(sret as *const AnySlot);
+        let cfg = crate::backdrop::active_config();
+        let pad = cfg
+            .as_ref()
+            .map(|c| c.window_padding_px.clamp(0.0, 48.0))
+            .unwrap_or(0.0);
+        let round = cfg
+            .as_ref()
+            .map(|c| c.window_roundness_px.clamp(0.0, 28.0))
+            .unwrap_or(0.0);
+
+        // Keep `bg_wrap` as the outermost flush full-window layer (0px padding,
+        // 0px radius) so `--window-padding` and `--window-roundness` never expose
+        // an unrendered white OS border around the window edges.
+        let inner = if pad > 0.0 || round > 0.0 {
+            let mut content_st = Style::column();
+            content_st.width = Some(Length::Fraction(1.0));
+            content_st.height = Some(Length::Fraction(1.0));
+            content_st.min_height = Some(Length::Px(0.0));
+            content_st.grow = Some(1.0);
+            content_st.shrink = Some(1.0);
+            if round > 0.0 {
+                content_st.radius = Some(round);
+                content_st.clip = true;
+            }
+            let rounded = b.div_box(Some(true), Some(&content_st), None, vec![content]);
+            if pad > 0.0 {
+                let mut frame_st = Style::column();
+                frame_st.width = Some(Length::Fraction(1.0));
+                frame_st.height = Some(Length::Fraction(1.0));
+                frame_st.min_height = Some(Length::Px(0.0));
+                frame_st.grow = Some(1.0);
+                frame_st.shrink = Some(1.0);
+                frame_st.padding = Some([pad, pad, pad, pad]);
+                b.div_box(Some(true), Some(&frame_st), None, vec![rounded])
+            } else {
+                rounded
+            }
+        } else {
+            content
+        };
+        let mut stack_st = Style::column();
+        stack_st.width = Some(Length::Fraction(1.0));
+        stack_st.height = Some(Length::Fraction(1.0));
+        stack_st.min_height = Some(Length::Px(0.0));
+        stack_st.grow = Some(1.0);
+        stack_st.shrink = Some(1.0);
+        let wrapped = b.div_box(Some(true), Some(&stack_st), None, vec![bg_wrap, inner]);
+        let ok_w = holds_element((&raw const wrapped) as usize);
+        static LOGGED_WRAP: AtomicBool = AtomicBool::new(false);
+        if !LOGGED_WRAP.swap(true, Ordering::AcqRel) {
+            crate::abi_log(format!(
+                "[wroot] wrap path={path} hit={hit} ok_w={ok_w} flush=true"
+            ));
+        }
+        if ok_w {
+            std::ptr::write_unaligned(sret as *mut AnySlot, wrapped);
+        }
+    });
+
+    ret
+}
+
+fn install_window_root_probe(base: usize) {
+    if WROOT_INSTALLED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let target = base + WROOT_RVA_102170;
+    let ok_sig = unsafe {
+        std::slice::from_raw_parts(target as *const u8, WROOT_EXPECTED_PROLOGUE.len())
+            == WROOT_EXPECTED_PROLOGUE
+    };
+    if !ok_sig {
+        WROOT_INSTALLED.store(false, Ordering::Release);
+        crate::abi_log(format!(
+            "[wroot] prologue mismatch at rva={WROOT_RVA_102170:#x}"
+        ));
+        return;
+    }
+    let page = match unsafe { detour::alloc_exec_page() } {
+        Some(p) => p,
+        None => {
+            WROOT_INSTALLED.store(false, Ordering::Release);
+            return;
+        }
+    };
+    let trampoline = detour::encode_trampoline(
+        &WROOT_EXPECTED_PROLOGUE,
+        (target + WROOT_EXPECTED_PROLOGUE.len()) as u64,
+    );
+    unsafe {
+        std::ptr::copy_nonoverlapping(trampoline.as_ptr(), page as *mut u8, trampoline.len());
+    }
+    let patch = detour::encode_abs_jmp_rax(window_root_detour as *const () as u64);
+    if let Err(e) = crate::apply_patch(target, &patch) {
+        WROOT_INSTALLED.store(false, Ordering::Release);
+        crate::abi_log(format!("[wroot] patch failed: {e}"));
+        return;
+    }
+    WROOT_TRAMPOLINE.store(page as usize as u64, Ordering::Release);
+    crate::abi_log(format!(
+        "[wroot] installed at rva={WROOT_RVA_102170:#x}"
+    ));
+}
+
+fn install_window_chrome(base: usize) {
+    let prof = build::current();
+    if prof.rva_window_chrome_render == 0 {
+        return;
+    }
+    if CHROME_INSTALLED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let target = match crate::sigscan::resolve_hook(
+        base,
+        prof.rva_window_chrome_render,
+        &CHROME_EXPECTED_PROLOGUE,
+        prof.window_chrome_render_sig,
+    ) {
+        Ok(addr) => {
+            crate::hook_registry::record_ok(
+                "window_chrome_render",
+                prof.rva_window_chrome_render,
+                addr.saturating_sub(base),
+            );
+            addr
+        }
+        Err(e) => {
+            crate::hook_registry::record_err(
+                "window_chrome_render",
+                prof.rva_window_chrome_render,
+                &e,
+            );
+            CHROME_INSTALLED.store(false, Ordering::Release);
+            crate::abi_log(format!("[chrome] window_chrome_render resolve failed: {e}"));
+            return;
+        }
+    };
+    let page = match unsafe { detour::alloc_exec_page() } {
+        Some(p) => p,
+        None => {
+            CHROME_INSTALLED.store(false, Ordering::Release);
+            return;
+        }
+    };
+    let trampoline = detour::encode_trampoline(
+        &CHROME_EXPECTED_PROLOGUE,
+        (target + CHROME_EXPECTED_PROLOGUE.len()) as u64,
+    );
+    unsafe {
+        std::ptr::copy_nonoverlapping(trampoline.as_ptr(), page as *mut u8, trampoline.len());
+    }
+    let patch = detour::encode_abs_jmp_rax(window_chrome_render_detour as *const () as u64);
+    if let Err(e) = crate::apply_patch(target, &patch) {
+        CHROME_INSTALLED.store(false, Ordering::Release);
+        crate::abi_log(format!("[chrome] window_chrome_render patch failed: {e}"));
+        return;
+    }
+    CHROME_TRAMPOLINE.store(page as usize as u64, Ordering::Release);
+    crate::abi_log(format!(
+        "[chrome] window_chrome_render installed at rva={:#x}",
+        target.saturating_sub(base)
+    ));
 }
 
 fn on_modal_changed(reason: &str) {
@@ -371,5 +780,8 @@ pub fn install(base: usize) -> Result<(), String> {
         "pv-loader/overlay",
         "layer_host_render installed target={target:#x} rva={resolved_rva:#x} page={page:p}"
     );
+    install_window_chrome(base);
+    install_window_root_probe(base);
+    crate::video_atlas_sink::install(base);
     Ok(())
 }

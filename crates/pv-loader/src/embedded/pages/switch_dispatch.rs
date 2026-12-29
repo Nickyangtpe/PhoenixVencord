@@ -33,22 +33,23 @@ pub(super) fn handle_switch(key: u64, on: bool) {
         return;
     }
     if key == KEY_ENABLE_CSS {
+        // QuickCSS only manages `theme.css`; never clobber the local
+        // `.theme.css` selection (`theme.css_file`) or token color overrides.
         if on {
-            let p = ensure_quickcss_file();
-            if let Ok(mut host) = host_state().lock() {
-                host.config.theme.css_file = Some(p.to_string_lossy().to_string());
+            let dismissed = host_state()
+                .lock()
+                .map(|h| h.config.video.perf_warn_quickcss_dismissed)
+                .unwrap_or(false);
+            if !dismissed {
+                crate::embedded::modal::open_perf_warn_modal(
+                    crate::embedded::modal::PerfWarnKind::QuickCssEnable,
+                );
+                notify_redraw();
+                return;
             }
-            // Must be called AFTER releasing host_state() lock (reload_quickcss locks it too).
-            let _ = reload_quickcss();
-        } else {
-            if let Ok(mut host) = host_state().lock() {
-                host.config.theme.css_file = None;
-                host.config.theme.css = None;
-            }
-            save_config_to_env();
-            refresh_theme_overlay_from_host();
-            mark_theme_dirty();
         }
+        let _ = set_quickcss_enabled(on);
+        set_status(crate::embedded::i18n::tr_quickcss_toggled_status(on));
         notify_redraw();
         return;
     }

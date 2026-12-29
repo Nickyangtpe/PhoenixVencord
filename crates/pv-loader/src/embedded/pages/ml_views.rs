@@ -13,8 +13,8 @@ use serde_json::Value;
 use super::{
     build_divider, build_icon_button, build_owned_button, clip_chars, current_ml_history_msg_id,
     current_ml_history_ver_idx, current_ml_log_filter, label_text, label_text_semibold,
-    styled_text, styled_text_weighted, MlLogFilter, BG_ACCENT, BG_CARD, BG_CARD_ALT, BG_DANGER,
-    BG_INPUT, BG_PILL, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
+    styled_text, styled_text_weighted, MlLogFilter, bg_accent, bg_card, bg_card_alt, bg_danger,
+    bg_input, bg_pill, border_subtle, text_muted, text_primary,
 };
 
 #[derive(Clone)]
@@ -245,7 +245,7 @@ pub(super) unsafe fn build_ml_log_view(b: &Builders) -> AnySlot {
             label,
             key,
             eid,
-            if active { BG_ACCENT } else { BG_PILL },
+            if active { bg_accent() } else { bg_pill() },
         )
     };
     let mut filter_row_st = Style::row();
@@ -283,7 +283,7 @@ pub(super) unsafe fn build_ml_log_view(b: &Builders) -> AnySlot {
         crate::embedded::i18n::tr_clear_all_logs(),
         KEY_ML_LOG_CLEAR_ALL,
         "pv_ml_clear_all",
-        BG_DANGER,
+        bg_danger(),
     );
 
     let mut toolbar_st = Style::row();
@@ -292,8 +292,8 @@ pub(super) unsafe fn build_ml_log_view(b: &Builders) -> AnySlot {
     toolbar_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
     toolbar_st.padding = Some([10.0, 12.0, 10.0, 12.0]);
     toolbar_st.radius = Some(8.0);
-    toolbar_st.background = Some(BG_CARD_ALT);
-    toolbar_st.border = Some((1.0, BORDER_SUBTLE));
+    toolbar_st.background = Some(bg_card_alt());
+    toolbar_st.border = Some((1.0, border_subtle()));
     let toolbar = b.div_box(
         Some(false),
         Some(&toolbar_st),
@@ -318,20 +318,20 @@ pub(super) unsafe fn build_ml_log_view(b: &Builders) -> AnySlot {
         empty_st.gap = Some(6.0);
         empty_st.padding = Some([28.0, 20.0, 28.0, 20.0]);
         empty_st.radius = Some(8.0);
-        empty_st.background = Some(BG_CARD);
-        empty_st.border = Some((1.0, BORDER_SUBTLE));
+        empty_st.background = Some(bg_card());
+        empty_st.border = Some((1.0, border_subtle()));
         empty_st.align = Some(ALIGN_CENTER);
         list_children.push(b.div_box(
             Some(true),
             Some(&empty_st),
             None,
             vec![
-                label_text_semibold(b, crate::embedded::i18n::tr_no_logged_msgs(), 14.0, TEXT_PRIMARY),
+                label_text_semibold(b, crate::embedded::i18n::tr_no_logged_msgs(), 14.0, text_primary()),
                 label_text(
                     b,
                     crate::embedded::i18n::tr_ml_empty_log(),
                     12.5,
-                    TEXT_MUTED,
+                    text_muted(),
                 ),
             ],
         ));
@@ -362,20 +362,20 @@ pub(super) unsafe fn build_ml_log_view(b: &Builders) -> AnySlot {
                     b,
                     SharedString::from_owned(format!("@{}", m.author)),
                     13.5,
-                    TEXT_PRIMARY,
+                    text_primary(),
                     Some(WEIGHT_SEMIBOLD),
                 ),
                 styled_text(
                     b,
                     SharedString::from_owned(format!("#{}", m.channel_id)),
                     12.0,
-                    TEXT_MUTED,
+                    text_muted(),
                 ),
                 styled_text(
                     b,
                     SharedString::from_owned(short_ts(&m.timestamp)),
                     11.5,
-                    TEXT_MUTED,
+                    text_muted(),
                 ),
             ];
             meta_items.extend(tags);
@@ -389,7 +389,7 @@ pub(super) unsafe fn build_ml_log_view(b: &Builders) -> AnySlot {
                     crate::embedded::i18n::tr_edit_history(),
                     KEY_ML_LOG_OPEN_HIST_BASE + slot_idx as u64,
                     "pv_ml_open_hist",
-                    BG_ACCENT,
+                    bg_accent(),
                 ));
             }
             if slot_idx < 100 {
@@ -399,7 +399,7 @@ pub(super) unsafe fn build_ml_log_view(b: &Builders) -> AnySlot {
                     crate::embedded::i18n::tr_remove(),
                     KEY_ML_LOG_CLEAR_MSG_BASE + slot_idx as u64,
                     "pv_ml_rem_msg",
-                    BG_PILL,
+                    bg_pill(),
                 ));
             }
             let mut btn_row_st = Style::row();
@@ -420,7 +420,7 @@ pub(super) unsafe fn build_ml_log_view(b: &Builders) -> AnySlot {
             let mut content_box_st = Style::column();
             content_box_st.padding = Some([8.0, 10.0, 8.0, 10.0]);
             content_box_st.radius = Some(6.0);
-            content_box_st.background = Some(BG_INPUT);
+            content_box_st.background = Some(bg_input());
             content_box_st.width = Some(Length::Fraction(1.0));
             let content_box = b.div_box(
                 Some(true),
@@ -433,7 +433,7 @@ pub(super) unsafe fn build_ml_log_view(b: &Builders) -> AnySlot {
                     if m.deleted {
                         Hsla { h: 0.99, s: 0.72, l: 0.74, a: 1.0 }
                     } else {
-                        TEXT_PRIMARY
+                        text_primary()
                     },
                 )],
             );
@@ -447,15 +447,15 @@ pub(super) unsafe fn build_ml_log_view(b: &Builders) -> AnySlot {
                         &m.id,
                     )),
                     11.5,
-                    TEXT_MUTED,
+                    text_muted(),
                 ));
             }
             let mut card_st = Style::column();
             card_st.gap = Some(8.0);
             card_st.padding = Some([12.0, 14.0, 12.0, 14.0]);
             card_st.radius = Some(8.0);
-            card_st.background = Some(BG_CARD);
-            card_st.border = Some((1.0, BORDER_SUBTLE));
+            card_st.background = Some(bg_card());
+            card_st.border = Some((1.0, border_subtle()));
             card_st.width = Some(Length::Fraction(1.0));
             list_children.push(b.div_box(Some(true), Some(&card_st), None, card_children));
         }
@@ -478,20 +478,20 @@ pub(super) unsafe fn build_ml_history_view(b: &Builders) -> AnySlot {
         empty_st.gap = Some(8.0);
         empty_st.padding = Some([32.0, 20.0, 32.0, 20.0]);
         empty_st.radius = Some(8.0);
-        empty_st.background = Some(BG_CARD);
-        empty_st.border = Some((1.0, BORDER_SUBTLE));
+        empty_st.background = Some(bg_card());
+        empty_st.border = Some((1.0, border_subtle()));
         empty_st.align = Some(ALIGN_CENTER);
         let empty = b.div_box(
             Some(true),
             Some(&empty_st),
             None,
             vec![
-                label_text_semibold(b, crate::embedded::i18n::tr_no_edited_msgs(), 14.0, TEXT_PRIMARY),
+                label_text_semibold(b, crate::embedded::i18n::tr_no_edited_msgs(), 14.0, text_primary()),
                 label_text(
                     b,
                     crate::embedded::i18n::tr_ml_empty_edits(),
                     12.5,
-                    TEXT_MUTED,
+                    text_muted(),
                 ),
             ],
         );
@@ -522,7 +522,7 @@ pub(super) unsafe fn build_ml_history_view(b: &Builders) -> AnySlot {
             crate::embedded::i18n::tr_ml_author_edits(&m.author, m.edit_history.len()),
             KEY_ML_HIST_SELECT_MSG_BASE + idx as u64,
             "pv_ml_hist_msg",
-            if is_sel { BG_ACCENT } else { BG_PILL },
+            if is_sel { bg_accent() } else { bg_pill() },
         ));
     }
     let mut selector_row_st = Style::row();
@@ -533,15 +533,15 @@ pub(super) unsafe fn build_ml_history_view(b: &Builders) -> AnySlot {
         st.gap = Some(8.0);
         st.padding = Some([12.0, 14.0, 12.0, 14.0]);
         st.radius = Some(8.0);
-        st.background = Some(BG_CARD_ALT);
-        st.border = Some((1.0, BORDER_SUBTLE));
+        st.background = Some(bg_card_alt());
+        st.border = Some((1.0, border_subtle()));
         st.width = Some(Length::Fraction(1.0));
         b.div_box(
             Some(true),
             Some(&st),
             None,
             vec![
-                label_text_semibold(b, crate::embedded::i18n::tr_ml_edited_messages(), 12.5, TEXT_MUTED),
+                label_text_semibold(b, crate::embedded::i18n::tr_ml_edited_messages(), 12.5, text_muted()),
                 b.div_box(Some(false), Some(&selector_row_st), None, msg_pills),
             ],
         )
@@ -578,7 +578,7 @@ pub(super) unsafe fn build_ml_history_view(b: &Builders) -> AnySlot {
             v_label.clone(),
             KEY_ML_HIST_VER_BASE + v_idx as u64,
             "pv_ml_hist_ver",
-            if v_idx == ver_idx { BG_ACCENT } else { BG_PILL },
+            if v_idx == ver_idx { bg_accent() } else { bg_pill() },
         ));
     }
     let mut ver_row_st = Style::row();
@@ -596,7 +596,7 @@ pub(super) unsafe fn build_ml_history_view(b: &Builders) -> AnySlot {
                 &active_msg.id,
             )),
             13.0,
-            TEXT_MUTED,
+            text_muted(),
             Some(WEIGHT_MEDIUM),
         ),
         ver_bar,
@@ -605,7 +605,7 @@ pub(super) unsafe fn build_ml_history_view(b: &Builders) -> AnySlot {
             b,
             SharedString::from_owned(format!("{sel_ver_label}  ({sel_ver_ts})")),
             13.5,
-            TEXT_PRIMARY,
+            text_primary(),
             Some(WEIGHT_SEMIBOLD),
         ),
     ];
@@ -613,8 +613,8 @@ pub(super) unsafe fn build_ml_history_view(b: &Builders) -> AnySlot {
     let mut content_box_st = Style::column();
     content_box_st.padding = Some([12.0, 14.0, 12.0, 14.0]);
     content_box_st.radius = Some(6.0);
-    content_box_st.background = Some(BG_INPUT);
-    content_box_st.border = Some((1.0, BORDER_SUBTLE));
+    content_box_st.background = Some(bg_input());
+    content_box_st.border = Some((1.0, border_subtle()));
     content_box_st.width = Some(Length::Fraction(1.0));
     detail_children.push(b.div_box(
         Some(true),
@@ -628,7 +628,7 @@ pub(super) unsafe fn build_ml_history_view(b: &Builders) -> AnySlot {
                 sel_ver_content.clone()
             }),
             13.5,
-            TEXT_PRIMARY,
+            text_primary(),
         )],
     ));
 
@@ -639,14 +639,14 @@ pub(super) unsafe fn build_ml_history_view(b: &Builders) -> AnySlot {
             b,
             SharedString::from_owned(format!("{cur_l}  ({cur_t})")),
             12.5,
-            TEXT_MUTED,
+            text_muted(),
             Some(WEIGHT_SEMIBOLD),
         ));
         let mut cmp_st = Style::column();
         cmp_st.padding = Some([10.0, 12.0, 10.0, 12.0]);
         cmp_st.radius = Some(6.0);
-        cmp_st.background = Some(BG_CARD_ALT);
-        cmp_st.border = Some((1.0, BORDER_SUBTLE));
+        cmp_st.background = Some(bg_card_alt());
+        cmp_st.border = Some((1.0, border_subtle()));
         cmp_st.width = Some(Length::Fraction(1.0));
         detail_children.push(b.div_box(
             Some(true),
@@ -660,7 +660,7 @@ pub(super) unsafe fn build_ml_history_view(b: &Builders) -> AnySlot {
                     cur_c.clone()
                 }),
                 13.0,
-                TEXT_MUTED,
+                text_muted(),
             )],
         ));
     }
@@ -669,8 +669,8 @@ pub(super) unsafe fn build_ml_history_view(b: &Builders) -> AnySlot {
     detail_card_st.gap = Some(12.0);
     detail_card_st.padding = Some([16.0, 16.0, 16.0, 16.0]);
     detail_card_st.radius = Some(8.0);
-    detail_card_st.background = Some(BG_CARD);
-    detail_card_st.border = Some((1.0, BORDER_SUBTLE));
+    detail_card_st.background = Some(bg_card());
+    detail_card_st.border = Some((1.0, border_subtle()));
     detail_card_st.width = Some(Length::Fraction(1.0));
     let detail_card = b.div_box(Some(true), Some(&detail_card_st), None, detail_children);
 

@@ -21,6 +21,7 @@
 | [cozy-layout-modal-interaction-and-continuation-fix.md](cozy-layout-modal-interaction-and-continuation-fix.md) | Cozy Layout、Modal 互動與訊息延續群組修復技術分析：`body_colors_build` 首則訊息 else 分支、清除被刪除訊息後 author continuation 遺失與 `MESSAGE_DELETE` Gateway store purge 逆向對照、Modal 命中測試與 Settings 遮擋分析 | Phoenix 2.0.101989 stable/win |
 | [deferred-overlay-and-sidebar-2.0.102170.md](deferred-overlay-and-sidebar-2.0.102170.md) | `Deferred` vtable 正確基底 `0x1759_cc68`（更正舊值 `0x1759_cc80`）逆向分析（`request_layout`/`prepaint`/`paint`/`drop` 與 `defer_draw`）、`overlay_host` 包裝與 `Root` `EntityId` 修正、本地自刪 `pending_delete_record` + `sub_14C831880` 觀察、Settings 側欄折疊群組設計 | Phoenix 2.0.102170 stable/win |
 | [sidebar-plugins-extra-pages-and-redraw-2.0.102170.md](sidebar-plugins-extra-pages-and-redraw-2.0.102170.md) | Settings 側欄 `Plugins`（單一合併 `MessageLogger` 選項）與 `Vencord`（`Notification Settings` / `View Notification Log`）原生摺疊重構、動態可用性與自動展開/重開收合、`SIDEBAR_ENTITY`（`donor.captures + 0x38`）高光動畫修復（live log 已驗證） | Phoenix 2.0.102170 stable/win |
+| [themes-backdrop-and-isolation-2.0.102170.md](themes-backdrop-and-isolation-2.0.102170.md) | 原生主題引擎（`set_base_theme` `0x0b6d_8f60`、`set_nitro_theme` `0x0b6d_8bb0`、`build_custom_theme` `0x0d3b_d606`、Nitro 清除 `+0xa0 = 2`）、FrostedGlass / `dazecoop/liquid-glass` 與原生 `backdrop_blur`（`0x01cd_f8b1`）、零磁碟 `DirectXAtlas` 影片紋理 sink、`Present`/`Present1` 閘門追查、GPU 硬體解碼與 `0x82B7` 自動刷新、`.pvtheme` STORE ZIP、`.pv-isolated` 單實例分離、Plugins 獨立捲動與安全性加固 | Phoenix 2.0.102170 stable/win |
 
 
 ## 相關本機資源（不進 repo）

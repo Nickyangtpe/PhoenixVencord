@@ -469,6 +469,480 @@ pub fn tr_online_themes_desc() -> &'static str {
     )
 }
 
+// --- Theme appearance / accent / QuickCSS / online guidance ---
+
+pub fn tr_accent_preset(idx: usize) -> &'static str {
+    match idx {
+        0 => tr_lang!(
+            en: "Blurple",
+            zh_tw: "藍紫色",
+            zh_cn: "蓝紫色",
+            ja: "ブルーパープル",
+            ko: "블러플",
+            de: "Blurple",
+            fr: "Blurple",
+            es: "Blurple",
+            pt_br: "Blurple",
+            ru: "Blurple",
+        ),
+        1 => tr_lang!(
+            en: "Green",
+            zh_tw: "綠色",
+            zh_cn: "绿色",
+            ja: "グリーン",
+            ko: "그린",
+            de: "Grün",
+            fr: "Vert",
+            es: "Verde",
+            pt_br: "Verde",
+            ru: "Зелёный",
+        ),
+        2 => tr_lang!(
+            en: "Yellow",
+            zh_tw: "黃色",
+            zh_cn: "黄色",
+            ja: "イエロー",
+            ko: "옐로",
+            de: "Gelb",
+            fr: "Jaune",
+            es: "Amarillo",
+            pt_br: "Amarelo",
+            ru: "Жёлтый",
+        ),
+        3 => tr_lang!(
+            en: "Red",
+            zh_tw: "紅色",
+            zh_cn: "红色",
+            ja: "レッド",
+            ko: "레드",
+            de: "Rot",
+            fr: "Rouge",
+            es: "Rojo",
+            pt_br: "Vermelho",
+            ru: "Красный",
+        ),
+        4 => tr_lang!(
+            en: "Fuchsia",
+            zh_tw: "洋紅",
+            zh_cn: "洋红",
+            ja: "フクシア",
+            ko: "푸시아",
+            de: "Fuchsia",
+            fr: "Fuchsia",
+            es: "Fucsia",
+            pt_br: "Fúcsia",
+            ru: "Фуксия",
+        ),
+        _ => tr_lang!(
+            en: "Cyan",
+            zh_tw: "青色",
+            zh_cn: "青色",
+            ja: "シアン",
+            ko: "시안",
+            de: "Cyan",
+            fr: "Cyan",
+            es: "Cian",
+            pt_br: "Ciano",
+            ru: "Голубой",
+        ),
+    }
+}
+
+pub fn tr_clear_accent() -> &'static str {
+    tr_lang!(
+        en: "Clear Accent",
+        zh_tw: "清除強調色",
+        zh_cn: "清除强调色",
+        ja: "アクセントをクリア",
+        ko: "강조색 지우기",
+        de: "Akzent löschen",
+        fr: "Effacer l'accent",
+        es: "Borrar acento",
+        pt_br: "Limpar destaque",
+        ru: "Сбросить акцент",
+    )
+}
+
+pub fn tr_themes_title() -> &'static str {
+    tr_lang!(
+        en: "Themes",
+        zh_tw: "外觀主題",
+        zh_cn: "外观主题",
+        ja: "テーマ",
+        ko: "테마",
+        de: "Themes",
+        fr: "Thèmes",
+        es: "Temas",
+        pt_br: "Temas",
+        ru: "Темы",
+    )
+}
+
+pub fn tr_themes_status_title() -> &'static str {
+    tr_lang!(
+        en: "Theme Status",
+        zh_tw: "主題狀態",
+        zh_cn: "主题状态",
+        ja: "テーマの状態",
+        ko: "테마 상태",
+        de: "Theme-Status",
+        fr: "État du thème",
+        es: "Estado del tema",
+        pt_br: "Status do tema",
+        ru: "Состояние темы",
+    )
+}
+
+pub fn tr_themes_status_base_theme() -> &'static str {
+    tr_lang!(
+        en: "Base theme",
+        zh_tw: "基礎主題",
+        zh_cn: "基础主题",
+        ja: "ベーステーマ",
+        ko: "기본 테마",
+        de: "Basis-Design",
+        fr: "Thème de base",
+        es: "Tema base",
+        pt_br: "Tema base",
+        ru: "Базовая тема",
+    )
+}
+
+pub fn tr_themes_status_local_theme() -> &'static str {
+    tr_lang!(
+        en: "Local theme",
+        zh_tw: "本機主題",
+        zh_cn: "本地主题",
+        ja: "ローカルテーマ",
+        ko: "로컬 테마",
+        de: "Lokales Theme",
+        fr: "Thème local",
+        es: "Tema local",
+        pt_br: "Tema local",
+        ru: "Локальная тема",
+    )
+}
+
+pub fn tr_themes_status_accent() -> &'static str {
+    tr_lang!(
+        en: "Accent color",
+        zh_tw: "強調色",
+        zh_cn: "强调色",
+        ja: "アクセントカラー",
+        ko: "강조색",
+        de: "Akzentfarbe",
+        fr: "Couleur d'accent",
+        es: "Color de acento",
+        pt_br: "Cor de destaque",
+        ru: "Акцентный цвет",
+    )
+}
+
+pub fn tr_themes_status_quickcss() -> &'static str {
+    tr_lang!(
+        en: "QuickCSS",
+        zh_tw: "QuickCSS",
+        zh_cn: "QuickCSS",
+        ja: "QuickCSS",
+        ko: "QuickCSS",
+        de: "QuickCSS",
+        fr: "QuickCSS",
+        es: "QuickCSS",
+        pt_br: "QuickCSS",
+        ru: "QuickCSS",
+    )
+}
+
+pub fn tr_themes_status_colors() -> &'static str {
+    tr_lang!(
+        en: "Token color overrides",
+        zh_tw: "權杖顏色覆寫",
+        zh_cn: "令牌颜色覆盖",
+        ja: "トークン色の上書き",
+        ko: "토큰 색상 재정의",
+        de: "Token-Farbüberschreibungen",
+        fr: "Surcharges de couleurs",
+        es: "Anulaciones de color",
+        pt_br: "Substituições de cor",
+        ru: "Переопределения цветов",
+    )
+}
+
+pub fn tr_themes_base_title() -> &'static str {
+    tr_lang!(
+        en: "Base Theme",
+        zh_tw: "基礎主題",
+        zh_cn: "基础主题",
+        ja: "ベーステーマ",
+        ko: "기본 테마",
+        de: "Basis-Design",
+        fr: "Thème de base",
+        es: "Tema base",
+        pt_br: "Tema base",
+        ru: "Базовая тема",
+    )
+}
+
+pub fn tr_themes_base_desc() -> &'static str {
+    tr_lang!(
+        en: "Overrides Discord's base palette. Select Default (None) to restore the native theme.",
+        zh_tw: "覆寫 Discord 的基礎調色盤。選擇「預設（無）」可還原原生主題。",
+        zh_cn: "覆盖 Discord 的基础调色板。选择“默认（无）”可还原原生主题。",
+        ja: "Discord のベースパレットを上書きします。「デフォルト（なし）」で元のテーマに戻します。",
+        ko: "Discord의 기본 팔레트를 재정의합니다. '기본 (없음)'을 선택하면 원래 테마로 돌아갑니다.",
+        de: "Überschreibt Discords Basispalette. Wähle „Standard (Keine)“, um das native Theme wiederherzustellen.",
+        fr: "Remplace la palette de base de Discord. Choisissez « Par défaut (Aucun) » pour restaurer le thème natif.",
+        es: "Reemplaza la paleta base de Discord. Elige «Predeterminado (Ninguno)» para restaurar el tema nativo.",
+        pt_br: "Substitui a paleta base do Discord. Selecione “Padrão (Nenhum)” para restaurar o tema nativo.",
+        ru: "Переопределяет базовую палитру Discord. Выберите «По умолчанию (нет)», чтобы вернуть исходную тему.",
+    )
+}
+
+pub fn tr_themes_accent_title() -> &'static str {
+    tr_lang!(
+        en: "Accent Color",
+        zh_tw: "強調色",
+        zh_cn: "强调色",
+        ja: "アクセントカラー",
+        ko: "강조색",
+        de: "Akzentfarbe",
+        fr: "Couleur d'accent",
+        es: "Color de acento",
+        pt_br: "Cor de destaque",
+        ru: "Акцентный цвет",
+    )
+}
+
+pub fn tr_themes_accent_desc() -> &'static str {
+    tr_lang!(
+        en: "Overrides the brand accent tokens. Pick a swatch to apply it or clear it to restore the default.",
+        zh_tw: "覆寫品牌強調色權杖。點選色票即可套用，或清除以還原預設值。",
+        zh_cn: "覆盖品牌强调色令牌。点选色块即可应用，或清除以恢复默认值。",
+        ja: "ブランドのアクセントトークンを上書きします。スウォッチを選んで適用するか、クリアして既定値に戻します。",
+        ko: "브랜드 강조색 토큰을 재정의합니다. 색상을 선택해 적용하거나 지워서 기본값으로 되돌리세요.",
+        de: "Überschreibt die Marken-Akzent-Tokens. Wähle ein Feld zum Anwenden oder lösche es, um den Standard wiederherzustellen.",
+        fr: "Remplace les jetons d'accent de la marque. Choisissez une pastille pour l'appliquer ou effacez-la pour revenir au défaut.",
+        es: "Reemplaza los tokens de acento de la marca. Elige una muestra para aplicarla o bórrala para restaurar el valor predeterminado.",
+        pt_br: "Substitui os tokens de destaque da marca. Escolha uma amostra para aplicar ou limpe para restaurar o padrão.",
+        ru: "Переопределяет акцентные токены бренда. Выберите образец для применения или сбросьте его до значения по умолчанию.",
+    )
+}
+
+pub fn tr_themes_quickcss_title() -> &'static str {
+    tr_lang!(
+        en: "QuickCSS",
+        zh_tw: "QuickCSS",
+        zh_cn: "QuickCSS",
+        ja: "QuickCSS",
+        ko: "QuickCSS",
+        de: "QuickCSS",
+        fr: "QuickCSS",
+        es: "QuickCSS",
+        pt_br: "QuickCSS",
+        ru: "QuickCSS",
+    )
+}
+
+pub fn tr_themes_quickcss_desc() -> &'static str {
+    tr_lang!(
+        en: "Loads CSS variables from quickCss.css. Independent from local .theme.css files.",
+        zh_tw: "從 quickCss.css 載入 CSS 變數，與本機 .theme.css 檔案互相獨立。",
+        zh_cn: "从 quickCss.css 加载 CSS 变量，与本地 .theme.css 文件相互独立。",
+        ja: "quickCss.css から CSS 変数を読み込みます。ローカルの .theme.css とは独立しています。",
+        ko: "quickCss.css에서 CSS 변수를 불러옵니다. 로컬 .theme.css 파일과 독립적입니다.",
+        de: "Lädt CSS-Variablen aus quickCss.css. Unabhängig von lokalen .theme.css-Dateien.",
+        fr: "Charge les variables CSS depuis quickCss.css, indépendamment des fichiers .theme.css locaux.",
+        es: "Carga variables CSS desde quickCss.css, de forma independiente a los archivos .theme.css locales.",
+        pt_br: "Carrega variáveis CSS de quickCss.css, de forma independente dos arquivos .theme.css locais.",
+        ru: "Загружает CSS-переменные из quickCss.css независимо от локальных файлов .theme.css.",
+    )
+}
+
+pub fn tr_reload_quickcss() -> &'static str {
+    tr_lang!(
+        en: "Reload QuickCSS",
+        zh_tw: "重新載入 QuickCSS",
+        zh_cn: "重新加载 QuickCSS",
+        ja: "QuickCSS を再読み込み",
+        ko: "QuickCSS 다시 불러오기",
+        de: "QuickCSS neu laden",
+        fr: "Recharger QuickCSS",
+        es: "Recargar QuickCSS",
+        pt_br: "Recarregar QuickCSS",
+        ru: "Перезагрузить QuickCSS",
+    )
+}
+
+pub fn tr_themes_reset_title() -> &'static str {
+    tr_lang!(
+        en: "Reset Theme Overrides",
+        zh_tw: "重設主題覆寫",
+        zh_cn: "重置主题覆盖",
+        ja: "テーマの上書きをリセット",
+        ko: "테마 재정의 초기화",
+        de: "Theme-Überschreibungen zurücksetzen",
+        fr: "Réinitialiser les surcharges",
+        es: "Restablecer anulaciones de tema",
+        pt_br: "Redefinir substituições de tema",
+        ru: "Сбросить переопределения темы",
+    )
+}
+
+pub fn tr_themes_reset_desc() -> &'static str {
+    tr_lang!(
+        en: "Clears the base theme, accent color, token color overrides, active .theme.css/.pvtheme, and QuickCSS to restore Discord's default look.",
+        zh_tw: "清除基礎主題、強調色、權杖顏色覆寫、目前套用的 .theme.css／.pvtheme 與 QuickCSS，還原 Discord 預設外觀。",
+        zh_cn: "清除基础主题、强调色、令牌颜色覆盖、当前应用的 .theme.css/.pvtheme 与 QuickCSS，还原 Discord 默认外观。",
+        ja: "ベーステーマ、アクセントカラー、トークン色の上書き、適用中の .theme.css/.pvtheme と QuickCSS をクリアし、Discord のデフォルト外観に戻します。",
+        ko: "기본 테마, 강조색, 토큰 색상 재정의, 적용 중인 .theme.css/.pvtheme 및 QuickCSS를 지워 Discord 기본 모양으로 되돌립니다.",
+        de: "Löscht Basis-Design, Akzentfarbe, Token-Farbüberschreibungen, aktive .theme.css/.pvtheme-Datei und QuickCSS, um das Standardaussehen von Discord wiederherzustellen.",
+        fr: "Efface le thème de base, la couleur d'accent, les surcharges de couleurs, le .theme.css/.pvtheme actif et QuickCSS pour restaurer l'apparence par défaut de Discord.",
+        es: "Borra el tema base, el color de acento, las anulaciones de color, el .theme.css/.pvtheme activo y QuickCSS para restaurar la apariencia predeterminada de Discord.",
+        pt_br: "Limpa o tema base, a cor de destaque, as substituições de cor, o .theme.css/.pvtheme ativo e o QuickCSS para restaurar a aparência padrão do Discord.",
+        ru: "Сбрасывает базовую тему, акцентный цвет, переопределения цветов, активный .theme.css/.pvtheme и QuickCSS, возвращая стандартный вид Discord.",
+    )
+}
+
+pub fn tr_themes_online_steps(folder: &str) -> String {
+    tr_fmt!(
+        en: "1. Download a .theme.css file from a trusted source.\n2. Place it in: {folder}\n3. Open Local Themes, click Reload Themes, then select the file.",
+        zh_tw: "1. 從可信來源下載 .theme.css 檔案。\n2. 將檔案放入：{folder}\n3. 前往「本機主題」，點擊「重新載入主題」，再選擇該檔案。",
+        zh_cn: "1. 从可信来源下载 .theme.css 文件。\n2. 将文件放入：{folder}\n3. 前往“本地主题”，点击“重新加载主题”，再选择该文件。",
+        ja: "1. 信頼できる配布元から .theme.css ファイルをダウンロードします。\n2. 次のフォルダーに配置します：{folder}\n3. 「ローカルテーマ」を開き、「テーマを再読み込み」を押してからファイルを選択します。",
+        ko: "1. 신뢰할 수 있는 곳에서 .theme.css 파일을 다운로드합니다.\n2. 다음 폴더에 넣습니다: {folder}\n3. '로컬 테마'로 이동해 '테마 다시 불러오기'를 누른 뒤 파일을 선택합니다.",
+        de: "1. Lade eine .theme.css-Datei aus einer vertrauenswürdigen Quelle herunter.\n2. Lege sie hier ab: {folder}\n3. Öffne „Lokale Themes“, klicke auf „Themen neu laden“ und wähle die Datei aus.",
+        fr: "1. Téléchargez un fichier .theme.css depuis une source fiable.\n2. Placez-le dans : {folder}\n3. Ouvrez « Thèmes locaux », cliquez sur « Recharger » puis sélectionnez le fichier.",
+        es: "1. Descarga un archivo .theme.css de una fuente confiable.\n2. Colócalo en: {folder}\n3. Abre «Temas locales», haz clic en «Recargar temas» y selecciona el archivo.",
+        pt_br: "1. Baixe um arquivo .theme.css de uma fonte confiável.\n2. Coloque-o em: {folder}\n3. Abra “Temas locais”, clique em “Recarregar temas” e selecione o arquivo.",
+        ru: "1. Скачайте файл .theme.css из надёжного источника.\n2. Поместите его в папку: {folder}\n3. Откройте «Локальные темы», нажмите «Перезагрузить темы» и выберите файл.",
+        folder = folder,
+    )
+}
+
+pub fn tr_themes_open_local_tab() -> &'static str {
+    tr_lang!(
+        en: "Go to Local Themes",
+        zh_tw: "前往本機主題",
+        zh_cn: "前往本地主题",
+        ja: "ローカルテーマへ移動",
+        ko: "로컬 테마로 이동",
+        de: "Zu lokalen Themes",
+        fr: "Aller aux thèmes locaux",
+        es: "Ir a temas locales",
+        pt_br: "Ir para temas locais",
+        ru: "К локальным темам",
+    )
+}
+
+pub fn tr_accent_preset_status(name: &str) -> String {
+    tr_fmt!(
+        en: "Accent color set to {name}",
+        zh_tw: "強調色已設為 {name}",
+        zh_cn: "强调色已设为 {name}",
+        ja: "アクセントカラーを {name} に設定しました",
+        ko: "강조색이 {name}(으)로 설정되었습니다",
+        de: "Akzentfarbe auf {name} gesetzt",
+        fr: "Couleur d'accent définie sur {name}",
+        es: "Color de acento establecido en {name}",
+        pt_br: "Cor de destaque definida como {name}",
+        ru: "Акцентный цвет установлен: {name}",
+        name = name,
+    )
+}
+
+pub fn tr_accent_cleared() -> &'static str {
+    tr_lang!(
+        en: "Cleared accent color override.",
+        zh_tw: "已清除強調色覆寫。",
+        zh_cn: "已清除强调色覆盖。",
+        ja: "アクセントカラーの上書きをクリアしました。",
+        ko: "강조색 재정의를 지웠습니다.",
+        de: "Akzentfarben-Überschreibung gelöscht.",
+        fr: "Surcharge de couleur d'accent effacée.",
+        es: "Anulación de color de acento borrada.",
+        pt_br: "Substituição de cor de destaque limpa.",
+        ru: "Переопределение акцентного цвета сброшено.",
+    )
+}
+
+pub fn tr_quickcss_toggled_status(on: bool) -> &'static str {
+    if on {
+        tr_lang!(
+            en: "QuickCSS enabled.",
+            zh_tw: "已啟用 QuickCSS。",
+            zh_cn: "已启用 QuickCSS。",
+            ja: "QuickCSS を有効にしました。",
+            ko: "QuickCSS를 활성화했습니다.",
+            de: "QuickCSS aktiviert.",
+            fr: "QuickCSS activé.",
+            es: "QuickCSS activado.",
+            pt_br: "QuickCSS ativado.",
+            ru: "QuickCSS включён.",
+        )
+    } else {
+        tr_lang!(
+            en: "QuickCSS disabled.",
+            zh_tw: "已停用 QuickCSS。",
+            zh_cn: "已禁用 QuickCSS。",
+            ja: "QuickCSS を無効にしました。",
+            ko: "QuickCSS를 비활성화했습니다.",
+            de: "QuickCSS deaktiviert.",
+            fr: "QuickCSS désactivé.",
+            es: "QuickCSS desactivado.",
+            pt_br: "QuickCSS desativado.",
+            ru: "QuickCSS отключён.",
+        )
+    }
+}
+
+pub fn tr_reloaded_quickcss(bytes: usize) -> String {
+    tr_fmt!(
+        en: "Reloaded QuickCSS ({bytes} bytes).",
+        zh_tw: "已重新載入 QuickCSS（{bytes} 位元組）。",
+        zh_cn: "已重新加载 QuickCSS（{bytes} 字节）。",
+        ja: "QuickCSS を再読み込みしました（{bytes} バイト）。",
+        ko: "QuickCSS를 다시 불러왔습니다 ({bytes}바이트).",
+        de: "QuickCSS neu geladen ({bytes} Bytes).",
+        fr: "QuickCSS rechargé ({bytes} octets).",
+        es: "QuickCSS recargado ({bytes} bytes).",
+        pt_br: "QuickCSS recarregado ({bytes} bytes).",
+        ru: "QuickCSS перезагружен ({bytes} байт).",
+        bytes = bytes,
+    )
+}
+
+pub fn tr_quickcss_value(enabled: bool, bytes: usize) -> String {
+    if enabled {
+        tr_fmt!(
+            en: "Enabled ({bytes} bytes)",
+            zh_tw: "已啟用（{bytes} 位元組）",
+            zh_cn: "已启用（{bytes} 字节）",
+            ja: "有効（{bytes} バイト）",
+            ko: "활성화됨 ({bytes}바이트)",
+            de: "Aktiviert ({bytes} Bytes)",
+            fr: "Activé ({bytes} octets)",
+            es: "Activado ({bytes} bytes)",
+            pt_br: "Ativado ({bytes} bytes)",
+            ru: "Включён ({bytes} байт)",
+            bytes = bytes,
+        )
+    } else {
+        tr_lang!(
+            en: "Disabled",
+            zh_tw: "已停用",
+            zh_cn: "已禁用",
+            ja: "無効",
+            ko: "비활성화됨",
+            de: "Deaktiviert",
+            fr: "Désactivé",
+            es: "Desactivado",
+            pt_br: "Desativado",
+            ru: "Отключён",
+        )
+        .to_string()
+    }
+}
+
 // --- Plugin Tags Localized ---
 
 pub fn tr_plugin_tag(tag: &str) -> &'static str {
@@ -853,6 +1327,18 @@ pub fn tr_theme_preset(idx: usize) -> &'static str {
             pt_br: "Meia-noite",
             ru: "Полночь",
         ),
+        4 => tr_lang!(
+            en: "Darker",
+            zh_tw: "更深色",
+            zh_cn: "更深色",
+            ja: "ダーカー",
+            ko: "더 어둡게",
+            de: "Dunkler",
+            fr: "Plus sombre",
+            es: "Más oscuro",
+            pt_br: "Mais escuro",
+            ru: "Темнее",
+        ),
         _ => tr_lang!(
             en: "Default (None)",
             zh_tw: "預設（無）",
@@ -1006,3 +1492,2464 @@ pub fn tr_view_raw_truncated() -> &'static str {
     )
 }
 
+// ---------------------------------------------------------------------------
+// Custom color picker & Nitro client theme status
+// ---------------------------------------------------------------------------
+
+pub fn tr_theme_nitro_active() -> &'static str {
+    tr_lang!(
+        en: "Nitro Gradient",
+        zh_tw: "Nitro 漸層主題",
+        zh_cn: "Nitro 渐变主题",
+        ja: "Nitro グラデーション",
+        ko: "Nitro 그라데이션",
+        de: "Nitro-Verlauf",
+        fr: "Dégradé Nitro",
+        es: "Degradado Nitro",
+        pt_br: "Gradiente Nitro",
+        ru: "Градиент Nitro",
+    )
+}
+
+pub fn tr_theme_picker_title() -> &'static str {
+    tr_lang!(
+        en: "Color Customizer",
+        zh_tw: "自訂色彩",
+        zh_cn: "自定义色彩",
+        ja: "カラーカスタマイズ",
+        ko: "색상 사용자 지정",
+        de: "Farbanpassung",
+        fr: "Personnalisation des couleurs",
+        es: "Personalización de color",
+        pt_br: "Personalização de cores",
+        ru: "Настройка цветов",
+    )
+}
+
+pub fn tr_theme_picker_desc() -> &'static str {
+    tr_lang!(
+        en: "Pick a target, choose a swatch, fine-tune RGB, or enter a hex color. Syncs live across Discord.",
+        zh_tw: "選擇目標元素，透過色票、RGB 滑桿或 Hex 色碼即時調整並與 Discord 同步。",
+        zh_cn: "选择目标元素，通过色板、RGB 滑块或 Hex 色值实时调整并与 Discord 同步。",
+        ja: "対象を選び、スウォッチ・RGB スライダー・Hex コードでリアルタイム調整します。",
+        ko: "대상을 선택하고 색상표, RGB 슬라이더 또는 Hex 코드로 실시간 조정합니다.",
+        de: "Ziel wählen, Farbton anklicken, RGB feinjustieren oder Hex eingeben. Synchronisiert live.",
+        fr: "Choisissez une cible, une nuance, ajustez RVB ou saisissez un code Hex en direct.",
+        es: "Elige un objetivo, un tono, ajusta RGB o introduce un código Hex en tiempo real.",
+        pt_br: "Escolha um alvo, uma cor, ajuste RGB ou insira um código Hex ao vivo.",
+        ru: "Выберите элемент, оттенок, настройте RGB или введите Hex-код в реальном времени.",
+    )
+}
+
+pub fn tr_theme_target(idx: usize) -> &'static str {
+    match idx {
+        1 => tr_lang!(
+            en: "Surface",
+            zh_tw: "背景表面",
+            zh_cn: "背景表面",
+            ja: "サーフェス",
+            ko: "배경 표면",
+            de: "Oberfläche",
+            fr: "Surface",
+            es: "Superficie",
+            pt_br: "Superfície",
+            ru: "Фон",
+        ),
+        2 => tr_lang!(
+            en: "Card",
+            zh_tw: "卡片背景",
+            zh_cn: "卡片背景",
+            ja: "カード",
+            ko: "카드",
+            de: "Karte",
+            fr: "Carte",
+            es: "Tarjeta",
+            pt_br: "Cartão",
+            ru: "Карточка",
+        ),
+        3 => tr_lang!(
+            en: "Input",
+            zh_tw: "輸入框",
+            zh_cn: "输入框",
+            ja: "入力欄",
+            ko: "입력창",
+            de: "Eingabe",
+            fr: "Champ",
+            es: "Entrada",
+            pt_br: "Entrada",
+            ru: "Поле",
+        ),
+        4 => tr_lang!(
+            en: "Text",
+            zh_tw: "主要文字",
+            zh_cn: "主要文字",
+            ja: "本文テキスト",
+            ko: "기본 텍스트",
+            de: "Text",
+            fr: "Texte",
+            es: "Texto",
+            pt_br: "Texto",
+            ru: "Текст",
+        ),
+        5 => tr_lang!(
+            en: "Muted",
+            zh_tw: "次要文字",
+            zh_cn: "次要文字",
+            ja: "補助テキスト",
+            ko: "보조 텍스트",
+            de: "Gedämpft",
+            fr: "Estompé",
+            es: "Atenuado",
+            pt_br: "Suave",
+            ru: "Приглушённый",
+        ),
+        6 => tr_lang!(
+            en: "Link",
+            zh_tw: "連結文字",
+            zh_cn: "链接文字",
+            ja: "リンク",
+            ko: "링크",
+            de: "Link",
+            fr: "Lien",
+            es: "Enlace",
+            pt_br: "Link",
+            ru: "Ссылка",
+        ),
+        7 => tr_lang!(
+            en: "Border",
+            zh_tw: "邊框",
+            zh_cn: "边框",
+            ja: "枠線",
+            ko: "테두리",
+            de: "Rahmen",
+            fr: "Bordure",
+            es: "Borde",
+            pt_br: "Borda",
+            ru: "Рамка",
+        ),
+        _ => tr_lang!(
+            en: "Accent",
+            zh_tw: "強調色",
+            zh_cn: "强调色",
+            ja: "アクセント",
+            ko: "강조색",
+            de: "Akzent",
+            fr: "Accent",
+            es: "Acento",
+            pt_br: "Destaque",
+            ru: "Акцент",
+        ),
+    }
+}
+
+pub fn tr_theme_hex_placeholder() -> &'static str {
+    tr_lang!(
+        en: "#RRGGBB",
+        zh_tw: "#RRGGBB",
+        zh_cn: "#RRGGBB",
+        ja: "#RRGGBB",
+        ko: "#RRGGBB",
+        de: "#RRGGBB",
+        fr: "#RRGGBB",
+        es: "#RRGGBB",
+        pt_br: "#RRGGBB",
+        ru: "#RRGGBB",
+    )
+}
+
+pub fn tr_theme_apply_hex() -> &'static str {
+    tr_lang!(
+        en: "Apply",
+        zh_tw: "套用",
+        zh_cn: "应用",
+        ja: "適用",
+        ko: "적용",
+        de: "Übernehmen",
+        fr: "Appliquer",
+        es: "Aplicar",
+        pt_br: "Aplicar",
+        ru: "Применить",
+    )
+}
+
+pub fn tr_theme_clear_target() -> &'static str {
+    tr_lang!(
+        en: "Reset Color",
+        zh_tw: "重設此色",
+        zh_cn: "重置此色",
+        ja: "リセット",
+        ko: "색상 초기화",
+        de: "Zurücksetzen",
+        fr: "Réinitialiser",
+        es: "Restablecer",
+        pt_br: "Redefinir",
+        ru: "Сбросить",
+    )
+}
+
+pub fn tr_theme_invalid_hex() -> &'static str {
+    tr_lang!(
+        en: "Invalid hex color (use #RRGGBB).",
+        zh_tw: "無效的 Hex 色碼（請使用 #RRGGBB）。",
+        zh_cn: "无效的 Hex 色值（请使用 #RRGGBB）。",
+        ja: "無効な Hex カラーです（#RRGGBB 形式）。",
+        ko: "잘못된 Hex 색상입니다 (#RRGGBB 형식).",
+        de: "Ungültige Hex-Farbe (#RRGGBB verwenden).",
+        fr: "Code Hex invalide (utilisez #RRGGBB).",
+        es: "Color Hex no válido (usa #RRGGBB).",
+        pt_br: "Cor Hex inválida (use #RRGGBB).",
+        ru: "Неверный Hex-код (используйте #RRGGBB).",
+    )
+}
+
+pub fn tr_theme_color_updated(target: &str, hex: &str) -> String {
+    tr_fmt!(
+        en: "{target} color set to {hex}",
+        zh_tw: "已將「{target}」設為 {hex}",
+        zh_cn: "已将“{target}”设为 {hex}",
+        ja: "「{target}」を {hex} に設定しました",
+        ko: "{target} 색상을 {hex}(으)로 설정했습니다",
+        de: "{target}-Farbe auf {hex} gesetzt",
+        fr: "Couleur de {target} définie sur {hex}",
+        es: "Color de {target} establecido en {hex}",
+        pt_br: "Cor de {target} definida como {hex}",
+        ru: "Цвет «{target}» установлен: {hex}",
+        target = target,
+        hex = hex,
+    )
+}
+
+pub fn tr_theme_color_cleared(target: &str) -> String {
+    tr_fmt!(
+        en: "Reset {target} color override",
+        zh_tw: "已重設「{target}」的色彩覆寫",
+        zh_cn: "已重置“{target}”的颜色覆盖",
+        ja: "「{target}」の色上書きをリセットしました",
+        ko: "{target} 색상 재정의를 초기화했습니다",
+        de: "Farbüberschreibung für {target} zurückgesetzt",
+        fr: "Couleur de {target} réinitialisée",
+        es: "Color de {target} restablecido",
+        pt_br: "Cor de {target} redefinida",
+        ru: "Переопределение цвета «{target}» сброшено",
+        target = target,
+    )
+}
+
+pub fn tr_theme_pack_title() -> &'static str {
+    tr_lang!(
+        en: "Custom Theme Pack (.pvtheme / .zip)",
+        zh_tw: "自訂主題打包模式（.pvtheme / .zip）",
+        zh_cn: "自定义主题打包模式（.pvtheme / .zip）",
+        ja: "カスタムテーマパック（.pvtheme / .zip）",
+        ko: "사용자 정의 테마 팩 (.pvtheme / .zip)",
+        de: "Benutzerdefiniertes Theme-Paket (.pvtheme / .zip)",
+        fr: "Pack de thème personnalisé (.pvtheme / .zip)",
+        es: "Paquete de tema personalizado (.pvtheme / .zip)",
+        pt_br: "Pacote de tema personalizado (.pvtheme / .zip)",
+        ru: "Пакет темы (.pvtheme / .zip)",
+    )
+}
+
+pub fn tr_theme_pack_desc() -> &'static str {
+    tr_lang!(
+        en: "Bundle custom CSS variables, colors, and a local background image into a single portable .pvtheme archive.",
+        zh_tw: "將自訂 CSS、色彩設定與本地背景圖片打包為單一可攜的 .pvtheme（ZIP）檔案，匯入即自動套用。",
+        zh_cn: "将自定义 CSS、颜色设置与本地背景图片打包为单个可携的 .pvtheme（ZIP）文件，导入即自动应用。",
+        ja: "カスタム CSS・色設定・ローカル背景画像を 1 つの .pvtheme（ZIP）にまとめて書き出し／読み込みできます。",
+        ko: "사용자 CSS, 색상 설정, 로컬 배경 이미지를 하나의 .pvtheme (ZIP) 파일로 묶어 내보내거나 가져옵니다.",
+        de: "Eigene CSS-Regeln, Farben und ein lokales Hintergrundbild in eine portable .pvtheme-Datei (ZIP) packen.",
+        fr: "Regroupez CSS personnalisé, couleurs et image de fond locale dans une archive portable .pvtheme (ZIP).",
+        es: "Empaqueta CSS personalizado, colores e imagen local en un archivo portable .pvtheme (ZIP).",
+        pt_br: "Empacote CSS personalizado, cores e imagem de fundo local em um arquivo .pvtheme (ZIP).",
+        ru: "Упакуйте CSS, цвета и локальное фоновое изображение в один переносимый архив .pvtheme (ZIP).",
+    )
+}
+
+pub fn tr_theme_pack_export() -> &'static str {
+    tr_lang!(
+        en: "Export .pvtheme",
+        zh_tw: "匯出 .pvtheme",
+        zh_cn: "导出 .pvtheme",
+        ja: ".pvtheme を書き出し",
+        ko: ".pvtheme 내보내기",
+        de: ".pvtheme exportieren",
+        fr: "Exporter .pvtheme",
+        es: "Exportar .pvtheme",
+        pt_br: "Exportar .pvtheme",
+        ru: "Экспорт .pvtheme",
+    )
+}
+
+pub fn tr_theme_pack_import() -> &'static str {
+    tr_lang!(
+        en: "Import .pvtheme",
+        zh_tw: "匯入 .pvtheme",
+        zh_cn: "导入 .pvtheme",
+        ja: ".pvtheme を読み込み",
+        ko: ".pvtheme 가져오기",
+        de: ".pvtheme importieren",
+        fr: "Importer .pvtheme",
+        es: "Importar .pvtheme",
+        pt_br: "Importar .pvtheme",
+        ru: "Импорт .pvtheme",
+    )
+}
+
+pub fn tr_theme_pack_exported(name: &str) -> String {
+    tr_fmt!(
+        en: "Exported theme pack: {name}",
+        zh_tw: "已匯出主題包：{name}",
+        zh_cn: "已导出主题包：{name}",
+        ja: "テーマパックを書き出しました: {name}",
+        ko: "테마 팩 내보냄: {name}",
+        de: "Theme-Paket exportiert: {name}",
+        fr: "Pack exporté : {name}",
+        es: "Paquete exportado: {name}",
+        pt_br: "Pacote exportado: {name}",
+        ru: "Пакет экспортирован: {name}",
+        name = name,
+    )
+}
+
+pub fn tr_theme_pack_imported(name: &str) -> String {
+    tr_fmt!(
+        en: "Imported & applied theme pack: {name}",
+        zh_tw: "已匯入並套用主題包：{name}",
+        zh_cn: "已导入并应用主题包：{name}",
+        ja: "テーマパックを読み込んで適用しました: {name}",
+        ko: "테마 팩을 가져와 적용함: {name}",
+        de: "Theme-Paket importiert & angewendet: {name}",
+        fr: "Pack importé et appliqué : {name}",
+        es: "Paquete importado y aplicado: {name}",
+        pt_br: "Pacote importado e aplicado: {name}",
+        ru: "Пакет импортирован и применён: {name}",
+        name = name,
+    )
+}
+
+pub fn tr_theme_pack_none_found() -> &'static str {
+    tr_lang!(
+        en: "No .pvtheme or .pvtheme.zip found in themes folder.",
+        zh_tw: "主題資料夾內找不到 .pvtheme 或 .pvtheme.zip 檔案。",
+        zh_cn: "主题文件夹内找不到 .pvtheme 或 .pvtheme.zip 文件。",
+        ja: "テーマフォルダ内に .pvtheme / .pvtheme.zip が見つかりません。",
+        ko: "테마 폴더에 .pvtheme 또는 .pvtheme.zip 파일이 없습니다.",
+        de: "Keine .pvtheme- oder .pvtheme.zip-Datei im Themen-Ordner gefunden.",
+        fr: "Aucun fichier .pvtheme ou .pvtheme.zip trouvé dans le dossier des thèmes.",
+        es: "No se encontró ningún archivo .pvtheme o .pvtheme.zip en la carpeta de temas.",
+        pt_br: "Nenhum arquivo .pvtheme ou .pvtheme.zip encontrado na pasta de temas.",
+        ru: "В папке тем не найдено файлов .pvtheme или .pvtheme.zip.",
+    )
+}
+
+pub fn tr_theme_pack_new() -> &'static str {
+    tr_lang!(
+        en: "New / Open Custom Folder",
+        zh_tw: "建立 / 開啟自訂資料夾",
+        zh_cn: "新建 / 打开自定义文件夹",
+        ja: "カスタムフォルダを作成／開く",
+        ko: "사용자 폴더 만들기 / 열기",
+        de: "Ordner erstellen / öffnen",
+        fr: "Créer / ouvrir le dossier",
+        es: "Crear / abrir carpeta",
+        pt_br: "Criar / abrir pasta",
+        ru: "Создать / открыть папку",
+    )
+}
+
+pub fn tr_theme_pack_edit_css() -> &'static str {
+    tr_lang!(
+        en: "Edit theme.css",
+        zh_tw: "編輯 theme.css",
+        zh_cn: "编辑 theme.css",
+        ja: "theme.css を編集",
+        ko: "theme.css 편집",
+        de: "theme.css bearbeiten",
+        fr: "Modifier theme.css",
+        es: "Editar theme.css",
+        pt_br: "Editar theme.css",
+        ru: "Изменить theme.css",
+    )
+}
+
+pub fn tr_theme_pack_build() -> &'static str {
+    tr_lang!(
+        en: "Pack & Apply .pvtheme",
+        zh_tw: "打包並套用 .pvtheme",
+        zh_cn: "打包并应用 .pvtheme",
+        ja: ".pvtheme にパックして適用",
+        ko: ".pvtheme 패키징 및 적용",
+        de: ".pvtheme packen & anwenden",
+        fr: "Empaqueter et appliquer .pvtheme",
+        es: "Empaquetar y aplicar .pvtheme",
+        pt_br: "Empacotar e aplicar .pvtheme",
+        ru: "Упаковать и применить .pvtheme",
+    )
+}
+
+pub fn tr_theme_pack_workspace_ready(path: &str) -> String {
+    tr_fmt!(
+        en: "Custom theme workspace ready: {path}",
+        zh_tw: "自訂主題工作區已就緒：{path}",
+        zh_cn: "自定义主题工作区已就绪：{path}",
+        ja: "カスタムテーマ作業フォルダの準備ができました: {path}",
+        ko: "사용자 테마 작업 폴더 준비 완료: {path}",
+        de: "Theme-Arbeitsordner bereit: {path}",
+        fr: "Dossier de thème prêt : {path}",
+        es: "Espacio de trabajo listo: {path}",
+        pt_br: "Pasta de tema pronta: {path}",
+        ru: "Рабочая папка темы готова: {path}",
+        path = path,
+    )
+}
+
+pub fn tr_theme_pack_built(name: &str, count: usize) -> String {
+    tr_fmt!(
+        en: "Packed & applied {name} ({count} assets)",
+        zh_tw: "已打包並套用 {name}（含 {count} 個圖片資源）",
+        zh_cn: "已打包并应用 {name}（含 {count} 个图片资源）",
+        ja: "{name} をパックして適用しました（画像 {count} 件）",
+        ko: "{name} 패키징 및 적용 완료 (리소스 {count}개)",
+        de: "{name} gepackt & angewendet ({count} Assets)",
+        fr: "{name} empaqueté et appliqué ({count} ressources)",
+        es: "{name} empaquetado y aplicado ({count} recursos)",
+        pt_br: "{name} empacotado e aplicado ({count} arquivos)",
+        ru: "{name} упакован и применён (файлов: {count})",
+        name = name,
+        count = count,
+    )
+}
+
+pub fn tr_theme_subtab_base() -> &'static str {
+    tr_lang!(
+        en: "Themes",
+        zh_tw: "主題",
+        zh_cn: "主题",
+        ja: "テーマ",
+        ko: "테마",
+        de: "Themen",
+        fr: "Thèmes",
+        es: "Temas",
+        pt_br: "Temas",
+        ru: "Темы",
+    )
+}
+
+pub fn tr_theme_subtab_colors() -> &'static str {
+    tr_lang!(
+        en: "Colors",
+        zh_tw: "自訂色彩",
+        zh_cn: "自定义颜色",
+        ja: "カラー",
+        ko: "색상",
+        de: "Farben",
+        fr: "Couleurs",
+        es: "Colores",
+        pt_br: "Cores",
+        ru: "Цвета",
+    )
+}
+
+pub fn tr_theme_subtab_studio() -> &'static str {
+    tr_lang!(
+        en: "Custom Theme",
+        zh_tw: "自訂主題",
+        zh_cn: "自定义主题",
+        ja: "カスタムテーマ",
+        ko: "사용자 지정 테마",
+        de: "Eigenes Theme",
+        fr: "Thème personnalisé",
+        es: "Tema personalizado",
+        pt_br: "Tema personalizado",
+        ru: "Своя тема",
+    )
+}
+
+pub fn tr_theme_subtab_quickcss() -> &'static str {
+    tr_lang!(
+        en: "QuickCSS (Beta)",
+        zh_tw: "QuickCSS (Beta)",
+        zh_cn: "QuickCSS (Beta)",
+        ja: "QuickCSS (Beta)",
+        ko: "QuickCSS (Beta)",
+        de: "QuickCSS (Beta)",
+        fr: "QuickCSS (Beta)",
+        es: "QuickCSS (Beta)",
+        pt_br: "QuickCSS (Beta)",
+        ru: "QuickCSS (Beta)",
+    )
+}
+
+pub fn tr_studio_preview_title() -> &'static str {
+    tr_lang!(
+        en: "Live Mini Preview",
+        zh_tw: "即時縮圖預覽",
+        zh_cn: "实时缩略图预览",
+        ja: "ライブミニプレビュー",
+        ko: "실시간 미니 미리보기",
+        de: "Live-Mini-Vorschau",
+        fr: "Aperçu en direct",
+        es: "Vista previa en vivo",
+        pt_br: "Prévia ao vivo",
+        ru: "Предпросмотр",
+    )
+}
+
+pub fn tr_studio_controls_title() -> &'static str {
+    tr_lang!(
+        en: "Visual Layout & Surface Editor",
+        zh_tw: "視覺化版面與外觀編輯",
+        zh_cn: "可视化布局与外观编辑",
+        ja: "ビジュアルレイアウト・外観編集",
+        ko: "시각적 레이아웃 및 외관 편집",
+        de: "Visueller Layout- & Oberflächen-Editor",
+        fr: "Éditeur visuel de mise en page",
+        es: "Editor visual de diseño y superficie",
+        pt_br: "Editor visual de layout e superfície",
+        ru: "Визуальный редактор макета",
+    )
+}
+
+pub fn tr_studio_controls_desc() -> &'static str {
+    tr_lang!(
+        en: "Adjust backdrop blur, window framing, and layer opacity directly without writing CSS.",
+        zh_tw: "直接調整背景模糊、視窗邊距圓角與各層透明度，不需手動編寫 CSS 即可預覽與打包。",
+        zh_cn: "直接调整背景模糊、窗口边距圆角与各层透明度，无需手动编写 CSS 即可预览与打包。",
+        ja: "CSS を手書きせずに、ぼかし・余白・角丸・各レイヤーの透明度を直接調整できます。",
+        ko: "CSS를 직접 작성하지 않고 블러, 여백, 모서리, 레이어 투명도를 바로 조정합니다.",
+        de: "Hintergrundunschärfe, Rahmenabstand und Ebenen-Deckkraft direkt ohne CSS anpassen.",
+        fr: "Ajustez le flou, les marges, les arrondis et l'opacité des couches sans écrire de CSS.",
+        es: "Ajusta el desenfoque, margen, redondeo y opacidad de cada capa sin escribir CSS.",
+        pt_br: "Ajuste desfoque, margem, cantos e opacidade de cada camada sem escrever CSS.",
+        ru: "Настраивайте размытие, отступы, скругления и прозрачность слоёв без написания CSS.",
+    )
+}
+
+pub fn tr_studio_param(idx: usize) -> &'static str {
+    match idx {
+        0 => tr_lang!(
+            en: "Backdrop Blur (px)",
+            zh_tw: "背景模糊 (px)",
+            zh_cn: "背景模糊 (px)",
+            ja: "背景ぼかし (px)",
+            ko: "배경 블러 (px)",
+            de: "Unschärfe (px)",
+            fr: "Flou d'arrière-plan (px)",
+            es: "Desenfoque (px)",
+            pt_br: "Desfoque (px)",
+            ru: "Размытие (px)",
+        ),
+        1 => tr_lang!(
+            en: "Window Padding (px)",
+            zh_tw: "視窗外距 (px)",
+            zh_cn: "窗口外边距 (px)",
+            ja: "ウィンドウ余白 (px)",
+            ko: "창 여백 (px)",
+            de: "Fensterabstand (px)",
+            fr: "Marge fenêtre (px)",
+            es: "Margen ventana (px)",
+            pt_br: "Margem janela (px)",
+            ru: "Отступ окна (px)",
+        ),
+        2 => tr_lang!(
+            en: "Window Roundness (px)",
+            zh_tw: "視窗圓角 (px)",
+            zh_cn: "窗口圆角 (px)",
+            ja: "ウィンドウ角丸 (px)",
+            ko: "창 모서리 (px)",
+            de: "Fensterrundung (px)",
+            fr: "Arrondi fenêtre (px)",
+            es: "Redondeo ventana (px)",
+            pt_br: "Arredondamento (px)",
+            ru: "Скругление окна (px)",
+        ),
+        3 => tr_lang!(
+            en: "Server List Darkness (%)",
+            zh_tw: "伺服器欄暗度 (%)",
+            zh_cn: "服务器栏暗度 (%)",
+            ja: "サーバー欄の暗さ (%)",
+            ko: "서버 목록 어둡기 (%)",
+            de: "Serverliste Abdunklung (%)",
+            fr: "Opacité barre serveurs (%)",
+            es: "Oscuridad servidores (%)",
+            pt_br: "Escuridão servidores (%)",
+            ru: "Тёмность серверов (%)",
+        ),
+        4 => tr_lang!(
+            en: "Left Sidebar Darkness (%)",
+            zh_tw: "左側欄暗度 (%)",
+            zh_cn: "左侧栏暗度 (%)",
+            ja: "左サイドバーの暗さ (%)",
+            ko: "왼쪽 사이드바 어둡기 (%)",
+            de: "Linke Leiste (%)",
+            fr: "Opacité barre gauche (%)",
+            es: "Oscuridad izquierda (%)",
+            pt_br: "Escuridão esquerda (%)",
+            ru: "Левая панель (%)",
+        ),
+        5 => tr_lang!(
+            en: "Middle Pane Darkness (%)",
+            zh_tw: "中間聊天區暗度 (%)",
+            zh_cn: "中间聊天区暗度 (%)",
+            ja: "中央ペインの暗さ (%)",
+            ko: "중앙 영역 어둡기 (%)",
+            de: "Mittelbereich (%)",
+            fr: "Opacité zone centrale (%)",
+            es: "Oscuridad central (%)",
+            pt_br: "Escuridão centro (%)",
+            ru: "Центральная область (%)",
+        ),
+        6 => tr_lang!(
+            en: "Right Pane Darkness (%)",
+            zh_tw: "右側欄暗度 (%)",
+            zh_cn: "右侧栏暗度 (%)",
+            ja: "右ペインの暗さ (%)",
+            ko: "오른쪽 영역 어둡기 (%)",
+            de: "Rechter Bereich (%)",
+            fr: "Opacité zone droite (%)",
+            es: "Oscuridad derecha (%)",
+            pt_br: "Escuridão direita (%)",
+            ru: "Правая панель (%)",
+        ),
+        7 => tr_lang!(
+            en: "Overlay / Modal Darkness (%)",
+            zh_tw: "彈窗與遮罩暗度 (%)",
+            zh_cn: "弹窗与遮罩暗度 (%)",
+            ja: "モーダル暗さ (%)",
+            ko: "오버레이 어둡기 (%)",
+            de: "Overlay / Modal (%)",
+            fr: "Opacité modales (%)",
+            es: "Oscuridad modales (%)",
+            pt_br: "Escuridão modais (%)",
+            ru: "Окна и оверлей (%)",
+        ),
+        8 => tr_lang!(
+            en: "Background Brightness (%)",
+            zh_tw: "背景圖亮度 (%)",
+            zh_cn: "背景图亮度 (%)",
+            ja: "背景の明るさ (%)",
+            ko: "배경 밝기 (%)",
+            de: "Hintergrundhelligkeit (%)",
+            fr: "Luminosité du fond (%)",
+            es: "Brillo del fondo (%)",
+            pt_br: "Brilho do fundo (%)",
+            ru: "Яркость фона (%)",
+        ),
+        9 => tr_lang!(
+            en: "Backdrop Tint Overlay (%)",
+            zh_tw: "背景染色遮罩 (%)",
+            zh_cn: "背景染色遮罩 (%)",
+            ja: "背景ティント (%)",
+            ko: "배경 틴트 (%)",
+            de: "Hintergrundtönung (%)",
+            fr: "Teinte du fond (%)",
+            es: "Tinte del fondo (%)",
+            pt_br: "Tonalidade do fundo (%)",
+            ru: "Тонировка фона (%)",
+        ),
+        10 => tr_lang!(
+            en: "Message Bubble Opacity (%)",
+            zh_tw: "訊息氣泡底色濃度 (%)",
+            zh_cn: "消息气泡底色浓度 (%)",
+            ja: "メッセージ背景濃度 (%)",
+            ko: "메시지 배경 불투명도 (%)",
+            de: "Nachrichten-Deckkraft (%)",
+            fr: "Opacité des messages (%)",
+            es: "Opacidad de mensajes (%)",
+            pt_br: "Opacidade das mensagens (%)",
+            ru: "Непрозрачность сообщений (%)",
+        ),
+        11 => tr_lang!(
+            en: "Message Composer Opacity (%)",
+            zh_tw: "輸入框底色濃度 (%)",
+            zh_cn: "输入框底色浓度 (%)",
+            ja: "入力欄の濃度 (%)",
+            ko: "입력창 불투명도 (%)",
+            de: "Eingabefeld-Deckkraft (%)",
+            fr: "Opacité zone de saisie (%)",
+            es: "Opacidad del cuadro (%)",
+            pt_br: "Opacidade do campo (%)",
+            ru: "Поле ввода (%)",
+        ),
+        12 => tr_lang!(
+            en: "User Panel Opacity (%)",
+            zh_tw: "左下使用者面板濃度 (%)",
+            zh_cn: "左下用户面板浓度 (%)",
+            ja: "ユーザーパネル濃度 (%)",
+            ko: "사용자 패널 불투명도 (%)",
+            de: "Benutzerpanel-Deckkraft (%)",
+            fr: "Opacité panneau utilisateur (%)",
+            es: "Opacidad panel usuario (%)",
+            pt_br: "Opacidade painel usuário (%)",
+            ru: "Панель пользователя (%)",
+        ),
+        13 => tr_lang!(
+            en: "Window Border Opacity (%)",
+            zh_tw: "視窗邊框亮度 (%)",
+            zh_cn: "窗口边框亮度 (%)",
+            ja: "枠線の明るさ (%)",
+            ko: "테두리 불투명도 (%)",
+            de: "Rahmen-Deckkraft (%)",
+            fr: "Opacité bordure (%)",
+            es: "Opacidad del borde (%)",
+            pt_br: "Opacidade da borda (%)",
+            ru: "Рамка окна (%)",
+        ),
+        14 => tr_lang!(
+            en: "Message Spacing (px)",
+            zh_tw: "訊息間距 (px)",
+            zh_cn: "消息间距 (px)",
+            ja: "メッセージ間隔 (px)",
+            ko: "메시지 간격 (px)",
+            de: "Nachrichtenabstand (px)",
+            fr: "Espacement messages (px)",
+            es: "Espaciado mensajes (px)",
+            pt_br: "Espaçamento mensagens (px)",
+            ru: "Интервал сообщений (px)",
+        ),
+        15 => tr_lang!(
+            en: "Avatar Roundness (%)",
+            zh_tw: "頭像圓角比例 (%)",
+            zh_cn: "头像圆角比例 (%)",
+            ja: "アバター角丸 (%)",
+            ko: "아바타 둥글기 (%)",
+            de: "Avatar-Rundung (%)",
+            fr: "Arrondi avatar (%)",
+            es: "Redondeo avatar (%)",
+            pt_br: "Arredondamento avatar (%)",
+            ru: "Скругление аватара (%)",
+        ),
+        16 => tr_lang!(
+            en: "Card & Embed Opacity (%)",
+            zh_tw: "卡片與嵌入區塊透明度 (%)",
+            zh_cn: "卡片与嵌入区块透明度 (%)",
+            ja: "カード・埋め込み濃度 (%)",
+            ko: "카드 및 임베드 불투명도 (%)",
+            de: "Karten-Deckkraft (%)",
+            fr: "Opacité des cartes (%)",
+            es: "Opacidad de tarjetas (%)",
+            pt_br: "Opacidade dos cartões (%)",
+            ru: "Прозрачность карточек (%)",
+        ),
+        17 => tr_lang!(
+            en: "Top Header Opacity (%)",
+            zh_tw: "頂部標題列濃度 (%)",
+            zh_cn: "顶部标题栏浓度 (%)",
+            ja: "ヘッダーバー濃度 (%)",
+            ko: "상단 헤더 불투명도 (%)",
+            de: "Kopfzeilen-Deckkraft (%)",
+            fr: "Opacité de l'en-tête (%)",
+            es: "Opacidad del encabezado (%)",
+            pt_br: "Opacidade do cabeçalho (%)",
+            ru: "Прозрачность шапки (%)",
+        ),
+        _ => tr_lang!(
+            en: "Hover Highlight (%)",
+            zh_tw: "滑鼠懸停高光 (%)",
+            zh_cn: "鼠标悬停高亮 (%)",
+            ja: "ホバーハイライト (%)",
+            ko: "호버 강조 (%)",
+            de: "Hover-Hervorhebung (%)",
+            fr: "Surbrillance au survol (%)",
+            es: "Resaltado al pasar (%)",
+            pt_br: "Realce ao passar (%)",
+            ru: "Подсветка при наведении (%)",
+        ),
+    }
+}
+
+pub fn tr_studio_blur_mode_label() -> &'static str {
+    tr_lang!(
+        en: "Blur Effect Style",
+        zh_tw: "模糊效果樣式",
+        zh_cn: "模糊效果样式",
+        ja: "ぼかしエフェクト",
+        ko: "블러 효과 스타일",
+        de: "Weichzeichner-Stil",
+        fr: "Style de flou",
+        es: "Estilo de desenfoque",
+        pt_br: "Estilo de desfoque",
+        ru: "Стиль размытия",
+    )
+}
+
+pub fn tr_studio_blur_mode_opt(mode: u8) -> &'static str {
+    match mode {
+        1 => tr_lang!(
+            en: "Frosted Acrylic",
+            zh_tw: "壓克力霧面",
+            zh_cn: "亚克力雾面",
+            ja: "アクリル",
+            ko: "아크릴 블러",
+            de: "Acryl",
+            fr: "Acrylique",
+            es: "Acrílico",
+            pt_br: "Acrílico",
+            ru: "Акрил",
+        ),
+        2 => tr_lang!(
+            en: "Soft Bloom",
+            zh_tw: "柔光暈染",
+            zh_cn: "柔光晕染",
+            ja: "ソフトブルーム",
+            ko: "소프트 블룸",
+            de: "Weicher Schein",
+            fr: "Éclat doux",
+            es: "Resplandor suave",
+            pt_br: "Brilho suave",
+            ru: "Мягкое свечение",
+        ),
+        3 => tr_lang!(
+            en: "Off (Crisp)",
+            zh_tw: "關閉 (原畫質)",
+            zh_cn: "关闭 (原画质)",
+            ja: "オフ (鮮明)",
+            ko: "끄기 (선명)",
+            de: "Aus (Scharf)",
+            fr: "Désactivé",
+            es: "Desactivado",
+            pt_br: "Desligado",
+            ru: "Выкл (Четко)",
+        ),
+        _ => tr_lang!(
+            en: "Gaussian",
+            zh_tw: "高斯模糊",
+            zh_cn: "高斯模糊",
+            ja: "ガウスぼかし",
+            ko: "가우시안",
+            de: "Gaußsch",
+            fr: "Gaussien",
+            es: "Gaussiano",
+            pt_br: "Gaussiano",
+            ru: "Гаусс",
+        ),
+    }
+}
+
+pub fn tr_studio_presets_label() -> &'static str {
+    tr_lang!(
+        en: "Quick Style Presets",
+        zh_tw: "快速風格範本",
+        zh_cn: "快速风格模板",
+        ja: "クイックプリセット",
+        ko: "빠른 스타일 프리셋",
+        de: "Schnellvorlagen",
+        fr: "Préréglages rapides",
+        es: "Ajustes preestablecidos",
+        pt_br: "Predefinições rápidas",
+        ru: "Быстрые шаблоны",
+    )
+}
+
+pub fn tr_studio_preset_name(idx: usize) -> &'static str {
+    match idx {
+        0 => "FrostedGlass",
+        1 => "ClearVision",
+        2 => "Midnight Glass",
+        3 => "Soft Minimal",
+        4 => "Cyber Neon",
+        5 => "Sakura Mist",
+        6 => "Oceanic Deep",
+        _ => "Amber Dusk",
+    }
+}
+
+pub fn tr_studio_media_title() -> &'static str {
+    tr_lang!(
+        en: "Backdrop Media (Image / Video)",
+        zh_tw: "背景媒體（圖片 / 影片）",
+        zh_cn: "背景媒体（图片 / 视频）",
+        ja: "背景メディア（画像 / 動画）",
+        ko: "배경 미디어 (이미지 / 동영상)",
+        de: "Hintergrundmedien (Bild / Video)",
+        fr: "Média d'arrière-plan (Image / Vidéo)",
+        es: "Multimedia de fondo (Imagen / Video)",
+        pt_br: "Mídia de fundo (Imagem / Vídeo)",
+        ru: "Фоновое медиа (Фото / Видео)",
+    )
+}
+
+pub fn tr_studio_media_desc() -> &'static str {
+    tr_lang!(
+        en: "Upload a background image or video directly in the UI, or configure loop and visual effects.",
+        zh_tw: "直接於介面內上傳背景圖片或影片，並調整重複回放、速度與特效。",
+        zh_cn: "直接在界面内上传背景图片或视频，并调整循环回放、速度与特效。",
+        ja: "UI内から直接背景画像・動画をアップロードし、ループやエフェクトを設定できます。",
+        ko: "UI에서 직접 배경 이미지나 동영상을 업로드하고 반복 재생 및 효과를 설정합니다.",
+        de: "Bild oder Video direkt in der UI hochladen und Schleife/Effekte steuern.",
+        fr: "Importez une image ou vidéo directement ici et réglez boucle et effets.",
+        es: "Sube una imagen o video aquí y configura bucle y efectos.",
+        pt_br: "Envie imagem ou vídeo direto na UI e ajuste repetição e efeitos.",
+        ru: "Загрузите фото или видео прямо в интерфейсе и настройте повтор и эффекты.",
+    )
+}
+
+pub fn tr_studio_upload_media() -> &'static str {
+    tr_lang!(
+        en: "Upload Image / Video",
+        zh_tw: "直接上傳圖片 / 影片",
+        zh_cn: "直接上传图片 / 视频",
+        ja: "画像 / 動画をアップロード",
+        ko: "이미지 / 동영상 업로드",
+        de: "Bild / Video hochladen",
+        fr: "Importer image / vidéo",
+        es: "Subir imagen / video",
+        pt_br: "Enviar imagem / vídeo",
+        ru: "Загрузить фото / видео",
+    )
+}
+
+pub fn tr_studio_clear_media() -> &'static str {
+    tr_lang!(
+        en: "Remove Media",
+        zh_tw: "移除背景媒體",
+        zh_cn: "移除背景媒体",
+        ja: "メディアを削除",
+        ko: "미디어 제거",
+        de: "Medien entfernen",
+        fr: "Supprimer le média",
+        es: "Quitar multimedia",
+        pt_br: "Remover mídia",
+        ru: "Удалить медиа",
+    )
+}
+
+pub fn tr_studio_media_none() -> &'static str {
+    tr_lang!(
+        en: "No background image or video selected yet.",
+        zh_tw: "尚未選擇背景圖片或影片。",
+        zh_cn: "尚未选择背景图片或视频。",
+        ja: "背景画像・動画はまだ選択されていません。",
+        ko: "배경 이미지나 동영상이 선택되지 않았습니다.",
+        de: "Noch kein Hintergrundbild oder Video ausgewählt.",
+        fr: "Aucune image ou vidéo sélectionnée.",
+        es: "Aún no se seleccionó imagen ni video.",
+        pt_br: "Nenhuma imagem ou vídeo selecionado.",
+        ru: "Фоновое изображение или видео не выбрано.",
+    )
+}
+
+pub fn tr_studio_media_uploaded(name: &str) -> String {
+    tr_lang!(
+        en: format!("Uploaded background media: {name}"),
+        zh_tw: format!("已上傳背景媒體：{name}"),
+        zh_cn: format!("已上传背景媒体：{name}"),
+        ja: format!("背景メディアをアップロードしました: {name}"),
+        ko: format!("배경 미디어 업로드됨: {name}"),
+        de: format!("Hintergrundmedium hochgeladen: {name}"),
+        fr: format!("Média importé : {name}"),
+        es: format!("Multimedia subido: {name}"),
+        pt_br: format!("Mídia enviada: {name}"),
+        ru: format!("Медиа загружено: {name}"),
+    )
+}
+
+pub fn tr_studio_video_effects_label() -> &'static str {
+    tr_lang!(
+        en: "Video Playback & Effects",
+        zh_tw: "影片播放與特效",
+        zh_cn: "视频播放与特效",
+        ja: "動画再生・エフェクト",
+        ko: "동영상 재생 및 효과",
+        de: "Videowiedergabe & Effekte",
+        fr: "Lecture vidéo et effets",
+        es: "Reproducción y efectos de video",
+        pt_br: "Reprodução e efeitos de vídeo",
+        ru: "Воспроизведение и эффекты видео",
+    )
+}
+
+pub fn tr_studio_video_pause() -> &'static str {
+    tr_lang!(
+        en: "Pause",
+        zh_tw: "暫停",
+        zh_cn: "暂停",
+        ja: "一時停止",
+        ko: "일시정지",
+        de: "Pause",
+        fr: "Pause",
+        es: "Pausar",
+        pt_br: "Pausar",
+        ru: "Пауза",
+    )
+}
+
+pub fn tr_studio_video_play() -> &'static str {
+    tr_lang!(
+        en: "Play",
+        zh_tw: "播放",
+        zh_cn: "播放",
+        ja: "再生",
+        ko: "재생",
+        de: "Abspielen",
+        fr: "Lire",
+        es: "Reproducir",
+        pt_br: "Reproduzir",
+        ru: "Играть",
+    )
+}
+
+pub fn tr_studio_video_loop(mode: u8) -> &'static str {
+    match mode {
+        1 => tr_lang!(
+            en: "Bounce",
+            zh_tw: "往返循環",
+            zh_cn: "往返循环",
+            ja: "往復ループ",
+            ko: "왕복 반복",
+            de: "Ping-Pong",
+            fr: "Aller-retour",
+            es: "Rebote",
+            pt_br: "Vai e volta",
+            ru: "Маятник",
+        ),
+        2 => tr_lang!(
+            en: "Play Once",
+            zh_tw: "單次播放",
+            zh_cn: "单次播放",
+            ja: "1回再生",
+            ko: "1회 재생",
+            de: "Einmalig",
+            fr: "Une fois",
+            es: "Una vez",
+            pt_br: "Uma vez",
+            ru: "Один раз",
+        ),
+        _ => tr_lang!(
+            en: "Repeat Loop",
+            zh_tw: "重複循環",
+            zh_cn: "重复循环",
+            ja: "リピート",
+            ko: "반복 재생",
+            de: "Wiederholen",
+            fr: "Boucle",
+            es: "Repetir",
+            pt_br: "Repetir",
+            ru: "Повтор",
+        ),
+    }
+}
+
+pub fn tr_studio_video_speed() -> &'static str {
+    tr_lang!(
+        en: "Speed",
+        zh_tw: "播放速度",
+        zh_cn: "播放速度",
+        ja: "速度",
+        ko: "속도",
+        de: "Tempo",
+        fr: "Vitesse",
+        es: "Velocidad",
+        pt_br: "Velocidade",
+        ru: "Скорость",
+    )
+}
+
+pub fn tr_studio_video_mirror() -> &'static str {
+    tr_lang!(
+        en: "Mirror",
+        zh_tw: "水平鏡像",
+        zh_cn: "水平镜像",
+        ja: "左右反転",
+        ko: "좌우 반전",
+        de: "Spiegeln",
+        fr: "Miroir",
+        es: "Espejo",
+        pt_br: "Espelhar",
+        ru: "Зеркало",
+    )
+}
+
+pub fn tr_studio_video_grayscale() -> &'static str {
+    tr_lang!(
+        en: "B&W Filter",
+        zh_tw: "黑白濾鏡",
+        zh_cn: "黑白滤镜",
+        ja: "モノクロ",
+        ko: "흑백 필터",
+        de: "Schwarzweiß",
+        fr: "Noir & Blanc",
+        es: "Blanco y negro",
+        pt_br: "Preto e branco",
+        ru: "Ч/Б фильтр",
+    )
+}
+
+pub fn tr_studio_video_vignette() -> &'static str {
+    tr_lang!(
+        en: "Vignette",
+        zh_tw: "暗角暈影",
+        zh_cn: "暗角晕影",
+        ja: "ビネット",
+        ko: "비네트",
+        de: "Vignette",
+        fr: "Vignette",
+        es: "Viñeta",
+        pt_br: "Vinheta",
+        ru: "Виньетка",
+    )
+}
+
+pub fn tr_studio_video_fps_label() -> &'static str {
+    tr_lang!(
+        en: "FPS Limit",
+        zh_tw: "幀率上限",
+        zh_cn: "帧率上限",
+        ja: "FPS 上限",
+        ko: "FPS 제한",
+        de: "FPS-Limit",
+        fr: "Limite FPS",
+        es: "Límite FPS",
+        pt_br: "Limite FPS",
+        ru: "Лимит FPS",
+    )
+}
+
+pub fn tr_studio_video_fps_auto() -> &'static str {
+    tr_lang!(
+        en: "Follow Video",
+        zh_tw: "跟隨影片",
+        zh_cn: "跟随视频",
+        ja: "動画に追従",
+        ko: "영상 따라감",
+        de: "Original",
+        fr: "Source",
+        es: "Original",
+        pt_br: "Original",
+        ru: "Как в видео",
+    )
+}
+
+pub fn tr_studio_video_quality_label() -> &'static str {
+    tr_lang!(
+        en: "Decode Quality",
+        zh_tw: "解碼畫質",
+        zh_cn: "解码画质",
+        ja: "デコード画質",
+        ko: "디코딩 화질",
+        de: "Qualität",
+        fr: "Qualité",
+        es: "Calidad",
+        pt_br: "Qualidade",
+        ru: "Качество",
+    )
+}
+
+pub fn tr_studio_video_quality(q: u8) -> &'static str {
+    match q {
+        0 => tr_lang!(
+            en: "Low (270p)",
+            zh_tw: "低 (270p)",
+            zh_cn: "低 (270p)",
+            ja: "低 (270p)",
+            ko: "낮음 (270p)",
+            de: "Niedrig (270p)",
+            fr: "Basse (270p)",
+            es: "Baja (270p)",
+            pt_br: "Baixa (270p)",
+            ru: "Низк. (270p)",
+        ),
+        2 => tr_lang!(
+            en: "High (540p)",
+            zh_tw: "高 (540p)",
+            zh_cn: "高 (540p)",
+            ja: "高 (540p)",
+            ko: "높음 (540p)",
+            de: "Hoch (540p)",
+            fr: "Haute (540p)",
+            es: "Alta (540p)",
+            pt_br: "Alta (540p)",
+            ru: "Выс. (540p)",
+        ),
+        3 => tr_lang!(
+            en: "HD (720p)",
+            zh_tw: "HD (720p)",
+            zh_cn: "HD (720p)",
+            ja: "HD (720p)",
+            ko: "HD (720p)",
+            de: "HD (720p)",
+            fr: "HD (720p)",
+            es: "HD (720p)",
+            pt_br: "HD (720p)",
+            ru: "HD (720p)",
+        ),
+        4 => tr_lang!(
+            en: "FHD (1080p)",
+            zh_tw: "FHD (1080p)",
+            zh_cn: "FHD (1080p)",
+            ja: "FHD (1080p)",
+            ko: "FHD (1080p)",
+            de: "FHD (1080p)",
+            fr: "FHD (1080p)",
+            es: "FHD (1080p)",
+            pt_br: "FHD (1080p)",
+            ru: "FHD (1080p)",
+        ),
+        5 => tr_lang!(
+            en: "2K (1440p)",
+            zh_tw: "2K (1440p)",
+            zh_cn: "2K (1440p)",
+            ja: "2K (1440p)",
+            ko: "2K (1440p)",
+            de: "2K (1440p)",
+            fr: "2K (1440p)",
+            es: "2K (1440p)",
+            pt_br: "2K (1440p)",
+            ru: "2K (1440p)",
+        ),
+        6 => tr_lang!(
+            en: "4K (2160p)",
+            zh_tw: "4K (2160p)",
+            zh_cn: "4K (2160p)",
+            ja: "4K (2160p)",
+            ko: "4K (2160p)",
+            de: "4K (2160p)",
+            fr: "4K (2160p)",
+            es: "4K (2160p)",
+            pt_br: "4K (2160p)",
+            ru: "4K (2160p)",
+        ),
+        _ => tr_lang!(
+            en: "Medium (360p)",
+            zh_tw: "中 (360p)",
+            zh_cn: "中 (360p)",
+            ja: "中 (360p)",
+            ko: "보통 (360p)",
+            de: "Mittel (360p)",
+            fr: "Moyenne (360p)",
+            es: "Media (360p)",
+            pt_br: "Média (360p)",
+            ru: "Средн. (360p)",
+        ),
+    }
+}
+
+pub fn tr_studio_video_high_perf_title() -> &'static str {
+    tr_lang!(
+        en: "High Performance Mode Warning",
+        zh_tw: "高負載影片設定警告",
+        zh_cn: "高负载视频设置警告",
+        ja: "高負荷動画設定の警告",
+        ko: "고부하 영상 설정 경고",
+        de: "Warnung: Hohe Leistung",
+        fr: "Avertissement performance",
+        es: "Advertencia de rendimiento",
+        pt_br: "Aviso de desempenho",
+        ru: "Предупреждение о нагрузке",
+    )
+}
+
+pub fn tr_studio_video_high_perf_body(is_fps: bool, label: &str) -> String {
+    if is_fps {
+        tr_lang!(
+            en: "Setting FPS above 60 ({label} FPS) may significantly increase CPU, GPU, and power usage, and cause Discord UI stutter or high VRAM usage.\n\nDo you want to apply {label} FPS?",
+            zh_tw: "將幀率設為高於 60（{label} FPS）可能會大幅增加 CPU、GPU 與耗電量，並可能造成 Discord 介面卡頓或高顯示記憶體佔用。\n\n確定要套用 {label} FPS 嗎？",
+            zh_cn: "将帧率设为高于 60（{label} FPS）可能会大幅增加 CPU、GPU 和耗电量，并可能导致 Discord 界面卡顿或高显存占用。\n\n确定要应用 {label} FPS 吗？",
+            ja: "FPS を 60 以上（{label} FPS）に設定すると、CPU・GPU・消費電力が大幅に増加し、UI のカクつきや VRAM 使用量増加を招く可能性があります。\n\n{label} FPS を適用しますか？",
+            ko: "FPS를 60 초과({label} FPS)로 설정하면 CPU, GPU 및 전력 사용량이 크게 증가하고 UI 끊김이나 VRAM 사용량이 높아질 수 있습니다.\n\n{label} FPS를 적용하시겠습니까?",
+            de: "Über 60 FPS ({label} FPS) kann CPU-, GPU- und Stromverbrauch stark erhöhen und Ruckler verursachen.\n\n{label} FPS anwenden?",
+            fr: "Dépasser 60 FPS ({label} FPS) peut augmenter fortement l'utilisation CPU/GPU et provoquer des ralentissements.\n\nAppliquer {label} FPS ?",
+            es: "Superar 60 FPS ({label} FPS) puede aumentar mucho el uso de CPU/GPU y provocar tirones.\n\n¿Aplicar {label} FPS?",
+            pt_br: "Acima de 60 FPS ({label} FPS) pode aumentar bastante o uso de CPU/GPU e causar travamentos.\n\nAplicar {label} FPS?",
+            ru: "Значение выше 60 FPS ({label} FPS) может сильно повысить нагрузку на CPU/GPU и вызвать подтормаживания.\n\nПрименить {label} FPS?",
+        )
+        .replace("{label}", label)
+    } else {
+        tr_lang!(
+            en: "Setting decode quality above 1080p ({label}) may allocate large GPU/RAM buffers and significantly increase CPU/GPU usage.\n\nDo you want to apply {label}?",
+            zh_tw: "將解碼畫質設為高於 1080p（{label}）可能會佔用大量 GPU 貼圖與記憶體，並大幅增加 CPU／GPU 負載。\n\n確定要套用 {label} 嗎？",
+            zh_cn: "将解码画质设为高于 1080p（{label}）可能会占用大量 GPU 纹理和内存，并大幅增加 CPU/GPU 负载。\n\n确定要应用 {label} 吗？",
+            ja: "デコード画質を 1080p 以上（{label}）に設定すると、大量の GPU テクスチャとメモリを消費し、負荷が大幅に増加する可能性があります。\n\n{label} を適用しますか？",
+            ko: "디코딩 화질을 1080p 초과({label})로 설정하면 대량의 GPU 텍스처와 메모리를 사용하여 부하가 크게 증가할 수 있습니다.\n\n{label}을(를) 적용하시겠습니까?",
+            de: "Eine Auflösung über 1080p ({label}) benötigt viel GPU-/RAM-Speicher und erhöht die Last stark.\n\n{label} anwenden?",
+            fr: "Une résolution supérieure à 1080p ({label}) consomme beaucoup de mémoire GPU/RAM et augmente la charge.\n\nAppliquer {label} ?",
+            es: "Una calidad superior a 1080p ({label}) consume mucha memoria GPU/RAM y aumenta la carga.\n\n¿Aplicar {label}?",
+            pt_br: "Uma qualidade acima de 1080p ({label}) consome bastante memória GPU/RAM e aumenta a carga.\n\nAplicar {label}?",
+            ru: "Качество выше 1080p ({label}) требует много GPU/RAM памяти и сильно повышает нагрузку.\n\nПрименить {label}?",
+        )
+        .replace("{label}", label)
+    }
+}
+
+pub fn tr_studio_video_high_perf_confirm() -> &'static str {
+    tr_lang!(
+        en: "Apply Anyway",
+        zh_tw: "仍要套用",
+        zh_cn: "仍要应用",
+        ja: "適用する",
+        ko: "그래도 적용",
+        de: "Trotzdem anwenden",
+        fr: "Appliquer",
+        es: "Aplicar igual",
+        pt_br: "Aplicar assim mesmo",
+        ru: "Всё равно применить",
+    )
+}
+
+pub fn tr_studio_video_high_perf_cancel() -> &'static str {
+    tr_lang!(
+        en: "Cancel",
+        zh_tw: "取消",
+        zh_cn: "取消",
+        ja: "キャンセル",
+        ko: "취소",
+        de: "Abbrechen",
+        fr: "Annuler",
+        es: "Cancelar",
+        pt_br: "Cancelar",
+        ru: "Отмена",
+    )
+}
+
+pub fn tr_theme_card_active_badge() -> &'static str {
+    tr_lang!(
+        en: "Active",
+        zh_tw: "使用中",
+        zh_cn: "使用中",
+        ja: "適用中",
+        ko: "적용됨",
+        de: "Aktiv",
+        fr: "Actif",
+        es: "Activo",
+        pt_br: "Ativo",
+        ru: "Активна",
+    )
+}
+
+pub fn tr_theme_card_click_apply() -> &'static str {
+    tr_lang!(
+        en: "Click to apply",
+        zh_tw: "點擊套用",
+        zh_cn: "点击应用",
+        ja: "クリックで適用",
+        ko: "클릭하여 적용",
+        de: "Zum Anwenden klicken",
+        fr: "Cliquer pour appliquer",
+        es: "Clic para aplicar",
+        pt_br: "Clique para aplicar",
+        ru: "Нажмите для применения",
+    )
+}
+
+pub fn tr_studio_accent_label() -> &'static str {
+    tr_lang!(
+        en: "Accent Color (--accent-color)",
+        zh_tw: "強調色 (--accent-color)",
+        zh_cn: "强调色 (--accent-color)",
+        ja: "アクセント色 (--accent-color)",
+        ko: "강조 색상 (--accent-color)",
+        de: "Akzentfarbe (--accent-color)",
+        fr: "Couleur d'accent (--accent-color)",
+        es: "Color de acento (--accent-color)",
+        pt_br: "Cor de destaque (--accent-color)",
+        ru: "Акцент (--accent-color)",
+    )
+}
+
+pub fn tr_studio_tint_label() -> &'static str {
+    tr_lang!(
+        en: "Backdrop Tint (--tint-colour)",
+        zh_tw: "背景染色 (--tint-colour)",
+        zh_cn: "背景染色 (--tint-colour)",
+        ja: "背景ティント (--tint-colour)",
+        ko: "배경 틴트 (--tint-colour)",
+        de: "Hintergrundtönung (--tint-colour)",
+        fr: "Teinte de fond (--tint-colour)",
+        es: "Tinte de fondo (--tint-colour)",
+        pt_br: "Tonalidade (--tint-colour)",
+        ru: "Тонировка (--tint-colour)",
+    )
+}
+
+pub fn tr_studio_panel_color_label() -> &'static str {
+    tr_lang!(
+        en: "User Panel Base (--pv-user-panel-bg)",
+        zh_tw: "使用者面板底色 (--pv-user-panel-bg)",
+        zh_cn: "用户面板底色 (--pv-user-panel-bg)",
+        ja: "ユーザーパネル色 (--pv-user-panel-bg)",
+        ko: "사용자 패널 배경색 (--pv-user-panel-bg)",
+        de: "Benutzerpanel-Farbe (--pv-user-panel-bg)",
+        fr: "Couleur panneau (--pv-user-panel-bg)",
+        es: "Color panel usuario (--pv-user-panel-bg)",
+        pt_br: "Cor do painel (--pv-user-panel-bg)",
+        ru: "Цвет панели (--pv-user-panel-bg)",
+    )
+}
+
+pub fn tr_studio_open_assets() -> &'static str {
+    tr_lang!(
+        en: "Open assets/ Folder",
+        zh_tw: "開啟 assets/ 圖片資料夾",
+        zh_cn: "打开 assets/ 图片文件夹",
+        ja: "assets/ フォルダを開く",
+        ko: "assets/ 폴더 열기",
+        de: "assets/-Ordner öffnen",
+        fr: "Ouvrir assets/",
+        es: "Abrir carpeta assets/",
+        pt_br: "Abrir pasta assets/",
+        ru: "Открыть папку assets/",
+    )
+}
+
+pub fn tr_studio_apply_preview() -> &'static str {
+    tr_lang!(
+        en: "Apply Preview Live",
+        zh_tw: "即時套用預覽",
+        zh_cn: "实时应用预览",
+        ja: "プレビューを即時適用",
+        ko: "미리보기 즉시 적용",
+        de: "Vorschau anwenden",
+        fr: "Appliquer l'aperçu",
+        es: "Aplicar vista previa",
+        pt_br: "Aplicar prévia",
+        ru: "Применить предпросмотр",
+    )
+}
+
+pub fn tr_studio_reset() -> &'static str {
+    tr_lang!(
+        en: "Reset Defaults",
+        zh_tw: "重設預設值",
+        zh_cn: "重置默认值",
+        ja: "初期値に戻す",
+        ko: "기본값 복원",
+        de: "Zurücksetzen",
+        fr: "Réinitialiser",
+        es: "Restablecer",
+        pt_br: "Redefinir",
+        ru: "Сбросить",
+    )
+}
+
+pub fn tr_studio_applied() -> &'static str {
+    tr_lang!(
+        en: "Studio preview saved to theme.css and applied live.",
+        zh_tw: "已將視覺化設定寫入 theme.css 並即時套用預覽。",
+        zh_cn: "已将可视化设置写入 theme.css 并实时应用预览。",
+        ja: "設定を theme.css に保存し、プレビューを即時適用しました。",
+        ko: "설정을 theme.css에 저장하고 실시간 적용했습니다.",
+        de: "Studio-Vorschau in theme.css gespeichert und angewendet.",
+        fr: "Aperçu enregistré dans theme.css et appliqué.",
+        es: "Vista previa guardada en theme.css y aplicada.",
+        pt_br: "Prévia salva em theme.css e aplicada.",
+        ru: "Предпросмотр сохранён в theme.css и применён.",
+    )
+}
+
+pub fn tr_nitro_force_title() -> &'static str {
+    tr_lang!(
+        en: "Forced Nitro Base Themes",
+        zh_tw: "強制套用 Nitro 基礎主題",
+        zh_cn: "强制应用 Nitro 基础主题",
+        ja: "Nitro ベーステーマ強制適用",
+        ko: "Nitro 기본 테마 강제 적용",
+        de: "Erzwungene Nitro-Basisthemes",
+        fr: "Thèmes Nitro forcés",
+        es: "Temas Nitro forzados",
+        pt_br: "Temas Nitro forçados",
+        ru: "Принудительные темы Nitro",
+    )
+}
+
+pub fn tr_nitro_force_desc() -> &'static str {
+    tr_lang!(
+        en: "Force any of Discord's 24 official Nitro gradient presets or build a custom dual-color gradient directly through native ManaTheme.",
+        zh_tw: "直接透過原生 ManaTheme 強制套用 Discord 官方 24 款 Nitro 漸層主題，或自訂雙色漸層角度與濃度。",
+        zh_cn: "直接通过原生 ManaTheme 强制应用 Discord 官方 24 款 Nitro 渐变主题，或自定义双色渐变角度与浓度。",
+        ja: "Discord 公式 24 種の Nitro グラデーション、またはカスタム 2 色グラデーションをネイティブ ManaTheme に強制適用します。",
+        ko: "Discord 공식 24종 Nitro 그라데이션 테마 또는 사용자 지정 2색 그라데이션을 네이티브 ManaTheme에 강제 적용합니다.",
+        de: "Erzwinge eines der 24 offiziellen Nitro-Farbverlaufsthemes oder erstelle einen eigenen Verlauf.",
+        fr: "Forcez l'un des 24 thèmes dégradés Nitro officiels ou créez votre propre dégradé.",
+        es: "Fuerza cualquiera de los 24 temas degradados Nitro oficiales o crea uno personalizado.",
+        pt_br: "Force qualquer um dos 24 temas gradientes Nitro oficiais ou crie um personalizado.",
+        ru: "Принудительно примените любую из 24 тем Nitro или создайте свой градиент.",
+    )
+}
+
+pub fn tr_nitro_presets_label() -> &'static str {
+    tr_lang!(
+        en: "24 Nitro Presets",
+        zh_tw: "24 款 Nitro 官方預設",
+        zh_cn: "24 款 Nitro 官方预设",
+        ja: "24 種の Nitro プリセット",
+        ko: "24종 Nitro 프리셋",
+        de: "24 Nitro-Vorlagen",
+        fr: "24 préréglages Nitro",
+        es: "24 preajustes Nitro",
+        pt_br: "24 predefinições Nitro",
+        ru: "24 пресета Nitro",
+    )
+}
+
+pub fn tr_nitro_custom_label() -> &'static str {
+    tr_lang!(
+        en: "Custom Nitro Gradient",
+        zh_tw: "自訂 Nitro 漸層主題",
+        zh_cn: "自定义 Nitro 渐变主题",
+        ja: "カスタム Nitro グラデーション",
+        ko: "사용자 지정 Nitro 그라데이션",
+        de: "Eigener Nitro-Verlauf",
+        fr: "Dégradé Nitro personnalisé",
+        es: "Degradado Nitro personalizado",
+        pt_br: "Gradiente Nitro personalizado",
+        ru: "Свой градиент Nitro",
+    )
+}
+
+pub fn tr_nitro_color1() -> &'static str {
+    tr_lang!(
+        en: "Color 1",
+        zh_tw: "主色 1",
+        zh_cn: "主色 1",
+        ja: "カラー 1",
+        ko: "색상 1",
+        de: "Farbe 1",
+        fr: "Couleur 1",
+        es: "Color 1",
+        pt_br: "Cor 1",
+        ru: "Цвет 1",
+    )
+}
+
+pub fn tr_nitro_color2() -> &'static str {
+    tr_lang!(
+        en: "Color 2",
+        zh_tw: "副色 2",
+        zh_cn: "副色 2",
+        ja: "カラー 2",
+        ko: "색상 2",
+        de: "Farbe 2",
+        fr: "Couleur 2",
+        es: "Color 2",
+        pt_br: "Cor 2",
+        ru: "Цвет 2",
+    )
+}
+
+pub fn tr_nitro_angle() -> &'static str {
+    tr_lang!(
+        en: "Gradient Angle",
+        zh_tw: "漸層角度",
+        zh_cn: "渐变角度",
+        ja: "グラデーション角度",
+        ko: "그라데이션 각도",
+        de: "Verlaufswinkel",
+        fr: "Angle du dégradé",
+        es: "Ángulo del degradado",
+        pt_br: "Ângulo do gradiente",
+        ru: "Угол градиента",
+    )
+}
+
+pub fn tr_nitro_intensity() -> &'static str {
+    tr_lang!(
+        en: "Color Intensity",
+        zh_tw: "色彩濃度",
+        zh_cn: "色彩浓度",
+        ja: "色の強さ",
+        ko: "색상 강도",
+        de: "Farbintensität",
+        fr: "Intensité",
+        es: "Intensidad",
+        pt_br: "Intensidade",
+        ru: "Насыщенность",
+    )
+}
+
+pub fn tr_nitro_dark_mode() -> &'static str {
+    tr_lang!(
+        en: "Dark Base",
+        zh_tw: "深色基底",
+        zh_cn: "深色基底",
+        ja: "ダークベース",
+        ko: "다크 베이스",
+        de: "Dunkle Basis",
+        fr: "Base sombre",
+        es: "Base oscura",
+        pt_br: "Base escura",
+        ru: "Тёмная основа",
+    )
+}
+
+pub fn tr_nitro_light_mode() -> &'static str {
+    tr_lang!(
+        en: "Light Base",
+        zh_tw: "淺色基底",
+        zh_cn: "浅色基底",
+        ja: "ライトベース",
+        ko: "라이트 베이스",
+        de: "Helle Basis",
+        fr: "Base claire",
+        es: "Base clara",
+        pt_br: "Base clara",
+        ru: "Светлая основа",
+    )
+}
+
+pub fn tr_nitro_apply_custom() -> &'static str {
+    tr_lang!(
+        en: "Apply Custom Nitro",
+        zh_tw: "套用自訂 Nitro",
+        zh_cn: "应用自定义 Nitro",
+        ja: "カスタム Nitro を適用",
+        ko: "사용자 지정 Nitro 적용",
+        de: "Eigenes Nitro anwenden",
+        fr: "Appliquer Nitro perso",
+        es: "Aplicar Nitro personalizado",
+        pt_br: "Aplicar Nitro personalizado",
+        ru: "Применить свой Nitro",
+    )
+}
+
+pub fn tr_nitro_preset_applied(name: &str) -> String {
+    tr_lang!(
+        en: format!("Forced Nitro theme: {name}"),
+        zh_tw: format!("已強制套用 Nitro 主題：{name}"),
+        zh_cn: format!("已强制应用 Nitro 主题：{name}"),
+        ja: format!("Nitro テーマを強制適用: {name}"),
+        ko: format!("Nitro 테마 강제 적용됨: {name}"),
+        de: format!("Nitro-Theme erzwungen: {name}"),
+        fr: format!("Thème Nitro forcé : {name}"),
+        es: format!("Tema Nitro forzado: {name}"),
+        pt_br: format!("Tema Nitro forçado: {name}"),
+        ru: format!("Применена тема Nitro: {name}"),
+    )
+}
+
+pub fn tr_nitro_custom_applied() -> &'static str {
+    tr_lang!(
+        en: "Applied custom Nitro gradient theme.",
+        zh_tw: "已強制套用自訂 Nitro 漸層主題。",
+        zh_cn: "已强制应用自定义 Nitro 渐变主题。",
+        ja: "カスタム Nitro グラデーションを適用しました。",
+        ko: "사용자 지정 Nitro 그라데이션 테마를 적용했습니다.",
+        de: "Eigenes Nitro-Verlaufstheme angewendet.",
+        fr: "Dégradé Nitro personnalisé appliqué.",
+        es: "Tema Nitro personalizado aplicado.",
+        pt_br: "Tema gradiente Nitro personalizado aplicado.",
+        ru: "Свой градиент Nitro применён.",
+    )
+}
+
+pub fn tr_nitro_clear() -> &'static str {
+    tr_lang!(
+        en: "Clear Nitro Theme",
+        zh_tw: "清除 Nitro 主題",
+        zh_cn: "清除 Nitro 主题",
+        ja: "Nitro テーマを解除",
+        ko: "Nitro 테마 해제",
+        de: "Nitro-Theme entfernen",
+        fr: "Effacer le thème Nitro",
+        es: "Quitar tema Nitro",
+        pt_br: "Limpar tema Nitro",
+        ru: "Сбросить тему Nitro",
+    )
+}
+
+pub fn tr_nitro_custom_locked_hint() -> &'static str {
+    tr_lang!(
+        en: "A Nitro preset is active. Clear it first to customize the gradient.",
+        zh_tw: "目前正在使用 Nitro 預設主題，請先清除後再自訂漸層。",
+        zh_cn: "当前正在使用 Nitro 预设主题，请先清除后再自定义渐变。",
+        ja: "Nitro プリセットが適用中です。カスタムするには先に解除してください。",
+        ko: "Nitro 프리셋이 적용 중입니다. 사용자 지정하려면 먼저 해제하세요.",
+        de: "Ein Nitro-Preset ist aktiv. Entferne es zuerst zum Anpassen.",
+        fr: "Un préréglage Nitro est actif. Effacez-le pour personnaliser.",
+        es: "Hay un tema Nitro activo. Límpialo primero para personalizar.",
+        pt_br: "Um tema Nitro está ativo. Limpe-o primeiro para personalizar.",
+        ru: "Активен пресет Nitro. Сначала сбросьте его для настройки.",
+    )
+}
+
+pub fn tr_studio_media_image_hint() -> &'static str {
+    tr_lang!(
+        en: "Static image detected — FPS controls are disabled.",
+        zh_tw: "已偵測為靜態圖片 — FPS 設定已停用。",
+        zh_cn: "已检测为静态图片 — FPS 设置已停用。",
+        ja: "静止画を検出 — FPS 設定は無効です。",
+        ko: "정적 이미지 감지됨 — FPS 설정이 비활성화되었습니다.",
+        de: "Statisches Bild erkannt — FPS-Steuerung deaktiviert.",
+        fr: "Image statique détectée — FPS désactivé.",
+        es: "Imagen estática detectada — FPS desactivado.",
+        pt_br: "Imagem estática detectada — FPS desativado.",
+        ru: "Обнаружено изображение — настройки FPS отключены.",
+    )
+}
+
+pub fn tr_palette_title() -> &'static str {
+    tr_lang!(
+        en: "Color Palette",
+        zh_tw: "調色盤自訂色彩",
+        zh_cn: "调色盘自定义色彩",
+        ja: "カラーパレット",
+        ko: "컬러 팔레트",
+        de: "Farbpalette",
+        fr: "Palette de couleurs",
+        es: "Paleta de colores",
+        pt_br: "Paleta de cores",
+        ru: "Палитра цветов",
+    )
+}
+
+pub fn tr_palette_auto_follow() -> &'static str {
+    tr_lang!(
+        en: "Auto (Follow Theme)",
+        zh_tw: "自動跟隨主題",
+        zh_cn: "自动跟随主题",
+        ja: "自動（テーマ追従）",
+        ko: "자동 (테마 따름)",
+        de: "Auto (Theme folgen)",
+        fr: "Auto (Suivre thème)",
+        es: "Auto (Seguir tema)",
+        pt_br: "Auto (Seguir tema)",
+        ru: "Авто (как тема)",
+    )
+}
+
+pub fn tr_theme_switch_toast_title() -> &'static str {
+    tr_lang!(
+        en: "Theme switched",
+        zh_tw: "已切換主題",
+        zh_cn: "已切换主题",
+        ja: "テーマを切り替えました",
+        ko: "테마가 전환되었습니다",
+        de: "Theme gewechselt",
+        fr: "Thème modifié",
+        es: "Tema cambiado",
+        pt_br: "Tema alterado",
+        ru: "Тема переключена",
+    )
+}
+
+pub fn tr_theme_disabled_conflict(disabled: &str, enabled: &str) -> String {
+    let tpl = tr_lang!(
+        en: "Disabled {old} to apply {new}.",
+        zh_tw: "已自動關閉「{old}」以避免覆蓋，並套用「{new}」。",
+        zh_cn: "已自动关闭「{old}」以避免覆盖，并应用「{new}」。",
+        ja: "競合を避けるため「{old}」を無効化し、「{new}」を適用しました。",
+        ko: "충돌을 방지하기 위해 {old}을(를) 끄고 {new}을(를) 적용했습니다.",
+        de: "{old} wurde deaktiviert, um {new} anzuwenden.",
+        fr: "{old} a été désactivé pour appliquer {new}.",
+        es: "Se desactivó {old} para aplicar {new}.",
+        pt_br: "{old} foi desativado para aplicar {new}.",
+        ru: "{old} отключена для применения {new}.",
+    );
+    tpl.replace("{old}", disabled).replace("{new}", enabled)
+}
+
+pub fn tr_theme_kind_base() -> &'static str {
+    tr_lang!(
+        en: "Base Theme",
+        zh_tw: "基礎主題",
+        zh_cn: "基础主题",
+        ja: "ベーステーマ",
+        ko: "기본 테마",
+        de: "Basisthema",
+        fr: "Thème de base",
+        es: "Tema base",
+        pt_br: "Tema base",
+        ru: "Базовая тема",
+    )
+}
+
+pub fn tr_theme_kind_nitro() -> &'static str {
+    tr_lang!(
+        en: "Nitro Theme",
+        zh_tw: "Nitro 主題",
+        zh_cn: "Nitro 主题",
+        ja: "Nitro テーマ",
+        ko: "Nitro 테마",
+        de: "Nitro-Theme",
+        fr: "Thème Nitro",
+        es: "Tema Nitro",
+        pt_br: "Tema Nitro",
+        ru: "Тема Nitro",
+    )
+}
+
+pub fn tr_theme_kind_custom_nitro() -> &'static str {
+    tr_lang!(
+        en: "Custom Nitro Gradient",
+        zh_tw: "自訂 Nitro 漸層",
+        zh_cn: "自定义 Nitro 渐变",
+        ja: "カスタム Nitro グラデーション",
+        ko: "커스텀 Nitro 그라데이션",
+        de: "Eigener Nitro-Verlauf",
+        fr: "Dégradé Nitro personnalisé",
+        es: "Degradado Nitro personalizado",
+        pt_br: "Gradiente Nitro personalizado",
+        ru: "Свой градиент Nitro",
+    )
+}
+
+pub fn tr_theme_kind_local() -> &'static str {
+    tr_lang!(
+        en: "Local Theme",
+        zh_tw: "本地主題檔",
+        zh_cn: "本地主题文件",
+        ja: "ローカルテーマ",
+        ko: "로컬 테마",
+        de: "Lokales Theme",
+        fr: "Thème local",
+        es: "Tema local",
+        pt_br: "Tema local",
+        ru: "Локальная тема",
+    )
+}
+
+pub fn tr_theme_kind_studio() -> &'static str {
+    tr_lang!(
+        en: "Theme Studio",
+        zh_tw: "自訂主題預覽",
+        zh_cn: "自定义主题预览",
+        ja: "テーマスタジオ",
+        ko: "테마 스튜디오",
+        de: "Theme-Studio",
+        fr: "Studio de thème",
+        es: "Estudio de temas",
+        pt_br: "Estúdio de temas",
+        ru: "Студия тем",
+    )
+}
+
+pub fn tr_video_audio_enable() -> &'static str {
+    tr_lang!(
+        en: "Play Video Audio",
+        zh_tw: "開啟影片聲音",
+        zh_cn: "开启视频声音",
+        ja: "動画音声を再生",
+        ko: "동영상 오디오 재생",
+        de: "Video-Audio abspielen",
+        fr: "Lire l'audio vidéo",
+        es: "Reproducir audio de video",
+        pt_br: "Reproduzir áudio do vídeo",
+        ru: "Воспроизводить звук видео",
+    )
+}
+
+pub fn tr_video_audio_volume() -> &'static str {
+    tr_lang!(
+        en: "Audio Volume",
+        zh_tw: "影片音量",
+        zh_cn: "视频音量",
+        ja: "音量",
+        ko: "오디오 볼륨",
+        de: "Lautstärke",
+        fr: "Volume audio",
+        es: "Volumen",
+        pt_br: "Volume",
+        ru: "Громкость",
+    )
+}
+
+pub fn tr_video_vc_rule() -> &'static str {
+    tr_lang!(
+        en: "When in Voice Channel",
+        zh_tw: "進入語音頻道 (VC) 時",
+        zh_cn: "进入语音频道 (VC) 时",
+        ja: "通話 (VC) 参加時",
+        ko: "음성 채널(VC) 참가 시",
+        de: "Im Sprachkanal (VC)",
+        fr: "En salon vocal (VC)",
+        es: "En canal de voz (VC)",
+        pt_br: "Em canal de voz (VC)",
+        ru: "В голосовом канале",
+    )
+}
+
+pub fn tr_video_other_app_rule() -> &'static str {
+    tr_lang!(
+        en: "When Other Apps Play Sound",
+        zh_tw: "其他應用發出聲音時",
+        zh_cn: "其他应用发出声音时",
+        ja: "他アプリ再生時",
+        ko: "다른 앱 소리 재생 시",
+        de: "Wenn andere Apps Ton spielen",
+        fr: "Si une autre app joue du son",
+        es: "Si otra app reproduce audio",
+        pt_br: "Quando outro app tocar som",
+        ru: "Когда другие приложения звучат",
+    )
+}
+
+pub fn tr_video_rule_mode(idx: u8) -> &'static str {
+    match idx {
+        0 => tr_lang!(
+            en: "Play & Audio",
+            zh_tw: "繼續播放與出聲",
+            zh_cn: "继续播放与出声",
+            ja: "再生＆音声あり",
+            ko: "재생 및 소리 유지",
+            de: "Weiter mit Ton",
+            fr: "Lire avec son",
+            es: "Reproducir y audio",
+            pt_br: "Reproduzir e som",
+            ru: "Играть со звуком",
+        ),
+        1 => tr_lang!(
+            en: "Mute Audio",
+            zh_tw: "僅靜音（繼續播放）",
+            zh_cn: "仅静音（继续播放）",
+            ja: "消音（再生継続）",
+            ko: "음소거 (재생 유지)",
+            de: "Nur stumm",
+            fr: "Couper le son",
+            es: "Solo silenciar",
+            pt_br: "Apenas silenciar",
+            ru: "Без звука",
+        ),
+        _ => tr_lang!(
+            en: "Pause Video & Audio",
+            zh_tw: "暫停播放與靜音",
+            zh_cn: "暂停播放与静音",
+            ja: "一時停止＆消音",
+            ko: "일시정지 및 음소거",
+            de: "Pausieren & Stumm",
+            fr: "Pause et muet",
+            es: "Pausar y silenciar",
+            pt_br: "Pausar e silenciar",
+            ru: "Пауза и без звука",
+        ),
+    }
+}
+
+pub fn tr_video_autopause_label() -> &'static str {
+    tr_lang!(
+        en: "Auto-Pause (Resource Optimization)",
+        zh_tw: "自動暫停（資源最佳化）",
+        zh_cn: "自动暂停（资源优化）",
+        ja: "自動一時停止（省リソース）",
+        ko: "자동 일시정지 (리소스 최적화)",
+        de: "Auto-Pause (Ressourcen sparen)",
+        fr: "Pause auto (économie)",
+        es: "Pausa auto (ahorro)",
+        pt_br: "Pausa automática",
+        ru: "Автопауза (экономия)",
+    )
+}
+
+pub fn tr_video_autopause_mode(idx: u8) -> &'static str {
+    match idx {
+        0 => tr_lang!(
+            en: "Never",
+            zh_tw: "永不暫停",
+            zh_cn: "永不暂停",
+            ja: "しない",
+            ko: "안 함",
+            de: "Nie",
+            fr: "Jamais",
+            es: "Nunca",
+            pt_br: "Nunca",
+            ru: "Никогда",
+        ),
+        1 => tr_lang!(
+            en: "When Minimized",
+            zh_tw: "最小化時暫停",
+            zh_cn: "最小化时暂停",
+            ja: "最小化時",
+            ko: "최소화 시",
+            de: "Minimiert",
+            fr: "Réduit",
+            es: "Minimizado",
+            pt_br: "Minimizado",
+            ru: "Свёрнуто",
+        ),
+        _ => tr_lang!(
+            en: "When Unfocused",
+            zh_tw: "不在焦點時暫停",
+            zh_cn: "失去焦点时暂停",
+            ja: "非フォーカス時",
+            ko: "포커스 잃을 시",
+            de: "Ohne Fokus",
+            fr: "Sans focus",
+            es: "Sin foco",
+            pt_br: "Sem foco",
+            ru: "Без фокуса",
+        ),
+    }
+}
+
+pub fn tr_media_lib_title() -> &'static str {
+    tr_lang!(
+        en: "Media Library",
+        zh_tw: "背景素材庫",
+        zh_cn: "背景素材库",
+        ja: "メディアライブラリ",
+        ko: "미디어 라이브러리",
+        de: "Medienbibliothek",
+        fr: "Médiathèque",
+        es: "Biblioteca multimedia",
+        pt_br: "Biblioteca de mídia",
+        ru: "Медиатека",
+    )
+}
+
+pub fn tr_media_lib_desc() -> &'static str {
+    tr_lang!(
+        en: "Pick a preset or import images/videos for your background.",
+        zh_tw: "選擇預設素材或匯入圖片／影片作為背景。",
+        zh_cn: "选择预设素材或导入图片/视频作为背景。",
+        ja: "プリセット選択または背景用の画像・動画をインポートします。",
+        ko: "배경으로 사용할 프리셋을 선택하거나 이미지/동영상을 가져옵니다.",
+        de: "Vorlage wählen oder Bilder/Videos als Hintergrund importieren.",
+        fr: "Choisissez un préréglage ou importez des images/vidéos d'arrière-plan.",
+        es: "Elige un preajuste o importa imágenes/videos de fondo.",
+        pt_br: "Escolha um preset ou importe imagens/vídeos de fundo.",
+        ru: "Выберите пресет или импортируйте изображения/видео для фона.",
+    )
+}
+
+pub fn tr_media_lib_import() -> &'static str {
+    tr_lang!(
+        en: "Import New Media...",
+        zh_tw: "新增素材...",
+        zh_cn: "新增素材...",
+        ja: "新規メディア追加...",
+        ko: "새 미디어 추가...",
+        de: "Medien importieren...",
+        fr: "Importer un média...",
+        es: "Importar medio...",
+        pt_br: "Importar mídia...",
+        ru: "Добавить медиа...",
+    )
+}
+
+pub fn tr_media_lib_open_presets() -> &'static str {
+    tr_lang!(
+        en: "Open Presets Folder",
+        zh_tw: "開啟預設素材資料夾",
+        zh_cn: "打开预设素材文件夹",
+        ja: "プリセットフォルダ",
+        ko: "프리셋 폴더 열기",
+        de: "Vorlagen-Ordner",
+        fr: "Dossier préréglages",
+        es: "Carpeta preajustes",
+        pt_br: "Pasta de presets",
+        ru: "Папка пресетов",
+    )
+}
+
+pub fn tr_media_lib_open_btn() -> &'static str {
+    tr_lang!(
+        en: "Open Media Library",
+        zh_tw: "開啟素材庫",
+        zh_cn: "打开素材库",
+        ja: "ライブラリを開く",
+        ko: "라이브러리 열기",
+        de: "Mediathek öffnen",
+        fr: "Ouvrir médiathèque",
+        es: "Abrir biblioteca",
+        pt_br: "Abrir biblioteca",
+        ru: "Открыть медиатеку",
+    )
+}
+
+pub fn tr_media_lib_preset_badge() -> &'static str {
+    tr_lang!(
+        en: "Preset",
+        zh_tw: "預設",
+        zh_cn: "预设",
+        ja: "プリセット",
+        ko: "프리셋",
+        de: "Vorlage",
+        fr: "Préréglage",
+        es: "Preajuste",
+        pt_br: "Preset",
+        ru: "Пресет",
+    )
+}
+
+pub fn tr_media_lib_empty() -> &'static str {
+    tr_lang!(
+        en: "No media items yet. Click 'Import New Media...' or drop files into presets/.",
+        zh_tw: "目前尚無素材。請點擊「新增素材...」匯入圖片／影片，或將檔案放入 presets/ 資料夾。",
+        zh_cn: "目前尚无素材。请点击「新增素材...」导入图片/视频，或将文件放入 presets/ 文件夹。",
+        ja: "メディアがありません。「新規メディア追加...」または presets/ に追加してください。",
+        ko: "미디어가 없습니다. '새 미디어 추가...'를 누르거나 presets/ 폴더에 넣으세요.",
+        de: "Keine Medien. Klicken Sie auf 'Medien importieren...' oder legen Sie Dateien in presets/ ab.",
+        fr: "Aucun média. Cliquez sur 'Importer' ou déposez des fichiers dans presets/.",
+        es: "Sin medios. Haz clic en 'Importar' o coloca archivos en presets/.",
+        pt_br: "Nenhuma mídia. Clique em 'Importar' ou coloque arquivos em presets/.",
+        ru: "Нет медиа. Нажмите «Добавить медиа...» или поместите файлы в presets/.",
+    )
+}
+
+pub fn tr_pack_export_btn() -> &'static str {
+    tr_lang!(
+        en: "Export .pvtheme",
+        zh_tw: "匯出成 .pvtheme 檔案",
+        zh_cn: "导出为 .pvtheme 文件",
+        ja: ".pvtheme に書き出し",
+        ko: ".pvtheme 내보내기",
+        de: ".pvtheme exportieren",
+        fr: "Exporter .pvtheme",
+        es: "Exportar .pvtheme",
+        pt_br: "Exportar .pvtheme",
+        ru: "Экспорт .pvtheme",
+    )
+}
+
+pub fn tr_pack_unpack_btn() -> &'static str {
+    tr_lang!(
+        en: "Unpack .pvtheme to Edit",
+        zh_tw: "解包 .pvtheme 至工作區編輯",
+        zh_cn: "解包 .pvtheme 到工作区编辑",
+        ja: ".pvtheme を展開して編集",
+        ko: ".pvtheme 압축 해제 편집",
+        de: ".pvtheme entpacken",
+        fr: "Décompresser .pvtheme",
+        es: "Desempaquetar .pvtheme",
+        pt_br: "Extrair .pvtheme",
+        ru: "Распаковать .pvtheme",
+    )
+}
+
+pub fn tr_pack_workspace_note() -> &'static str {
+    tr_lang!(
+        en: "Edits apply directly to the workspace folder; export creates a .pvtheme archive.",
+        zh_tw: "預設直接套用資料夾工作區（不打包），僅於點擊「匯出」時才會生成 .pvtheme 壓縮檔。",
+        zh_cn: "默认直接应用文件夹工作区（不打包），仅在点击「导出」时生成 .pvtheme 压缩包。",
+        ja: "ワークスペースフォルダを直接適用します（書き出し時のみ .pvtheme 化）。",
+        ko: "작업 폴더에 직접 적용되며 내보내기 시에만 .pvtheme 파일로 묶입니다.",
+        de: "Änderungen gelten direkt im Arbeitsordner; Export erstellt .pvtheme.",
+        fr: "Édition directe du dossier; l'exportation crée l'archive .pvtheme.",
+        es: "Edición directa de carpeta; exportar crea el archivo .pvtheme.",
+        pt_br: "Edição direta na pasta; exportar cria o arquivo .pvtheme.",
+        ru: "Изменения в папке применяются напрямую; экспорт создаёт .pvtheme.",
+    )
+}
+
+pub fn tr_quickcss_readonly_note() -> &'static str {
+    tr_lang!(
+        en: "Beta — External .pvtheme / .theme.css packages are read-only here. Unpack a .pvtheme first to edit your own workspace.",
+        zh_tw: "Beta 功能 — 外部 .pvtheme / .theme.css 僅供套用不可直接編輯；若要修改 .pvtheme 請先解包至自訂工作區。",
+        zh_cn: "Beta 功能 — 外部 .pvtheme / .theme.css 仅供应用不可直接编辑；如需修改请先解包至自定义工作区。",
+        ja: "Beta — 外部 .pvtheme / .theme.css は閲覧専用です。編集するには展開してください。",
+        ko: "Beta — 외부 .pvtheme / .theme.css는 읽기 전용입니다. 편집하려면 먼저 압축을 해제하세요.",
+        de: "Beta — Externe .pvtheme / .theme.css sind schreibgeschützt. Zum Bearbeiten entpacken.",
+        fr: "Beta — Les .pvtheme / .theme.css externes sont en lecture seule. Décompressez pour éditer.",
+        es: "Beta — Los .pvtheme / .theme.css externos son de solo lectura. Desempaqueta para editar.",
+        pt_br: "Beta — .pvtheme / .theme.css externos são somente leitura. Extraia para editar.",
+        ru: "Beta — Внешние .pvtheme / .theme.css только для чтения. Распакуйте для правки.",
+    )
+}
+
+pub fn tr_perf_warn_title() -> &'static str {
+    tr_lang!(
+        en: "Performance & Beta Notice",
+        zh_tw: "效能與 Beta 功能提醒",
+        zh_cn: "性能与 Beta 功能提醒",
+        ja: "パフォーマンス・Beta 注意事項",
+        ko: "성능 및 Beta 안내",
+        de: "Leistungs- & Beta-Hinweis",
+        fr: "Avis de performance / Beta",
+        es: "Aviso de rendimiento / Beta",
+        pt_br: "Aviso de desempenho / Beta",
+        ru: "Предупреждение (Beta)",
+    )
+}
+
+pub fn tr_perf_warn_video_body() -> &'static str {
+    tr_lang!(
+        en: "Video backdrop playback uses additional GPU/CPU resources and may impact Discord performance on some devices. Continue?",
+        zh_tw: "影片背景功能會消耗額外的 GPU／CPU 資源，在部分裝置上可能會影響操作流暢度。是否確定繼續？",
+        zh_cn: "视频背景功能会消耗额外的 GPU/CPU 资源，在部分设备上可能影响流畅度。是否继续？",
+        ja: "動画背景は追加の GPU/CPU リソースを使用し、動作に影響する場合があります。続行しますか？",
+        ko: "동영상 배경은 추가 GPU/CPU 리소스를 사용하며 성능에 영향을 줄 수 있습니다. 계속할까요?",
+        de: "Video-Hintergründe nutzen mehr GPU/CPU und können die Leistung beeinflussen. Fortfahren?",
+        fr: "L'arrière-plan vidéo utilise plus de GPU/CPU et peut affecter les performances. Continuer ?",
+        es: "El fondo de video usa más GPU/CPU y puede afectar el rendimiento. ¿Continuar?",
+        pt_br: "O fundo de vídeo usa mais GPU/CPU e pode afetar o desempenho. Continuar?",
+        ru: "Видеофон нагружает GPU/CPU и может снизить производительность. Продолжить?",
+    )
+}
+
+pub fn tr_perf_warn_quickcss_body() -> &'static str {
+    tr_lang!(
+        en: "QuickCSS is a Beta feature. Custom CSS may affect UI layout or rendering performance. Continue?",
+        zh_tw: "QuickCSS 目前為 Beta 功能，自訂樣式可能會影響介面排版或效能。是否確定繼續？",
+        zh_cn: "QuickCSS 目前为 Beta 功能，自定义样式可能影响界面排版或性能。是否继续？",
+        ja: "QuickCSS は Beta 機能です。カスタム CSS は表示や性能に影響する場合があります。続行しますか？",
+        ko: "QuickCSS는 Beta 기능입니다. 사용자 지정 CSS가 레이아웃이나 성능에 영향을 줄 수 있습니다. 계속할까요?",
+        de: "QuickCSS ist eine Beta-Funktion. Eigenes CSS kann Layout oder Leistung beeinflussen. Fortfahren?",
+        fr: "QuickCSS est une fonctionnalité Beta. Le CSS personnalisé peut affecter les performances. Continuer ?",
+        es: "QuickCSS es una función Beta. El CSS personalizado puede afectar el rendimiento. ¿Continuar?",
+        pt_br: "QuickCSS é um recurso Beta. CSS personalizado pode afetar o desempenho. Continuar?",
+        ru: "QuickCSS — функция Beta. Пользовательский CSS может повлиять на производительность. Продолжить?",
+    )
+}
+
+pub fn tr_perf_warn_dont_show() -> &'static str {
+    tr_lang!(
+        en: "Don't show this again",
+        zh_tw: "不再顯示此提醒",
+        zh_cn: "不再显示此提醒",
+        ja: "今後表示しない",
+        ko: "다시 표시하지 않음",
+        de: "Nicht mehr anzeigen",
+        fr: "Ne plus afficher",
+        es: "No volver a mostrar",
+        pt_br: "Não mostrar novamente",
+        ru: "Больше не показывать",
+    )
+}
+
+pub fn tr_perf_warn_continue() -> &'static str {
+    tr_lang!(
+        en: "Continue",
+        zh_tw: "繼續",
+        zh_cn: "继续",
+        ja: "続行",
+        ko: "계속",
+        de: "Fortfahren",
+        fr: "Continuer",
+        es: "Continuar",
+        pt_br: "Continuar",
+        ru: "Продолжить",
+    )
+}
+
+pub fn tr_perf_warn_cancel() -> &'static str {
+    tr_lang!(
+        en: "Cancel",
+        zh_tw: "取消",
+        zh_cn: "取消",
+        ja: "キャンセル",
+        ko: "취소",
+        de: "Abbrechen",
+        fr: "Annuler",
+        es: "Cancelar",
+        pt_br: "Cancelar",
+        ru: "Отмена",
+    )
+}
+
+
+// --- Studio Project Flow ---
+
+pub fn tr_studio_source_original() -> &'static str {
+    tr_lang!(
+        en: "Original Discord",
+        zh_tw: "Discord 原始介面",
+        zh_cn: "Discord 原始界面",
+        ja: "Discord 標準",
+        ko: "Discord 기본",
+        de: "Original-Discord",
+        fr: "Discord d'origine",
+        es: "Discord original",
+        pt_br: "Discord original",
+        ru: "Стандартный Discord",
+    )
+}
+
+pub fn tr_studio_source_css() -> &'static str {
+    tr_lang!(
+        en: "Custom CSS",
+        zh_tw: "自訂 CSS",
+        zh_cn: "自定义 CSS",
+        ja: "カスタム CSS",
+        ko: "사용자 지정 CSS",
+        de: "Eigenes CSS",
+        fr: "CSS personnalisé",
+        es: "CSS personalizado",
+        pt_br: "CSS personalizado",
+        ru: "Свой CSS",
+    )
+}
+
+pub fn tr_studio_source_installed() -> &'static str {
+    tr_lang!(
+        en: "Installed Theme",
+        zh_tw: "已安裝主題",
+        zh_cn: "已安装主题",
+        ja: "インストール済みテーマ",
+        ko: "설치된 테마",
+        de: "Installiertes Theme",
+        fr: "Thème installé",
+        es: "Tema instalado",
+        pt_br: "Tema instalado",
+        ru: "Установленная тема",
+    )
+}
+
+pub fn tr_studio_project_title() -> &'static str {
+    tr_lang!(
+        en: "Create Theme Project",
+        zh_tw: "建立自訂主題專案",
+        zh_cn: "创建自定义主题项目",
+        ja: "テーマプロジェクトを作成",
+        ko: "테마 프로젝트 만들기",
+        de: "Theme-Projekt erstellen",
+        fr: "Créer un projet de thème",
+        es: "Crear proyecto de tema",
+        pt_br: "Criar projeto de tema",
+        ru: "Создать проект темы",
+    )
+}
+
+pub fn tr_studio_project_desc() -> &'static str {
+    tr_lang!(
+        en: "Start from scratch with Original Discord, write raw CSS, or copy an installed theme to edit safely.",
+        zh_tw: "先建立專案後才能編輯或上傳背景。你可以從 Discord 原始介面開始、直接編輯 CSS，或複製已安裝的主題來修改。",
+        zh_cn: "先创建项目后才能编辑或上传背景。你可以从 Discord 原始界面开始、直接编辑 CSS，或复制已安装的主题进行修改。",
+        ja: "編集や背景アップロードの前にプロジェクトを作成してください。Discord 標準・CSS 編集・既存テーマのコピーから始められます。",
+        ko: "편집이나 배경 업로드 전에 프로젝트를 만드세요. Discord 기본, CSS 직접 편집 또는 설치된 테마 복사로 시작할 수 있습니다.",
+        de: "Erstelle zuerst ein Projekt, bevor du bearbeitest oder Medien hochlädst. Starte mit Original-Discord, eigenem CSS oder einem installierten Theme.",
+        fr: "Créez d'abord un projet avant de modifier ou d'importer un arrière-plan. Partez de Discord d'origine, d'un CSS vierge ou d'un thème installé.",
+        es: "Crea un proyecto antes de editar o subir fondos. Empieza desde Discord original, edita CSS o copia un tema instalado.",
+        pt_br: "Crie um projeto antes de editar ou enviar fundos. Comece do Discord original, edite CSS ou copie um tema instalado.",
+        ru: "Сначала создайте проект перед редактированием или загрузкой фона. Начните со стандартного Discord, CSS или установленной темы.",
+    )
+}
+
+pub fn tr_studio_project_btn_original() -> &'static str {
+    tr_lang!(
+        en: "Start from Original Discord",
+        zh_tw: "從 Discord 原始介面開始",
+        zh_cn: "从 Discord 原始界面开始",
+        ja: "Discord 標準から開始",
+        ko: "Discord 기본에서 시작",
+        de: "Mit Original-Discord starten",
+        fr: "Partir de Discord d'origine",
+        es: "Empezar desde Discord original",
+        pt_br: "Começar do Discord original",
+        ru: "Начать со стандартного Discord",
+    )
+}
+
+pub fn tr_studio_project_btn_css() -> &'static str {
+    tr_lang!(
+        en: "Start with Blank CSS",
+        zh_tw: "從空白 CSS 編輯開始",
+        zh_cn: "从空白 CSS 编辑开始",
+        ja: "空の CSS から編集",
+        ko: "빈 CSS 편집으로 시작",
+        de: "Mit leerem CSS starten",
+        fr: "Partir d'un CSS vierge",
+        es: "Empezar con CSS en blanco",
+        pt_br: "Começar com CSS em branco",
+        ru: "Начать с пустого CSS",
+    )
+}
+
+pub fn tr_studio_project_installed_label() -> &'static str {
+    tr_lang!(
+        en: "Or start from an installed theme",
+        zh_tw: "或使用已安裝的主題建立專案",
+        zh_cn: "或使用已安装的主题创建项目",
+        ja: "またはインストール済みテーマから作成",
+        ko: "또는 설치된 테마로 프로젝트 생성",
+        de: "Oder aus installiertem Theme starten",
+        fr: "Ou partir d'un thème installé",
+        es: "O empezar desde un tema instalado",
+        pt_br: "Ou começar de um tema instalado",
+        ru: "Или начать с установленной темы",
+    )
+}
+
+pub fn tr_studio_project_installed_none() -> &'static str {
+    tr_lang!(
+        en: "No installed .theme.css or .pvtheme files found.",
+        zh_tw: "目前沒有已安裝的 .theme.css 或 .pvtheme 檔案。",
+        zh_cn: "当前没有已安装的 .theme.css 或 .pvtheme 文件。",
+        ja: "インストール済みの .theme.css または .pvtheme が見つかりません。",
+        ko: "설치된 .theme.css 또는 .pvtheme 파일이 없습니다.",
+        de: "Keine installierten .theme.css- oder .pvtheme-Dateien gefunden.",
+        fr: "Aucun fichier .theme.css ou .pvtheme installé trouvé.",
+        es: "No se encontraron archivos .theme.css o .pvtheme instalados.",
+        pt_br: "Nenhum arquivo .theme.css ou .pvtheme instalado encontrado.",
+        ru: "Установленные файлы .theme.css или .pvtheme не найдены.",
+    )
+}
+
+pub fn tr_studio_project_active(source: &str) -> String {
+    tr_fmt!(
+        en: "Active project: {source}",
+        zh_tw: "目前專案來源：{source}",
+        zh_cn: "当前项目来源：{source}",
+        ja: "現在のプロジェクト：{source}",
+        ko: "현재 프로젝트: {source}",
+        de: "Aktives Projekt: {source}",
+        fr: "Projet actif : {source}",
+        es: "Proyecto activo: {source}",
+        pt_br: "Projeto ativo: {source}",
+        ru: "Активный проект: {source}",
+        source = source
+    )
+}
+
+pub fn tr_studio_project_close() -> &'static str {
+    tr_lang!(
+        en: "Close Project",
+        zh_tw: "關閉專案",
+        zh_cn: "关闭项目",
+        ja: "プロジェクトを閉じる",
+        ko: "프로젝트 닫기",
+        de: "Projekt schließen",
+        fr: "Fermer le projet",
+        es: "Cerrar proyecto",
+        pt_br: "Fechar projeto",
+        ru: "Закрыть проект",
+    )
+}
+
+pub fn tr_studio_project_open_css() -> &'static str {
+    tr_lang!(
+        en: "Edit theme.css",
+        zh_tw: "編輯 theme.css",
+        zh_cn: "编辑 theme.css",
+        ja: "theme.css を編集",
+        ko: "theme.css 편집",
+        de: "theme.css bearbeiten",
+        fr: "Modifier theme.css",
+        es: "Editar theme.css",
+        pt_br: "Editar theme.css",
+        ru: "Редактировать theme.css",
+    )
+}
+
+pub fn tr_studio_project_required() -> &'static str {
+    tr_lang!(
+        en: "Please create a Studio project first.",
+        zh_tw: "請先建立自訂主題專案。",
+        zh_cn: "请先创建自定义主题项目。",
+        ja: "先にテーマプロジェクトを作成してください。",
+        ko: "먼저 테마 프로젝트를 만들어 주세요.",
+        de: "Bitte erstelle zuerst ein Studio-Projekt.",
+        fr: "Veuillez d'abord créer un projet Studio.",
+        es: "Crea primero un proyecto de Studio.",
+        pt_br: "Crie primeiro um projeto no Studio.",
+        ru: "Сначала создайте проект Studio.",
+    )
+}
+
+pub fn tr_studio_project_created(source: &str) -> String {
+    tr_fmt!(
+        en: "Created project from: {source}",
+        zh_tw: "已建立專案：{source}",
+        zh_cn: "已创建项目：{source}",
+        ja: "プロジェクトを作成しました：{source}",
+        ko: "프로젝트 생성됨: {source}",
+        de: "Projekt erstellt aus: {source}",
+        fr: "Projet créé à partir de : {source}",
+        es: "Proyecto creado desde: {source}",
+        pt_br: "Projeto criado a partir de: {source}",
+        ru: "Проект создан из: {source}",
+        source = source
+    )
+}
+
+pub fn tr_studio_project_closed() -> &'static str {
+    tr_lang!(
+        en: "Studio project closed.",
+        zh_tw: "已關閉自訂主題專案。",
+        zh_cn: "已关闭自定义主题项目。",
+        ja: "プロジェクトを閉じました。",
+        ko: "프로젝트가 닫혔습니다.",
+        de: "Studio-Projekt geschlossen.",
+        fr: "Projet Studio fermé.",
+        es: "Proyecto Studio cerrado.",
+        pt_br: "Projeto Studio fechado.",
+        ru: "Проект Studio закрыт.",
+    )
+}

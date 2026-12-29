@@ -14,7 +14,7 @@ use super::selection::{
     invoke_client_row_click, read_and_validate_row_vtable, wrapper_vtable, RowVtable, VencordPage,
     CAPTURES_SIZE, CARRIER, CLIENT_PAGES, SELECTION,
 };
-use super::style::{Hsla, Length, Style, ALIGN_CENTER, WEIGHT_MEDIUM};
+use super::style::{Length, Style, ALIGN_CENTER, WEIGHT_MEDIUM};
 use std::sync::Mutex;
 use super::stub::{
     alloc_near, encode_call_patch, encode_list_call_entry, encode_list_call_entry_direct,
@@ -167,7 +167,11 @@ impl SidebarCategory {
 
     pub const fn pages(self) -> &'static [VencordPage] {
         match self {
-            SidebarCategory::Appearance => &[VencordPage::Themes],
+            SidebarCategory::Appearance => &[
+                VencordPage::Themes,
+                VencordPage::ThemeStudio,
+                VencordPage::ThemeQuickCss,
+            ],
             SidebarCategory::Other => &[
                 VencordPage::Logging,
                 VencordPage::Cloud,
@@ -1218,20 +1222,21 @@ fn build_sidebar_children_item(
     unsafe {
         let b = Builders::from_base(base);
 
+        let p = super::widgets::tokens::current_palette();
         let mut rail_st = Style::column();
         rail_st.width = Some(Length::Px(2.0));
         rail_st.height = Some(Length::Px(total_h));
         rail_st.min_width = Some(Length::Px(0.0));
         rail_st.shrink = Some(0.0);
         rail_st.radius = Some(1.0);
-        rail_st.background = Some(Hsla::rgb(0x3f4147, 1.0));
+        rail_st.background = Some(p.border_subtle);
         let rail_children = if let Some(thumb_top) = thumb_top_opt {
             let mut thumb_st = Style::row();
             thumb_st.inset = Some([Some(thumb_top), None, None, Some(0.0)]);
             thumb_st.width = Some(Length::Px(2.0));
             thumb_st.height = Some(Length::Px(ROW_H));
             thumb_st.radius = Some(1.0);
-            thumb_st.background = Some(Hsla::rgb(0xf2f3f5, 1.0));
+            thumb_st.background = Some(p.text_primary);
             vec![b.div_box(Some(false), Some(&thumb_st), None, vec![])]
         } else {
             vec![]
@@ -1241,9 +1246,9 @@ fn build_sidebar_children_item(
         let mut rows = Vec::with_capacity(n);
         for entry in entries {
             let text_color = if entry.selected {
-                Hsla::rgb(0xf2f3f5, 1.0)
+                p.text_primary
             } else {
-                Hsla::rgb(0x949ba4, 1.0)
+                p.text_muted
             };
             let lbl_text = b.text(SharedString::of(entry.label));
             let mut row_st = Style::row();

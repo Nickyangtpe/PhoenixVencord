@@ -138,13 +138,15 @@ pub fn tr_page_label(page_number: u8) -> &'static str {
 
         (_, 1) => "Vencord",
         (_, 2) => "Plugins",
-        (_, 3) => "Themes",
+        (_, 3) => crate::embedded::i18n::tr_theme_subtab_base(),
         (_, 4) => "Updater",
         (_, 5) => "Cloud",
         (_, 6) => "Backup & Restore",
         (_, 7) => "Patch Helper",
         (_, 8) => "MCP",
         (_, 9) => "Logging",
+        (_, 11) => crate::embedded::i18n::tr_theme_subtab_studio(),
+        (_, 12) => crate::embedded::i18n::tr_theme_subtab_quickcss(),
         _ => "Vencord",
     }
 }

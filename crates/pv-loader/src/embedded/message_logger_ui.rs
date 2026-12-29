@@ -732,7 +732,7 @@ unsafe fn build_hover_clear_button(b: &Builders, msg_id: u64) -> AnySlot {
     btn_st.align = Some(style::ALIGN_CENTER);
     btn_st.padding = Some([3.0, 8.0, 3.0, 8.0]);
     btn_st.radius = Some(4.0);
-    btn_st.background = Some(Hsla::rgb(0x2B2D31, 0.96));
+    btn_st.background = Some(crate::embedded::widgets::tokens::bg_card().with_alpha(0.96));
     btn_st.border = Some((1.0, Hsla::rgb(DELETED_TEXT_RGB, 0.45)));
     let label = build_text(
         b,

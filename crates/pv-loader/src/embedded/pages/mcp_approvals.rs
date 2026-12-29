@@ -2,9 +2,9 @@
 
 use super::{
     build_badge, build_owned_button, build_styled_button, clip_chars, compact_json,
-    current_mcp_phrase, label_text, styled_text, styled_text_weighted, BG_ACCENT, BG_CARD_ALT,
-    BG_DANGER, BG_INPUT, BG_PILL, BG_SUCCESS, BG_WARN_BTN, BORDER_SUBTLE, BORDER_WARN,
-    MCP_PHRASE_FOCUSED, TEXT_MUTED, TEXT_PRIMARY,
+    current_mcp_phrase, label_text, styled_text, styled_text_weighted, bg_accent, bg_card_alt,
+    bg_danger, bg_input, bg_pill, bg_success, bg_warn_btn, border_subtle, border_warn,
+    MCP_PHRASE_FOCUSED, text_muted, text_primary,
 };
 use super::mcp::build_mcp_section;
 use crate::embedded::gpui::{AnySlot, Builders, SharedString};
@@ -31,19 +31,19 @@ pub(super) unsafe fn build_approvals_tab(
             input_st.height = Some(Length::Px(34.0));
             input_st.padding = Some([0.0, 12.0, 0.0, 12.0]);
             input_st.radius = Some(8.0);
-            input_st.background = Some(BG_INPUT);
-            input_st.border = Some((1.0, if phrase_focused { BG_ACCENT } else { BORDER_SUBTLE }));
+            input_st.background = Some(bg_input());
+            input_st.border = Some((1.0, if phrase_focused { bg_accent() } else { border_subtle() }));
             input_st.width = Some(Length::Fraction(1.0));
             input_st.pointer = true;
             let phrase_text = if phrase.is_empty() {
                 if phrase_focused {
-                    styled_text(b, SharedString::of("|"), 13.0, TEXT_PRIMARY)
+                    styled_text(b, SharedString::of("|"), 13.0, text_primary())
                 } else {
-                    label_text(b, crate::embedded::i18n::tr_mcp_phrase_hint(), 12.0, TEXT_MUTED)
+                    label_text(b, crate::embedded::i18n::tr_mcp_phrase_hint(), 12.0, text_muted())
                 }
             } else {
                 let display = if phrase_focused { format!("{phrase}|") } else { phrase.clone() };
-                styled_text(b, SharedString::from_owned(display), 13.0, TEXT_PRIMARY)
+                styled_text(b, SharedString::from_owned(display), 13.0, text_primary())
             };
             let mut phrase_children = vec![phrase_text];
             if !phrase.is_empty() {
@@ -52,7 +52,7 @@ pub(super) unsafe fn build_approvals_tab(
                     crate::embedded::i18n::tr_clear(),
                     KEY_MCP_PHRASE_CLEAR,
                     "pv_mcp_phrase_clr",
-                    BG_CARD_ALT,
+                    bg_card_alt(),
                 ));
             }
             let phrase_box = b.div_box(
@@ -79,14 +79,14 @@ pub(super) unsafe fn build_approvals_tab(
                             b,
                             crate::embedded::i18n::tr_mcp_pending_empty(),
                             12.0,
-                            TEXT_MUTED,
+                            text_muted(),
                         ),
                         build_styled_button(
                             b,
                             crate::embedded::i18n::tr_mcp_queue_synthetic_test(),
                             KEY_MCP_TEST_QUEUED_APPROVAL,
                             "pv_mcp_test_app",
-                            BG_PILL,
+                            bg_pill(),
                         ),
                     ],
                 ));
@@ -107,18 +107,18 @@ pub(super) unsafe fn build_approvals_tab(
                             build_badge(
                                 b,
                                 req.risk.label().to_string(),
-                                if high { BG_WARN_BTN } else { BG_ACCENT },
+                                if high { bg_warn_btn() } else { bg_accent() },
                             ),
-                            build_badge(b, format!("{} {}", req.method, req.tool), BG_PILL),
+                            build_badge(b, format!("{} {}", req.method, req.tool), bg_pill()),
                             build_badge(
                                 b,
                                 crate::embedded::i18n::tr_mcp_left_seconds(remaining),
-                                if remaining <= 30 { BG_DANGER } else { BG_PILL },
+                                if remaining <= 30 { bg_danger() } else { bg_pill() },
                             ),
                             if req.requires_typed_confirmation {
-                                build_badge(b, crate::embedded::i18n::tr_mcp_needs_approve().to_string(), BG_DANGER)
+                                build_badge(b, crate::embedded::i18n::tr_mcp_needs_approve().to_string(), bg_danger())
                             } else {
-                                build_badge(b, crate::embedded::i18n::tr_mcp_1click().to_string(), BG_PILL)
+                                build_badge(b, crate::embedded::i18n::tr_mcp_1click().to_string(), bg_pill())
                             },
                         ],
                     );
@@ -139,14 +139,14 @@ pub(super) unsafe fn build_approvals_tab(
                                 crate::embedded::i18n::tr_approve().to_string(),
                                 KEY_MCP_APPROVE_BASE + idx as u64,
                                 "pv_mcp_app",
-                                if high { BG_WARN_BTN } else { BG_SUCCESS },
+                                if high { bg_warn_btn() } else { bg_success() },
                             ),
                             build_owned_button(
                                 b,
                                 crate::embedded::i18n::tr_deny().to_string(),
                                 KEY_MCP_DENY_BASE + idx as u64,
                                 "pv_mcp_deny",
-                                BG_DANGER,
+                                bg_danger(),
                             ),
                         ],
                     );
@@ -156,7 +156,7 @@ pub(super) unsafe fn build_approvals_tab(
                         None,
                         vec![
                             btns,
-                            styled_text(b, SharedString::from_owned(req.id.clone()), 11.0, TEXT_MUTED),
+                            styled_text(b, SharedString::from_owned(req.id.clone()), 11.0, text_muted()),
                         ],
                     );
 
@@ -164,8 +164,8 @@ pub(super) unsafe fn build_approvals_tab(
                     card_st.gap = Some(6.0);
                     card_st.padding = Some([10.0, 12.0, 10.0, 12.0]);
                     card_st.radius = Some(8.0);
-                    card_st.background = Some(BG_CARD_ALT);
-                    card_st.border = Some((1.0, if high { BORDER_WARN } else { BORDER_SUBTLE }));
+                    card_st.background = Some(bg_card_alt());
+                    card_st.border = Some((1.0, if high { border_warn() } else { border_subtle() }));
                     pending_items.push(b.div_box(
                         Some(true),
                         Some(&card_st),
@@ -176,7 +176,7 @@ pub(super) unsafe fn build_approvals_tab(
                                 b,
                                 SharedString::from_owned(format!("{} — {}", req.path, req.summary)),
                                 12.0,
-                                TEXT_PRIMARY,
+                                text_primary(),
                             ),
                             styled_text(
                                 b,
@@ -185,7 +185,7 @@ pub(super) unsafe fn build_approvals_tab(
                                     &compact_json(&req.arguments, 120),
                                 )),
                                 11.0,
-                                TEXT_MUTED,
+                                text_muted(),
                             ),
                             footer,
                         ],
@@ -203,18 +203,18 @@ pub(super) unsafe fn build_approvals_tab(
 
             let mut hist_items: Vec<AnySlot> = Vec::new();
             if history.is_empty() {
-                hist_items.push(label_text(b, crate::embedded::i18n::tr_mcp_no_decided_approvals(), 12.0, TEXT_MUTED));
+                hist_items.push(label_text(b, crate::embedded::i18n::tr_mcp_no_decided_approvals(), 12.0, text_muted()));
             } else {
                 for req in history {
                     let (badge_bg, status_text) = match req.status {
-                        ApprovalStatus::Completed => (BG_SUCCESS, crate::embedded::i18n::tr_mcp_status_text("completed")),
-                        ApprovalStatus::Failed => (BG_DANGER, crate::embedded::i18n::tr_mcp_status_text("failed")),
-                        ApprovalStatus::Denied => (BG_DANGER, crate::embedded::i18n::tr_mcp_status_text("denied")),
-                        ApprovalStatus::Cancelled => (BG_PILL, crate::embedded::i18n::tr_mcp_status_text("cancelled")),
-                        ApprovalStatus::Expired => (BG_WARN_BTN, crate::embedded::i18n::tr_mcp_status_text("expired")),
-                        ApprovalStatus::Approved => (BG_ACCENT, crate::embedded::i18n::tr_mcp_status_text("approved")),
-                        ApprovalStatus::Executing => (BG_ACCENT, crate::embedded::i18n::tr_mcp_status_text("executing")),
-                        ApprovalStatus::Pending => (BG_PILL, crate::embedded::i18n::tr_mcp_status_text("pending")),
+                        ApprovalStatus::Completed => (bg_success(), crate::embedded::i18n::tr_mcp_status_text("completed")),
+                        ApprovalStatus::Failed => (bg_danger(), crate::embedded::i18n::tr_mcp_status_text("failed")),
+                        ApprovalStatus::Denied => (bg_danger(), crate::embedded::i18n::tr_mcp_status_text("denied")),
+                        ApprovalStatus::Cancelled => (bg_pill(), crate::embedded::i18n::tr_mcp_status_text("cancelled")),
+                        ApprovalStatus::Expired => (bg_warn_btn(), crate::embedded::i18n::tr_mcp_status_text("expired")),
+                        ApprovalStatus::Approved => (bg_accent(), crate::embedded::i18n::tr_mcp_status_text("approved")),
+                        ApprovalStatus::Executing => (bg_accent(), crate::embedded::i18n::tr_mcp_status_text("executing")),
+                        ApprovalStatus::Pending => (bg_pill(), crate::embedded::i18n::tr_mcp_status_text("pending")),
                     };
                     let mut top = Style::row();
                     top.gap = Some(6.0);
@@ -230,14 +230,14 @@ pub(super) unsafe fn build_approvals_tab(
                                 b,
                                 SharedString::from_owned(format!("{} {}", req.method, req.tool)),
                                 12.0,
-                                TEXT_PRIMARY,
+                                text_primary(),
                                 Some(WEIGHT_SEMIBOLD),
                             ),
                             styled_text(
                                 b,
                                 SharedString::from_owned(clip_chars(&req.summary, 80)),
                                 12.0,
-                                TEXT_MUTED,
+                                text_muted(),
                             ),
                         ],
                     );
@@ -259,7 +259,7 @@ pub(super) unsafe fn build_approvals_tab(
                             b,
                             SharedString::from_owned(crate::embedded::i18n::tr_mcp_result(&compact_json(res, 160))),
                             11.0,
-                            TEXT_MUTED,
+                            text_muted(),
                         )
                     } else {
                         styled_text(
@@ -268,15 +268,15 @@ pub(super) unsafe fn build_approvals_tab(
                                 req.decided_by.as_deref().unwrap_or(crate::embedded::i18n::tr_mcp_unknown())
                             )),
                             11.0,
-                            TEXT_MUTED,
+                            text_muted(),
                         )
                     };
                     let mut item_st = Style::column();
                     item_st.gap = Some(4.0);
                     item_st.padding = Some([8.0, 10.0, 8.0, 10.0]);
                     item_st.radius = Some(6.0);
-                    item_st.background = Some(BG_CARD_ALT);
-                    item_st.border = Some((1.0, BORDER_SUBTLE));
+                    item_st.background = Some(bg_card_alt());
+                    item_st.border = Some((1.0, border_subtle()));
                     hist_items.push(b.div_box(Some(true), Some(&item_st), None, vec![header, detail]));
                 }
             }

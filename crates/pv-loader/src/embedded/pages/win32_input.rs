@@ -12,6 +12,74 @@ static ANIM_TIMER_TICKS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 static ANIM_TIMER_LAST_REQUEST_MS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
+static UI_REDRAW_POSTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static UI_REDRAW_POSTED_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static LAST_DRAW_DONE_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static LAST_FORCE_RENDER_DURATION_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static LAST_USER_INPUT_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// Clears the in-flight redraw gate once `DirectXRenderer::draw` actually runs
+/// (fallback only when `search_wnd_proc` has not subclassed the window yet).
+pub(crate) fn notify_draw_completed() {
+    if !has_search_wndproc_installed() {
+        LAST_DRAW_DONE_MS.store(now_ms(), Ordering::Release);
+        UI_REDRAW_POSTED.store(false, Ordering::Release);
+    }
+}
+
+/// Clears the in-flight redraw gate after `WM_GPUI_FORCE_RENDER_102170` (`0x82B7`)
+/// finishes layout, paint, `DirectXRenderer::draw`, and `Present` on the UI thread.
+fn notify_force_render_completed(duration_ms: u64) {
+    LAST_FORCE_RENDER_DURATION_MS.store(duration_ms, Ordering::Release);
+    LAST_DRAW_DONE_MS.store(now_ms(), Ordering::Release);
+    UI_REDRAW_POSTED.store(false, Ordering::Release);
+}
+
+/// Returns `true` when the main Discord window is known and minimized.
+pub(crate) fn is_window_minimized() -> bool {
+    let hwnd = SEARCH_SUBCLASS_HWND.load(Ordering::Acquire);
+    let target = if hwnd != 0 {
+        hwnd
+    } else {
+        crate::embedded::ui_accesskit::last_hwnd()
+    };
+    if target == 0 {
+        return false;
+    }
+    unsafe { IsIconic(target as *mut std::ffi::c_void) != 0 }
+}
+
+/// Returns `true` when the main Discord window is minimized or not the foreground window.
+pub(crate) fn is_window_unfocused() -> bool {
+    let hwnd = SEARCH_SUBCLASS_HWND.load(Ordering::Acquire);
+    let target = if hwnd != 0 {
+        hwnd
+    } else {
+        crate::embedded::ui_accesskit::last_hwnd()
+    };
+    if target == 0 {
+        return false;
+    }
+    unsafe {
+        IsIconic(target as *mut std::ffi::c_void) != 0
+            || (GetForegroundWindow() as usize) != target
+    }
+}
+
+/// Returns `true` if background video should suspend according to `auto_pause_mode`
+/// (`0` = never, `1` = minimized, `2` = unfocused or minimized).
+pub(crate) fn should_suspend_video(auto_pause_mode: u8) -> bool {
+    match auto_pause_mode {
+        0 => false,
+        2 => is_window_unfocused(),
+        _ => is_window_minimized(),
+    }
+}
 
 fn now_ms() -> u64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -28,7 +96,12 @@ const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_RBUTTONDOWN: u32 = 0x0204;
 const WM_MOUSEWHEEL: u32 = 0x020A;
-const WM_CAPTURECHANGED: u32 = 0x0215;
+const WM_CAPTURECHANGED: u32 = 0x0215;
+const WM_PV_VIDEO_REDRAW: u32 = 0x8056; // WM_APP + 0x56: thread-safe UI-thread redraw request
+/// GPUI `gpui_platform_windows` (`sub_14F095000` @ `0x14f095bc5` in `2.0.102170`)
+/// internal wake message (`33463` = `0x82B7`) that calls `sub_14F071FF0(..., a3 = 1)`
+/// with `force_render = true`, bypassing `WM_PAINT`'s `v50[24]` / `dirty_views` skip.
+const WM_GPUI_FORCE_RENDER_102170: u32 = 0x82B7;
 const ANIM_TIMER_ID: usize = 0x5056_414E;
 const ANIM_TIMER_INTERVAL_MS: u32 = 16; // ~60 Hz frame pump during active animations
 const ANIM_TIMER_IDLE_GRACE_MS: u64 = 220; // keep pumping while the next GPUI frame is pending
@@ -68,6 +141,9 @@ extern "system" {
     fn GetClientRect(hwnd: *mut std::ffi::c_void, lp_rect: *mut WinRect) -> i32;
     fn ClientToScreen(hwnd: isize, lp_point: *mut WinPoint) -> i32;
     fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+    fn InvalidateRect(hwnd: *mut std::ffi::c_void, lp_rect: *const WinRect, erase: i32) -> i32;
+    fn IsIconic(hwnd: *mut std::ffi::c_void) -> i32;
+    fn GetForegroundWindow() -> *mut std::ffi::c_void;
     fn SetCapture(hwnd: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
     fn ReleaseCapture() -> i32;
 }
@@ -88,6 +164,10 @@ struct WinRect {
 
 static SB_DRAG_ANCHOR_TOP: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 static SB_DRAG_ANCHOR_H: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(220);
+static SLIDER_DRAG_KIND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0); // 0=none, 1=studio, 2=rgb
+static SLIDER_DRAG_IDX: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static SLIDER_DRAG_X0: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static SLIDER_DRAG_X1: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(100);
 static LAST_OBSERVED_COLLAPSE_BOTTOM: std::sync::atomic::AtomicI32 =
     std::sync::atomic::AtomicI32::new(i32::MIN);
 static PENDING_OUTER_SCROLL_PX: std::sync::atomic::AtomicI32 =
@@ -115,23 +195,49 @@ fn plugins_list_geometry() -> Option<PluginsListGeometry> {
     );
     let required_name = crate::embedded::i18n::tr_required_plugins();
     let collapse_name = crate::embedded::i18n::tr_collapse_plugins();
-    let mut header_b = None;
-    let mut required_b = None;
-    let mut collapse_b = None;
+    let mut header_b: Option<crate::embedded::ui_accesskit::NodeBounds> = None;
+    let mut required_b: Option<crate::embedded::ui_accesskit::NodeBounds> = None;
+    let mut collapse_b: Option<crate::embedded::ui_accesskit::NodeBounds> = None;
+    let mut max_right = 0.0_f64;
+    let mut min_left = f64::MAX;
     for n in &nodes {
         let Some(b) = n.bounds else { continue };
         let name = n.name.as_str();
-        if header_b.is_none() && name == header_name && b.x0 > 250.0 && b.width() > 200.0 {
-            header_b = Some(b);
-        } else if required_b.is_none() && name == required_name && b.x0 > 250.0 && b.width() > 200.0 {
-            required_b = Some(b);
+        if b.x0 > 250.0 && b.width() > 160.0 {
+            if b.x1 > max_right {
+                max_right = b.x1;
+            }
+            if b.x0 < min_left {
+                min_left = b.x0;
+            }
+        }
+        if name == header_name && b.x0 > 250.0 {
+            if header_b.map_or(true, |cur| b.width() > cur.width()) {
+                header_b = Some(b);
+            }
+        } else if name == required_name && b.x0 > 250.0 {
+            if required_b.map_or(true, |cur| b.width() > cur.width()) {
+                required_b = Some(b);
+            }
         } else if collapse_b.is_none() && name == collapse_name && b.x0 > 250.0 {
             collapse_b = Some(b);
         }
     }
     let x_ref = header_b.or(required_b)?;
-    let left = x_ref.x0.round() as i32;
-    let right = x_ref.x1.round() as i32;
+    let left = if x_ref.width() > 200.0 {
+        x_ref.x0.round() as i32
+    } else if min_left < f64::MAX {
+        min_left.min(x_ref.x0).round() as i32
+    } else {
+        x_ref.x0.round() as i32
+    };
+    let right = if x_ref.width() > 200.0 {
+        x_ref.x1.round() as i32
+    } else if max_right > x_ref.x0 + 200.0 {
+        max_right.round() as i32
+    } else {
+        (x_ref.x0 + 700.0).round() as i32
+    };
     let list_h = plugins::SB_LIST_HEIGHT as f64;
     let (top, bottom, collapse_bottom) = if let Some(cb) = collapse_b {
         let b = cb.y0 - 20.0;
@@ -187,6 +293,145 @@ unsafe fn apply_scrollbar_drag_y(y_client: i32) {
     PLUGINS_SCROLL_RATIO_MILLI.store((target_ratio * 1000.0).round() as u32, Ordering::Release);
     PLUGINS_SCROLL_SEGMENT.store(((target_ratio * 7.0).round() as u8).min(7), Ordering::Release);
     notify_redraw();
+}
+
+fn is_on_themes_slider_page() -> bool {
+    let Some(page) = SELECTION.current() else {
+        return false;
+    };
+    matches!(page, VencordPage::Themes | VencordPage::ThemeStudio)
+}
+
+fn hit_test_slider_track(x_client: i32, y_client: i32) -> Option<(u8, usize, i32, i32)> {
+    if !is_on_themes_slider_page() {
+        return None;
+    }
+    let nodes = crate::embedded::ui_accesskit::cached_nodes();
+    for n in &nodes {
+        let Some(b) = n.bounds else { continue };
+        let w = b.width();
+        let h = b.height();
+        // Slider track bounds: horizontal track (>= 60px wide, <= 34px tall)
+        if w < 60.0 || h > 36.0 {
+            continue;
+        }
+        let x0 = b.x0.round() as i32;
+        let x1 = b.x1.round() as i32;
+        let y0 = (b.y0 - 6.0).round() as i32;
+        let y1 = (b.y1 + 6.0).round() as i32;
+        if x_client < x0 || x_client > x1 || y_client < y0 || y_client > y1 {
+            continue;
+        }
+        for cand in [n.author_id.as_str(), n.name.as_str()] {
+            if let Some(rest) = cand.strip_prefix("pv_") {
+                if let Some((key_str, prefix)) = rest.split_once('_') {
+                    if let Ok(key) = key_str.parse::<u64>() {
+                        if prefix == "pv_studio_track"
+                            && (KEY_THEME_STUDIO_DEC_BASE
+                                ..KEY_THEME_STUDIO_DEC_BASE + STUDIO_PARAM_COUNT as u64)
+                                .contains(&key)
+                        {
+                            return Some((1, (key - KEY_THEME_STUDIO_DEC_BASE) as usize, x0, x1));
+                        }
+                        if prefix == "pv_rgb_track"
+                            && (KEY_THEME_RGB_DEC_BASE..KEY_THEME_RGB_DEC_BASE + 3).contains(&key)
+                        {
+                            return Some((2, (key - KEY_THEME_RGB_DEC_BASE) as usize, x0, x1));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Fallback: locate Studio/RGB slider tracks from their AccessKit label & value text bounds.
+    let mut labels: Vec<(u8, usize, f64, f64, f64, f64)> = Vec::new();
+    for n in &nodes {
+        let Some(b) = n.bounds else { continue };
+        let name = n.name.as_str();
+        if b.x0 < 220.0 || name.is_empty() {
+            continue;
+        }
+        if SELECTION.current() == Some(VencordPage::ThemeStudio) {
+            for idx in 0..STUDIO_PARAM_COUNT {
+                if name == crate::embedded::i18n::tr_studio_param(idx) {
+                    labels.push((1, idx, b.x0, b.y0, b.x1, b.y1));
+                    break;
+                }
+            }
+        } else {
+            let ch = match name {
+                "R" => Some(0usize),
+                "G" => Some(1usize),
+                "B" => Some(2usize),
+                _ => None,
+            };
+            if let Some(c) = ch {
+                if b.width() <= 24.0 {
+                    labels.push((2, c, b.x0, b.y0, b.x1, b.y1));
+                }
+            }
+        }
+    }
+    for (kind, idx, lx0, ly0, lx1, ly1) in labels {
+        let cy = (ly0 + ly1) * 0.5;
+        let track_left = if kind == 1 {
+            (lx0 + 216.0).round() as i32
+        } else {
+            ((lx0 + lx1) * 0.5 - 9.0 + 58.0).round() as i32
+        };
+        if y_client < (cy - 16.0).round() as i32 || y_client > (cy + 16.0).round() as i32 {
+            continue;
+        }
+        // Find value text node on the same horizontal row to determine right edge.
+        let mut track_right = track_left + 160;
+        for n in &nodes {
+            let Some(vb) = n.bounds else { continue };
+            let vcy = (vb.y0 + vb.y1) * 0.5;
+            if (vcy - cy).abs() <= 12.0 && vb.x0 > lx0 + 120.0 && vb.width() <= 60.0 {
+                let vc = (vb.x0 + vb.x1) * 0.5;
+                track_right = if kind == 1 {
+                    (vc - 69.0).round() as i32
+                } else {
+                    (vc - 56.0).round() as i32
+                };
+                break;
+            }
+        }
+        if track_right > track_left + 30
+            && x_client >= track_left - 4
+            && x_client <= track_right + 4
+        {
+            return Some((kind, idx, track_left, track_right));
+        }
+    }
+    None
+}
+
+fn apply_slider_drag_x(x_client: i32) {
+    let kind = SLIDER_DRAG_KIND.load(Ordering::Acquire);
+    let idx = SLIDER_DRAG_IDX.load(Ordering::Acquire);
+    let x0 = SLIDER_DRAG_X0.load(Ordering::Acquire);
+    let x1 = SLIDER_DRAG_X1.load(Ordering::Acquire);
+    let span = (x1 - x0).max(1) as f32;
+    let frac = ((x_client - x0) as f32 / span).clamp(0.0, 1.0);
+    if kind == 1 {
+        let min_v = StudioDraft::min_for(idx) as f32;
+        let max_v = StudioDraft::max_for(idx) as f32;
+        let val = (min_v + frac * (max_v - min_v)).round().clamp(min_v, max_v) as u8;
+        if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+            if let Some(f) = d.field_mut(idx) {
+                if *f == val {
+                    return;
+                }
+                *f = val;
+            }
+        }
+        notify_redraw();
+    } else if kind == 2 {
+        let val = (frac * 255.0).round().clamp(0.0, 255.0) as u8;
+        click_dispatch::set_theme_target_channel(idx, val);
+        notify_redraw();
+    }
 }
 
 #[link(name = "kernel32")]
@@ -283,6 +528,25 @@ fn paste_into_mcp_scope(clip: &str) {
     }
 }
 
+fn append_theme_hex_char(ch: char) {
+    if let Ok(mut q) = THEME_HEX_INPUT.lock() {
+        if q.len() < 9 && (ch.is_ascii_hexdigit() || (ch == '#' && q.is_empty())) {
+            q.push(ch);
+        }
+    }
+}
+
+fn paste_into_theme_hex(clip: &str) {
+    if let Ok(mut q) = THEME_HEX_INPUT.lock() {
+        q.clear();
+        for ch in clip.trim().chars() {
+            if q.len() < 9 && (ch.is_ascii_hexdigit() || (ch == '#' && q.is_empty())) {
+                q.push(ch);
+            }
+        }
+    }
+}
+
 pub(super) fn current_mcp_scope_input() -> String {
     MCP_SCOPE_INPUT
         .lock()
@@ -294,6 +558,7 @@ pub(super) fn unfocus_text_inputs() {
     PLUGIN_SEARCH_FOCUSED.store(false, Ordering::Release);
     MCP_PHRASE_FOCUSED.store(false, Ordering::Release);
     MCP_SCOPE_INPUT_FOCUSED.store(false, Ordering::Release);
+    THEME_HEX_INPUT_FOCUSED.store(false, Ordering::Release);
     if let Ok(mut g) = FOCUSED_PLUGIN_STR_IDX.lock() {
         *g = None;
     }
@@ -351,6 +616,45 @@ unsafe extern "system" fn search_wnd_proc(
     lparam: isize,
 ) -> isize {
     let orig = SEARCH_ORIG_WNDPROC.load(Ordering::Acquire);
+    if msg == WM_GPUI_FORCE_RENDER_102170 {
+        let t0 = std::time::Instant::now();
+        let ret = if orig != 0 {
+            CallWindowProcW(orig, hwnd, msg, wparam, lparam)
+        } else {
+            0
+        };
+        let dur_ms = t0.elapsed().as_millis() as u64;
+        notify_force_render_completed(dur_ms);
+        return ret;
+    }
+    if matches!(
+        msg,
+        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_MOUSEWHEEL | WM_KEYDOWN | WM_CHAR
+    ) {
+        LAST_USER_INPUT_MS.store(now_ms(), Ordering::Release);
+    }
+    if msg == WM_PV_VIDEO_REDRAW {
+        if IsIconic(hwnd) == 0 {
+            static VIDEO_REDRAW_COUNT: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
+            let n = VIDEO_REDRAW_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+            if n <= 3 || n % 300 == 0 {
+                crate::abi_log(format!("[video-ui] WM_PV_VIDEO_REDRAW #{n} hwnd={hwnd:#?}"));
+            }
+            // Always post asynchronously: calling `orig` synchronously inside
+            // `search_wnd_proc` can re-enter GPUI `RefCell` borrows and panic
+            // with exit_code=0x65. On 2.0.102170, `0x82B7` (`sub_14F071FF0`)
+            // already calls `ValidateRect`, so do not also call `InvalidateRect`.
+            if crate::build::current().build == crate::build::PhoenixBuild::V2_0_102170 {
+                let _ = PostMessageW(hwnd as isize, WM_GPUI_FORCE_RENDER_102170, 0, 0);
+                return 0;
+            } else if !crate::embedded::gpui::notify_root_only() {
+                let _ = InvalidateRect(hwnd, std::ptr::null(), 0);
+            }
+        }
+        UI_REDRAW_POSTED.store(false, Ordering::Release);
+        return 0;
+    }
     if msg == WM_TIMER && wparam == ANIM_TIMER_ID {
         let now = now_ms();
         let (need_frame, need_full) = crate::embedded::gpui::take_anim_frame_request();
@@ -386,6 +690,39 @@ unsafe extern "system" fn search_wnd_proc(
             }
         }
         return 0;
+    }
+
+    if msg == WM_LBUTTONDOWN && is_on_themes_slider_page() {
+        let x = (lparam as u16) as i16 as i32;
+        let y = ((lparam >> 16) as u16) as i16 as i32;
+        if let Some((kind, idx, x0, x1)) = hit_test_slider_track(x, y) {
+            unfocus_text_inputs();
+            SLIDER_DRAG_KIND.store(kind, Ordering::Release);
+            SLIDER_DRAG_IDX.store(idx, Ordering::Release);
+            SLIDER_DRAG_X0.store(x0, Ordering::Release);
+            SLIDER_DRAG_X1.store(x1, Ordering::Release);
+            let _ = SetCapture(hwnd);
+            apply_slider_drag_x(x);
+            return 0;
+        }
+    }
+
+    if msg == WM_MOUSEMOVE && SLIDER_DRAG_KIND.load(Ordering::Acquire) != 0 {
+        let x = (lparam as u16) as i16 as i32;
+        apply_slider_drag_x(x);
+        return 0;
+    }
+
+    if (msg == WM_LBUTTONUP || msg == WM_CAPTURECHANGED || msg == WM_KILLFOCUS)
+        && SLIDER_DRAG_KIND.load(Ordering::Acquire) != 0
+    {
+        SLIDER_DRAG_KIND.store(0, Ordering::Release);
+        if msg == WM_LBUTTONUP {
+            let _ = ReleaseCapture();
+            notify_redraw();
+            return 0;
+        }
+        notify_redraw();
     }
 
     if msg == WM_LBUTTONDOWN && is_on_plugins_grid() && PLUGINS_SHOW_SCROLLBAR.load(Ordering::Acquire) {
@@ -435,64 +772,33 @@ unsafe extern "system" fn search_wnd_proc(
             y: ((lparam >> 16) as u16) as i16 as i32,
         };
         if ScreenToClient(hwnd as isize, &mut pt) != 0 {
-            if let Some(geo) = plugins_list_geometry() {
-                let in_plugin_list =
-                    pt.x >= geo.left && pt.x <= geo.right + 16 && pt.y >= geo.top && pt.y <= geo.bottom;
-                if in_plugin_list {
-                    let wheel_delta = ((wparam >> 16) as u16) as i16 as f32;
-                    // When scrolling down before the collapse button is visible,
-                    // let the outer page scroll first until the collapse button
-                    // sits cleanly inside the bottom of the viewport.
-                    // Track pending in-flight outer scroll synchronously so fast
-                    // wheel bursts cannot overshoot while AccessKit lags a frame,
-                    // and clamp the final wheel step to the exact remaining pixels.
-                    if wheel_delta < 0.0 {
-                        let mut rc = WinRect { left: 0, top: 0, right: 0, bottom: 0 };
-                        if GetClientRect(hwnd, &mut rc) != 0 {
-                            let client_h = rc.bottom - rc.top;
-                            if let Some(obs_cb) = geo.collapse_bottom {
-                                let now = now_ms();
-                                let last_obs = LAST_OBSERVED_COLLAPSE_BOTTOM.load(Ordering::Acquire);
-                                let last_ms = PENDING_OUTER_SCROLL_MS.load(Ordering::Acquire);
-                                let mut pending = if obs_cb != last_obs
-                                    || now.saturating_sub(last_ms) > PENDING_OUTER_SCROLL_TTL_MS
-                                {
-                                    LAST_OBSERVED_COLLAPSE_BOTTOM.store(obs_cb, Ordering::Release);
-                                    PENDING_OUTER_SCROLL_PX.store(0, Ordering::Release);
-                                    0
-                                } else {
-                                    PENDING_OUTER_SCROLL_PX.load(Ordering::Acquire)
-                                };
-                                let remaining_px = (obs_cb - pending) - client_h;
-                                if remaining_px > 0 {
-                                    let step_px = ((-wheel_delta) / 120.0 * WHEEL_PX_PER_NOTCH)
-                                        .round() as i32;
-                                    let send_px = step_px.min(remaining_px).max(1);
-                                    pending = pending.saturating_add(send_px);
-                                    PENDING_OUTER_SCROLL_PX.store(pending, Ordering::Release);
-                                    PENDING_OUTER_SCROLL_MS.store(now, Ordering::Release);
-                                    let clamped_units = -((send_px as f32)
-                                        * (120.0 / WHEEL_PX_PER_NOTCH))
-                                        .round()
-                                        .clamp(1.0, 32767.0) as i16;
-                                    let clamped_wparam =
-                                        ((clamped_units as u16 as usize) << 16) | (wparam & 0xFFFF);
-                                    return if orig != 0 {
-                                        CallWindowProcW(orig, hwnd, msg, clamped_wparam, lparam)
-                                    } else {
-                                        0
-                                    };
-                                }
-                            }
-                        }
-                    } else if wheel_delta > 0.0 {
-                        PENDING_OUTER_SCROLL_PX.store(0, Ordering::Release);
+            let wheel_delta = ((wparam >> 16) as u16) as i16 as f32;
+            let max_scroll = PLUGINS_EST_MAX_SCROLL_PX.load(Ordering::Acquire).max(1) as f32;
+            let cur_ratio =
+                (PLUGINS_SCROLL_RATIO_MILLI.load(Ordering::Acquire) as f32 / 1000.0).clamp(0.0, 1.0);
+            let at_bot = cur_ratio >= 0.9995;
+            let at_top = cur_ratio <= 0.0005;
+            if pt.x > 250 {
+                if wheel_delta < 0.0 {
+                    // Scrolling down while expanded: always scroll the plugin list
+                    // to the bottom first regardless of cursor position, then allow
+                    // the outer page to scroll down.
+                    if !at_bot {
+                        let dy_px = -(wheel_delta / 120.0) * WHEEL_PX_PER_NOTCH;
+                        let next_ratio = (cur_ratio + dy_px / max_scroll).clamp(0.0, 1.0);
+                        PLUGINS_SCROLL_RATIO_MILLI.store((next_ratio * 1000.0).round() as u32, Ordering::Release);
+                        PLUGINS_SCROLL_SEGMENT.store(((next_ratio * 7.0).round() as u8).min(7), Ordering::Release);
+                        notify_redraw();
+                        return 0;
                     }
-                    let max_scroll = PLUGINS_EST_MAX_SCROLL_PX.load(Ordering::Acquire).max(1) as f32;
-                    let cur_ratio = (PLUGINS_SCROLL_RATIO_MILLI.load(Ordering::Acquire) as f32 / 1000.0).clamp(0.0, 1.0);
-                    let at_top_going_up = wheel_delta > 0.0 && cur_ratio <= 0.0005;
-                    let at_bot_going_down = wheel_delta < 0.0 && cur_ratio >= 0.9995;
-                    if !at_top_going_up && !at_bot_going_down {
+                } else if wheel_delta > 0.0 {
+                    // Scrolling up while expanded: scroll the outer page up to the top
+                    // first; once the outer page is at the top (plugin list top >= 110px),
+                    // scroll the plugin list up.
+                    let outer_at_top = plugins_list_geometry()
+                        .map(|geo| geo.top >= 110)
+                        .unwrap_or(true);
+                    if outer_at_top && !at_top {
                         let dy_px = -(wheel_delta / 120.0) * WHEEL_PX_PER_NOTCH;
                         let next_ratio = (cur_ratio + dy_px / max_scroll).clamp(0.0, 1.0);
                         PLUGINS_SCROLL_RATIO_MILLI.store((next_ratio * 1000.0).round() as u32, Ordering::Release);
@@ -508,8 +814,9 @@ unsafe extern "system" fn search_wnd_proc(
     let search_focused = PLUGIN_SEARCH_FOCUSED.load(Ordering::Acquire);
     let mcp_focused = MCP_PHRASE_FOCUSED.load(Ordering::Acquire);
     let scope_focused = MCP_SCOPE_INPUT_FOCUSED.load(Ordering::Acquire);
+    let hex_focused = THEME_HEX_INPUT_FOCUSED.load(Ordering::Acquire);
     let plugin_str_focused = current_focused_plugin_str_idx().is_some();
-    if !search_focused && !mcp_focused && !scope_focused && !plugin_str_focused {
+    if !search_focused && !mcp_focused && !scope_focused && !hex_focused && !plugin_str_focused {
         return if orig != 0 {
             CallWindowProcW(orig, hwnd, msg, wparam, lparam)
         } else {
@@ -524,6 +831,9 @@ unsafe extern "system" fn search_wnd_proc(
         }
         WM_KEYDOWN => {
             if wparam == VK_ESCAPE || wparam == VK_RETURN {
+                if wparam == VK_RETURN && hex_focused {
+                    click_dispatch::apply_theme_hex_input();
+                }
                 unfocus_text_inputs();
                 notify_redraw();
                 return 0;
@@ -542,6 +852,8 @@ unsafe extern "system" fn search_wnd_proc(
                         paste_into_search(&clip);
                     } else if scope_focused {
                         paste_into_mcp_scope(&clip);
+                    } else if hex_focused {
+                        paste_into_theme_hex(&clip);
                     } else {
                         paste_into_mcp_phrase(&clip);
                     }
@@ -566,6 +878,10 @@ unsafe extern "system" fn search_wnd_proc(
                     if let Ok(mut q) = MCP_SCOPE_INPUT.lock() {
                         q.pop();
                     }
+                } else if hex_focused {
+                    if let Ok(mut q) = THEME_HEX_INPUT.lock() {
+                        q.pop();
+                    }
                 } else if let Ok(mut q) = MCP_APPROVE_PHRASE.lock() {
                     q.pop();
                 }
@@ -578,6 +894,13 @@ unsafe extern "system" fn search_wnd_proc(
             if scope_focused {
                 if let Some(ch) = char::from_u32(code) {
                     append_mcp_scope_char(ch);
+                    notify_redraw();
+                }
+                return 0;
+            }
+            if hex_focused {
+                if let Some(ch) = char::from_u32(code) {
+                    append_theme_hex_char(ch);
                     notify_redraw();
                 }
                 return 0;
@@ -655,6 +978,69 @@ fn end_high_res_timer() {
     }
 }
 
+pub(super) fn post_ui_redraw_from_worker() {
+    let now = now_ms();
+    let prev_ms = UI_REDRAW_POSTED_MS.load(Ordering::Acquire);
+    let last_done_ms = LAST_DRAW_DONE_MS.load(Ordering::Acquire);
+    let last_dur_ms = LAST_FORCE_RENDER_DURATION_MS.load(Ordering::Acquire);
+    let last_input_ms = LAST_USER_INPUT_MS.load(Ordering::Acquire);
+    // Give active user input (clicks, wheel scrolling, typing) immediate UI-thread
+    // priority so background video frames never compete with interaction.
+    if now.saturating_sub(last_input_ms) < 40 {
+        return;
+    }
+    // Adaptive UI budget: pace `0x82B7` redraws (~30 Hz max, or slower if a
+    // full GPUI frame + Present takes >16ms) AND guarantee at least 16ms of UI
+    // thread breathing room after the last frame completes.
+    let min_interval_ms = 33u64.max(last_dur_ms.saturating_mul(2)).min(250);
+    if now.saturating_sub(prev_ms) < min_interval_ms || now.saturating_sub(last_done_ms) < 16 {
+        return;
+    }
+    if UI_REDRAW_POSTED
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        // Backpressure: keep at most one `0x82B7` render in flight until
+        // `DirectXRenderer::draw` calls `notify_draw_completed()`, with a
+        // 250ms safety timeout so hidden/minimized windows never wedge.
+        if now.saturating_sub(prev_ms) < 250 {
+            return;
+        }
+    }
+    UI_REDRAW_POSTED_MS.store(now, Ordering::Release);
+    let hwnd = SEARCH_SUBCLASS_HWND.load(Ordering::Acquire);
+    let target = if hwnd != 0 {
+        hwnd
+    } else {
+        crate::embedded::ui_accesskit::last_hwnd()
+    };
+    if target == 0 {
+        UI_REDRAW_POSTED.store(false, Ordering::Release);
+        return;
+    }
+    unsafe {
+        let h = target as *mut std::ffi::c_void;
+        if IsIconic(h) != 0 {
+            UI_REDRAW_POSTED.store(false, Ordering::Release);
+            return;
+        }
+        if crate::build::current().build == crate::build::PhoenixBuild::V2_0_102170 {
+            // Post `0x82B7` asynchronously directly to the window queue:
+            // no redundant `InvalidateRect`, no synchronous wndproc re-entry.
+            if PostMessageW(target as isize, WM_GPUI_FORCE_RENDER_102170, 0, 0) == 0 {
+                UI_REDRAW_POSTED.store(false, Ordering::Release);
+            }
+        } else if hwnd != 0 {
+            if PostMessageW(hwnd as isize, WM_PV_VIDEO_REDRAW, 0, 0) == 0 {
+                UI_REDRAW_POSTED.store(false, Ordering::Release);
+            }
+        } else {
+            let _ = InvalidateRect(h, std::ptr::null(), 0);
+            UI_REDRAW_POSTED.store(false, Ordering::Release);
+        }
+    }
+}
+
 pub(super) fn start_anim_timer_on_ui_thread() {
     let hwnd_addr = ensure_search_wndproc_installed();
     if hwnd_addr == 0 {
@@ -689,7 +1075,11 @@ pub(super) fn start_anim_timer_on_ui_thread() {
     }
 }
 
-pub(super) fn ensure_search_wndproc_installed() -> usize {
+pub(crate) fn has_search_wndproc_installed() -> bool {
+    SEARCH_SUBCLASS_HWND.load(Ordering::Acquire) != 0
+}
+
+pub(crate) fn ensure_search_wndproc_installed() -> usize {
     unsafe {
         let mut hwnd = GetActiveWindow();
         if hwnd.is_null() {

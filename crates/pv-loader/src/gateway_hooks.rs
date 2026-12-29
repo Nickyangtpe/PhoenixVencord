@@ -12,11 +12,17 @@ use crate::{
     GetModuleHandleW, GW_FRAME_HITS, GW_INFLATE_HITS, GW_SEND_TEXT_HITS, NET_ACTIVE_MODE,
 };
 use pv_core::{logging as pvlog, pv_log, ChainOutcome, LogCategory, LogLevel};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 static GW_REWRITE_IDX: AtomicUsize = AtomicUsize::new(0);
 static GW_REWRITE_RING: OnceLock<[Mutex<Vec<u8>>; 16]> = OnceLock::new();
+static CURRENT_USER_ID: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+static IN_VOICE_CHANNEL: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn is_in_voice_channel() -> bool {
+    IN_VOICE_CHANNEL.load(Ordering::Acquire)
+}
 
 pub(crate) extern "C" fn observe_gateway_send_text(
     _sret: usize,
@@ -283,12 +289,35 @@ pub(crate) extern "C" fn observe_gateway_frame(
         if let (Some(ref ev_name), Some(d_val)) = (t_owned.as_deref(), v.get_mut("d")) {
             match *ev_name {
                 "READY" => {
+                    if let Some(uid) = d_val.pointer("/user/id").and_then(|x| x.as_str()) {
+                        if let Ok(mut g) = CURRENT_USER_ID.get_or_init(|| Mutex::new(None)).lock() {
+                            *g = Some(uid.to_string());
+                        }
+                    }
+                    IN_VOICE_CHANNEL.store(false, Ordering::Release);
                     if let Some(loc) = d_val
                         .pointer("/user_settings/locale")
                         .or_else(|| d_val.get("locale"))
                         .and_then(|x| x.as_str())
                     {
                         pv_core::set_discord_locale(loc);
+                    }
+                }
+                "VOICE_STATE_UPDATE" => {
+                    if let Some(uid) = d_val.get("user_id").and_then(|x| x.as_str()) {
+                        let is_me = CURRENT_USER_ID
+                            .get_or_init(|| Mutex::new(None))
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.as_deref().map(|me| me == uid))
+                            .unwrap_or(false);
+                        if is_me {
+                            let in_vc = d_val
+                                .get("channel_id")
+                                .and_then(|x| x.as_str())
+                                .is_some();
+                            IN_VOICE_CHANNEL.store(in_vc, Ordering::Release);
+                        }
                     }
                 }
                 "USER_SETTINGS_UPDATE" => {

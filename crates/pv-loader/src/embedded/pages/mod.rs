@@ -22,17 +22,19 @@ mod click_mcp;
 mod click_subviews;
 mod switch_dispatch;
 mod vencord;
-mod win32_input;
+pub(crate) mod win32_input;
 
 use super::gpui::{
-    notify_redraw, register_anim_pump_start, register_handlers, AnySlot, Builders, SharedString,
+    notify_redraw, register_anim_pump_start, register_handlers, register_ui_redraw_poster, AnySlot,
+    Builders, SharedString,
 };
 use super::selection::{VencordPage, SELECTION};
 use super::style::{Hsla, Length, Style};
 use crate::{
-    build, ensure_quickcss_file, export_settings_json, host_state, import_settings_json,
-    list_local_themes, mark_theme_dirty, open_path_in_shell, plugin_chain,
-    refresh_theme_overlay_from_host, reload_quickcss, save_config_to_env, settings_dir, themes_dir,
+    apply_theme_now, build, ensure_quickcss_file, export_settings_json, host_state,
+    import_settings_json, list_local_themes, mark_theme_dirty, open_path_in_shell, plugin_chain,
+    refresh_theme_overlay_from_host, reload_quickcss, save_config_to_env, set_quickcss_enabled,
+    settings_dir, themes_dir,
 };
 use pv_core::pv_log;
 use pv_core::{
@@ -44,7 +46,49 @@ use std::sync::{Arc, Mutex};
 
 use super::keys::*;
 
-pub(super) const THEME_PRESETS: [&str; 4] = ["Default (None)", "Dark", "Light", "Midnight"];
+/// UI preset order: 0 Default (None), 1 Dark, 2 Light, 3 Midnight, 4 Darker.
+pub(super) const THEME_PRESETS: [&str; 5] =
+    ["Default (None)", "Dark", "Light", "Midnight", "Darker"];
+
+/// Accent swatch presets (index matches `KEY_THEME_ACCENT_BASE + idx` and
+/// `tr_accent_preset(idx)`).
+pub(super) const THEME_ACCENT_HEX: [&str; 6] = [
+    "#5865f2", // Blurple
+    "#23a559", // Green
+    "#f0b232", // Yellow
+    "#da373c", // Red
+    "#eb459e", // Fuchsia
+    "#00a8fc", // Cyan
+];
+
+/// Expanded curated swatches for the in-app color picker (Discord + Nitro hues).
+pub(super) const THEME_PICKER_SWATCHES: [&str; 12] = [
+    "#5865f2", // Blurple
+    "#23a559", // Green
+    "#f0b232", // Yellow
+    "#da373c", // Red
+    "#eb459e", // Fuchsia
+    "#00a8fc", // Cyan
+    "#e67e22", // Sunset Orange
+    "#9b59b6", // Amethyst
+    "#1abc9c", // Mint
+    "#ff6b81", // Sakura Rose
+    "#313338", // Charcoal
+    "#f2f3f5", // Cloud White
+];
+
+/// Customizable color targets mapped to `ThemeConfig`.
+/// `None` means `config.theme.accent_hex`; `Some(tok)` means `config.theme.colors[tok]`.
+pub(super) const THEME_COLOR_TARGETS: [Option<&str>; 8] = [
+    None,                         // 0: Accent
+    Some("background-base-low"),  // 1: Surface
+    Some("card-primary-bg"),      // 2: Card
+    Some("input-background"),     // 3: Input / Alt
+    Some("text-primary"),         // 4: Primary Text
+    Some("text-muted"),           // 5: Muted Text
+    Some("text-link"),            // 6: Link Text
+    Some("border-subtle"),        // 7: Border
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PluginFilter {
@@ -168,9 +212,827 @@ pub(super) static PLUGINS_EST_MAX_SCROLL_PX: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(360);
 pub(super) static PLUGINS_SYNTH_WHEEL_IGNORE: std::sync::atomic::AtomicI32 =
     std::sync::atomic::AtomicI32::new(0);
-pub(super) static PLUGINS_SB_DRAGGING: AtomicBool = AtomicBool::new(false);
+pub(super) static PLUGINS_SB_DRAGGING: AtomicBool = AtomicBool::new(false);
+
 static LANG_DROPDOWN_OPEN: AtomicBool = AtomicBool::new(false);
-pub(super) static THEME_SUBTAB: AtomicU8 = AtomicU8::new(0); // 0 = Local, 1 = Online
+pub(super) static THEME_SUBTAB: AtomicU8 = AtomicU8::new(0); // 0 = Base/Local, 1 = Colors, 2 = PV Studio, 3 = QuickCSS
+pub(super) static THEME_PICKER_TARGET: AtomicU8 = AtomicU8::new(0); // 0..=7
+pub(super) static THEME_HEX_INPUT_FOCUSED: AtomicBool = AtomicBool::new(false);
+pub(super) static THEME_HEX_INPUT: Mutex<String> = Mutex::new(String::new());
+/// Active target in the Studio color picker: 0 = Accent, 1 = Tint, 2 = User Panel.
+pub(super) static STUDIO_PALETTE_TARGET: AtomicU8 = AtomicU8::new(0);
+/// Active target in the Nitro Custom color picker: 0 = Color 1, 1 = Color 2.
+pub(super) static NITRO_PALETTE_TARGET: AtomicU8 = AtomicU8::new(0);
+/// Collapsible section states (false = collapsed by default to keep the UI tidy).
+pub(super) static SECTION_NITRO_OPEN: AtomicBool = AtomicBool::new(false);
+pub(super) static SECTION_NITRO_CUSTOM_OPEN: AtomicBool = AtomicBool::new(false);
+pub(super) static SECTION_COLOR_PICKER_OPEN: AtomicBool = AtomicBool::new(false);
+pub(super) static SECTION_STUDIO_MEDIA_OPEN: AtomicBool = AtomicBool::new(false);
+pub(super) static SECTION_STUDIO_COLORS_OPEN: AtomicBool = AtomicBool::new(false);
+pub(super) static SECTION_STUDIO_SLIDERS_OPEN: AtomicBool = AtomicBool::new(false);
+pub(super) static SECTION_STUDIO_PACK_OPEN: AtomicBool = AtomicBool::new(false);
+pub(super) static SECTION_VIDEO_VFX_OPEN: AtomicBool = AtomicBool::new(false);
+pub(super) static NITRO_CUSTOM_DRAFT: Mutex<pv_core::NitroCustomThemeConfig> =
+    Mutex::new(pv_core::NitroCustomThemeConfig {
+        color1: String::new(),
+        color2: String::new(),
+        angle_deg: 135.0,
+        intensity: 50.0,
+        dark: true,
+    });
+
+/// Bit mask helpers for `StudioDraft::edited_mask`. Visual parameters 0..=18
+/// use bits 0..=18; auxiliary fields use the high bits. Only edited fields are
+/// emitted to CSS so an "Original Discord" project starts truly neutral.
+pub(super) const STUDIO_BIT_BLUR_MODE: u32 = 1 << 19;
+pub(super) const STUDIO_BIT_ACCENT: u32 = 1 << 20;
+pub(super) const STUDIO_BIT_TINT: u32 = 1 << 21;
+pub(super) const STUDIO_BIT_PANEL: u32 = 1 << 22;
+pub(super) const STUDIO_BIT_VIDEO: u32 = 1 << 23;
+/// Set when the user cleared the backdrop media in an Installed project whose
+/// base CSS still contains `--background-image`; emits `--background-image: none;`.
+pub(super) const STUDIO_BIT_BG_CLEAR: u32 = 1 << 24;
+pub(super) const STUDIO_ALL_BITS: u32 = (1 << 25) - 1;
+
+/// Interactive `.pvtheme` visual studio parameters (CSS-level customization, applied live & exported to CSS).
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct StudioDraft {
+    pub blur_px: u8,            // 0..=30
+    pub blur_mode: u8,          // 0 = Gaussian, 1 = Acrylic, 2 = Bloom, 3 = Off/Crisp
+    pub padding_px: u8,         // 0..=32
+    pub roundness_px: u8,       // 0..=24
+    pub serverlist_pct: u8,     // 0..=100
+    pub left_pct: u8,           // 0..=100
+    pub middle_pct: u8,         // 0..=100
+    pub right_pct: u8,          // 0..=100
+    pub overlay_pct: u8,        // 0..=100
+    pub bg_brightness_pct: u8,  // 20..=150
+    pub tint_alpha_pct: u8,     // 0..=80
+    pub msg_alpha_pct: u8,      // 0..=80
+    pub composer_alpha_pct: u8, // 0..=100
+    pub user_panel_pct: u8,     // 0..=100
+    pub border_alpha_pct: u8,   // 0..=60
+    pub msg_spacing_px: u8,     // 2..=16
+    pub avatar_round_pct: u8,   // 0..=50
+    pub card_alpha_pct: u8,     // 0..=100
+    pub header_alpha_pct: u8,   // 0..=100
+    pub hover_alpha_pct: u8,    // 0..=50
+    pub accent_rgba: u32,       // --accent-color (0xRRGGBBFF)
+    pub tint_rgba: u32,         // --tint-colour (0xRRGGBBFF)
+    pub panel_rgba: Option<u32>, // --pv-user-panel-bg (None = follow theme)
+    pub video_loop_mode: u8,    // 0 = Repeat, 1 = Bounce, 2 = Once
+    pub video_speed_pct: u8,    // 25..=200
+    pub video_paused: bool,
+    pub video_mirror: bool,
+    pub video_grayscale: bool,
+    pub video_vignette_pct: u8, // 0..=100
+    pub video_fps_limit: u8,    // 0 = Auto (source FPS), else 15/24/30/60/120/144/240
+    pub video_quality: u8,      // 0 = 270p, 1 = 360p, 2 = 540p, 3 = 720p, 4 = 1080p, 5 = 1440p, 6 = 2160p
+    pub edited_mask: u32,       // Which CSS properties the user has changed in this project
+}
+
+pub(super) const STUDIO_PARAM_COUNT: usize = 19;
+pub(super) const STUDIO_PRESET_COUNT: usize = 8;
+
+pub(super) const STUDIO_ACCENT_SWATCHES: [&str; 8] = [
+    "#5865f2", "#eb459e", "#57f287", "#fee75c",
+    "#ed4245", "#00b0f4", "#9b59b6", "#f47b67",
+];
+
+pub(super) const STUDIO_TINT_SWATCHES: [u32; 8] = [
+    0x0000_00ff, 0x5865_f2ff, 0x7458_c4ff, 0x0f76_6eff,
+    0xbe18_5dff, 0x1e29_3bff, 0x0284_c7ff, 0xd977_06ff,
+];
+
+pub(super) const STUDIO_PANEL_SWATCHES: [u32; 8] = [
+    0x1617_1cff, 0x0b0c_10ff, 0x1f22_33ff, 0x2b2d_31ff,
+    0x3b16_2cff, 0x2d18_29ff, 0x0f25_37ff, 0x2b1d_0eff,
+];
+
+impl Default for StudioDraft {
+    fn default() -> Self {
+        Self {
+            blur_px: 6,
+            blur_mode: 0,
+            padding_px: 12,
+            roundness_px: 10,
+            serverlist_pct: 80,
+            left_pct: 70,
+            middle_pct: 50,
+            right_pct: 0,
+            overlay_pct: 75,
+            bg_brightness_pct: 100,
+            tint_alpha_pct: 20,
+            msg_alpha_pct: 18,
+            composer_alpha_pct: 65,
+            user_panel_pct: 100,
+            border_alpha_pct: 16,
+            msg_spacing_px: 7,
+            avatar_round_pct: 50,
+            card_alpha_pct: 35,
+            header_alpha_pct: 0,
+            hover_alpha_pct: 10,
+            accent_rgba: 0x5865_f2ff,
+            tint_rgba: 0x5865_f2ff,
+            panel_rgba: None,
+            video_loop_mode: 0,
+            video_speed_pct: 100,
+            video_paused: false,
+            video_mirror: false,
+            video_grayscale: false,
+            video_vignette_pct: 0,
+            video_fps_limit: 30,
+            video_quality: 3,
+            edited_mask: 0,
+        }
+    }
+}
+
+impl StudioDraft {
+    pub fn apply_preset(&mut self, preset: usize) {
+        let (loop_m, speed, paused, mirror, gray, vig) = (
+            self.video_loop_mode,
+            self.video_speed_pct,
+            self.video_paused,
+            self.video_mirror,
+            self.video_grayscale,
+            self.video_vignette_pct,
+        );
+        *self = match preset {
+            // 0: FrostedGlass
+            0 => Self {
+                blur_px: 6,
+                padding_px: 12,
+                roundness_px: 10,
+                serverlist_pct: 80,
+                left_pct: 70,
+                middle_pct: 50,
+                right_pct: 0,
+                overlay_pct: 75,
+                bg_brightness_pct: 100,
+                tint_alpha_pct: 18,
+                msg_alpha_pct: 18,
+                composer_alpha_pct: 65,
+                user_panel_pct: 100,
+                border_alpha_pct: 18,
+                msg_spacing_px: 7,
+                avatar_round_pct: 50,
+                accent_rgba: 0x5865_f2ff,
+                tint_rgba: 0x5865_f2ff,
+                panel_rgba: None,
+                ..Default::default()
+            },
+            // 1: ClearVision
+            1 => Self {
+                blur_px: 4,
+                padding_px: 0,
+                roundness_px: 4,
+                serverlist_pct: 60,
+                left_pct: 55,
+                middle_pct: 40,
+                right_pct: 45,
+                overlay_pct: 85,
+                bg_brightness_pct: 110,
+                tint_alpha_pct: 10,
+                msg_alpha_pct: 28,
+                composer_alpha_pct: 70,
+                user_panel_pct: 100,
+                border_alpha_pct: 22,
+                msg_spacing_px: 8,
+                avatar_round_pct: 50,
+                accent_rgba: 0x00b0_f4ff,
+                tint_rgba: 0x1e29_3bff,
+                panel_rgba: Some(0x0b0c_10ff),
+                ..Default::default()
+            },
+            // 2: Midnight Glass
+            2 => Self {
+                blur_px: 10,
+                padding_px: 14,
+                roundness_px: 14,
+                serverlist_pct: 90,
+                left_pct: 85,
+                middle_pct: 75,
+                right_pct: 60,
+                overlay_pct: 90,
+                bg_brightness_pct: 80,
+                tint_alpha_pct: 25,
+                msg_alpha_pct: 32,
+                composer_alpha_pct: 80,
+                user_panel_pct: 100,
+                border_alpha_pct: 14,
+                msg_spacing_px: 6,
+                avatar_round_pct: 36,
+                accent_rgba: 0x9b59_b6ff,
+                tint_rgba: 0x7458_c4ff,
+                panel_rgba: Some(0x0b0c_10ff),
+                ..Default::default()
+            },
+            // 3: Soft Minimal (Pink)
+            3 => Self {
+                blur_px: 2,
+                padding_px: 8,
+                roundness_px: 12,
+                serverlist_pct: 40,
+                left_pct: 35,
+                middle_pct: 25,
+                right_pct: 20,
+                overlay_pct: 65,
+                bg_brightness_pct: 120,
+                tint_alpha_pct: 16,
+                msg_alpha_pct: 14,
+                composer_alpha_pct: 55,
+                user_panel_pct: 100,
+                border_alpha_pct: 28,
+                msg_spacing_px: 9,
+                avatar_round_pct: 24,
+                accent_rgba: 0xeb45_9eff,
+                tint_rgba: 0xbe18_5dff,
+                panel_rgba: Some(0x3b16_2cff),
+                ..Default::default()
+            },
+            // 4: Cyber Neon
+            4 => Self {
+                blur_px: 8,
+                padding_px: 10,
+                roundness_px: 8,
+                serverlist_pct: 85,
+                left_pct: 78,
+                middle_pct: 65,
+                right_pct: 50,
+                overlay_pct: 82,
+                bg_brightness_pct: 95,
+                tint_alpha_pct: 26,
+                msg_alpha_pct: 24,
+                composer_alpha_pct: 72,
+                user_panel_pct: 95,
+                border_alpha_pct: 34,
+                msg_spacing_px: 7,
+                avatar_round_pct: 18,
+                accent_rgba: 0x00b0_f4ff,
+                tint_rgba: 0x0284_c7ff,
+                panel_rgba: Some(0x1f22_33ff),
+                ..Default::default()
+            },
+            // 5: Sakura Mist
+            5 => Self {
+                blur_px: 12,
+                padding_px: 14,
+                roundness_px: 16,
+                serverlist_pct: 55,
+                left_pct: 48,
+                middle_pct: 36,
+                right_pct: 28,
+                overlay_pct: 68,
+                bg_brightness_pct: 115,
+                tint_alpha_pct: 22,
+                msg_alpha_pct: 16,
+                composer_alpha_pct: 58,
+                user_panel_pct: 92,
+                border_alpha_pct: 26,
+                msg_spacing_px: 8,
+                avatar_round_pct: 50,
+                accent_rgba: 0xeb45_9eff,
+                tint_rgba: 0xbe18_5dff,
+                panel_rgba: Some(0x2d18_29ff),
+                ..Default::default()
+            },
+            // 6: Oceanic Deep
+            6 => Self {
+                blur_px: 9,
+                padding_px: 10,
+                roundness_px: 12,
+                serverlist_pct: 75,
+                left_pct: 68,
+                middle_pct: 52,
+                right_pct: 40,
+                overlay_pct: 78,
+                bg_brightness_pct: 90,
+                tint_alpha_pct: 24,
+                msg_alpha_pct: 20,
+                composer_alpha_pct: 68,
+                user_panel_pct: 96,
+                border_alpha_pct: 20,
+                msg_spacing_px: 7,
+                avatar_round_pct: 42,
+                accent_rgba: 0x57f2_87ff,
+                tint_rgba: 0x0f76_6eff,
+                panel_rgba: Some(0x0f25_37ff),
+                ..Default::default()
+            },
+            // 7: Amber Dusk
+            _ => Self {
+                blur_px: 7,
+                padding_px: 12,
+                roundness_px: 10,
+                serverlist_pct: 72,
+                left_pct: 64,
+                middle_pct: 48,
+                right_pct: 32,
+                overlay_pct: 76,
+                bg_brightness_pct: 102,
+                tint_alpha_pct: 20,
+                msg_alpha_pct: 22,
+                composer_alpha_pct: 66,
+                user_panel_pct: 96,
+                border_alpha_pct: 24,
+                msg_spacing_px: 8,
+                avatar_round_pct: 32,
+                accent_rgba: 0xf47b_67ff,
+                tint_rgba: 0xd977_06ff,
+                panel_rgba: Some(0x2b1d_0eff),
+                ..Default::default()
+            },
+        };
+        self.video_loop_mode = loop_m;
+        self.video_speed_pct = speed;
+        self.video_paused = paused;
+        self.video_mirror = mirror;
+        self.video_grayscale = gray;
+        self.video_vignette_pct = vig;
+        self.edited_mask = STUDIO_ALL_BITS;
+    }
+
+    pub fn mark_edited(&mut self, idx: usize) {
+        if idx < 19 {
+            self.edited_mask |= 1 << idx;
+        }
+    }
+
+    pub fn mark_bit(&mut self, bit: u32) {
+        self.edited_mask |= bit;
+    }
+
+    pub fn tint_rgb(self) -> u32 {
+        self.tint_rgba
+    }
+
+    pub fn panel_rgb(self) -> u32 {
+        self.panel_rgba.unwrap_or(0x1617_1cff)
+    }
+
+    pub fn accent_hex_string(self) -> String {
+        format!("#{:06x}", (self.accent_rgba >> 8) & 0xFF_FFFF)
+    }
+
+    pub fn to_css(self, accent_hex: Option<&str>, bg_rel: Option<&str>) -> String {
+        let m = self.edited_mask;
+        let mut decls: Vec<String> = Vec::new();
+        if let Some(bg) = bg_rel {
+            decls.push(format!("  --background-image: url(\"./{bg}\");"));
+        } else if m & STUDIO_BIT_BG_CLEAR != 0 {
+            decls.push("  --background-image: none;".to_string());
+        }
+        let blur_mode_str = match self.blur_mode {
+            1 => "acrylic",
+            2 => "bloom",
+            3 => "off",
+            _ => "gaussian",
+        };
+        if m & 1 != 0 {
+            decls.push(format!("  --background-image-blur: {}px;", self.blur_px));
+        }
+        if m & STUDIO_BIT_BLUR_MODE != 0 {
+            decls.push(format!("  --pv-blur-mode: {blur_mode_str};"));
+        }
+        if m & (1 << 8) != 0 {
+            decls.push(format!(
+                "  --background-image-brightness: {:.2};",
+                self.bg_brightness_pct as f32 / 100.0
+            ));
+        }
+        let tint = self.tint_rgb();
+        if m & (STUDIO_BIT_TINT | (1 << 9)) != 0 {
+            decls.push(format!(
+                "  --tint-colour: {}, {}, {};",
+                (tint >> 24) & 0xFF,
+                (tint >> 16) & 0xFF,
+                (tint >> 8) & 0xFF
+            ));
+        }
+        if m & (1 << 9) != 0 {
+            decls.push(format!(
+                "  --tint-brightness: {:.2};",
+                self.tint_alpha_pct as f32 / 100.0
+            ));
+        }
+        if m & (1 << 1) != 0 {
+            decls.push(format!("  --window-padding: {}px;", self.padding_px));
+        }
+        if m & (1 << 2) != 0 {
+            decls.push(format!("  --window-roundness: {}px;", self.roundness_px));
+        }
+        if m & (1 << 3) != 0 {
+            decls.push(format!(
+                "  --serverlist-brightness: {:.2};",
+                self.serverlist_pct as f32 / 100.0
+            ));
+        }
+        if m & (1 << 4) != 0 {
+            decls.push(format!(
+                "  --left-brightness: {:.2};",
+                self.left_pct as f32 / 100.0
+            ));
+        }
+        if m & (1 << 5) != 0 {
+            decls.push(format!(
+                "  --middle-brightness: {:.2};",
+                self.middle_pct as f32 / 100.0
+            ));
+        }
+        if m & (1 << 6) != 0 {
+            decls.push(format!(
+                "  --right-brightness: {:.2};",
+                self.right_pct as f32 / 100.0
+            ));
+        }
+        if m & (1 << 7) != 0 {
+            decls.push(format!(
+                "  --overlay-brightness: {:.2};",
+                self.overlay_pct as f32 / 100.0
+            ));
+        }
+        if m & (1 << 10) != 0 {
+            decls.push(format!(
+                "  --messagetransparency: {:.2};",
+                self.msg_alpha_pct as f32 / 100.0
+            ));
+        }
+        if m & (1 << 11) != 0 {
+            decls.push(format!(
+                "  --pv-composer-opacity: {:.2};",
+                self.composer_alpha_pct as f32 / 100.0
+            ));
+        }
+        if m & (1 << 12) != 0 {
+            decls.push(format!(
+                "  --pv-user-panel-opacity: {:.2};",
+                self.user_panel_pct as f32 / 100.0
+            ));
+        }
+        if m & STUDIO_BIT_PANEL != 0 {
+            if let Some(panel) = self.panel_rgba {
+                decls.push(format!(
+                    "  --pv-user-panel-bg: #{:06x};",
+                    (panel >> 8) & 0xFF_FFFF
+                ));
+            }
+        }
+        if m & (1 << 13) != 0 {
+            decls.push(format!(
+                "  --pv-border-opacity: {:.2};",
+                self.border_alpha_pct as f32 / 100.0
+            ));
+        }
+        if m & (1 << 16) != 0 {
+            decls.push(format!(
+                "  --pv-card-opacity: {:.2};",
+                self.card_alpha_pct as f32 / 100.0
+            ));
+        }
+        if m & (1 << 17) != 0 {
+            decls.push(format!(
+                "  --pv-header-opacity: {:.2};",
+                self.header_alpha_pct as f32 / 100.0
+            ));
+        }
+        if m & (1 << 18) != 0 {
+            decls.push(format!(
+                "  --pv-hover-opacity: {:.2};",
+                self.hover_alpha_pct as f32 / 100.0
+            ));
+        }
+        if m & (1 << 14) != 0 {
+            decls.push(format!(
+                "  --pv-message-spacing: {}px;",
+                self.msg_spacing_px
+            ));
+        }
+        if m & (1 << 15) != 0 {
+            decls.push(format!(
+                "  --pv-avatar-roundness: {}%;",
+                self.avatar_round_pct
+            ));
+        }
+        if m & STUDIO_BIT_ACCENT != 0 {
+            let default_accent = self.accent_hex_string();
+            let accent = accent_hex.unwrap_or(&default_accent);
+            decls.push(format!("  --accent-color: {accent};"));
+        }
+        let video_touched = m & STUDIO_BIT_VIDEO != 0
+            || self.video_loop_mode != 0
+            || self.video_speed_pct != 100
+            || self.video_paused
+            || self.video_mirror
+            || self.video_grayscale
+            || self.video_vignette_pct > 0;
+        if bg_rel.is_some_and(crate::video_backdrop::is_video_extension) && video_touched {
+            let loop_str = match self.video_loop_mode {
+                1 => "pingpong",
+                2 => "once",
+                _ => "repeat",
+            };
+            decls.push(format!("  --pv-video-loop: {loop_str};"));
+            decls.push(format!(
+                "  --pv-video-speed: {:.2};",
+                self.video_speed_pct as f32 / 100.0
+            ));
+            decls.push(format!(
+                "  --pv-video-paused: {};",
+                if self.video_paused { 1 } else { 0 }
+            ));
+            decls.push(format!(
+                "  --pv-video-mirror: {};",
+                if self.video_mirror { 1 } else { 0 }
+            ));
+            decls.push(format!(
+                "  --pv-video-grayscale: {};",
+                if self.video_grayscale { 1 } else { 0 }
+            ));
+            decls.push(format!(
+                "  --pv-video-vignette: {:.2};",
+                self.video_vignette_pct as f32 / 100.0
+            ));
+        }
+        if decls.is_empty() {
+            return String::new();
+        }
+        let mut out = String::from(":root {\n");
+        for d in decls {
+            out.push_str(&d);
+            out.push('\n');
+        }
+        out.push_str("}\n");
+        out
+    }
+
+    pub fn field_mut(&mut self, idx: usize) -> Option<&mut u8> {
+        match idx {
+            0 => Some(&mut self.blur_px),
+            1 => Some(&mut self.padding_px),
+            2 => Some(&mut self.roundness_px),
+            3 => Some(&mut self.serverlist_pct),
+            4 => Some(&mut self.left_pct),
+            5 => Some(&mut self.middle_pct),
+            6 => Some(&mut self.right_pct),
+            7 => Some(&mut self.overlay_pct),
+            8 => Some(&mut self.bg_brightness_pct),
+            9 => Some(&mut self.tint_alpha_pct),
+            10 => Some(&mut self.msg_alpha_pct),
+            11 => Some(&mut self.composer_alpha_pct),
+            12 => Some(&mut self.user_panel_pct),
+            13 => Some(&mut self.border_alpha_pct),
+            14 => Some(&mut self.msg_spacing_px),
+            15 => Some(&mut self.avatar_round_pct),
+            16 => Some(&mut self.card_alpha_pct),
+            17 => Some(&mut self.header_alpha_pct),
+            18 => Some(&mut self.hover_alpha_pct),
+            _ => None,
+        }
+    }
+
+    pub fn max_for(idx: usize) -> u8 {
+        match idx {
+            0 => 30,
+            1 => 32,
+            2 => 24,
+            8 => 150,
+            9 | 10 => 80,
+            13 => 60,
+            14 => 16,
+            15 | 18 => 50,
+            _ => 100,
+        }
+    }
+
+    pub fn min_for(idx: usize) -> u8 {
+        match idx {
+            8 => 20,
+            14 => 2,
+            _ => 0,
+        }
+    }
+
+    pub fn step_for(idx: usize) -> u8 {
+        match idx {
+            0 | 1 | 2 => 2,
+            13 | 15 | 18 => 5,
+            14 => 1,
+            _ => 10,
+        }
+    }
+}
+
+pub(super) static THEME_STUDIO_DRAFT: Mutex<StudioDraft> = Mutex::new(StudioDraft {
+    blur_px: 6,
+    blur_mode: 0,
+    padding_px: 12,
+    roundness_px: 10,
+    serverlist_pct: 80,
+    left_pct: 70,
+    middle_pct: 50,
+    right_pct: 0,
+    overlay_pct: 75,
+    bg_brightness_pct: 100,
+    tint_alpha_pct: 20,
+    msg_alpha_pct: 18,
+    composer_alpha_pct: 65,
+    user_panel_pct: 100,
+    border_alpha_pct: 16,
+    msg_spacing_px: 7,
+    avatar_round_pct: 50,
+    card_alpha_pct: 35,
+    header_alpha_pct: 0,
+    hover_alpha_pct: 10,
+    accent_rgba: 0x5865_f2ff,
+    tint_rgba: 0x5865_f2ff,
+    panel_rgba: None,
+    video_loop_mode: 0,
+    video_speed_pct: 100,
+    video_paused: false,
+    video_mirror: false,
+    video_grayscale: false,
+    video_vignette_pct: 0,
+    video_fps_limit: 30,
+    video_quality: 3,
+    edited_mask: 0,
+});
+pub(super) static THEME_STUDIO_MEDIA: Mutex<Option<String>> = Mutex::new(None);
+
+// ---------------------------------------------------------------------------
+// Studio project state. Users must explicitly create a project before editing
+// or uploading media, choosing one of:
+//   - Original Discord (neutral baseline, CSS emits only edited properties)
+//   - Blank/raw CSS editing
+//   - Copy/unpack an installed `.theme.css` / `.pvtheme` to edit
+// ---------------------------------------------------------------------------
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StudioProjectSource {
+    Original,
+    Css,
+    Installed,
+}
+
+impl StudioProjectSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Original => "original",
+            Self::Css => "css",
+            Self::Installed => "installed",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "original" => Some(Self::Original),
+            "css" => Some(Self::Css),
+            "installed" => Some(Self::Installed),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Original => crate::embedded::i18n::tr_studio_source_original(),
+            Self::Css => crate::embedded::i18n::tr_studio_source_css(),
+            Self::Installed => crate::embedded::i18n::tr_studio_source_installed(),
+        }
+    }
+}
+
+static STUDIO_PROJECT_SOURCE: Mutex<Option<StudioProjectSource>> = Mutex::new(None);
+static STUDIO_PROJECT_PERSISTED: Mutex<Option<StudioProjectSource>> = Mutex::new(None);
+
+pub(super) fn studio_workspace_dir() -> std::path::PathBuf {
+    themes_dir().join("custom-workspace")
+}
+
+fn studio_project_marker_path() -> std::path::PathBuf {
+    studio_workspace_dir().join(".pv-studio-project")
+}
+
+fn studio_draft_path() -> std::path::PathBuf {
+    studio_workspace_dir().join(".pv-studio-draft.json")
+}
+
+fn studio_project_persisted_source() -> Option<StudioProjectSource> {
+    if let Ok(g) = STUDIO_PROJECT_PERSISTED.lock() {
+        if let Some(src) = *g {
+            return Some(src);
+        }
+    }
+    let raw = std::fs::read_to_string(studio_project_marker_path()).ok()?;
+    let src = StudioProjectSource::parse(&raw)?;
+    studio_project_load_draft(src);
+    if let Ok(mut g) = STUDIO_PROJECT_PERSISTED.lock() {
+        *g = Some(src);
+    }
+    Some(src)
+}
+
+pub(super) fn studio_project_source() -> Option<StudioProjectSource> {
+    if let Ok(g) = STUDIO_PROJECT_SOURCE.lock() {
+        if let Some(src) = *g {
+            return Some(src);
+        }
+    }
+    studio_project_persisted_source()
+}
+
+/// Resets the in-memory draft and persists it so a freshly created project
+/// begins from its neutral baseline without stale slider edits.
+pub(super) fn studio_project_set_source(source: StudioProjectSource) -> Result<(), String> {
+    let ws = studio_workspace_dir();
+    std::fs::create_dir_all(&ws).map_err(|e| format!("failed to create {}: {e}", ws.display()))?;
+    std::fs::write(studio_project_marker_path(), source.as_str())
+        .map_err(|e| format!("failed to write project marker: {e}"))?;
+    if let Ok(mut g) = STUDIO_PROJECT_SOURCE.lock() {
+        *g = Some(source);
+    }
+    if let Ok(mut g) = STUDIO_PROJECT_PERSISTED.lock() {
+        *g = Some(source);
+    }
+    if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+        *d = StudioDraft::default();
+    }
+    if let Ok(mut m) = THEME_STUDIO_MEDIA.lock() {
+        *m = None;
+    }
+    studio_project_save_draft();
+    Ok(())
+}
+
+pub(super) fn studio_project_clear_source() {
+    let _ = std::fs::remove_file(studio_project_marker_path());
+    if let Ok(mut g) = STUDIO_PROJECT_SOURCE.lock() {
+        *g = None;
+    }
+    if let Ok(mut g) = STUDIO_PROJECT_PERSISTED.lock() {
+        *g = None;
+    }
+    if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+        *d = StudioDraft::default();
+    }
+    if let Ok(mut m) = THEME_STUDIO_MEDIA.lock() {
+        *m = None;
+    }
+}
+
+pub(super) fn studio_project_save_draft() {
+    let draft = THEME_STUDIO_DRAFT.lock().map(|d| *d).unwrap_or_default();
+    let ws = studio_workspace_dir();
+    if ws.is_dir() {
+        if let Ok(json) = serde_json::to_string_pretty(&draft) {
+            let _ = std::fs::write(studio_draft_path(), json);
+        }
+    }
+}
+
+pub(super) fn studio_project_load_draft(source: StudioProjectSource) {
+    if source == StudioProjectSource::Original || source == StudioProjectSource::Css || source == StudioProjectSource::Installed {
+        if let Ok(raw) = std::fs::read_to_string(studio_draft_path()) {
+            if let Ok(d) = serde_json::from_str::<StudioDraft>(&raw) {
+                if let Ok(mut g) = THEME_STUDIO_DRAFT.lock() {
+                    *g = d;
+                }
+            }
+        }
+    }
+}
+
+pub(super) const STUDIO_CSS_BEGIN: &str = "/* pv-studio-begin */";
+pub(super) const STUDIO_CSS_END: &str = "/* pv-studio-end */";
+
+/// Replaces only the managed `pv-studio` block inside `theme.css`, preserving
+/// any user-authored or imported theme CSS outside it.
+pub(super) fn write_studio_css_block(ws: &std::path::Path, block: &str) {
+    let css_path = ws.join("theme.css");
+    let existing = std::fs::read_to_string(&css_path).unwrap_or_default();
+    let mut base = existing;
+    if let Some(start) = base.find(STUDIO_CSS_BEGIN) {
+        if let Some(rel_end) = base[start..].find(STUDIO_CSS_END) {
+            let end = start + rel_end + STUDIO_CSS_END.len();
+            base.replace_range(start..end, "");
+        }
+    }
+    let trimmed = base.trim_end();
+    let mut out = String::new();
+    if !trimmed.is_empty() {
+        out.push_str(trimmed);
+        out.push_str("\n\n");
+    }
+    let block_trimmed = block.trim();
+    if !block_trimmed.is_empty() {
+        out.push_str(STUDIO_CSS_BEGIN);
+        out.push_str("\n");
+        out.push_str(block_trimmed);
+        out.push_str("\n");
+        out.push_str(STUDIO_CSS_END);
+        out.push_str("\n");
+    }
+    let _ = std::fs::write(css_path, out);
+}
 static RESTART_REQUIRED: AtomicBool = AtomicBool::new(false);
 static SELECTED_PLUGIN: Mutex<Option<usize>> = Mutex::new(None);
 static FOCUSED_PLUGIN_STR_IDX: Mutex<Option<usize>> = Mutex::new(None);
@@ -190,7 +1052,7 @@ static MCP_SCOPE_INPUT_FOCUSED: AtomicBool = AtomicBool::new(false);
 static MCP_SCOPE_INPUT: Mutex<String> = Mutex::new(String::new());
 use win32_input::{
     current_focused_plugin_str_idx, current_mcp_scope_input, ensure_search_wndproc_installed,
-    start_anim_timer_on_ui_thread, unfocus_text_inputs,
+    post_ui_redraw_from_worker, start_anim_timer_on_ui_thread, unfocus_text_inputs,
 };
 
 /// Resets transient page/sub-view state whenever the user navigates in the
@@ -205,7 +1067,8 @@ pub(super) fn reset_view_state() {
     PLUGINS_SHOW_SCROLLBAR.store(false, Ordering::Release);
     PLUGINS_SCROLL_SEGMENT.store(0, Ordering::Release);
     PLUGINS_SCROLL_RATIO_MILLI.store(0, Ordering::Release);
-    PLUGINS_SB_DRAGGING.store(false, Ordering::Release);
+    PLUGINS_SB_DRAGGING.store(false, Ordering::Release);
+
     PLUGIN_FILTER.store(0, Ordering::Release);
     PLUGIN_TAG_FILTER.store(0, Ordering::Release);
     ML_LOG_FILTER.store(0, Ordering::Release);
@@ -313,6 +1176,7 @@ pub fn ensure_handlers_registered() {
     if !HANDLERS_INIT.swap(true, Ordering::AcqRel) {
         register_handlers(handle_click, handle_switch);
         register_anim_pump_start(start_anim_timer_on_ui_thread);
+        register_ui_redraw_poster(post_ui_redraw_from_worker);
     }
 }
 
@@ -594,32 +1458,14 @@ fn handle_switch(key: u64, on: bool) {
     switch_dispatch::handle_switch(key, on);
 }
 
-// Native Discord Dark / Ash palette (aligned to Discord Desktop CSS variables:
-// --background-base-low, --background-base-lower, --background-surface-high,
-// --border-subtle, --brand-500, --text-primary, --text-muted).
-pub(crate) const BG_SURFACE: Hsla = Hsla { h: 0.63, s: 0.05, l: 0.105, a: 1.0 }; // #1a1b1e (Discord settings content canvas)
-pub(crate) const BG_CARD: Hsla = Hsla { h: 0.63, s: 0.05, l: 0.145, a: 1.0 }; // #232428 (--card-primary-bg)
-pub(crate) const BG_CARD_ALT: Hsla = Hsla { h: 0.63, s: 0.05, l: 0.13, a: 1.0 }; // #1f2024 (--background-base-lower)
-pub(crate) const BG_MODAL: Hsla = Hsla { h: 0.62, s: 0.05, l: 0.17, a: 1.0 }; // #292b2f (--background-surface-high)
-pub(crate) const BG_SCRIM: Hsla = Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.72 };
-pub(crate) const BG_SPECIAL: Hsla = Hsla { h: 0.78, s: 0.30, l: 0.68, a: 1.0 };
-pub(crate) const BORDER_SPECIAL: Hsla = Hsla { h: 0.78, s: 0.30, l: 0.58, a: 1.0 };
-pub(crate) const TEXT_ON_SPECIAL: Hsla = Hsla { h: 0.64, s: 0.15, l: 0.12, a: 1.0 };
-pub(crate) const BG_WARN: Hsla = Hsla { h: 0.11, s: 0.86, l: 0.57, a: 0.12 }; // #f0b232 @ 12%
-pub(crate) const BORDER_WARN: Hsla = Hsla { h: 0.11, s: 0.86, l: 0.57, a: 0.45 }; // #f0b232
-pub(crate) const BG_WARN_BTN: Hsla = Hsla { h: 0.11, s: 0.82, l: 0.46, a: 1.0 };
-pub(crate) const BG_INFO_GREEN: Hsla = Hsla { h: 0.42, s: 0.28, l: 0.14, a: 1.0 };
-pub(crate) const BORDER_INFO_GREEN: Hsla = Hsla { h: 0.42, s: 0.35, l: 0.25, a: 1.0 };
-pub(crate) const BG_ACCENT: Hsla = Hsla { h: 0.65, s: 0.86, l: 0.65, a: 1.0 }; // #5865f2 (--brand-500)
-pub(crate) const BG_SUCCESS: Hsla = Hsla { h: 0.40, s: 0.62, l: 0.36, a: 1.0 }; // #23a559
-pub(crate) const BG_DANGER: Hsla = Hsla { h: 0.99, s: 0.66, l: 0.52, a: 1.0 }; // #da373c
-pub(crate) const BG_PILL: Hsla = Hsla { h: 0.62, s: 0.05, l: 0.21, a: 1.0 }; // #32343a (--button-secondary-background)
-pub(crate) const BG_INPUT: Hsla = Hsla { h: 0.63, s: 0.06, l: 0.10, a: 1.0 }; // #18191c (--input-background)
-pub(crate) const BORDER_SUBTLE: Hsla = Hsla { h: 0.62, s: 0.05, l: 0.22, a: 1.0 }; // #35373d (--border-subtle)
-pub(crate) const TEXT_PRIMARY: Hsla = Hsla { h: 0.60, s: 0.10, l: 0.95, a: 1.0 }; // #f2f3f5
-pub(crate) const TEXT_MUTED: Hsla = Hsla { h: 0.60, s: 0.06, l: 0.60, a: 1.0 }; // #949ba4
-pub(crate) const TEXT_LINK: Hsla = Hsla { h: 0.55, s: 0.98, l: 0.48, a: 1.0 }; // #00a8fc
-pub(crate) const TEXT_FAVORITE: Hsla = Hsla { h: 0.12, s: 0.90, l: 0.58, a: 1.0 }; // #f0b232
+// Dynamic theme palette re-exports following Discord's active ManaTheme
+// (Dark, Light, Midnight, Darker, and Nitro client themes).
+pub(crate) use super::widgets::tokens::{
+    bg_accent, bg_card, bg_card_alt, bg_danger, bg_info_green, bg_input, bg_modal, bg_pill,
+    bg_scrim, bg_special, bg_surface, bg_success, bg_warn, bg_warn_btn, border_info_green,
+    border_special, border_subtle, border_warn, text_favorite, text_muted,
+    text_on_special, text_primary,
+};
 
 pub unsafe fn build_page(b: &Builders, page: VencordPage) -> AnySlot {
     ensure_handlers_registered();
@@ -649,7 +1495,9 @@ pub unsafe fn build_page(b: &Builders, page: VencordPage) -> AnySlot {
         }
         VencordPage::Mcp => children.push(build_mcp_tab(b)),
         VencordPage::Logging => children.push(build_logging_tab(b)),
-        VencordPage::Themes => children.push(build_themes_tab(b)),
+        VencordPage::Themes => children.push(build_themes_tab(b, 0)),
+        VencordPage::ThemeStudio => children.push(build_themes_tab(b, 2)),
+        VencordPage::ThemeQuickCss => children.push(build_themes_tab(b, 3)),
         VencordPage::Updater => children.push(build_updater_tab(b)),
         VencordPage::Cloud => children.push(build_cloud_tab(b)),
         VencordPage::Backup => children.push(build_backup_tab(b)),
@@ -666,11 +1514,13 @@ pub unsafe fn build_page(b: &Builders, page: VencordPage) -> AnySlot {
     root_st.width = Some(Length::Fraction(1.0));
     root_st.height = Some(Length::Fraction(1.0));
     root_st.min_height = Some(Length::Px(0.0));
-    root_st.background = Some(BG_SURFACE);
+    root_st.background = Some(bg_surface());
     root_st.scroll_y = true;
     root_st.clip = true;
     let is_plugins_grid =
         page == VencordPage::Plugins && current_plugins_subview() == PluginsSubView::Grid;
+    // Always keep the settings page scroll box stable (same ID) when scrolling
+    // inside Plugins unless an explicit scroll-to-top nonce was bumped.
     let scroll_id = if is_plugins_grid {
         match PLUGINS_SCROLL_TOP_NONCE.load(Ordering::Acquire) % 4 {
             0 => "pv_settings_page_scroll_0",
@@ -731,8 +1581,8 @@ unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
     plugins::build_plugin_modal_layer(b)
 }
 
-unsafe fn build_themes_tab(b: &Builders) -> AnySlot {
-    themes::build_themes_tab(b)
+unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
+    themes::build_themes_tab(b, subtab)
 }
 
 unsafe fn build_updater_tab(b: &Builders) -> AnySlot {
@@ -766,7 +1616,7 @@ pub(crate) unsafe fn build_card(
     body: Option<SharedString>,
     extra: Vec<AnySlot>,
 ) -> AnySlot {
-    build_colored_card(b, title, body, BG_CARD, BORDER_SUBTLE, extra)
+    build_colored_card(b, title, body, bg_card(), border_subtle(), extra)
 }
 
 pub(crate) unsafe fn build_colored_card(
@@ -786,7 +1636,7 @@ unsafe fn build_button(
     key: u64,
     elem_id: &'static str,
 ) -> AnySlot {
-    build_styled_button(b, label, key, elem_id, BG_ACCENT)
+    build_styled_button(b, label, key, elem_id, bg_accent())
 }
 
 pub(crate) unsafe fn build_owned_button(

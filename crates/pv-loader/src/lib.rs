@@ -15,6 +15,7 @@
 //! Nothing here reads account data or tokens.
 
 mod access_gate;
+pub(crate) mod backdrop;
 mod build;
 mod delete_hooks;
 mod detour;
@@ -31,8 +32,13 @@ pub(crate) use crash_diag::{install_crash_diagnostics, process_memory_bytes, Exc
 mod sigscan;
 mod theme_overlay;
 mod ui;
+pub(crate) mod video_atlas_sink;
+pub(crate) mod video_audio;
+pub(crate) mod video_backdrop;
 
-pub(crate) use theme_overlay::{mark_theme_dirty, refresh_theme_overlay_from_host};
+pub(crate) use theme_overlay::{
+    apply_theme_now, live_theme_colors, mark_theme_dirty, refresh_theme_overlay_from_host,
+};
 
 use detour::{apply_patch, install_counting_detour, install_observer_detour, HookTarget};
 use pv_core::pv_log;
@@ -428,7 +434,9 @@ extern "system" fn worker(_param: *mut c_void) -> u32 {
 
 fn abi_log(msg: String) {
     ABI_LINES_TOTAL.fetch_add(1, Ordering::Relaxed);
-    let is_emb = msg.starts_with("[emb]");
+    let flush_now = msg.starts_with("[emb]")
+        || msg.starts_with("[video]")
+        || msg.starts_with("[video-sink]");
     if let Ok(mut guard) = ABI_LINES.try_lock() {
         if guard.len() < ABI_LINES_CAP {
             guard.push(msg.clone());
@@ -441,7 +449,7 @@ fn abi_log(msg: String) {
             }
         }
     }
-    if is_emb {
+    if flush_now {
         if let Some(path) = std::env::var_os("PV_LOG") {
             if !path.is_empty() {
                 if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -498,6 +506,11 @@ pub(crate) fn themes_dir() -> std::path::PathBuf {
     settings_dir().join("themes")
 }
 
+/// Directory containing the shared Media Library (`items/`, `presets/`, `manifest.json`).
+pub(crate) fn media_library_dir() -> std::path::PathBuf {
+    themes_dir().join("media-library")
+}
+
 /// Path to the user's QuickCSS file.
 pub(crate) fn quickcss_path() -> std::path::PathBuf {
     settings_dir().join("quickCss.css")
@@ -516,6 +529,7 @@ fn host_state() -> &'static Mutex<HostState> {
         let cfg = load_config_from_env();
         pv_core::set_manual_language(cfg.language.as_deref());
         pvlog::apply_config(&cfg.logging);
+        video_audio::sync_from_config(&cfg.video);
         embedded::notifications::install_listener();
         pv_log!(
             LogCategory::Config,
@@ -552,6 +566,8 @@ pub(crate) fn save_config_to_env() {
             }
         }
         pvlog::apply_config(&hs.config.logging);
+        video_audio::sync_from_config(&hs.config.video);
+        video_backdrop::sync_audio_worker_if_enabled();
         log_summary = Some((
             hs.config.logging.enabled,
             hs.config.logging.level.clone(),
@@ -570,7 +586,8 @@ pub(crate) fn save_config_to_env() {
     }
 }
 
-/// List local `.theme.css` files inside `themes_dir()` sorted by filename.
+/// List local `.theme.css`, `.pvtheme`, and `.pvtheme.zip` files inside
+/// `themes_dir()` sorted by filename.
 pub(crate) fn list_local_themes() -> Vec<std::path::PathBuf> {
     let dir = themes_dir();
     let _ = std::fs::create_dir_all(&dir);
@@ -580,7 +597,8 @@ pub(crate) fn list_local_themes() -> Vec<std::path::PathBuf> {
             let p = entry.path();
             if p.is_file() {
                 if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                    if name.to_ascii_lowercase().ends_with(".theme.css") {
+                    let lower = name.to_ascii_lowercase();
+                    if lower.ends_with(".theme.css") || pv_core::is_theme_pack_path(&p) {
                         out.push(p);
                     }
                 }
@@ -652,22 +670,43 @@ pub(crate) fn ensure_quickcss_file() -> std::path::PathBuf {
     p
 }
 
-/// Load `quickCss.css` contents into `host.config.theme.css` and refresh overlay.
+/// Reload `quickCss.css` contents into `host.config.theme.css` when QuickCSS is
+/// already enabled, refresh the overlay snapshot, and apply it immediately.
+/// Preserves the enabled/disabled state (`theme.css.is_some()`).
 pub(crate) fn reload_quickcss() -> usize {
     let p = ensure_quickcss_file();
     let text = std::fs::read_to_string(&p).unwrap_or_default();
     let len = text.len();
     if let Ok(mut hs) = host_state().lock() {
-        let trimmed = text.trim();
-        hs.config.theme.css = if trimmed.is_empty() {
-            None
-        } else {
-            Some(text)
-        };
+        if hs.config.theme.css.is_some() {
+            hs.config.theme.css = Some(text);
+        }
     }
     save_config_to_env();
     refresh_theme_overlay_from_host();
     mark_theme_dirty();
+    let _ = apply_theme_now();
+    len
+}
+
+/// Enable or disable QuickCSS without touching the selected local `.theme.css`
+/// file (`theme.css_file`) or explicit token color overrides.
+pub(crate) fn set_quickcss_enabled(on: bool) -> usize {
+    let mut len = 0usize;
+    if on {
+        let p = ensure_quickcss_file();
+        let text = std::fs::read_to_string(&p).unwrap_or_default();
+        len = text.len();
+        if let Ok(mut hs) = host_state().lock() {
+            hs.config.theme.css = Some(text);
+        }
+    } else if let Ok(mut hs) = host_state().lock() {
+        hs.config.theme.css = None;
+    }
+    save_config_to_env();
+    refresh_theme_overlay_from_host();
+    mark_theme_dirty();
+    let _ = apply_theme_now();
     len
 }
 
@@ -711,6 +750,7 @@ pub(crate) fn import_settings_json() -> Result<std::path::PathBuf, String> {
     save_config_to_env();
     refresh_theme_overlay_from_host();
     mark_theme_dirty();
+    let _ = apply_theme_now();
     Ok(in_path)
 }
 

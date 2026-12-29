@@ -13,8 +13,8 @@ use std::sync::atomic::Ordering;
 use super::{
     build_badge, build_owned_button, clip_chars, current_mcp_feedback, label_text,
     label_text_bold, label_text_semibold, mcp_pending_ids, styled_text, styled_text_weighted,
-    BG_ACCENT, BG_CARD, BG_CARD_ALT, BG_DANGER, BG_INPUT, BG_PILL, BG_SUCCESS, BORDER_SUBTLE,
-    MCP_SUBTAB, TEXT_MUTED, TEXT_PRIMARY,
+    bg_accent, bg_card, bg_card_alt, bg_danger, bg_input, bg_pill, bg_success, border_subtle,
+    MCP_SUBTAB, text_muted, text_primary,
 };
 
 pub(super) unsafe fn build_mcp_section(
@@ -40,23 +40,23 @@ unsafe fn build_mcp_metric_tile(
     tile_st.gap = Some(4.0);
     tile_st.padding = Some([12.0, 14.0, 12.0, 14.0]);
     tile_st.radius = Some(8.0);
-    tile_st.background = Some(BG_CARD_ALT);
-    tile_st.border = Some((1.0, BORDER_SUBTLE));
+    tile_st.background = Some(bg_card_alt());
+    tile_st.border = Some((1.0, border_subtle()));
 
     b.div_box(
         Some(true),
         Some(&tile_st),
         None,
         vec![
-            label_text_semibold(b, label, 11.0, TEXT_MUTED),
+            label_text_semibold(b, label, 11.0, text_muted()),
             styled_text_weighted(
                 b,
                 SharedString::from_owned(value),
                 17.0,
-                TEXT_PRIMARY,
+                text_primary(),
                 Some(WEIGHT_BOLD),
             ),
-            styled_text(b, SharedString::from_owned(sub), 11.0, TEXT_MUTED),
+            styled_text(b, SharedString::from_owned(sub), 11.0, text_muted()),
         ],
     )
 }
@@ -82,14 +82,14 @@ pub(super) unsafe fn build_mcp_github_button(
     st.gap = Some(6.0);
     st.padding = Some([4.0, 10.0, 4.0, 9.0]);
     st.radius = Some(6.0);
-    st.background = Some(BG_PILL);
-    st.border = Some((1.0, BORDER_SUBTLE));
+    st.background = Some(bg_pill());
+    st.border = Some((1.0, border_subtle()));
     st.pointer = true;
     let mut children: Vec<AnySlot> = Vec::with_capacity(2);
-    if let Some(ic) = b.icon("platforms/img_account_sync_github_white.svg", 13.5, TEXT_PRIMARY) {
+    if let Some(ic) = b.icon("platforms/img_account_sync_github_white.svg", 13.5, text_primary()) {
         children.push(ic);
     }
-    children.push(label_text_semibold(b, label, 11.5, TEXT_PRIMARY));
+    children.push(label_text_semibold(b, label, 11.5, text_primary()));
     b.div_box(Some(false), Some(&st), Some((key, eid)), children)
 }
 
@@ -112,7 +112,7 @@ pub(super) unsafe fn build_mcp_mode_card(
         Some(&hdr),
         None,
         vec![
-            label_text_semibold(b, title, 13.0, TEXT_PRIMARY),
+            label_text_semibold(b, title, 13.0, text_primary()),
             build_badge(
                 b,
                 if active {
@@ -120,7 +120,7 @@ pub(super) unsafe fn build_mcp_mode_card(
                 } else {
                     crate::embedded::i18n::tr_mcp_select().to_string()
                 },
-                if active { accent } else { BG_PILL },
+                if active { accent } else { bg_pill() },
             ),
         ],
     );
@@ -131,14 +131,14 @@ pub(super) unsafe fn build_mcp_mode_card(
     card_st.gap = Some(6.0);
     card_st.padding = Some([12.0, 12.0, 12.0, 12.0]);
     card_st.radius = Some(8.0);
-    card_st.background = Some(if active { BG_CARD_ALT } else { BG_INPUT });
-    card_st.border = Some((if active { 2.0 } else { 1.0 }, if active { accent } else { BORDER_SUBTLE }));
+    card_st.background = Some(if active { bg_card_alt() } else { bg_input() });
+    card_st.border = Some((if active { 2.0 } else { 1.0 }, if active { accent } else { border_subtle() }));
     card_st.pointer = true;
     b.div_box(
         Some(true),
         Some(&card_st),
         Some((key, elem_id)),
-        vec![header_row, label_text(b, desc, 12.0, TEXT_MUTED)],
+        vec![header_row, label_text(b, desc, 12.0, text_muted())],
     )
 }
 
@@ -217,7 +217,7 @@ pub(super) unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
         Some(&left_hdr),
         None,
         vec![
-            label_text_bold(b, crate::embedded::i18n::tr_mcp_server(), 15.5, TEXT_PRIMARY),
+            label_text_bold(b, crate::embedded::i18n::tr_mcp_server(), 15.5, text_primary()),
             build_badge(
                 b,
                 if running {
@@ -225,7 +225,7 @@ pub(super) unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
                 } else {
                     crate::embedded::i18n::tr_mcp_badge_offline().to_string()
                 },
-                if running { BG_SUCCESS } else { BG_DANGER },
+                if running { bg_success() } else { bg_danger() },
             ),
         ],
     );
@@ -239,7 +239,7 @@ pub(super) unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
                 b,
                 SharedString::from_owned(meta_parts.join("  ·  ")),
                 11.5,
-                TEXT_MUTED,
+                text_muted(),
             ),
         ],
     );
@@ -252,7 +252,7 @@ pub(super) unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
         },
         KEY_MCP_TOGGLE_SERVER,
         "pv_mcp_toggle_srv",
-        if running { BG_DANGER } else { BG_SUCCESS },
+        if running { bg_danger() } else { bg_success() },
     );
     let mut top_row = Style::row();
     top_row.width = Some(Length::Fraction(1.0));
@@ -265,19 +265,19 @@ pub(super) unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
         hdr_children.push(build_mcp_notice_banner(
             b,
             crate::embedded::i18n::tr_mcp_error(&err),
-            BG_DANGER,
-            BG_CARD_ALT,
+            bg_danger(),
+            bg_card_alt(),
         ));
     }
     if let Some(fb) = current_mcp_feedback() {
-        hdr_children.push(build_mcp_notice_banner(b, fb, BG_ACCENT, BG_CARD_ALT));
+        hdr_children.push(build_mcp_notice_banner(b, fb, bg_accent(), bg_card_alt()));
     }
     let mut hdr_box = Style::column();
     hdr_box.gap = Some(8.0);
     hdr_box.padding = Some([12.0, 14.0, 12.0, 14.0]);
     hdr_box.radius = Some(10.0);
-    hdr_box.background = Some(BG_CARD);
-    hdr_box.border = Some((1.0, BORDER_SUBTLE));
+    hdr_box.background = Some(bg_card());
+    hdr_box.border = Some((1.0, border_subtle()));
     let header_card = b.div_box(Some(true), Some(&hdr_box), None, hdr_children);
 
     // --- 2. Segmented Sub-Tab Bar -------------------------------------------
@@ -291,7 +291,7 @@ pub(super) unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
         st.align = Some(ALIGN_CENTER);
         st.padding = Some([7.0, 8.0, 7.0, 8.0]);
         st.radius = Some(6.0);
-        st.background = Some(if active { BG_ACCENT } else { BG_INPUT });
+        st.background = Some(if active { bg_accent() } else { bg_input() });
         st.pointer = true;
         b.div_box(
             Some(false),
@@ -301,7 +301,7 @@ pub(super) unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
                 b,
                 SharedString::from_owned(label),
                 12.0,
-                if active { TEXT_PRIMARY } else { TEXT_MUTED },
+                if active { text_primary() } else { text_muted() },
                 Some(if active { WEIGHT_SEMIBOLD } else { 500.0 }),
             )],
         )
@@ -319,8 +319,8 @@ pub(super) unsafe fn build_mcp_tab(b: &Builders) -> AnySlot {
     seg_st.gap = Some(4.0);
     seg_st.padding = Some([4.0, 4.0, 4.0, 4.0]);
     seg_st.radius = Some(8.0);
-    seg_st.background = Some(BG_INPUT);
-    seg_st.border = Some((1.0, BORDER_SUBTLE));
+    seg_st.background = Some(bg_input());
+    seg_st.border = Some((1.0, border_subtle()));
     let subtab_bar = b.div_box(
         Some(false),
         Some(&seg_st),

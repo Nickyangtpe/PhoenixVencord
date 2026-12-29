@@ -4,7 +4,7 @@ use super::super::gpui::{AnySlot, Builders, SharedString};
 use super::super::style::{Hsla, Length, Style, ALIGN_CENTER, JUSTIFY_SPACE_BETWEEN};
 use super::controls::{icon_button, segmented_tabs, SegmentedTab};
 use super::text::{label_text_bold, label_text_semibold, text_styled};
-use super::tokens::*;
+use super::tokens::current_palette;
 
 /// Standard bordered card with title, optional body text, and optional wrapping action row.
 pub unsafe fn card(
@@ -15,9 +15,11 @@ pub unsafe fn card(
     border: Hsla,
     extra: Vec<AnySlot>,
 ) -> AnySlot {
-    let mut children = vec![label_text_semibold(b, title, 15.0, TEXT_PRIMARY)];
+    let p = current_palette();
+    let mut children = Vec::with_capacity(3);
+    children.push(label_text_semibold(b, title, 15.0, p.text_primary));
     if let Some(body_ss) = body {
-        children.push(text_styled(b, body_ss, 13.0, TEXT_MUTED, None));
+        children.push(text_styled(b, body_ss, 13.0, p.text_muted, None));
     }
     if !extra.is_empty() {
         let mut row_st = Style::row();
@@ -29,7 +31,8 @@ pub unsafe fn card(
     let mut card_st = Style::column();
     card_st.gap = Some(10.0);
     card_st.padding = Some([16.0, 18.0, 16.0, 18.0]);
-    card_st.radius = Some(8.0);
+    card_st.radius = Some(10.0);
+    card_st.clip = true;
     card_st.background = Some(bg);
     card_st.border = Some((1.0, border));
     b.div_box(Some(true), Some(&card_st), None, children)
@@ -42,23 +45,26 @@ pub unsafe fn section_card(
     body: Option<SharedString>,
     children: Vec<AnySlot>,
 ) -> AnySlot {
+    let p = current_palette();
     let mut all = Vec::with_capacity(children.len() + 2);
-    all.push(label_text_semibold(b, title, 14.5, TEXT_PRIMARY));
+    all.push(label_text_semibold(b, title, 14.5, p.text_primary));
     if let Some(ss) = body {
-        all.push(text_styled(b, ss, 12.5, TEXT_MUTED, None));
+        all.push(text_styled(b, ss, 12.5, p.text_muted, None));
     }
     all.extend(children);
     let mut st = Style::column();
     st.gap = Some(10.0);
     st.padding = Some([16.0, 18.0, 16.0, 18.0]);
-    st.radius = Some(8.0);
-    st.background = Some(BG_CARD);
-    st.border = Some((1.0, BORDER_SUBTLE));
+    st.radius = Some(12.0);
+    st.clip = true;
+    st.background = Some(p.bg_card);
+    st.border = Some((1.0, p.border_subtle));
     b.div_box(Some(true), Some(&st), None, all)
 }
 
 /// Inline status/warning banner with accent border and background tint.
 pub unsafe fn notice_banner(b: &Builders, text: String, accent: Hsla, bg: Hsla) -> AnySlot {
+    let p = current_palette();
     let mut st = Style::row();
     st.align = Some(ALIGN_CENTER);
     st.padding = Some([8.0, 12.0, 8.0, 12.0]);
@@ -73,7 +79,7 @@ pub unsafe fn notice_banner(b: &Builders, text: String, accent: Hsla, bg: Hsla) 
             b,
             SharedString::from_owned(text),
             12.0,
-            TEXT_PRIMARY,
+            p.text_primary,
             None,
         )],
     )
@@ -89,15 +95,16 @@ pub unsafe fn subview_nav_bar(
     tabs: &[SegmentedTab],
     bottom_pad: f32,
 ) -> AnySlot {
+    let p = current_palette();
     let back_btn = icon_button(
         b,
         "icons/ArrowSmallLeft.svg",
         back_label,
         back_key,
         back_elem_id,
-        BG_PILL,
+        p.bg_pill,
     );
-    let title = label_text_bold(b, title_text, 16.0, TEXT_PRIMARY);
+    let title = label_text_bold(b, title_text, 16.0, p.text_primary);
 
     let mut left_st = Style::row();
     left_st.align = Some(ALIGN_CENTER);

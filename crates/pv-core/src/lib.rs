@@ -10,8 +10,10 @@ pub mod config;
 pub mod event;
 pub mod i18n;
 pub mod logging;
+pub mod media_library;
 pub mod plugin;
 pub mod route;
+pub mod themepack;
 pub mod ui;
 
 pub use chain::{
@@ -19,13 +21,21 @@ pub use chain::{
     NotificationKind, NotificationListener, PendingRestRequest,
 };
 pub use config::{
-    parse_css_color_vars, parse_hex_rgba, Config, NotificationsConfig, PluginConfig, ThemeConfig,
+    parse_css_backdrop_config, parse_css_color_value, parse_css_color_vars,
+    parse_css_color_vars_for_theme, parse_css_tint_surface_config, parse_hex_rgba, BackdropConfig,
+    Config, NitroCustomThemeConfig, NotificationsConfig, PluginConfig, ThemeConfig,
+    TintSurfaceConfig, VideoBehaviorConfig,
 };
 pub use logging::{LogCategory, LogEvent, LogLevel, LoggingConfig};
 pub use event::{Event, EventKind, HttpMethod, Verdict};
 pub use i18n::{current_lang, detected_discord_lang, set_discord_locale, set_manual_language, Lang};
 pub use plugin::{Host, Plugin, PluginAction, PluginMeta, SettingDef, SettingKind, SettingValue};
 pub use route::{normalize_route, route_matches, split_query};
+pub use themepack::{
+    create_theme_pack, is_theme_pack_path, load_theme_pack, pack_theme_workspace, path_to_file_uri,
+    read_store_zip, rewrite_css_asset_urls, scaffold_theme_workspace, unpack_theme_pack,
+    write_store_zip, LoadedThemePack, ThemePackManifest,
+};
 pub use ui::{
     close_modal, collect_context_menu_items, copy_to_clipboard, dismiss_top_modal, get_top_modal,
     has_active_modal, open_modal, register_context_menu_provider, set_modal_change_hook,

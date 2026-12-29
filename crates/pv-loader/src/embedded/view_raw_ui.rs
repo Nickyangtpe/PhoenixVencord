@@ -6,23 +6,28 @@
 
 use super::gpui::{notify_redraw, AnySlot, Builders, SharedString};
 use super::keys::{
-    KEY_VIEW_RAW_BACKDROP, KEY_VIEW_RAW_CLOSE, KEY_VIEW_RAW_COPY_ID, KEY_VIEW_RAW_COPY_JSON,
-    KEY_VIEW_RAW_TOGGLE_MODE, KEY_VIEW_RAW_TOGGLE_SENSITIVE, KEY_VIEW_RAW_TOGGLE_SORT,
+    KEY_MODAL_ABSORB, KEY_VIEW_RAW_BACKDROP, KEY_VIEW_RAW_CLOSE, KEY_VIEW_RAW_COPY_ID,
+    KEY_VIEW_RAW_COPY_JSON, KEY_VIEW_RAW_TOGGLE_MODE, KEY_VIEW_RAW_TOGGLE_SENSITIVE,
+    KEY_VIEW_RAW_TOGGLE_SORT,
 };
 use super::style::{Hsla, Length, Style, ALIGN_CENTER, JUSTIFY_CENTER, JUSTIFY_SPACE_BETWEEN};
-use super::widgets::tokens::{BG_ACCENT, BG_CARD, BG_INPUT, BG_PILL, BG_SUCCESS, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY, WEIGHT_BOLD, WEIGHT_MEDIUM, WEIGHT_SEMIBOLD};
+use super::widgets::tokens::{bg_accent, bg_card, bg_card_alt, bg_input, bg_pill, bg_scrim, bg_success, border_subtle, is_light_theme, text_muted, text_primary, WEIGHT_BOLD, WEIGHT_MEDIUM, WEIGHT_SEMIBOLD};
 use pv_core::{copy_to_clipboard, pv_log, ContextMenuTarget, LogCategory, LogLevel};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-const COLOR_SCRIM: Hsla = Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.72 };
-const COLOR_CODE_BG: Hsla = Hsla { h: 0.63, s: 0.08, l: 0.08, a: 1.0 }; // #121316
-const COLOR_HEADER_BG: Hsla = Hsla { h: 0.63, s: 0.06, l: 0.125, a: 1.0 }; // #1e1f23
-const COLOR_LINE_NUM: Hsla = Hsla { h: 0.61, s: 0.07, l: 0.42, a: 1.0 };
-const COLOR_JSON_KEY: Hsla = Hsla { h: 0.58, s: 0.90, l: 0.74, a: 1.0 }; // #79c0ff
-const COLOR_JSON_STR: Hsla = Hsla { h: 0.37, s: 0.65, l: 0.68, a: 1.0 }; // #7ee787
-const COLOR_JSON_NUM: Hsla = Hsla { h: 0.08, s: 0.92, l: 0.67, a: 1.0 }; // #ffa657
-const COLOR_JSON_BOOL: Hsla = Hsla { h: 0.76, s: 0.85, l: 0.78, a: 1.0 }; // #d2a8ff
+fn json_key_color() -> Hsla {
+    if is_light_theme() { Hsla::rgb(0x0550ae, 1.0) } else { Hsla { h: 0.58, s: 0.90, l: 0.74, a: 1.0 } }
+}
+fn json_str_color() -> Hsla {
+    if is_light_theme() { Hsla::rgb(0x116329, 1.0) } else { Hsla { h: 0.37, s: 0.65, l: 0.68, a: 1.0 } }
+}
+fn json_num_color() -> Hsla {
+    if is_light_theme() { Hsla::rgb(0x953800, 1.0) } else { Hsla { h: 0.08, s: 0.92, l: 0.67, a: 1.0 } }
+}
+fn json_bool_color() -> Hsla {
+    if is_light_theme() { Hsla::rgb(0x6639ba, 1.0) } else { Hsla { h: 0.76, s: 0.85, l: 0.78, a: 1.0 } }
+}
 
 const MAX_RENDERED_LINES: usize = 220;
 
@@ -223,18 +228,18 @@ unsafe fn toggle_chip(
     st.padding = Some([5.0, 10.0, 5.0, 10.0]);
     st.radius = Some(6.0);
     st.background = Some(if active {
-        Hsla { h: 0.65, s: 0.65, l: 0.48, a: 0.28 }
+        bg_accent().with_alpha(0.22)
     } else {
-        BG_PILL
+        bg_pill()
     });
     st.border = Some((
         1.0,
-        if active { BG_ACCENT } else { BORDER_SUBTLE },
+        if active { bg_accent() } else { border_subtle() },
     ));
     st.pointer = true;
     let mut children = Vec::with_capacity(2);
     if active {
-        if let Some(ic) = b.icon("icons/CheckmarkSmallBold.svg", 12.0, TEXT_PRIMARY) {
+        if let Some(ic) = b.icon("icons/CheckmarkSmallBold.svg", 12.0, text_primary()) {
             children.push(ic);
         }
     }
@@ -242,7 +247,7 @@ unsafe fn toggle_chip(
         b,
         label,
         12.0,
-        if active { TEXT_PRIMARY } else { TEXT_MUTED },
+        if active { text_primary() } else { text_muted() },
         Some(WEIGHT_MEDIUM),
     ));
     b.div_box(Some(false), Some(&st), Some((key, elem_id)), children)
@@ -268,23 +273,23 @@ unsafe fn action_chip(
     }
     st.pointer = true;
     let mut children = Vec::with_capacity(2);
-    if let Some(ic) = b.icon(icon_path, 13.0, TEXT_PRIMARY) {
+    if let Some(ic) = b.icon(icon_path, 13.0, text_primary()) {
         children.push(ic);
     }
-    children.push(static_text(b, label, 12.0, TEXT_PRIMARY, Some(WEIGHT_SEMIBOLD)));
+    children.push(static_text(b, label, 12.0, text_primary(), Some(WEIGHT_SEMIBOLD)));
     b.div_box(Some(false), Some(&st), Some((key, elem_id)), children)
 }
 
 fn value_color(trimmed_val: &str) -> Hsla {
     let v = trimmed_val.trim_end_matches(',').trim();
     if v.starts_with('"') {
-        COLOR_JSON_STR
+        json_str_color()
     } else if v == "true" || v == "false" || v == "null" {
-        COLOR_JSON_BOOL
+        json_bool_color()
     } else if v.starts_with('{') || v.starts_with('}') || v.starts_with('[') || v.starts_with(']') {
-        TEXT_MUTED
+        text_muted()
     } else {
-        COLOR_JSON_NUM
+        json_num_color()
     }
 }
 
@@ -298,7 +303,7 @@ unsafe fn render_json_line(b: &Builders, line_no: usize, line: &str) -> AnySlot 
     num_st.width = Some(Length::Px(34.0));
     num_st.min_width = Some(Length::Px(34.0));
     num_st.shrink = Some(0.0);
-    let num_lbl = owned_text(b, format!("{line_no:>3}"), 12.0, COLOR_LINE_NUM, None);
+    let num_lbl = owned_text(b, format!("{line_no:>3}"), 12.0, text_muted(), None);
     let num_col = b.div_box(Some(false), Some(&num_st), None, vec![num_lbl]);
 
     let mut code_st = Style::row();
@@ -313,8 +318,8 @@ unsafe fn render_json_line(b: &Builders, line_no: usize, line: &str) -> AnySlot 
         let sep_part = ": ";
         let val_part = line[colon_pos + 3..].to_string();
         let val_col = value_color(&val_part);
-        let key_el = owned_text(b, key_part, 12.5, COLOR_JSON_KEY, Some(WEIGHT_MEDIUM));
-        let sep_el = static_text(b, sep_part, 12.5, TEXT_MUTED, None);
+        let key_el = owned_text(b, key_part, 12.5, json_key_color(), Some(WEIGHT_MEDIUM));
+        let sep_el = static_text(b, sep_part, 12.5, text_muted(), None);
         let val_el = owned_text(b, val_part, 12.5, val_col, None);
         b.div_box(Some(false), Some(&code_st), None, vec![key_el, sep_el, val_el])
     } else {
@@ -339,22 +344,22 @@ pub unsafe fn build_layer(b: &Builders) -> Option<AnySlot> {
     title_left_st.align = Some(ALIGN_CENTER);
     title_left_st.gap = Some(10.0);
     let mut title_left_items = Vec::new();
-    if let Some(ic) = b.icon("icons/Paper.svg", 18.0, BG_ACCENT) {
+    if let Some(ic) = b.icon("icons/Paper.svg", 18.0, bg_accent()) {
         title_left_items.push(ic);
     }
-    title_left_items.push(owned_text(b, title_str, 17.0, TEXT_PRIMARY, Some(WEIGHT_BOLD)));
+    title_left_items.push(owned_text(b, title_str, 17.0, text_primary(), Some(WEIGHT_BOLD)));
     if id_val != 0 {
         let mut id_pill_st = Style::row();
         id_pill_st.align = Some(ALIGN_CENTER);
         id_pill_st.padding = Some([3.0, 8.0, 3.0, 8.0]);
         id_pill_st.radius = Some(6.0);
-        id_pill_st.background = Some(BG_INPUT);
-        id_pill_st.border = Some((1.0, BORDER_SUBTLE));
+        id_pill_st.background = Some(bg_input());
+        id_pill_st.border = Some((1.0, border_subtle()));
         title_left_items.push(b.div_box(
             Some(false),
             Some(&id_pill_st),
             None,
-            vec![owned_text(b, format!("ID {id_val}"), 11.5, TEXT_MUTED, Some(WEIGHT_MEDIUM))],
+            vec![owned_text(b, format!("ID {id_val}"), 11.5, text_muted(), Some(WEIGHT_MEDIUM))],
         ));
     }
     let title_left = b.div_box(Some(false), Some(&title_left_st), None, title_left_items);
@@ -365,10 +370,10 @@ pub unsafe fn build_layer(b: &Builders) -> Option<AnySlot> {
     close_st.width = Some(Length::Px(30.0));
     close_st.height = Some(Length::Px(30.0));
     close_st.radius = Some(15.0);
-    close_st.background = Some(BG_PILL);
-    close_st.border = Some((1.0, BORDER_SUBTLE));
+    close_st.background = Some(bg_pill());
+    close_st.border = Some((1.0, border_subtle()));
     close_st.pointer = true;
-    let close_children = b.icon("icons/XSmallBold.svg", 15.0, TEXT_PRIMARY).into_iter().collect();
+    let close_children = b.icon("icons/XSmallBold.svg", 15.0, text_primary()).into_iter().collect();
     let close_btn = b.div_box(
         Some(false),
         Some(&close_st),
@@ -381,7 +386,7 @@ pub unsafe fn build_layer(b: &Builders) -> Option<AnySlot> {
     hdr_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
     hdr_st.width = Some(Length::Fraction(1.0));
     hdr_st.padding = Some([16.0, 20.0, 14.0, 20.0]);
-    hdr_st.background = Some(COLOR_HEADER_BG);
+    hdr_st.background = Some(bg_card_alt());
     let header = b.div_box(Some(false), Some(&hdr_st), None, vec![title_left, close_btn]);
 
     // 2. Toolbar
@@ -428,8 +433,8 @@ pub unsafe fn build_layer(b: &Builders) -> Option<AnySlot> {
             b,
             "icons/Copy.svg",
             super::i18n::tr_view_raw_copy_id(),
-            BG_PILL,
-            Some(BORDER_SUBTLE),
+            bg_pill(),
+            Some(border_subtle()),
             KEY_VIEW_RAW_COPY_ID,
             "pv_view_raw_copy_id",
         ));
@@ -442,7 +447,7 @@ pub unsafe fn build_layer(b: &Builders) -> Option<AnySlot> {
         } else {
             super::i18n::tr_view_raw_copy_json()
         },
-        if copied { BG_SUCCESS } else { BG_ACCENT },
+        if copied { bg_success() } else { bg_accent() },
         None,
         KEY_VIEW_RAW_COPY_JSON,
         "pv_view_raw_copy_json",
@@ -467,7 +472,7 @@ pub unsafe fn build_layer(b: &Builders) -> Option<AnySlot> {
             b,
             super::i18n::tr_view_raw_truncated(),
             12.0,
-            TEXT_MUTED,
+            text_muted(),
             Some(WEIGHT_MEDIUM),
         ));
     }
@@ -485,8 +490,8 @@ pub unsafe fn build_layer(b: &Builders) -> Option<AnySlot> {
     scroll_st.clip = true;
     scroll_st.padding = Some([12.0, 14.0, 12.0, 10.0]);
     scroll_st.radius = Some(8.0);
-    scroll_st.background = Some(COLOR_CODE_BG);
-    scroll_st.border = Some((1.0, BORDER_SUBTLE));
+    scroll_st.background = Some(bg_input());
+    scroll_st.border = Some((1.0, border_subtle()));
     let code_scroll = b.div_scroll_box("pv_view_raw_code_scroll", &scroll_st, vec![code_inner]);
 
     let mut body_wrap_st = Style::column();
@@ -496,8 +501,8 @@ pub unsafe fn build_layer(b: &Builders) -> Option<AnySlot> {
 
     // 4. Card
     let mut card_st = Style::column();
-    card_st.background = Some(BG_CARD);
-    card_st.border = Some((1.0, BORDER_SUBTLE));
+    card_st.background = Some(bg_card());
+    card_st.border = Some((1.0, border_subtle()));
     card_st.radius = Some(12.0);
     card_st.width = Some(Length::Px(740.0));
     card_st.max_height = Some(Length::Px(640.0));
@@ -505,17 +510,22 @@ pub unsafe fn build_layer(b: &Builders) -> Option<AnySlot> {
     let mut div_st = Style::default();
     div_st.width = Some(Length::Fraction(1.0));
     div_st.height = Some(Length::Px(1.0));
-    div_st.background = Some(BORDER_SUBTLE);
+    div_st.background = Some(border_subtle());
     let div1 = b.div_box(None, Some(&div_st), None, Vec::new());
     let div2 = b.div_box(None, Some(&div_st), None, Vec::new());
-    let card = b.div_box_occlude(Some(true), Some(&card_st), None, vec![header, div1, toolbar, div2, body_wrap]);
+    let card = b.div_box_occlude(
+        Some(true),
+        Some(&card_st),
+        Some((KEY_MODAL_ABSORB, "pv_view_raw_card")),
+        vec![header, div1, toolbar, div2, body_wrap],
+    );
 
     // 5. Fullscreen scrim backdrop
     let mut backdrop_st = Style::default();
     backdrop_st.inset = Some([Some(0.0); 4]);
     backdrop_st.width = Some(Length::Fraction(1.0));
     backdrop_st.height = Some(Length::Fraction(1.0));
-    backdrop_st.background = Some(COLOR_SCRIM);
+    backdrop_st.background = Some(bg_scrim());
     backdrop_st.pointer = true;
     let backdrop = b.div_box_occlude(
         None,
@@ -530,5 +540,10 @@ pub unsafe fn build_layer(b: &Builders) -> Option<AnySlot> {
     overlay_st.height = Some(Length::Fraction(1.0));
     overlay_st.align = Some(ALIGN_CENTER);
     overlay_st.justify = Some(JUSTIFY_CENTER);
-    Some(b.div_box(Some(true), Some(&overlay_st), None, vec![backdrop, card]))
+    Some(b.div_box_occlude(
+        Some(true),
+        Some(&overlay_st),
+        Some((KEY_MODAL_ABSORB, "pv_view_raw_overlay")),
+        vec![backdrop, card],
+    ))
 }

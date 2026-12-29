@@ -41,7 +41,7 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
     title_wrap_st.min_width = Some(Length::Px(0.0));
     let p_name = pv_plugins::i18n::plugin_name(meta.id, meta.name);
     let p_desc = pv_plugins::i18n::plugin_desc(meta.id, meta.description);
-    let title_text = label_text_bold(b, p_name, 20.0, TEXT_PRIMARY);
+    let title_text = label_text_bold(b, p_name, 20.0, text_primary());
     let title_switch = b.switch_only(p_name, is_enabled, KEY_PLUGIN_MODAL_TOGGLE);
     let title = b.div_box(
         Some(false),
@@ -58,41 +58,41 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
             "icons/StarOutline.svg"
         },
         18.0,
-        if is_fav { TEXT_FAVORITE } else { TEXT_MUTED },
+        if is_fav { text_favorite() } else { text_muted() },
         KEY_PLUGIN_MODAL_FAVORITE,
         "pv_plugin_modal_fav",
-        if is_fav { BG_WARN_BTN } else { BG_PILL },
-        Some(if is_fav { TEXT_FAVORITE } else { BORDER_SUBTLE }),
+        if is_fav { bg_warn_btn() } else { bg_pill() },
+        Some(if is_fav { text_favorite() } else { border_subtle() }),
     );
     let site_btn = build_round_icon_button(
         b,
         "icons/GlobeEarth.svg",
         18.0,
-        TEXT_PRIMARY,
+        text_primary(),
         KEY_PLUGIN_MODAL_WEBSITE,
         "pv_plugin_modal_site",
-        BG_PILL,
-        Some(BORDER_SUBTLE),
+        bg_pill(),
+        Some(border_subtle()),
     );
     let gh_btn = build_round_icon_button(
         b,
         "platforms/img_account_sync_github_white.svg",
         18.0,
-        TEXT_PRIMARY,
+        text_primary(),
         KEY_PLUGIN_MODAL_SOURCE,
         "pv_plugin_modal_src",
-        BG_PILL,
-        Some(BORDER_SUBTLE),
+        bg_pill(),
+        Some(border_subtle()),
     );
     let close_btn = build_round_icon_button(
         b,
         "icons/XSmallBold.svg",
         16.0,
-        TEXT_PRIMARY,
+        text_primary(),
         KEY_PLUGIN_MODAL_CLOSE,
         "pv_plugin_modal_close",
-        BG_PILL,
-        Some(BORDER_SUBTLE),
+        bg_pill(),
+        Some(border_subtle()),
     );
 
     let mut actions_st = Style::row();
@@ -123,12 +123,12 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
         req_tag_st.align = Some(ALIGN_CENTER);
         req_tag_st.padding = Some([3.0, 10.0, 3.0, 10.0]);
         req_tag_st.radius = Some(9999.0);
-        req_tag_st.background = Some(BG_ACCENT);
+        req_tag_st.background = Some(bg_accent());
         tag_items.push(b.div_box(
             Some(false),
             Some(&req_tag_st),
             None,
-            vec![label_text_bold(b, crate::embedded::i18n::tr_required_badge(), 11.5, TEXT_PRIMARY)],
+            vec![label_text_bold(b, crate::embedded::i18n::tr_required_badge(), 11.5, text_primary())],
         ));
     }
     for &tag in tags {
@@ -136,20 +136,20 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
         tag_st.align = Some(ALIGN_CENTER);
         tag_st.padding = Some([3.0, 10.0, 3.0, 10.0]);
         tag_st.radius = Some(9999.0);
-        tag_st.background = Some(BG_PILL);
-        tag_st.border = Some((1.0, BORDER_SUBTLE));
+        tag_st.background = Some(bg_pill());
+        tag_st.border = Some((1.0, border_subtle()));
         tag_items.push(b.div_box(
             Some(false),
             Some(&tag_st),
             None,
-            vec![label_text(b, crate::embedded::i18n::tr_plugin_tag(tag), 11.5, TEXT_PRIMARY)],
+            vec![label_text(b, crate::embedded::i18n::tr_plugin_tag(tag), 11.5, text_primary())],
         ));
     }
 
     let mut sub_st = Style::column();
     sub_st.gap = Some(8.0);
     sub_st.width = Some(Length::Fraction(1.0));
-    let mut sub_children = vec![label_text(b, p_desc, 14.0, TEXT_MUTED)];
+    let mut sub_children = vec![label_text(b, p_desc, 14.0, text_muted())];
     if !tag_items.is_empty() {
         let mut tags_row_st = Style::row();
         tags_row_st.wrap = true;
@@ -166,13 +166,13 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
         pill_st.gap = Some(5.0);
         pill_st.padding = Some([3.0, 10.0, 3.0, 7.0]);
         pill_st.radius = Some(9999.0);
-        pill_st.background = Some(BG_PILL);
-        pill_st.border = Some((1.0, BORDER_SUBTLE));
+        pill_st.background = Some(bg_pill());
+        pill_st.border = Some((1.0, border_subtle()));
         let mut pill_children = Vec::new();
-        if let Some(user_ic) = b.icon("icons/UserCircle.svg", 14.0, TEXT_MUTED) {
+        if let Some(user_ic) = b.icon("icons/UserCircle.svg", 14.0, text_muted()) {
             pill_children.push(user_ic);
         }
-        pill_children.push(styled_text(b, SharedString::of(author_name), 12.0, TEXT_PRIMARY));
+        pill_children.push(styled_text(b, SharedString::of(author_name), 12.0, text_primary()));
         author_pills.push(b.div_box(Some(false), Some(&pill_st), None, pill_children));
     }
     if author_pills.is_empty() {
@@ -181,17 +181,17 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
         pill_st.gap = Some(5.0);
         pill_st.padding = Some([3.0, 10.0, 3.0, 7.0]);
         pill_st.radius = Some(9999.0);
-        pill_st.background = Some(BG_PILL);
-        pill_st.border = Some((1.0, BORDER_SUBTLE));
+        pill_st.background = Some(bg_pill());
+        pill_st.border = Some((1.0, border_subtle()));
         let mut pill_children = Vec::new();
-        if let Some(user_ic) = b.icon("icons/UserCircle.svg", 14.0, TEXT_MUTED) {
+        if let Some(user_ic) = b.icon("icons/UserCircle.svg", 14.0, text_muted()) {
             pill_children.push(user_ic);
         }
         pill_children.push(styled_text(
             b,
             SharedString::of(crate::embedded::i18n::tr_vencord_team()),
             12.0,
-            TEXT_PRIMARY,
+            text_primary(),
         ));
         author_pills.push(b.div_box(Some(false), Some(&pill_st), None, pill_children));
     }
@@ -207,20 +207,20 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
         Some(true),
         Some(&authors_sec_st),
         None,
-        vec![label_text_bold(b, crate::embedded::i18n::tr_authors(), 15.0, TEXT_PRIMARY), authors_row],
+        vec![label_text_bold(b, crate::embedded::i18n::tr_authors(), 15.0, text_primary()), authors_row],
     );
 
     let mut settings_items = vec![
         authors_sec,
         build_divider(b),
-        label_text_bold(b, crate::embedded::i18n::tr_settings_heading(), 15.0, TEXT_PRIMARY),
+        label_text_bold(b, crate::embedded::i18n::tr_settings_heading(), 15.0, text_primary()),
     ];
     if meta.settings.is_empty() {
         settings_items.push(label_text(
             b,
             crate::embedded::i18n::tr_no_plugin_settings(),
             13.5,
-            TEXT_MUTED,
+            text_muted(),
         ));
     } else {
         for (s_idx, def) in meta.settings.iter().enumerate() {
@@ -250,7 +250,7 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
                             b,
                             crate::embedded::i18n::tr_restart_needed_for_setting(),
                             11.5,
-                            TEXT_FAVORITE,
+                            text_favorite(),
                         ));
                     }
                 }
@@ -265,12 +265,12 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
                         Some(&left_col),
                         None,
                         vec![
-                            label_text(b, s_label, 13.5, TEXT_PRIMARY),
+                            label_text(b, s_label, 13.5, text_primary()),
                             styled_text(
                                 b,
                                 SharedString::from_owned(restart_note.clone()),
                                 12.0,
-                                TEXT_MUTED,
+                                text_muted(),
                             ),
                         ],
                     );
@@ -287,25 +287,25 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
                                 b,
                                 "icons/Minus.svg",
                                 14.0,
-                                TEXT_PRIMARY,
+                                text_primary(),
                                 KEY_SETTING_INT_DEC_BASE + s_idx as u64,
                                 "pv_int_dec",
-                                BG_PILL,
+                                bg_pill(),
                             ),
                             styled_text(
                                 b,
                                 SharedString::from_owned(cur.to_string()),
                                 13.5,
-                                TEXT_PRIMARY,
+                                text_primary(),
                             ),
                             build_icon_only_button(
                                 b,
                                 "icons/PlusSmall.svg",
                                 14.0,
-                                TEXT_PRIMARY,
+                                text_primary(),
                                 KEY_SETTING_INT_INC_BASE + s_idx as u64,
                                 "pv_int_inc",
-                                BG_PILL,
+                                bg_pill(),
                             ),
                         ],
                     );
@@ -329,12 +329,12 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
                     let mut box_st = Style::column();
                     box_st.gap = Some(6.0);
                     let mut inner = vec![
-                        label_text(b, s_label, 13.5, TEXT_PRIMARY),
+                        label_text(b, s_label, 13.5, text_primary()),
                         styled_text(
                             b,
                             SharedString::from_owned(restart_note.clone()),
                             12.0,
-                            TEXT_MUTED,
+                            text_muted(),
                         ),
                     ];
                     if !choices.is_empty() && s_idx < 32 {
@@ -345,7 +345,7 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
                         let mut pills = Vec::new();
                         for (c_idx, &choice) in choices.iter().take(16).enumerate() {
                             let active = effective.eq_ignore_ascii_case(choice);
-                            let bg = if active { BG_ACCENT } else { BG_PILL };
+                            let bg = if active { bg_accent() } else { bg_pill() };
                             let raw_label = choice_labels.get(c_idx).copied().unwrap_or(choice);
                             let label = pv_plugins::i18n::setting_choice_label(
                                 meta.id, def.key, c_idx, raw_label,
@@ -378,17 +378,17 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
                         val_row.gap = Some(8.0);
                         val_row.padding = Some([8.0, 12.0, 8.0, 12.0]);
                         val_row.radius = Some(6.0);
-                        val_row.background = Some(BG_INPUT);
-                        val_row.border = Some((1.0, if is_focused { BG_ACCENT } else { BORDER_SUBTLE }));
+                        val_row.background = Some(bg_input());
+                        val_row.border = Some((1.0, if is_focused { bg_accent() } else { border_subtle() }));
                         val_row.pointer = true;
                         let mut row_children = vec![styled_text(
                             b,
                             SharedString::from_owned(display_val),
                             12.5,
                             if cur.is_empty() && !is_focused {
-                                TEXT_MUTED
+                                text_muted()
                             } else {
-                                TEXT_PRIMARY
+                                text_primary()
                             },
                         )];
                         if !cur.is_empty() && s_idx < 64 {
@@ -397,10 +397,10 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
                             clr_st.justify = Some(JUSTIFY_CENTER);
                             clr_st.padding = Some([2.0, 6.0, 2.0, 6.0]);
                             clr_st.radius = Some(4.0);
-                            clr_st.background = Some(BG_PILL);
+                            clr_st.background = Some(bg_pill());
                             clr_st.pointer = true;
                             let clr_children =
-                                b.icon("icons/XSmall.svg", 14.0, TEXT_MUTED).into_iter().collect();
+                                b.icon("icons/XSmall.svg", 14.0, text_muted()).into_iter().collect();
                             row_children.push(b.div_box(
                                 Some(false),
                                 Some(&clr_st),
@@ -434,7 +434,7 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
         act_row.gap = Some(8.0);
         let mut act_btns = Vec::new();
         for (a_idx, act) in plugin_actions.iter().take(32).enumerate() {
-            let bg = if act.danger { BG_DANGER } else { BG_ACCENT };
+            let bg = if act.danger { bg_danger() } else { bg_accent() };
             let act_label = pv_plugins::i18n::action_label(meta.id, act.id, act.label);
             act_btns.push(build_styled_button(
                 b,
@@ -464,14 +464,14 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
     footer_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
     footer_st.width = Some(Length::Fraction(1.0));
     let footer_left = if meta.settings.is_empty() {
-        label_text(b, "", 12.0, TEXT_MUTED)
+        label_text(b, "", 12.0, text_muted())
     } else {
         build_styled_button(
             b,
             crate::embedded::i18n::tr_reset_to_defaults(),
             KEY_PLUGIN_MODAL_RESET,
             "pv_plugin_modal_reset",
-            BG_PILL,
+            bg_pill(),
         )
     };
     let footer_close = build_styled_button(
@@ -479,13 +479,14 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
         crate::embedded::i18n::tr_close(),
         KEY_PLUGIN_MODAL_CLOSE,
         "pv_plugin_modal_done",
-        BG_ACCENT,
+        bg_accent(),
     );
     let footer = b.div_box(Some(false), Some(&footer_st), None, vec![footer_left, footer_close]);
 
     let mut card_st = Style::column();
-    card_st.background = Some(BG_MODAL);
-    card_st.border = Some((1.0, BORDER_SUBTLE));
+    let card_children = vec![header, subtitle, build_divider(b), body, build_divider(b), footer];
+    card_st.background = Some(bg_modal());
+    card_st.border = Some((1.0, border_subtle()));
     card_st.radius = Some(8.0);
     card_st.padding = Some([24.0, 24.0, 24.0, 24.0]);
     card_st.gap = Some(16.0);
@@ -498,8 +499,8 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
     let card = b.div_box_occlude(
         Some(true),
         Some(&card_st),
-        None,
-        vec![header, subtitle, build_divider(b), body, build_divider(b), footer],
+        Some((KEY_MODAL_ABSORB, "pv_plugin_modal_card")),
+        card_children,
     );
 
     // 5. Full-screen floating overlay: backdrop is a sibling behind `card` so
@@ -507,13 +508,13 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
     let mut backdrop_st = Style::default();
     backdrop_st.inset = Some([Some(0.0); 4]);
     backdrop_st.background = Some(Hsla {
-        a: BG_SCRIM.a * modal_prog,
-        ..BG_SCRIM
+        a: bg_scrim().a * modal_prog,
+        ..bg_scrim()
     });
     backdrop_st.width = Some(Length::Fraction(1.0));
     backdrop_st.height = Some(Length::Fraction(1.0));
     backdrop_st.pointer = true;
-    let backdrop = b.div_box(
+    let backdrop = b.div_box_occlude(
         None,
         Some(&backdrop_st),
         Some((KEY_PLUGIN_MODAL_CLOSE, "pv_plugin_modal_scrim")),
@@ -526,10 +527,10 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
     overlay_st.justify = Some(JUSTIFY_CENTER);
     overlay_st.width = Some(Length::Fraction(1.0));
     overlay_st.height = Some(Length::Fraction(1.0));
-    Some(b.div_box(
+    Some(b.div_box_occlude(
         Some(true),
         Some(&overlay_st),
-        None,
+        Some((KEY_MODAL_ABSORB, "pv_plugin_modal_overlay")),
         vec![backdrop, card],
     ))
 }

@@ -10,13 +10,13 @@ use std::sync::Mutex;
 use super::{
     build_divider, build_styled_button, current_filter, current_search_query, current_tag_filter,
     is_plugin_favorite, label_text, label_text_bold, label_text_semibold, plugin_matches_query,
-    styled_text, truncate_card_desc, PluginFilter, PluginTagFilter, BG_ACCENT, BG_CARD,
-    BG_CARD_ALT, BG_INPUT, BG_MODAL, BG_PILL, BG_SURFACE, BG_WARN, BG_WARN_BTN, BORDER_SUBTLE,
-    BORDER_WARN, FILTER_DROPDOWN_OPEN, PLUGINS_EST_MAX_SCROLL_PX, PLUGINS_LIST_EXPANDED,
+    styled_text, truncate_card_desc, PluginFilter, PluginTagFilter, bg_accent, bg_card,
+    bg_card_alt, bg_input, bg_modal, bg_pill, bg_surface, bg_warn, bg_warn_btn, border_subtle,
+    border_warn, FILTER_DROPDOWN_OPEN, PLUGINS_EST_MAX_SCROLL_PX, PLUGINS_LIST_EXPANDED,
     PLUGINS_SB_DRAGGING, PLUGINS_SCROLL_RATIO_MILLI, PLUGINS_SHOW_SCROLLBAR, PLUGIN_SEARCH_FOCUSED,
     RESTART_REQUIRED,
-    SHOW_PLUGIN_TAGS, SHOW_VERIFIED_BADGES, TAG_DROPDOWN_OPEN, TEXT_FAVORITE, TEXT_MUTED,
-    TEXT_PRIMARY,
+    SHOW_PLUGIN_TAGS, SHOW_VERIFIED_BADGES, TAG_DROPDOWN_OPEN, text_favorite, text_muted,
+    text_primary,
 };
 
 fn now_ms() -> u64 {
@@ -184,13 +184,14 @@ fn dropdown_anim_step(lock: &Mutex<DropdownAnimState>, open: bool) -> f32 {
     st.cur
 }
 
-unsafe fn build_plugin_card(
+unsafe fn build_plugin_card_inner(
     b: &Builders,
     idx: usize,
     plugin: &dyn pv_core::Plugin,
     enabled: bool,
     is_required: bool,
     is_favorite: bool,
+    width_fraction: f32,
 ) -> AnySlot {
     let meta = plugin.meta();
 
@@ -203,12 +204,12 @@ unsafe fn build_plugin_card(
     name_row_st.grow = Some(1.0);
     name_row_st.shrink = Some(1.0);
     name_row_st.min_width = Some(Length::Px(0.0));
-    let title_color = if is_required { TEXT_MUTED } else { TEXT_PRIMARY };
+    let title_color = if is_required { text_muted() } else { text_primary() };
     let p_name = pv_plugins::i18n::plugin_name(meta.id, meta.name);
     let p_desc = pv_plugins::i18n::plugin_desc(meta.id, meta.description);
     let mut name_items = vec![label_text_bold(b, p_name, 14.5, title_color)];
     if is_favorite {
-        if let Some(ic) = b.icon("icons/Star.svg", 14.0, TEXT_FAVORITE) {
+        if let Some(ic) = b.icon("icons/Star.svg", 14.0, text_favorite()) {
             name_items.push(ic);
         }
     }
@@ -228,7 +229,7 @@ unsafe fn build_plugin_card(
     info_btn_st.radius = Some(4.0);
     info_btn_st.shrink = Some(0.0);
     info_btn_st.pointer = true;
-    let info_children = b.icon(icon_path, 20.0, TEXT_MUTED).into_iter().collect();
+    let info_children = b.icon(icon_path, 20.0, text_muted()).into_iter().collect();
     let info_btn = b.div_box(
         Some(false),
         Some(&info_btn_st),
@@ -273,9 +274,9 @@ unsafe fn build_plugin_card(
     note_st.width = Some(Length::Fraction(1.0));
     note_st.min_width = Some(Length::Px(0.0));
     let desc_color = if is_required {
-        Hsla { a: 0.6, ..TEXT_MUTED }
+        Hsla { a: 0.6, ..text_muted() }
     } else {
-        TEXT_MUTED
+        text_muted()
     };
     let desc = b.div_box(
         Some(true),
@@ -290,196 +291,73 @@ unsafe fn build_plugin_card(
     card_st.gap = Some(6.0);
     card_st.padding = Some([14.0, 14.0, 14.0, 14.0]);
     card_st.radius = Some(8.0);
-    card_st.background = Some(if is_required { BG_CARD_ALT } else { BG_CARD });
+    let card_children = vec![header, desc];
+    card_st.background = Some(if is_required { bg_card_alt() } else { bg_card() });
     card_st.border = Some((
         1.0,
         if enabled && !is_required {
             Hsla { h: 0.65, s: 0.45, l: 0.36, a: 0.55 }
         } else {
-            BORDER_SUBTLE
+            border_subtle()
         },
     ));
     card_st.grow = Some(1.0);
     card_st.shrink = Some(1.0);
-    card_st.width = Some(Length::Fraction(0.5));
+    card_st.width = Some(Length::Fraction(width_fraction));
     card_st.min_width = Some(Length::Px(0.0));
-    b.div_box(Some(true), Some(&card_st), None, vec![header, desc])
+    b.div_box(Some(true), Some(&card_st), None, card_children)
 }
 
-unsafe fn build_soft_blur_text(
+unsafe fn build_plugin_card(
     b: &Builders,
-    text: SharedString,
-    size: f32,
-    color: Hsla,
-    bold: bool,
-    blur: f32,
+    idx: usize,
+    plugin: &dyn pv_core::Plugin,
+    enabled: bool,
+    is_required: bool,
+    is_favorite: bool,
 ) -> AnySlot {
-    let s = blur.clamp(0.0, 1.0);
-    if s <= 0.02 {
-        return if bold {
-            let mut st = Style::default();
-            st.text_size = Some(size);
-            st.text_color = Some(color);
-            st.font_weight = Some(crate::embedded::style::WEIGHT_BOLD);
-            b.div_box(None, Some(&st), None, vec![b.text(text)])
-        } else {
-            styled_text(b, text, size, color)
-        };
-    }
-    let make_layer = |dx: f32, dy: f32, alpha: f32| -> AnySlot {
-        let mut st = Style::default();
-        st.text_size = Some(size);
-        st.text_color = Some(Hsla { a: (color.a * alpha).clamp(0.0, 1.0), ..color });
-        if bold {
-            st.font_weight = Some(crate::embedded::style::WEIGHT_BOLD);
-        }
-        st.inset = Some([Some(dy), None, None, Some(dx)]);
-        st.width = Some(Length::Fraction(1.0));
-        b.div_box(None, Some(&st), None, vec![b.text(text)])
-    };
-    let mut base_st = Style::default();
-    base_st.text_size = Some(size);
-    base_st.text_color = Some(Hsla { a: (color.a * (1.0 - 0.72 * s)).clamp(0.0, 1.0), ..color });
-    if bold {
-        base_st.font_weight = Some(crate::embedded::style::WEIGHT_BOLD);
-    }
-    let base = b.div_box(None, Some(&base_st), None, vec![b.text(text)]);
-    let r1 = 1.2 * s;
-    let r2 = 2.4 * s;
-    let r3 = 3.6 * s;
-    let taps = [
-        (-r1, 0.0, 0.16 * s),
-        (r1, 0.0, 0.16 * s),
-        (0.0, -r1, 0.16 * s),
-        (0.0, r1, 0.16 * s),
-        (-r2, -r2, 0.11 * s),
-        (r2, -r2, 0.11 * s),
-        (-r2, r2, 0.11 * s),
-        (r2, r2, 0.11 * s),
-        (-r3, 0.0, 0.07 * s),
-        (r3, 0.0, 0.07 * s),
-        (0.0, -r3, 0.06 * s),
-        (0.0, r3, 0.06 * s),
-    ];
-    let mut layers = Vec::with_capacity(taps.len() + 1);
-    layers.push(base);
-    for (dx, dy, a) in taps {
-        if a > 0.01 {
-            layers.push(make_layer(dx, dy, a));
-        }
-    }
-    let mut wrap_st = Style::column();
-    wrap_st.width = Some(Length::Fraction(1.0));
-    wrap_st.min_width = Some(Length::Px(0.0));
-    b.div_box(Some(true), Some(&wrap_st), None, layers)
+    build_plugin_card_inner(b, idx, plugin, enabled, is_required, is_favorite, 0.5)
 }
 
 unsafe fn build_plugin_card_soft_blur(
     b: &Builders,
+    idx: usize,
     plugin: &dyn pv_core::Plugin,
     enabled: bool,
     is_required: bool,
+    is_favorite: bool,
     blur: f32,
 ) -> AnySlot {
     let s = blur.clamp(0.0, 1.0);
-    let meta = plugin.meta();
-    let p_name = pv_plugins::i18n::plugin_name(meta.id, meta.name);
-    let p_desc = pv_plugins::i18n::plugin_desc(meta.id, meta.description);
-    let title_color = Hsla {
-        a: (1.0 - 0.35 * s).clamp(0.0, 1.0),
-        ..if is_required { TEXT_MUTED } else { TEXT_PRIMARY }
-    };
-    let mut name_col_st = Style::row();
-    name_col_st.align = Some(ALIGN_CENTER);
-    name_col_st.grow = Some(1.0);
-    name_col_st.shrink = Some(1.0);
-    name_col_st.min_width = Some(Length::Px(0.0));
-    let name_col = b.div_box(
-        Some(false),
-        Some(&name_col_st),
-        None,
-        vec![build_soft_blur_text(b, SharedString::of(p_name), 14.5, title_color, true, s)],
-    );
-    let mut pill_st = Style::row();
-    pill_st.align = Some(ALIGN_CENTER);
-    pill_st.width = Some(Length::Px(40.0));
-    pill_st.height = Some(Length::Px(22.0));
-    pill_st.radius = Some(9999.0);
-    pill_st.padding = Some([3.0, 3.0, 3.0, 3.0]);
-    pill_st.background = Some(if enabled {
-        Hsla { a: (0.45 * (1.0 - 0.35 * s)).clamp(0.0, 1.0), ..BG_ACCENT }
-    } else {
-        Hsla { h: 0.63, s: 0.06, l: 0.24, a: (0.55 * (1.0 - 0.35 * s)).clamp(0.0, 1.0) }
-    });
-    pill_st.shrink = Some(0.0);
-    let mut knob_st = Style::default();
-    knob_st.width = Some(Length::Px(16.0));
-    knob_st.height = Some(Length::Px(16.0));
-    knob_st.radius = Some(9999.0);
-    knob_st.background = Some(Hsla {
-        h: 0.60,
-        s: 0.08,
-        l: 0.85,
-        a: (0.34 * (1.0 - 0.45 * s)).clamp(0.0, 1.0),
-    });
-    if enabled {
-        knob_st.margin = Some([0.0, 0.0, 0.0, 18.0]);
+    // Keep the exact same DOM structure, sizes, gaps, icons, and real native
+    // switch as `build_plugin_card` so collapsed row 2 and expanded row 2 align
+    // pixel-for-pixel with zero shift. A smooth optical veil overlay fades the
+    // card cleanly into the surface background without double-vision ghost text.
+    let card = build_plugin_card_inner(b, idx, plugin, enabled, is_required, is_favorite, 1.0);
+    if s <= 0.02 {
+        return card;
     }
-    let knob = b.div_box(None, Some(&knob_st), None, Vec::new());
-    let sw_proxy = b.div_box(Some(false), Some(&pill_st), None, vec![knob]);
-    let (_, tags, _) = plugin_upstream_meta(meta.id);
-    let mut right_items: Vec<AnySlot> = Vec::with_capacity(4);
-    if SHOW_PLUGIN_TAGS.load(Ordering::Acquire) {
-        for _ in tags.iter().take(2) {
-            let mut tag_st = Style::default();
-            tag_st.width = Some(Length::Px(38.0));
-            tag_st.height = Some(Length::Px(17.0));
-            tag_st.radius = Some(4.0);
-            tag_st.background = Some(Hsla {
-                h: 0.63,
-                s: 0.04,
-                l: 0.21,
-                a: (0.42 * (1.0 - 0.35 * s)).clamp(0.0, 1.0),
-            });
-            tag_st.shrink = Some(0.0);
-            right_items.push(b.div_box(None, Some(&tag_st), None, Vec::new()));
-        }
-    }
-    right_items.push(sw_proxy);
-    let mut right_st = Style::row();
-    right_st.align = Some(ALIGN_CENTER);
-    right_st.gap = Some(6.0);
-    right_st.shrink = Some(0.0);
-    let right = b.div_box(Some(false), Some(&right_st), None, right_items);
-    let mut header_st = Style::row();
-    header_st.align = Some(ALIGN_CENTER);
-    header_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
-    header_st.gap = Some(8.0);
-    header_st.width = Some(Length::Fraction(1.0));
-    header_st.min_width = Some(Length::Px(0.0));
-    let header = b.div_box(Some(false), Some(&header_st), None, vec![name_col, right]);
-    let mut note_st = Style::column();
-    note_st.height = Some(Length::Px(36.0));
-    note_st.width = Some(Length::Fraction(1.0));
-    note_st.min_width = Some(Length::Px(0.0));
-    let desc_color = Hsla { a: (0.72 * (1.0 - 0.35 * s)).clamp(0.0, 1.0), ..TEXT_MUTED };
-    let desc = b.div_box(
-        Some(true),
-        Some(&note_st),
-        None,
-        vec![build_soft_blur_text(b, truncate_card_desc(p_desc), 13.8, desc_color, false, s)],
-    );
-    let mut card_st = Style::column();
-    card_st.gap = Some(6.0);
-    card_st.padding = Some([14.0, 14.0, 14.0, 14.0]);
-    card_st.radius = Some(8.0);
-    card_st.background = Some(Hsla { a: (1.0 - 0.16 * s).clamp(0.0, 1.0), ..if is_required { BG_CARD_ALT } else { BG_CARD } });
-    card_st.border = Some((1.0, Hsla { a: (0.55 * (1.0 - 0.45 * s)).clamp(0.0, 1.0), ..BORDER_SUBTLE }));
-    card_st.grow = Some(1.0);
-    card_st.shrink = Some(1.0);
-    card_st.width = Some(Length::Fraction(0.5));
-    card_st.min_width = Some(Length::Px(0.0));
-    b.div_box(Some(true), Some(&card_st), None, vec![header, desc])
+
+    let mut veil_st = Style::default();
+    veil_st.inset = Some([Some(0.0), Some(0.0), Some(0.0), Some(0.0)]);
+    veil_st.radius = Some(8.0);
+    veil_st.background = Some(Hsla {
+        h: bg_surface().h,
+        s: bg_surface().s,
+        l: bg_surface().l,
+        a: (0.48 * s).clamp(0.0, 0.52),
+    });
+    let veil = b.div_box(None, Some(&veil_st), None, Vec::new());
+
+    let mut wrap_st = Style::column();
+    wrap_st.grow = Some(1.0);
+    wrap_st.shrink = Some(1.0);
+    wrap_st.width = Some(Length::Fraction(0.5));
+    wrap_st.min_width = Some(Length::Px(0.0));
+    wrap_st.radius = Some(8.0);
+    wrap_st.clip = true;
+    wrap_st.opacity = Some((1.0 - 0.52 * s).clamp(0.45, 1.0));
+    b.div_box(Some(true), Some(&wrap_st), None, vec![card, veil])
 }
 
 pub(super) fn is_verified_plugin(id: &str) -> bool {
@@ -500,18 +378,10 @@ pub(super) unsafe fn build_plugin_tag_pill(b: &Builders, tag: &str) -> AnySlot {
     st.align = Some(ALIGN_CENTER);
     st.padding = Some([1.5, 5.0, 1.5, 5.0]);
     st.radius = Some(4.0);
-    st.background = Some(Hsla {
-        h: 0.63,
-        s: 0.04,
-        l: 0.21,
-        a: 0.85,
-    });
+    st.background = Some(bg_pill().with_alpha(0.9));
     st.shrink = Some(0.0);
     let label = crate::embedded::i18n::tr_plugin_tag(tag);
-    let text_color = Hsla {
-        a: 0.88,
-        ..TEXT_MUTED
-    };
+    let text_color = text_muted().with_alpha(0.92);
     b.div_box(
         Some(false),
         Some(&st),
@@ -526,45 +396,19 @@ pub(super) unsafe fn build_verified_badge(b: &Builders) -> AnySlot {
     st.gap = Some(4.0);
     st.padding = Some([2.0, 7.0, 2.0, 6.0]);
     st.radius = Some(9999.0);
-    st.background = Some(Hsla {
-        h: 0.39,
-        s: 0.55,
-        l: 0.24,
-        a: 0.38,
-    });
-    st.border = Some((
-        1.0,
-        Hsla {
-            h: 0.39,
-            s: 0.64,
-            l: 0.44,
-            a: 0.72,
-        },
-    ));
+    let success = super::bg_success();
+    st.background = Some(success.with_alpha(0.16));
+    st.border = Some((1.0, success.with_alpha(0.55)));
     st.shrink = Some(0.0);
     let mut children = Vec::with_capacity(2);
-    if let Some(ic) = b.icon(
-        "icons/CircleCheck.svg",
-        12.0,
-        Hsla {
-            h: 0.39,
-            s: 0.75,
-            l: 0.64,
-            a: 1.0,
-        },
-    ) {
+    if let Some(ic) = b.icon("icons/CircleCheck.svg", 12.0, success) {
         children.push(ic);
     }
     children.push(label_text_bold(
         b,
         crate::embedded::i18n::tr_verified_badge(),
         11.0,
-        Hsla {
-            h: 0.39,
-            s: 0.75,
-            l: 0.75,
-            a: 1.0,
-        },
+        success,
     ));
     b.div_box(Some(false), Some(&st), None, children)
 }
@@ -825,52 +669,48 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
         st.radius = Some(8.0);
         st.width = Some(Length::Fraction(1.0));
         if restart_needed {
-            st.background = Some(BG_WARN);
-            st.border = Some((1.0, BORDER_WARN));
+            st.background = Some(bg_warn());
+            st.border = Some((1.0, border_warn()));
             b.div_box(
                 Some(true),
                 Some(&st),
                 None,
                 vec![
-                    label_text_bold(b, crate::embedded::i18n::tr_restart_required(), 16.0, TEXT_PRIMARY),
+                    label_text_bold(b, crate::embedded::i18n::tr_restart_required(), 16.0, text_primary()),
                     label_text(
                         b,
                         crate::embedded::i18n::tr_restart_required_desc(),
                         13.5,
-                        TEXT_PRIMARY,
+                        text_primary(),
                     ),
                     build_styled_button(
                         b,
                         crate::embedded::i18n::tr_restart(),
                         KEY_PLUGIN_RESTART_NOTICE,
                         "pv_plugins_restart",
-                        BG_WARN_BTN,
+                        bg_warn_btn(),
                     ),
                 ],
             )
         } else {
-            st.background = Some(BG_CARD);
-            st.border = Some((1.0, BORDER_SUBTLE));
-            b.div_box(
-                Some(true),
-                Some(&st),
-                None,
-                vec![
-                    label_text_bold(b, crate::embedded::i18n::tr_plugin_management(), 16.0, TEXT_PRIMARY),
-                    label_text(
-                        b,
-                        crate::embedded::i18n::tr_plugin_mgmt_tip1(),
-                        13.5,
-                        TEXT_PRIMARY,
-                    ),
-                    label_text(
-                        b,
-                        crate::embedded::i18n::tr_plugin_mgmt_tip2(),
-                        13.5,
-                        TEXT_PRIMARY,
-                    ),
-                ],
-            )
+            st.background = Some(bg_card());
+            st.border = Some((1.0, border_subtle()));
+            let info_children = vec![
+                label_text_bold(b, crate::embedded::i18n::tr_plugin_management(), 16.0, text_primary()),
+                label_text(
+                    b,
+                    crate::embedded::i18n::tr_plugin_mgmt_tip1(),
+                    13.5,
+                    text_primary(),
+                ),
+                label_text(
+                    b,
+                    crate::embedded::i18n::tr_plugin_mgmt_tip2(),
+                    13.5,
+                    text_primary(),
+                ),
+            ];
+            b.div_box(Some(true), Some(&st), None, info_children)
         }
     };
 
@@ -884,26 +724,27 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             Some(&left_st),
             None,
             vec![
-                label_text_semibold(b, crate::embedded::i18n::tr_manage_ui_elements(), 14.0, TEXT_PRIMARY),
+                label_text_semibold(b, crate::embedded::i18n::tr_manage_ui_elements(), 14.0, text_primary()),
                 label_text(
                     b,
                     crate::embedded::i18n::tr_manage_ui_elements_desc(),
                     12.0,
-                    TEXT_MUTED,
+                    text_muted(),
                 ),
             ],
         );
-        let mut card_children = vec![left];
-        if let Some(arrow) = b.icon("icons/ChevronSmallRight.svg", 22.0, TEXT_MUTED) {
-            card_children.push(arrow);
-        }
+        let mut card_children = Vec::with_capacity(3);
         let mut card_st = Style::row();
         card_st.align = Some(ALIGN_CENTER);
         card_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
         card_st.padding = Some([16.0, 16.0, 16.0, 16.0]);
         card_st.radius = Some(8.0);
-        card_st.background = Some(BG_CARD);
-        card_st.border = Some((1.0, BORDER_SUBTLE));
+        card_st.background = Some(bg_card());
+        card_st.border = Some((1.0, border_subtle()));
+        card_children.push(left);
+        if let Some(arrow) = b.icon("icons/ChevronSmallRight.svg", 22.0, text_muted()) {
+            card_children.push(arrow);
+        }
         card_st.width = Some(Length::Fraction(1.0));
         card_st.pointer = true;
         b.div_box(
@@ -937,15 +778,15 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
         search_st.height = Some(Length::Px(40.0));
         search_st.padding = Some([0.0, 12.0, 0.0, 12.0]);
         search_st.radius = Some(8.0);
-        search_st.background = Some(BG_INPUT);
-        search_st.border = Some((1.0, if search_focused { BG_ACCENT } else { BORDER_SUBTLE }));
+        search_st.background = Some(bg_input());
+        search_st.border = Some((1.0, if search_focused { bg_accent() } else { border_subtle() }));
         search_st.width = Some(Length::Fraction(1.0));
         search_st.pointer = true;
         let search_text = if search_query.is_empty() {
             if search_focused {
-                styled_text(b, SharedString::of("|"), 14.0, TEXT_PRIMARY)
+                styled_text(b, SharedString::of("|"), 14.0, text_primary())
             } else {
-                label_text(b, crate::embedded::i18n::tr_search_plugins(), 14.0, TEXT_MUTED)
+                label_text(b, crate::embedded::i18n::tr_search_plugins(), 14.0, text_muted())
             }
         } else {
             let display = if search_focused {
@@ -953,7 +794,7 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             } else {
                 search_query.clone()
             };
-            styled_text(b, SharedString::from_owned(display), 14.0, TEXT_PRIMARY)
+            styled_text(b, SharedString::from_owned(display), 14.0, text_primary())
         };
         let mut search_children = vec![search_text];
         if !search_query.is_empty() {
@@ -964,7 +805,7 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             clear_st.radius = Some(4.0);
             clear_st.pointer = true;
             let clear_children =
-                b.icon("icons/XSmall.svg", 16.0, TEXT_MUTED).into_iter().collect();
+                b.icon("icons/XSmall.svg", 16.0, text_muted()).into_iter().collect();
             search_children.push(b.div_box(
                 Some(false),
                 Some(&clear_st),
@@ -986,11 +827,11 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
         select_st.height = Some(Length::Px(40.0));
         select_st.padding = Some([0.0, 12.0, 0.0, 12.0]);
         select_st.radius = Some(8.0);
-        select_st.background = Some(BG_INPUT);
-        select_st.border = Some((1.0, if dropdown_open { BG_ACCENT } else { BORDER_SUBTLE }));
+        select_st.background = Some(bg_input());
+        select_st.border = Some((1.0, if dropdown_open { bg_accent() } else { border_subtle() }));
         select_st.width = Some(Length::Fraction(1.0));
         select_st.pointer = true;
-        let mut select_children = vec![label_text(b, filter.label(), 13.5, TEXT_PRIMARY)];
+        let mut select_children = vec![label_text(b, filter.label(), 13.5, text_primary())];
         if let Some(ic) = b.icon(
             if dropdown_open {
                 "icons/ChevronSmallUp.svg"
@@ -998,7 +839,7 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
                 "icons/ChevronSmallDown.svg"
             },
             18.0,
-            TEXT_MUTED,
+            text_muted(),
         ) {
             select_children.push(ic);
         }
@@ -1029,11 +870,11 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
                 item_st.width = Some(Length::Fraction(1.0));
                 item_st.pointer = true;
                 if active {
-                    item_st.background = Some(BG_PILL);
+                    item_st.background = Some(bg_pill());
                 }
-                let mut row_items = vec![label_text(b, opt.label(), 13.0, TEXT_PRIMARY)];
+                let mut row_items = vec![label_text(b, opt.label(), 13.0, text_primary())];
                 if active {
-                    if let Some(ic) = b.icon("icons/CheckmarkSmallBold.svg", 16.0, BG_ACCENT) {
+                    if let Some(ic) = b.icon("icons/CheckmarkSmallBold.svg", 16.0, bg_accent()) {
                         row_items.push(ic);
                     }
                 }
@@ -1049,8 +890,8 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             menu_st.padding = Some([4.0, 4.0, 4.0, 4.0]);
             menu_st.gap = Some(2.0);
             menu_st.radius = Some(8.0);
-            menu_st.background = Some(BG_MODAL);
-            menu_st.border = Some((1.0, BORDER_SUBTLE));
+            menu_st.background = Some(bg_modal());
+            menu_st.border = Some((1.0, border_subtle()));
             menu_st.width = Some(Length::Fraction(1.0));
             if filter_dd_prog < 0.999 {
                 menu_st.clip = true;
@@ -1075,8 +916,8 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
         tags_box_st.height = Some(Length::Px(40.0));
         tags_box_st.padding = Some([0.0, 12.0, 0.0, 12.0]);
         tags_box_st.radius = Some(8.0);
-        tags_box_st.background = Some(BG_INPUT);
-        tags_box_st.border = Some((1.0, if tag_dropdown_open { BG_ACCENT } else { BORDER_SUBTLE }));
+        tags_box_st.background = Some(bg_input());
+        tags_box_st.border = Some((1.0, if tag_dropdown_open { bg_accent() } else { border_subtle() }));
         tags_box_st.width = Some(Length::Fraction(1.0));
         tags_box_st.pointer = true;
         let mut tags_children = vec![label_text(
@@ -1084,9 +925,9 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             tag_filter.label(),
             13.5,
             if tag_filter == PluginTagFilter::All {
-                TEXT_MUTED
+                text_muted()
             } else {
-                TEXT_PRIMARY
+                text_primary()
             },
         )];
         if let Some(ic) = b.icon(
@@ -1096,7 +937,7 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
                 "icons/ChevronSmallDown.svg"
             },
             18.0,
-            TEXT_MUTED,
+            text_muted(),
         ) {
             tags_children.push(ic);
         }
@@ -1128,11 +969,11 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
                 item_st.width = Some(Length::Fraction(1.0));
                 item_st.pointer = true;
                 if active {
-                    item_st.background = Some(BG_PILL);
+                    item_st.background = Some(bg_pill());
                 }
-                let mut row_items = vec![label_text(b, opt.label(), 13.0, TEXT_PRIMARY)];
+                let mut row_items = vec![label_text(b, opt.label(), 13.0, text_primary())];
                 if active {
-                    if let Some(ic) = b.icon("icons/CheckmarkSmallBold.svg", 16.0, BG_ACCENT) {
+                    if let Some(ic) = b.icon("icons/CheckmarkSmallBold.svg", 16.0, bg_accent()) {
                         row_items.push(ic);
                     }
                 }
@@ -1148,8 +989,8 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             menu_st.padding = Some([4.0, 4.0, 4.0, 4.0]);
             menu_st.gap = Some(2.0);
             menu_st.radius = Some(8.0);
-            menu_st.background = Some(BG_MODAL);
-            menu_st.border = Some((1.0, BORDER_SUBTLE));
+            menu_st.background = Some(bg_modal());
+            menu_st.border = Some((1.0, border_subtle()));
             menu_st.width = Some(Length::Fraction(1.0));
             if tag_dd_prog < 0.999 {
                 menu_st.clip = true;
@@ -1174,7 +1015,7 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             b.div_box(Some(false), Some(&ctrl_row_st), None, vec![left_col, right_col]);
 
         let sec_items = vec![
-            label_text_bold(b, crate::embedded::i18n::tr_filters(), 16.0, TEXT_PRIMARY),
+            label_text_bold(b, crate::embedded::i18n::tr_filters(), 16.0, text_primary()),
             search_box,
             ctrl_row,
         ];
@@ -1219,7 +1060,15 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
         .enumerate()
         .map(|(pos, (idx, is_fav, enabled))| {
             if can_collapse && fade_alpha > 0.02 && (pos == 2 || pos == 3) {
-                build_plugin_card_soft_blur(b, plugins[idx].as_ref(), enabled, false, fade_alpha)
+                build_plugin_card_soft_blur(
+                    b,
+                    idx,
+                    plugins[idx].as_ref(),
+                    enabled,
+                    false,
+                    is_fav,
+                    fade_alpha,
+                )
             } else {
                 build_plugin_card(b, idx, plugins[idx].as_ref(), enabled, false, is_fav)
             }
@@ -1246,7 +1095,7 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             b,
             crate::embedded::i18n::tr_page_label(crate::embedded::selection::VencordPage::Plugins.number()),
             16.0,
-            TEXT_PRIMARY,
+            text_primary(),
         ),
     ];
     // Exact scrollable range for the bounded plugin list viewport so the
@@ -1262,22 +1111,38 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
     PLUGINS_EST_MAX_SCROLL_PX.store(est_max_scroll, Ordering::Release);
     PLUGINS_SHOW_SCROLLBAR.store(list_scrolls, Ordering::Release);
 
+    let sb_gutter = if can_collapse || list_scrolls {
+        // Reserve identical right-side gutter whether collapsed or expanded so
+        // plugin cards never jump horizontally when the scrollbar appears.
+        SB_HIT_W + 8.0 + 4.0
+    } else {
+        0.0
+    };
+
     if optional_rows.is_empty() {
         children.push(label_text(
             b,
             crate::embedded::i18n::tr_no_plugins_match(),
             13.5,
-            TEXT_MUTED,
+            text_muted(),
         ));
     } else if can_collapse && expand_prog < 0.999 {
-        let mut grid_col_st = Style::column();
-        grid_col_st.gap = Some(16.0);
-        grid_col_st.width = Some(Length::Fraction(1.0));
-        let grid_col = b.div_box(Some(true), Some(&grid_col_st), None, optional_rows);
-
         let collapsed_h = 248.0_f32;
         let target_h = full_optional_h.min(SB_LIST_HEIGHT);
         let cur_h = collapsed_h + (target_h - collapsed_h) * expand_prog;
+
+        // Only mount rows that can intersect the animating clip box so GPUI
+        // doesn't re-layout all 20+ offscreen plugin rows on every animation frame.
+        let max_vis_rows = (((cur_h + 16.0) / 116.0).ceil() as usize + 1).max(2);
+        let vis_rows: Vec<AnySlot> = optional_rows.into_iter().take(max_vis_rows).collect();
+
+        let mut grid_col_st = Style::column();
+        grid_col_st.gap = Some(16.0);
+        grid_col_st.width = Some(Length::Fraction(1.0));
+        if sb_gutter > 0.0 {
+            grid_col_st.padding = Some([0.0, sb_gutter, 0.0, 0.0]);
+        }
+        let grid_col = b.div_box(Some(true), Some(&grid_col_st), None, vis_rows);
 
         let mut clip_st = Style::column();
         clip_st.width = Some(Length::Fraction(1.0));
@@ -1286,25 +1151,24 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
 
         let mut wrap_items = vec![grid_col];
         if fade_alpha > 0.02 {
-            // High-resolution optical dissolve over the soft-focus 2nd row:
-            // 48 thin bands (2.5px each = 120px) following Perlin's C2 quintic
-            // smootherstep curve straight into BG_SURFACE so there is zero
-            // banding, zero muddy grey haze, and zero sharp cutoff edge.
-            const STEPS: usize = 48;
+            // Smooth optical dissolve over the soft-focus 2nd row (24 thin bands
+            // = 120px) following Perlin's C2 quintic smootherstep straight into
+            // `bg_surface()` for a silky, artifact-free frosted fade.
+            const STEPS: usize = 24;
             let mut band_nodes = Vec::with_capacity(STEPS);
             for i in 0..STEPS {
                 let t = (i as f32 + 0.5) / (STEPS as f32);
                 let smoother = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
                 let base_a = (smoother * 0.995).clamp(0.0, 1.0);
                 let col = Hsla {
-                    h: BG_SURFACE.h,
-                    s: BG_SURFACE.s,
-                    l: BG_SURFACE.l,
+                    h: bg_surface().h,
+                    s: bg_surface().s,
+                    l: bg_surface().l,
                     a: (base_a * fade_alpha).clamp(0.0, 1.0),
                 };
                 let mut bst = Style::default();
                 bst.width = Some(Length::Fraction(1.0));
-                bst.height = Some(Length::Px(2.5));
+                bst.height = Some(Length::Px(5.0));
                 bst.background = Some(col);
                 band_nodes.push(b.div_box(None, Some(&bst), None, Vec::new()));
             }
@@ -1353,7 +1217,7 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             "icons/ChevronSmallDown.svg"
         };
         let mut btn_children = Vec::with_capacity(2);
-        if let Some(ic) = b.icon(arrow_icon, 16.0, TEXT_PRIMARY) {
+        if let Some(ic) = b.icon(arrow_icon, 16.0, text_primary()) {
             btn_children.push(ic);
         }
         let btn_text = if expanded {
@@ -1361,7 +1225,7 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
         } else {
             crate::embedded::i18n::tr_expand_plugins(optional_count)
         };
-        btn_children.push(styled_text(b, SharedString::from_owned(btn_text), 13.0, TEXT_PRIMARY));
+        btn_children.push(styled_text(b, SharedString::from_owned(btn_text), 13.0, text_primary()));
 
         // Modern Discord-native rounded button: neutral elevated surface + hairline border.
         let mut btn_st = Style::row();
@@ -1396,7 +1260,7 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
         let mut line_st = Style::default();
         line_st.grow = Some(1.0);
         line_st.height = Some(Length::Px(1.0));
-        line_st.background = Some(BORDER_SUBTLE);
+        line_st.background = Some(border_subtle());
         let left_line = b.div_box(None, Some(&line_st), None, Vec::new());
         let right_line = b.div_box(None, Some(&line_st), None, Vec::new());
 
@@ -1420,14 +1284,14 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
             b,
             crate::embedded::i18n::tr_required_plugins(),
             16.0,
-            TEXT_PRIMARY,
+            text_primary(),
         ));
         if required_cards.is_empty() {
             children.push(label_text(
                 b,
                 crate::embedded::i18n::tr_no_plugins_match(),
                 13.5,
-                TEXT_MUTED,
+                text_muted(),
             ));
         } else {
             children.extend(build_plugin_grid_rows(b, required_cards));
@@ -1449,8 +1313,8 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
         Some(&tags_left_st),
         None,
         vec![
-            label_text_semibold(b, crate::embedded::i18n::tr_show_plugin_tags(), 14.0, TEXT_PRIMARY),
-            label_text(b, crate::embedded::i18n::tr_show_plugin_tags_desc(), 12.0, TEXT_MUTED),
+            label_text_semibold(b, crate::embedded::i18n::tr_show_plugin_tags(), 14.0, text_primary()),
+            label_text(b, crate::embedded::i18n::tr_show_plugin_tags_desc(), 12.0, text_muted()),
         ],
     );
     let tags_sw = b.switch_only(
@@ -1464,8 +1328,8 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
     tags_card_st.gap = Some(12.0);
     tags_card_st.padding = Some([14.0, 16.0, 14.0, 16.0]);
     tags_card_st.radius = Some(8.0);
-    tags_card_st.background = Some(BG_CARD);
-    tags_card_st.border = Some((1.0, BORDER_SUBTLE));
+    tags_card_st.background = Some(bg_card());
+    tags_card_st.border = Some((1.0, border_subtle()));
     tags_card_st.width = Some(Length::Fraction(1.0));
     children.push(b.div_box(
         Some(false),
@@ -1484,8 +1348,8 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
         Some(&verified_left_st),
         None,
         vec![
-            label_text_semibold(b, crate::embedded::i18n::tr_show_verified_badges(), 14.0, TEXT_PRIMARY),
-            label_text(b, crate::embedded::i18n::tr_show_verified_badges_desc(), 12.0, TEXT_MUTED),
+            label_text_semibold(b, crate::embedded::i18n::tr_show_verified_badges(), 14.0, text_primary()),
+            label_text(b, crate::embedded::i18n::tr_show_verified_badges_desc(), 12.0, text_muted()),
         ],
     );
     let verified_sw = b.switch_only(
@@ -1499,8 +1363,8 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
     verified_card_st.gap = Some(12.0);
     verified_card_st.padding = Some([14.0, 16.0, 14.0, 16.0]);
     verified_card_st.radius = Some(8.0);
-    verified_card_st.background = Some(BG_CARD);
-    verified_card_st.border = Some((1.0, BORDER_SUBTLE));
+    verified_card_st.background = Some(bg_card());
+    verified_card_st.border = Some((1.0, border_subtle()));
     verified_card_st.width = Some(Length::Fraction(1.0));
     children.push(b.div_box(
         Some(false),
@@ -1531,34 +1395,25 @@ pub(super) unsafe fn build_plugins_scrollbar_overlay(b: &Builders) -> AnySlot {
     track_st.width = Some(Length::Px(SB_TRACK_W));
     track_st.height = Some(Length::Px(SB_TRACK_H));
     track_st.radius = Some(9999.0);
-    track_st.background = Some(Hsla {
-        h: 0.63,
-        s: 0.08,
-        l: 0.28,
-        a: 0.42,
-    });
+    track_st.background = Some(border_subtle().with_alpha(0.55));
     let track_x = (SB_HIT_W - SB_TRACK_W) * 0.5;
     track_st.inset = Some([Some(0.0), Some(track_x), None, Some(track_x)]);
     let track = b.div_box(None, Some(&track_st), None, Vec::new());
 
-    // Discord Blurple thumb, thicker than the thin track and mounted as a sibling so it is never clipped.
+    // Accent thumb, thicker than the thin track and mounted as a sibling so it is never clipped.
     let mut thumb_st = Style::default();
     thumb_st.width = Some(Length::Px(SB_THUMB_W));
     thumb_st.height = Some(Length::Px(SB_THUMB_H));
     thumb_st.radius = Some(9999.0);
+    let accent = bg_accent();
     thumb_st.background = Some(if dragging {
-        Hsla { h: 0.65, s: 0.88, l: 0.72, a: 1.0 }
+        accent.with_alpha(0.92)
     } else {
-        BG_ACCENT
+        accent
     });
     thumb_st.border = Some((
         1.0,
-        Hsla {
-            h: 0.65,
-            s: 0.90,
-            l: 0.82,
-            a: if dragging { 0.55 } else { 0.30 },
-        },
+        accent.with_alpha(if dragging { 0.55 } else { 0.30 }),
     ));
     let thumb_x = (SB_HIT_W - SB_THUMB_W) * 0.5;
     thumb_st.inset = Some([Some(thumb_top), Some(thumb_x), None, Some(thumb_x)]);

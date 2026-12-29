@@ -2,9 +2,9 @@
 
 use super::{
     build_icon_only_button, build_owned_button, build_styled_button, current_mcp_scope_input,
-    label_text, styled_text, styled_text_weighted, BG_ACCENT, BG_CARD_ALT, BG_INPUT, BG_PILL,
-    BG_SUCCESS, BG_WARN_BTN, BORDER_SUBTLE, MCP_SCOPE_INPUT_FOCUSED, MCP_SCOPE_TAB, TEXT_MUTED,
-    TEXT_PRIMARY,
+    label_text, styled_text, styled_text_weighted, bg_accent, bg_card_alt, bg_input, bg_pill,
+    bg_success, bg_warn_btn, border_subtle, MCP_SCOPE_INPUT_FOCUSED, MCP_SCOPE_TAB, text_muted,
+    text_primary,
 };
 use super::mcp::{build_mcp_mode_card, build_mcp_section};
 use crate::embedded::gpui::{AnySlot, Builders, SharedString};
@@ -28,7 +28,7 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
                         crate::embedded::i18n::tr_mcp_experimental(),
                         crate::embedded::i18n::tr_mcp_ui_tools_desc(),
                         cfg.mode == McpMode::UiInteraction,
-                        BG_WARN_BTN,
+                        bg_warn_btn(),
                         KEY_MCP_MODE_UI,
                         "pv_mcp_mode_ui",
                     ),
@@ -38,7 +38,7 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
                         crate::embedded::i18n::tr_mcp_recommended(),
                         crate::embedded::i18n::tr_mcp_mode_api_desc(),
                         cfg.mode == McpMode::ApiRequest,
-                        BG_ACCENT,
+                        bg_accent(),
                         KEY_MCP_MODE_API,
                         "pv_mcp_mode_api",
                     ),
@@ -79,25 +79,25 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
             knob_st.wrap = true;
             knob_st.padding = Some([8.0, 10.0, 8.0, 10.0]);
             knob_st.radius = Some(6.0);
-            knob_st.background = Some(BG_CARD_ALT);
+            knob_st.background = Some(bg_card_alt());
             let knobs_row = b.div_box(
                 Some(false),
                 Some(&knob_st),
                 None,
                 vec![
-                    label_text(b, crate::embedded::i18n::tr_mcp_ttl_label(), 12.0, TEXT_MUTED),
+                    label_text(b, crate::embedded::i18n::tr_mcp_ttl_label(), 12.0, text_muted()),
                     build_owned_button(
                         b,
                         crate::embedded::i18n::tr_mcp_seconds_delta(-30),
                         KEY_MCP_TTL_DEC,
                         "pv_mcp_ttl_dec",
-                        BG_PILL,
+                        bg_pill(),
                     ),
                     styled_text_weighted(
                         b,
                         SharedString::from_owned(crate::embedded::i18n::tr_mcp_seconds_value(cfg.clamped_ttl())),
                         13.0,
-                        TEXT_PRIMARY,
+                        text_primary(),
                         Some(WEIGHT_SEMIBOLD),
                     ),
                     build_owned_button(
@@ -105,33 +105,33 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
                         crate::embedded::i18n::tr_mcp_seconds_delta(30),
                         KEY_MCP_TTL_INC,
                         "pv_mcp_ttl_inc",
-                        BG_PILL,
+                        bg_pill(),
                     ),
-                    label_text(b, crate::embedded::i18n::tr_mcp_loopback_port(), 12.0, TEXT_MUTED),
+                    label_text(b, crate::embedded::i18n::tr_mcp_loopback_port(), 12.0, text_muted()),
                     build_icon_only_button(
                         b,
                         "icons/Minus.svg",
                         14.0,
-                        TEXT_PRIMARY,
+                        text_primary(),
                         KEY_MCP_PORT_DEC,
                         "pv_mcp_port_dec",
-                        BG_PILL,
+                        bg_pill(),
                     ),
                     styled_text_weighted(
                         b,
                         SharedString::from_owned(format!("{}", cfg.bind_port)),
                         13.0,
-                        TEXT_PRIMARY,
+                        text_primary(),
                         Some(WEIGHT_SEMIBOLD),
                     ),
                     build_icon_only_button(
                         b,
                         "icons/PlusSmall.svg",
                         14.0,
-                        TEXT_PRIMARY,
+                        text_primary(),
                         KEY_MCP_PORT_INC,
                         "pv_mcp_port_inc",
-                        BG_PILL,
+                        bg_pill(),
                     ),
                 ],
             );
@@ -151,8 +151,8 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
                 st.justify = Some(JUSTIFY_CENTER);
                 st.padding = Some([5.0, 10.0, 5.0, 10.0]);
                 st.radius = Some(6.0);
-                st.background = Some(if active { BG_ACCENT } else { BG_CARD_ALT });
-                st.border = Some((1.0, if active { BG_ACCENT } else { BORDER_SUBTLE }));
+                st.background = Some(if active { bg_accent() } else { bg_card_alt() });
+                st.border = Some((1.0, if active { bg_accent() } else { border_subtle() }));
                 st.pointer = true;
                 b.div_box(
                     Some(false),
@@ -162,7 +162,7 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
                         b,
                         SharedString::from_owned(label),
                         11.5,
-                        if active { TEXT_PRIMARY } else { TEXT_MUTED },
+                        if active { text_primary() } else { text_muted() },
                         Some(if active { WEIGHT_SEMIBOLD } else { 500.0 }),
                     )],
                 )
@@ -223,18 +223,18 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
             scope_inp_st.height = Some(Length::Px(32.0));
             scope_inp_st.padding = Some([0.0, 10.0, 0.0, 10.0]);
             scope_inp_st.radius = Some(6.0);
-            scope_inp_st.background = Some(BG_INPUT);
-            scope_inp_st.border = Some((1.0, if scope_focused { BG_ACCENT } else { BORDER_SUBTLE }));
+            scope_inp_st.background = Some(bg_input());
+            scope_inp_st.border = Some((1.0, if scope_focused { bg_accent() } else { border_subtle() }));
             scope_inp_st.pointer = true;
             let scope_inp_text = if scope_input.is_empty() {
                 if scope_focused {
-                    styled_text(b, SharedString::of("|"), 12.0, TEXT_PRIMARY)
+                    styled_text(b, SharedString::of("|"), 12.0, text_primary())
                 } else {
                     styled_text(
                         b,
                         SharedString::from_owned(crate::embedded::i18n::tr_mcp_scope_input_hint(active_label)),
                         11.5,
-                        TEXT_MUTED,
+                        text_muted(),
                     )
                 }
             } else {
@@ -246,7 +246,7 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
                         scope_input.clone()
                     }),
                     12.0,
-                    TEXT_PRIMARY,
+                    text_primary(),
                 )
             };
             let scope_inp_box = b.div_box(
@@ -265,13 +265,13 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
                 None,
                 vec![
                     scope_inp_box,
-                    build_styled_button(b, crate::embedded::i18n::tr_add(), KEY_MCP_SCOPE_ADD, "pv_mcp_sc_add", BG_SUCCESS),
+                    build_styled_button(b, crate::embedded::i18n::tr_add(), KEY_MCP_SCOPE_ADD, "pv_mcp_sc_add", bg_success()),
                     build_styled_button(
                         b,
                         crate::embedded::i18n::tr_clear(),
                         KEY_MCP_SCOPE_CLEAR_LIST,
                         "pv_mcp_sc_clr",
-                        BG_CARD_ALT,
+                        bg_card_alt(),
                     ),
                 ],
             );
@@ -284,7 +284,7 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
                     b,
                     SharedString::from_owned(crate::embedded::i18n::tr_mcp_scope_empty_hint(active_label)),
                     11.5,
-                    TEXT_MUTED,
+                    text_muted(),
                 )
             } else {
                 let mut pills: Vec<AnySlot> = Vec::with_capacity(active_list.len());
@@ -294,12 +294,12 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
                     pill_st.gap = Some(6.0);
                     pill_st.padding = Some([4.0, 8.0, 4.0, 8.0]);
                     pill_st.radius = Some(6.0);
-                    pill_st.background = Some(BG_CARD_ALT);
-                    pill_st.border = Some((1.0, BORDER_SUBTLE));
+                    pill_st.background = Some(bg_card_alt());
+                    pill_st.border = Some((1.0, border_subtle()));
                     let mut x_st = Style::row();
                     x_st.pointer = true;
                     x_st.padding = Some([0.0, 3.0, 0.0, 3.0]);
-                    let x_children = b.icon("icons/XSmall.svg", 12.0, TEXT_MUTED).into_iter().collect();
+                    let x_children = b.icon("icons/XSmall.svg", 12.0, text_muted()).into_iter().collect();
                     let x_btn = b.div_box(
                         Some(false),
                         Some(&x_st),
@@ -310,7 +310,7 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
                         Some(false),
                         Some(&pill_st),
                         None,
-                        vec![styled_text(b, SharedString::from_owned(id.clone()), 11.5, TEXT_PRIMARY), x_btn],
+                        vec![styled_text(b, SharedString::from_owned(id.clone()), 11.5, text_primary()), x_btn],
                     ));
                 }
                 b.div_box(Some(false), Some(&pills_st), None, pills)
@@ -334,14 +334,14 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
             src_link_st.gap = Some(4.0);
             src_link_st.pointer = true;
             let mut src_link_children: Vec<AnySlot> = Vec::with_capacity(2);
-            if let Some(ic) = b.icon("platforms/img_account_sync_github_white.svg", 12.0, TEXT_MUTED) {
+            if let Some(ic) = b.icon("platforms/img_account_sync_github_white.svg", 12.0, text_muted()) {
                 src_link_children.push(ic);
             }
             src_link_children.push(styled_text(
                 b,
                 SharedString::of("Nickyangtpe/discord-user-mcp"),
                 11.0,
-                TEXT_MUTED,
+                text_muted(),
             ));
             let src_link = b.div_box(
                 Some(false),
@@ -358,7 +358,7 @@ pub(super) unsafe fn build_overview_tab(b: &Builders, cfg: &McpConfig) -> AnySlo
                 Some(&src_footer_st),
                 None,
                 vec![
-                    label_text(b, crate::embedded::i18n::tr_mcp_api_source_label(), 11.0, TEXT_MUTED),
+                    label_text(b, crate::embedded::i18n::tr_mcp_api_source_label(), 11.0, text_muted()),
                     src_link,
                 ],
             );

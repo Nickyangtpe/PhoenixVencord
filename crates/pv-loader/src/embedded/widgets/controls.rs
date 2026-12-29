@@ -3,7 +3,7 @@
 use super::super::gpui::{AnySlot, Builders, SharedString};
 use super::super::style::{Hsla, Length, Style, ALIGN_CENTER, JUSTIFY_CENTER, JUSTIFY_SPACE_BETWEEN};
 use super::text::text_styled;
-use super::tokens::*;
+use super::tokens::{current_palette, text_on_bg, WEIGHT_MEDIUM, WEIGHT_SEMIBOLD};
 
 /// Custom-drawn `16×16` GPUI checkbox supporting checked, indeterminate,
 /// and unchecked states without relying on Discord's native Switch animation cache.
@@ -13,6 +13,7 @@ pub unsafe fn checkbox(
     indeterminate: bool,
     click: Option<(u64, &'static str)>,
 ) -> AnySlot {
+    let p = current_palette();
     let mut box_st = Style::row();
     box_st.width = Some(Length::Px(16.0));
     box_st.height = Some(Length::Px(16.0));
@@ -25,21 +26,21 @@ pub unsafe fn checkbox(
         box_st.pointer = true;
     }
     if checked {
-        box_st.background = Some(BG_ACCENT);
-        box_st.border = Some((1.5, BG_ACCENT));
+        box_st.background = Some(p.bg_accent);
+        box_st.border = Some((1.5, p.bg_accent));
     } else if indeterminate {
-        box_st.background = Some(BG_WARN_BTN);
-        box_st.border = Some((1.5, BORDER_WARN));
+        box_st.background = Some(p.bg_warn_btn);
+        box_st.border = Some((1.5, p.border_warn));
     } else {
-        box_st.background = Some(BG_INPUT);
-        box_st.border = Some((1.5, BORDER_SUBTLE));
+        box_st.background = Some(p.bg_input);
+        box_st.border = Some((1.5, p.border_subtle));
     }
     let mark = if checked {
-        b.icon("icons/CheckmarkSmallBold.svg", 12.0, TEXT_PRIMARY)
+        b.icon("icons/CheckmarkSmallBold.svg", 12.0, p.text_on_accent)
             .into_iter()
             .collect()
     } else if indeterminate {
-        b.icon("icons/Minus.svg", 12.0, TEXT_PRIMARY)
+        b.icon("icons/Minus.svg", 12.0, p.text_on_accent)
             .into_iter()
             .collect()
     } else {
@@ -56,17 +57,27 @@ pub unsafe fn button(
     elem_id: &'static str,
     bg: Hsla,
 ) -> AnySlot {
+    let p = current_palette();
     let mut st = Style::row();
     st.align = Some(ALIGN_CENTER);
     st.justify = Some(JUSTIFY_CENTER);
     st.padding = Some([7.0, 14.0, 7.0, 14.0]);
     st.radius = Some(6.0);
     st.background = Some(bg);
-    if bg == BG_PILL || bg == BG_CARD_ALT {
-        st.border = Some((1.0, BORDER_SUBTLE));
+    if bg == p.bg_pill || bg == p.bg_card_alt {
+        st.border = Some((1.0, p.border_subtle));
     }
     st.pointer = true;
-    let txt = text_styled(b, label, 12.5, TEXT_PRIMARY, Some(WEIGHT_MEDIUM));
+    let fg = if bg == p.bg_pill || bg == p.bg_card_alt || bg == p.bg_input || bg == p.bg_card {
+        if (p.is_light && bg.l > 0.55) || (!p.is_light && bg.l <= 0.55) {
+            p.text_primary
+        } else {
+            text_on_bg(bg)
+        }
+    } else {
+        text_on_bg(bg)
+    };
+    let txt = text_styled(b, label, 12.5, fg, Some(WEIGHT_MEDIUM));
     b.div_box(Some(false), Some(&st), Some((key, elem_id)), vec![txt])
 }
 
@@ -79,6 +90,7 @@ pub unsafe fn icon_button(
     elem_id: &'static str,
     bg: Hsla,
 ) -> AnySlot {
+    let p = current_palette();
     let mut st = Style::row();
     st.align = Some(ALIGN_CENTER);
     st.justify = Some(JUSTIFY_CENTER);
@@ -86,19 +98,28 @@ pub unsafe fn icon_button(
     st.padding = Some([7.0, 12.0, 7.0, 12.0]);
     st.radius = Some(6.0);
     st.background = Some(bg);
-    if bg == BG_PILL || bg == BG_CARD_ALT {
-        st.border = Some((1.0, BORDER_SUBTLE));
+    if bg == p.bg_pill || bg == p.bg_card_alt {
+        st.border = Some((1.0, p.border_subtle));
     }
     st.pointer = true;
+    let fg = if bg == p.bg_pill || bg == p.bg_card_alt || bg == p.bg_input || bg == p.bg_card {
+        if (p.is_light && bg.l > 0.55) || (!p.is_light && bg.l <= 0.55) {
+            p.text_primary
+        } else {
+            text_on_bg(bg)
+        }
+    } else {
+        text_on_bg(bg)
+    };
     let mut children = Vec::with_capacity(2);
-    if let Some(ic) = b.icon(icon_path, 14.0, TEXT_PRIMARY) {
+    if let Some(ic) = b.icon(icon_path, 14.0, fg) {
         children.push(ic);
     }
     children.push(text_styled(
         b,
         SharedString::of(label),
         12.5,
-        TEXT_PRIMARY,
+        fg,
         Some(WEIGHT_MEDIUM),
     ));
     b.div_box(Some(false), Some(&st), Some((key, elem_id)), children)
@@ -114,14 +135,15 @@ pub unsafe fn icon_only_button(
     elem_id: &'static str,
     bg: Hsla,
 ) -> AnySlot {
+    let p = current_palette();
     let mut st = Style::row();
     st.align = Some(ALIGN_CENTER);
     st.justify = Some(JUSTIFY_CENTER);
     st.padding = Some([6.0, 8.0, 6.0, 8.0]);
     st.radius = Some(6.0);
     st.background = Some(bg);
-    if bg == BG_PILL || bg == BG_CARD_ALT {
-        st.border = Some((1.0, BORDER_SUBTLE));
+    if bg == p.bg_pill || bg == p.bg_card_alt {
+        st.border = Some((1.0, p.border_subtle));
     }
     st.pointer = true;
     let children = match b.icon(icon_path, size, icon_color) {
@@ -140,14 +162,23 @@ pub unsafe fn preset_pill(
     key: u64,
     elem_id: &'static str,
 ) -> AnySlot {
+    let p = current_palette();
     let mut st = Style::row();
     st.align = Some(ALIGN_CENTER);
     st.justify = Some(JUSTIFY_CENTER);
     st.padding = Some([6.0, 12.0, 6.0, 12.0]);
     st.radius = Some(6.0);
-    st.background = Some(if active && !disabled { BG_ACCENT } else { BG_PILL });
-    st.border = Some((1.0, if active && !disabled { BG_ACCENT } else { BORDER_SUBTLE }));
+    let is_on = active && !disabled;
+    st.background = Some(if is_on { p.bg_accent } else { p.bg_pill });
+    st.border = Some((1.0, if is_on { p.bg_accent } else { p.border_subtle }));
     st.pointer = !disabled;
+    let fg = if disabled {
+        p.text_muted
+    } else if is_on {
+        p.text_on_accent
+    } else {
+        p.text_primary
+    };
     b.div_box(
         Some(false),
         Some(&st),
@@ -156,7 +187,7 @@ pub unsafe fn preset_pill(
             b,
             SharedString::from_owned(label),
             12.0,
-            if disabled { TEXT_MUTED } else { TEXT_PRIMARY },
+            fg,
             Some(if active { WEIGHT_SEMIBOLD } else { WEIGHT_MEDIUM }),
         )],
     )
@@ -171,28 +202,29 @@ pub unsafe fn option_row(
     key: u64,
     elem_id: &'static str,
 ) -> AnySlot {
+    let p = current_palette();
     let mut row_st = Style::row();
     row_st.align = Some(ALIGN_CENTER);
     row_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
     row_st.padding = Some([10.0, 14.0, 10.0, 14.0]);
     row_st.radius = Some(6.0);
-    row_st.background = Some(if selected { BG_CARD_ALT } else { BG_INPUT });
+    row_st.background = Some(if selected { p.bg_card_alt } else { p.bg_input });
     row_st.border = Some((
         1.0,
         if selected && !disabled {
-            BG_ACCENT
+            p.bg_accent
         } else {
-            BORDER_SUBTLE
+            p.border_subtle
         },
     ));
     row_st.pointer = !disabled;
 
     let fg = if disabled {
-        TEXT_MUTED
+        p.text_muted
     } else if selected {
-        TEXT_PRIMARY
+        p.text_primary
     } else {
-        TEXT_MUTED
+        p.text_muted
     };
 
     let mut children = vec![text_styled(
@@ -206,7 +238,7 @@ pub unsafe fn option_row(
         if let Some(ic) = b.icon(
             "icons/CheckmarkSmallBold.svg",
             15.0,
-            if disabled { TEXT_MUTED } else { BG_ACCENT },
+            if disabled { p.text_muted } else { p.bg_accent },
         ) {
             children.push(ic);
         }
@@ -230,12 +262,13 @@ pub struct SegmentedTab {
 
 /// Segmented control bar (used in subview headers such as MessageLogger & Notifications).
 pub unsafe fn segmented_tabs(b: &Builders, tabs: &[SegmentedTab]) -> AnySlot {
+    let p = current_palette();
     let mut seg_st = Style::row();
     seg_st.gap = Some(4.0);
     seg_st.padding = Some([3.0, 3.0, 3.0, 3.0]);
     seg_st.radius = Some(8.0);
-    seg_st.background = Some(BG_INPUT);
-    seg_st.border = Some((1.0, BORDER_SUBTLE));
+    seg_st.background = Some(p.bg_input);
+    seg_st.border = Some((1.0, p.border_subtle));
 
     let items = tabs
         .iter()
@@ -246,9 +279,9 @@ pub unsafe fn segmented_tabs(b: &Builders, tabs: &[SegmentedTab]) -> AnySlot {
             st.gap = Some(6.0);
             st.padding = Some([6.0, 12.0, 6.0, 12.0]);
             st.radius = Some(6.0);
-            st.background = Some(if tab.active { BG_ACCENT } else { BG_INPUT });
+            st.background = Some(if tab.active { p.bg_accent } else { p.bg_input });
             st.pointer = true;
-            let fg = if tab.active { TEXT_PRIMARY } else { TEXT_MUTED };
+            let fg = if tab.active { p.text_on_accent } else { p.text_muted };
             let mut children = Vec::with_capacity(2);
             if let Some(ic) = b.icon(tab.icon_path, 14.0, fg) {
                 children.push(ic);

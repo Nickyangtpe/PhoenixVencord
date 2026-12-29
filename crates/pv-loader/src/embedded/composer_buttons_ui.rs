@@ -16,7 +16,7 @@ use super::keys::{KEY_COMPOSER_SILENT_MESSAGE_TOGGLE, KEY_COMPOSER_SILENT_TYPING
 use super::memory::is_readable;
 use super::style::{Hsla, Length, Style, ALIGN_CENTER, JUSTIFY_CENTER};
 use super::widgets::controls::icon_only_button;
-use super::widgets::tokens::{BG_ACCENT, BG_CARD_ALT, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY};
+use super::widgets::tokens::{bg_accent, bg_card_alt, border_subtle, text_muted, text_primary};
 use crate::{build, detour};
 use pv_core::{pv_log, LogCategory, LogLevel};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -218,9 +218,9 @@ unsafe extern "C" fn composer_send_slot_detour(
 
     if show_typing {
         let (bg, icon_color) = if typing_active {
-            (BG_ACCENT, TEXT_PRIMARY)
+            (bg_accent(), text_primary())
         } else {
-            (BG_CARD_ALT, TEXT_MUTED)
+            (bg_card_alt(), text_muted())
         };
         children.push(icon_only_button(
             &b,
@@ -235,25 +235,15 @@ unsafe extern "C" fn composer_send_slot_detour(
 
     if show_silent_msg {
         let (prog, pulse) = silent_msg_anim_step(silent_msg_active);
-        let bg = lerp_hsla(BG_CARD_ALT, BG_ACCENT, prog);
-        let icon_color = lerp_hsla(TEXT_MUTED, TEXT_PRIMARY, prog);
+        let bg = lerp_hsla(bg_card_alt(), bg_accent(), prog);
+        let icon_color = lerp_hsla(text_muted(), text_primary(), prog);
         let icon_size = 16.0 + 3.0 * pulse;
         let border_col = if pulse > 0.01 {
-            Hsla {
-                h: 0.65,
-                s: 0.90,
-                l: 0.74,
-                a: 0.85 * pulse,
-            }
+            bg_accent().with_alpha(0.85 * pulse)
         } else if silent_msg_active {
-            Hsla {
-                h: 0.65,
-                s: 0.90,
-                l: 0.74,
-                a: 0.45,
-            }
+            bg_accent().with_alpha(0.45)
         } else {
-            BORDER_SUBTLE
+            border_subtle()
         };
         let mut st = Style::row();
         st.align = Some(ALIGN_CENTER);

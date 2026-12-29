@@ -6,7 +6,8 @@
 //! hot-reloaded by `pv-loader`.
 
 use crate::{
-    host_state, mark_theme_dirty, plugin_chain, refresh_theme_overlay_from_host, save_config_to_env,
+    apply_theme_now, host_state, mark_theme_dirty, plugin_chain, refresh_theme_overlay_from_host,
+    save_config_to_env,
 };
 use pv_core::SettingValue;
 use std::ffi::c_void;
@@ -454,6 +455,52 @@ unsafe fn browse_css_file(owner: Hwnd) {
     }
 }
 
+/// Opens a native Win32 file picker for background images or videos.
+pub(crate) unsafe fn pick_media_file_dialog() -> Option<std::path::PathBuf> {
+    let mut file_buf = vec![0u16; 4096];
+    let filter: Vec<u16> =
+        "Media Files (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.mp4;*.webm;*.mov;*.mkv)\0*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.mp4;*.webm;*.mov;*.mkv\0Images (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif)\0*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif\0Videos (*.mp4;*.webm;*.mov;*.mkv;*.avi;*.wmv;*.m4v)\0*.mp4;*.webm;*.mov;*.mkv;*.avi;*.wmv;*.m4v\0All Files (*.*)\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+    let title = wide("Select Background Image or Video");
+    let mut ofn = OpenFileNameW {
+        l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+        hwnd_owner: std::ptr::null_mut(),
+        h_instance: GetModuleHandleW(std::ptr::null()),
+        lpstr_filter: filter.as_ptr(),
+        lpstr_custom_filter: std::ptr::null_mut(),
+        n_max_cust_filter: 0,
+        n_filter_index: 1,
+        lpstr_file: file_buf.as_mut_ptr(),
+        n_max_file: file_buf.len() as u32,
+        lpstr_file_title: std::ptr::null_mut(),
+        n_max_file_title: 0,
+        lpstr_initial_dir: std::ptr::null(),
+        lpstr_title: title.as_ptr(),
+        flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        n_file_offset: 0,
+        n_file_extension: 0,
+        lpstr_def_ext: std::ptr::null(),
+        l_cust_data: 0,
+        lpfn_hook: std::ptr::null_mut(),
+        lp_template_name: std::ptr::null(),
+        pv_reserved: std::ptr::null_mut(),
+        dw_reserved: 0,
+        flags_ex: 0,
+    };
+    if GetOpenFileNameW(&mut ofn) != 0 {
+        let end = file_buf
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(file_buf.len());
+        let path = String::from_utf16_lossy(&file_buf[..end]);
+        if !path.is_empty() {
+            return Some(std::path::PathBuf::from(path));
+        }
+    }
+    None
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: Hwnd,
     msg: u32,
@@ -797,9 +844,11 @@ unsafe extern "system" fn wnd_proc(
                 save_config_to_env();
                 refresh_theme_overlay_from_host();
                 mark_theme_dirty();
+                let _ = apply_theme_now();
+                crate::embedded::gpui::notify_redraw();
                 set_text(
                     STATUS_HWND,
-                    &format!("Saved. Plugin settings updated: {settings_count}. Theme applies on next sync."),
+                    &format!("Saved. Plugin settings updated: {settings_count}. Theme synced."),
                 );
             }
             0

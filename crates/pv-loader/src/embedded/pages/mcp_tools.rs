@@ -2,9 +2,9 @@
 
 use super::{
     build_badge, build_checkbox, build_styled_button, styled_text, styled_text_weighted,
-    BG_ACCENT, BG_CARD, BG_CARD_ALT, BG_DANGER, BG_INPUT, BG_PILL, BG_SUCCESS, BG_WARN_BTN,
-    BORDER_SUBTLE, BORDER_WARN, MCP_API_GROUP_EXPANDED, MCP_EXPANDED_CATS,
-    MCP_UI_EXPANDED_SUBCATS, MCP_UI_GROUP_EXPANDED, TEXT_MUTED, TEXT_PRIMARY,
+    bg_accent, bg_card, bg_card_alt, bg_danger, bg_input, bg_pill, bg_success, bg_warn_btn,
+    border_subtle, border_warn, MCP_API_GROUP_EXPANDED, MCP_EXPANDED_CATS,
+    MCP_UI_EXPANDED_SUBCATS, MCP_UI_GROUP_EXPANDED, text_muted, text_primary,
 };
 use super::mcp::{build_mcp_github_button, build_mcp_section};
 use crate::embedded::gpui::{AnySlot, Builders, SharedString};
@@ -41,35 +41,35 @@ pub(super) unsafe fn build_tools_tab(
                         crate::embedded::i18n::tr_enable_all(),
                         KEY_MCP_TOOLS_ENABLE_ALL,
                         "pv_mcp_tl_en_all",
-                        BG_SUCCESS,
+                        bg_success(),
                     ),
                     build_styled_button(
                         b,
                         crate::embedded::i18n::tr_disable_all(),
                         KEY_MCP_TOOLS_DISABLE_ALL,
                         "pv_mcp_tl_dis_all",
-                        BG_DANGER,
+                        bg_danger(),
                     ),
                     build_styled_button(
                         b,
                         crate::embedded::i18n::tr_reset_to_defaults(),
                         KEY_MCP_TOOLS_RESET_DEFAULTS,
                         "pv_mcp_tl_reset",
-                        BG_WARN_BTN,
+                        bg_warn_btn(),
                     ),
                     build_styled_button(
                         b,
                         crate::embedded::i18n::tr_expand_all(),
                         KEY_MCP_TOOLS_EXPAND_ALL,
                         "pv_mcp_tl_exp_all",
-                        BG_CARD_ALT,
+                        bg_card_alt(),
                     ),
                     build_styled_button(
                         b,
                         crate::embedded::i18n::tr_collapse_all(),
                         KEY_MCP_TOOLS_COLLAPSE_ALL,
                         "pv_mcp_tl_col_all",
-                        BG_CARD_ALT,
+                        bg_card_alt(),
                     ),
                 ],
             );
@@ -121,18 +121,18 @@ pub(super) unsafe fn build_tools_tab(
                             if ui_expanded { "▾" } else { "▸" },
                         )),
                         13.5,
-                        TEXT_PRIMARY,
+                        text_primary(),
                         Some(WEIGHT_SEMIBOLD),
                     ),
                     build_badge(
                         b,
                         format!("{ui_enabled}/{ui_total}"),
                         if ui_enabled == 0 {
-                            BG_PILL
+                            bg_pill()
                         } else if ui_all_on {
-                            BG_ACCENT
+                            bg_accent()
                         } else {
-                            BG_WARN_BTN
+                            bg_warn_btn()
                         },
                     ),
                 ],
@@ -192,18 +192,18 @@ pub(super) unsafe fn build_tools_tab(
                                     crate::embedded::i18n::tr_mcp_ui_subcat(sub_name)
                                 )),
                                 12.5,
-                                TEXT_PRIMARY,
+                                text_primary(),
                                 Some(WEIGHT_SEMIBOLD),
                             ),
                             build_badge(
                                 b,
                                 format!("{sub_enabled}/{sub_total}"),
                                 if sub_enabled == 0 {
-                                    BG_PILL
+                                    bg_pill()
                                 } else if sub_all_on {
-                                    BG_ACCENT
+                                    bg_accent()
                                 } else {
-                                    BG_WARN_BTN
+                                    bg_warn_btn()
                                 },
                             ),
                         ],
@@ -249,14 +249,14 @@ pub(super) unsafe fn build_tools_tab(
                                     &tool.display_title(),
                                 )),
                                 12.0,
-                                if is_on { TEXT_PRIMARY } else { TEXT_MUTED },
+                                if is_on { text_primary() } else { text_muted() },
                                 Some(500.0),
                             )];
                             if tool.risk != "read" {
                                 title_items.push(build_badge(
                                     b,
                                     crate::embedded::i18n::tr_mcp_risk_badge(&tool.risk).to_string(),
-                                    BG_PILL,
+                                    bg_pill(),
                                 ));
                             }
                             let title_row = b.div_box(
@@ -269,7 +269,7 @@ pub(super) unsafe fn build_tools_tab(
                                 b,
                                 SharedString::from_owned(tool.name.clone()),
                                 10.0,
-                                TEXT_MUTED,
+                                text_muted(),
                             );
                             let text_col = b.div_box(
                                 Some(true),
@@ -287,8 +287,8 @@ pub(super) unsafe fn build_tools_tab(
                             cell_st.gap = Some(8.0);
                             cell_st.padding = Some([6.0, 8.0, 6.0, 8.0]);
                             cell_st.radius = Some(6.0);
-                            cell_st.background = Some(BG_INPUT);
-                            cell_st.border = Some((1.0, BORDER_SUBTLE));
+                            cell_st.background = Some(bg_input());
+                            cell_st.border = Some((1.0, border_subtle()));
                             cell_st.pointer = true;
                             tool_cells.push(b.div_box(
                                 Some(false),
@@ -305,16 +305,16 @@ pub(super) unsafe fn build_tools_tab(
                     }
                     let mut sub_card_st = Style::column();
                     sub_card_st.radius = Some(6.0);
-                    sub_card_st.background = Some(BG_CARD);
-                    sub_card_st.border = Some((1.0, BORDER_SUBTLE));
+                    sub_card_st.background = Some(bg_card());
+                    sub_card_st.border = Some((1.0, border_subtle()));
                     sub_cards.push(b.div_box(Some(true), Some(&sub_card_st), None, sub_children));
                 }
                 ui_card_children.push(b.div_box(Some(true), Some(&sub_wrap_st), None, sub_cards));
             }
             let mut ui_card_st = Style::column();
             ui_card_st.radius = Some(8.0);
-            ui_card_st.background = Some(BG_CARD_ALT);
-            ui_card_st.border = Some((1.0, BORDER_WARN));
+            ui_card_st.background = Some(bg_card_alt());
+            ui_card_st.border = Some((1.0, border_warn()));
             let ui_card = b.div_box(Some(true), Some(&ui_card_st), None, ui_card_children);
 
             let mut cat_cards: Vec<AnySlot> = Vec::new();
@@ -348,18 +348,18 @@ pub(super) unsafe fn build_tools_tab(
                             b,
                             SharedString::from_owned(cat_label),
                             13.0,
-                            TEXT_PRIMARY,
+                            text_primary(),
                             Some(WEIGHT_SEMIBOLD),
                         ),
                         build_badge(
                             b,
                             format!("{cat_enabled}/{cat_total}"),
                             if cat_enabled == 0 {
-                                BG_PILL
+                                bg_pill()
                             } else if all_on {
-                                BG_ACCENT
+                                bg_accent()
                             } else {
-                                BG_WARN_BTN
+                                bg_warn_btn()
                             },
                         ),
                     ],
@@ -415,17 +415,17 @@ pub(super) unsafe fn build_tools_tab(
                             b,
                             SharedString::from_owned(title_text),
                             12.0,
-                            if is_on { TEXT_PRIMARY } else { TEXT_MUTED },
+                            if is_on { text_primary() } else { text_muted() },
                             Some(500.0),
                         )];
                         if mcp::ui_backend::is_supported_ui_tool(&tool.name) || tool.local {
-                            title_items.push(build_badge(b, "UI".to_string(), BG_ACCENT));
+                            title_items.push(build_badge(b, "UI".to_string(), bg_accent()));
                         }
                         if tool.risk != "read" {
                             title_items.push(build_badge(
                                 b,
                                 crate::embedded::i18n::tr_mcp_risk_badge(&tool.risk).to_string(),
-                                BG_PILL,
+                                bg_pill(),
                             ));
                         }
                         let title_row = b.div_box(
@@ -438,7 +438,7 @@ pub(super) unsafe fn build_tools_tab(
                             b,
                             SharedString::from_owned(id_text),
                             10.0,
-                            TEXT_MUTED,
+                            text_muted(),
                         );
                         let text_col = b.div_box(
                             Some(true),
@@ -457,8 +457,8 @@ pub(super) unsafe fn build_tools_tab(
                         cell_st.gap = Some(8.0);
                         cell_st.padding = Some([6.0, 8.0, 6.0, 8.0]);
                         cell_st.radius = Some(6.0);
-                        cell_st.background = Some(BG_INPUT);
-                        cell_st.border = Some((1.0, BORDER_SUBTLE));
+                        cell_st.background = Some(bg_input());
+                        cell_st.border = Some((1.0, border_subtle()));
                         cell_st.pointer = true;
                         tool_cells.push(b.div_box(
                             Some(false),
@@ -478,8 +478,8 @@ pub(super) unsafe fn build_tools_tab(
 
                 let mut cat_card_st = Style::column();
                 cat_card_st.radius = Some(8.0);
-                cat_card_st.background = Some(BG_CARD_ALT);
-                cat_card_st.border = Some((1.0, BORDER_SUBTLE));
+                cat_card_st.background = Some(bg_card_alt());
+                cat_card_st.border = Some((1.0, border_subtle()));
                 cat_cards.push(b.div_box(Some(true), Some(&cat_card_st), None, card_children));
             }
 
@@ -501,18 +501,18 @@ pub(super) unsafe fn build_tools_tab(
                             if api_expanded { "▾" } else { "▸" },
                         )),
                         13.5,
-                        TEXT_PRIMARY,
+                        text_primary(),
                         Some(WEIGHT_SEMIBOLD),
                     ),
                     build_badge(
                         b,
                         format!("{enabled_tools}/{total_tools}"),
                         if enabled_tools == 0 {
-                            BG_PILL
+                            bg_pill()
                         } else if api_all_on {
-                            BG_ACCENT
+                            bg_accent()
                         } else {
-                            BG_WARN_BTN
+                            bg_warn_btn()
                         },
                     ),
                 ],
@@ -558,8 +558,8 @@ pub(super) unsafe fn build_tools_tab(
             }
             let mut api_card_st = Style::column();
             api_card_st.radius = Some(8.0);
-            api_card_st.background = Some(BG_CARD_ALT);
-            api_card_st.border = Some((1.0, BORDER_SUBTLE));
+            api_card_st.background = Some(bg_card_alt());
+            api_card_st.border = Some((1.0, border_subtle()));
             let api_card = b.div_box(Some(true), Some(&api_card_st), None, api_card_children);
 
             let mut col_st = Style::column();

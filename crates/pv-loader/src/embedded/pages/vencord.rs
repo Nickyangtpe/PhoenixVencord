@@ -10,8 +10,8 @@ use pv_core::SettingValue;
 
 use super::{
     build_divider, build_icon_button, build_styled_button, label_text, label_text_semibold,
-    styled_text, BG_ACCENT, BG_CARD_ALT, BG_INPUT, BG_MODAL, BG_PILL, BG_SPECIAL, BORDER_SPECIAL,
-    BORDER_SUBTLE, LANG_DROPDOWN_OPEN, TEXT_MUTED, TEXT_ON_SPECIAL, TEXT_PRIMARY,
+    styled_text, bg_accent, bg_card_alt, bg_input, bg_modal, bg_pill, bg_special, border_special,
+    border_subtle, LANG_DROPDOWN_OPEN, text_muted, text_on_special, text_primary,
 };
 
 pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
@@ -38,7 +38,7 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
                     _ => None,
                 })
                 .unwrap_or(true);
-            let css = h.config.theme.css_file.is_some() || h.config.theme.css.is_some();
+            let css = h.config.theme.css.is_some();
             (da, bt, css)
         })
         .unwrap_or((true, true, false));
@@ -50,9 +50,9 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
             st.align = Some(ALIGN_CENTER);
             st.padding = Some([6.0, 14.0, 6.0, 14.0]);
             st.radius = Some(6.0);
-            st.background = Some(TEXT_PRIMARY);
+            st.background = Some(text_primary());
             st.pointer = true;
-            let txt = label_text(b, crate::embedded::i18n::tr_donate_info(), 12.0, TEXT_ON_SPECIAL);
+            let txt = label_text(b, crate::embedded::i18n::tr_donate_info(), 12.0, text_on_special());
             b.div_box(Some(false), Some(&st), Some((KEY_DONATE_INFO, "pv_btn_donate")), vec![txt])
         };
         let mut btn_row = Style::row();
@@ -63,19 +63,19 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
         card_st.gap = Some(8.0);
         card_st.padding = Some([18.0, 20.0, 18.0, 20.0]);
         card_st.radius = Some(8.0);
-        card_st.background = Some(BG_SPECIAL);
-        card_st.border = Some((1.0, BORDER_SPECIAL));
+        card_st.background = Some(bg_special());
+        card_st.border = Some((1.0, border_special()));
         b.div_box(
             Some(true),
             Some(&card_st),
             None,
             vec![
-                label_text_semibold(b, crate::embedded::i18n::tr_support_project(), 15.5, TEXT_ON_SPECIAL),
+                label_text_semibold(b, crate::embedded::i18n::tr_support_project(), 15.5, text_on_special()),
                 label_text(
                     b,
                     crate::embedded::i18n::tr_support_project_desc(),
                     13.0,
-                    TEXT_ON_SPECIAL,
+                    text_on_special(),
                 ),
                 btn_wrap,
             ],
@@ -92,20 +92,20 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
             Some(&grid_st),
             None,
             vec![
-                build_styled_button(b, crate::embedded::i18n::tr_notif_log(), KEY_QUICK_LOG, "pv_qa_log", BG_PILL),
+                build_styled_button(b, crate::embedded::i18n::tr_notif_log(), KEY_QUICK_LOG, "pv_qa_log", bg_pill()),
                 build_styled_button(
                     b,
                     crate::embedded::i18n::tr_edit_quickcss(),
                     KEY_EDIT_QUICKCSS,
                     "pv_qa_quickcss",
-                    BG_PILL,
+                    bg_pill(),
                 ),
                 build_styled_button(
                     b,
                     crate::embedded::i18n::tr_open_settings_folder(),
                     KEY_OPEN_SETTINGS_DIR,
                     "pv_qa_folder",
-                    BG_PILL,
+                    bg_pill(),
                 ),
                 build_icon_button(
                     b,
@@ -113,7 +113,7 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
                     crate::embedded::i18n::tr_view_source_code(),
                     KEY_OPEN_SOURCE,
                     "pv_qa_source",
-                    BG_PILL,
+                    bg_pill(),
                 ),
             ],
         );
@@ -121,8 +121,8 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
         let mut bar_st = Style::column();
         bar_st.padding = Some([12.0, 14.0, 12.0, 14.0]);
         bar_st.radius = Some(8.0);
-        bar_st.background = Some(BG_CARD_ALT);
-        bar_st.border = Some((1.0, BORDER_SUBTLE));
+        bar_st.background = Some(bg_card_alt());
+        bar_st.border = Some((1.0, border_subtle()));
         let bar = b.div_box(Some(true), Some(&bar_st), None, vec![grid]);
 
         let mut sec_st = Style::column();
@@ -131,7 +131,7 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
             Some(true),
             Some(&sec_st),
             None,
-            vec![label_text_semibold(b, crate::embedded::i18n::tr_quick_actions(), 14.5, TEXT_PRIMARY), bar],
+            vec![label_text_semibold(b, crate::embedded::i18n::tr_quick_actions(), 14.5, text_primary()), bar],
         )
     };
 
@@ -139,7 +139,7 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
         b,
         SharedString::of(concat!("PhoenixVencord · ", env!("PV_BUILD_LABEL"))),
         11.0,
-        TEXT_MUTED,
+        text_muted(),
     );
 
     // Settings switches section (flat directly on surface, matching upstream Vencord).
@@ -171,8 +171,8 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
         row_st.gap = Some(12.0);
         row_st.padding = Some([12.0, 14.0, 12.0, 14.0]);
         row_st.radius = Some(8.0);
-        row_st.background = Some(BG_CARD_ALT);
-        row_st.border = Some((1.0, BORDER_SUBTLE));
+        row_st.background = Some(bg_card_alt());
+        row_st.border = Some((1.0, border_subtle()));
         let mut left_col = Style::column();
         left_col.gap = Some(2.0);
         left_col.grow = Some(1.0);
@@ -181,8 +181,8 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
             Some(&left_col),
             None,
             vec![
-                label_text_semibold(b, crate::embedded::i18n::tr_language_title(), 13.5, TEXT_PRIMARY),
-                label_text(b, crate::embedded::i18n::tr_language_desc(), 12.0, TEXT_MUTED),
+                label_text_semibold(b, crate::embedded::i18n::tr_language_title(), 13.5, text_primary()),
+                label_text(b, crate::embedded::i18n::tr_language_desc(), 12.0, text_muted()),
             ],
         );
         let lang_dropdown_open = LANG_DROPDOWN_OPEN.load(Ordering::Acquire);
@@ -209,15 +209,15 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
         select_st.height = Some(Length::Px(36.0));
         select_st.padding = Some([0.0, 12.0, 0.0, 12.0]);
         select_st.radius = Some(8.0);
-        select_st.background = Some(BG_INPUT);
-        select_st.border = Some((1.0, if lang_dropdown_open { BG_ACCENT } else { BORDER_SUBTLE }));
+        select_st.background = Some(bg_input());
+        select_st.border = Some((1.0, if lang_dropdown_open { bg_accent() } else { border_subtle() }));
         select_st.min_width = Some(Length::Px(190.0));
         select_st.pointer = true;
         let mut select_children = vec![styled_text(
             b,
             SharedString::from_owned(lang_btn_label),
             13.0,
-            TEXT_PRIMARY,
+            text_primary(),
         )];
         if let Some(ic) = b.icon(
             if lang_dropdown_open {
@@ -226,7 +226,7 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
                 "icons/ChevronSmallDown.svg"
             },
             16.0,
-            TEXT_MUTED,
+            text_muted(),
         ) {
             select_children.push(ic);
         }
@@ -239,7 +239,7 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
         let lang_row = b.div_box(Some(false), Some(&row_st), None, vec![left_info, lang_select]);
 
         let mut sec_children = vec![
-            label_text_semibold(b, crate::embedded::i18n::tr_settings_heading(), 14.5, TEXT_PRIMARY),
+            label_text_semibold(b, crate::embedded::i18n::tr_settings_heading(), 14.5, text_primary()),
             lang_row,
         ];
         if lang_dropdown_open {
@@ -260,11 +260,11 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
                 item_st.width = Some(Length::Fraction(1.0));
                 item_st.pointer = true;
                 if active {
-                    item_st.background = Some(BG_PILL);
+                    item_st.background = Some(bg_pill());
                 }
-                let mut row_items = vec![styled_text(b, label, 12.5, TEXT_PRIMARY)];
+                let mut row_items = vec![styled_text(b, label, 12.5, text_primary())];
                 if active {
-                    if let Some(ic) = b.icon("icons/CheckmarkSmallBold.svg", 15.0, BG_ACCENT) {
+                    if let Some(ic) = b.icon("icons/CheckmarkSmallBold.svg", 15.0, bg_accent()) {
                         row_items.push(ic);
                     }
                 }
@@ -306,8 +306,8 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
             menu_st.padding = Some([4.0, 4.0, 4.0, 4.0]);
             menu_st.gap = Some(2.0);
             menu_st.radius = Some(8.0);
-            menu_st.background = Some(BG_MODAL);
-            menu_st.border = Some((1.0, BORDER_SUBTLE));
+            menu_st.background = Some(bg_modal());
+            menu_st.border = Some((1.0, border_subtle()));
             menu_st.width = Some(Length::Fraction(1.0));
             sec_children.push(b.div_box(Some(true), Some(&menu_st), None, menu_items));
         }
@@ -333,7 +333,7 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
                     crate::embedded::i18n::tr_notif_settings(),
                     KEY_NOTIF_SETTINGS,
                     "pv_notif_settings",
-                    BG_ACCENT,
+                    bg_accent(),
                 ),
                 build_icon_button(
                     b,
@@ -341,7 +341,7 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
                     crate::embedded::i18n::tr_notif_log(),
                     KEY_QUICK_LOG,
                     "pv_notif_log",
-                    BG_PILL,
+                    bg_pill(),
                 ),
             ],
         );
@@ -353,12 +353,12 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
             Some(&sec_st),
             None,
             vec![
-                label_text(b, crate::embedded::i18n::tr_notifications(), 14.0, TEXT_PRIMARY),
+                label_text(b, crate::embedded::i18n::tr_notifications(), 14.0, text_primary()),
                 label_text(
                     b,
                     crate::embedded::i18n::tr_notif_section_desc(),
                     12.0,
-                    TEXT_MUTED,
+                    text_muted(),
                 ),
                 btns,
             ],

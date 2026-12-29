@@ -12,8 +12,8 @@ use pv_core::{NotificationEntry, NotificationKind, NotificationsConfig};
 use super::{
     build_badge, build_divider, build_icon_button, build_icon_only_button,
     current_notif_log_filter, label_text, label_text_semibold, styled_text,
-    styled_text_weighted, NotifLogFilter, BG_ACCENT, BG_CARD, BG_CARD_ALT, BG_DANGER,
-    BG_PILL, BG_SUCCESS, BG_WARN_BTN, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
+    styled_text_weighted, NotifLogFilter, bg_accent, bg_card, bg_card_alt, bg_danger,
+    bg_pill, bg_success, bg_warn_btn, border_subtle, text_muted, text_primary,
 };
 
 pub(super) const TIMEOUT_PRESETS_MS: [u64; 5] = [0, 2500, 5000, 10_000, 20_000];
@@ -123,19 +123,19 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
         card_st.gap = Some(10.0);
         card_st.padding = Some([16.0, 18.0, 16.0, 18.0]);
         card_st.radius = Some(8.0);
-        card_st.background = Some(BG_CARD);
-        card_st.border = Some((1.0, BORDER_SUBTLE));
+        card_st.background = Some(bg_card());
+        card_st.border = Some((1.0, border_subtle()));
         b.div_box(
             Some(true),
             Some(&card_st),
             None,
             vec![
-                label_text_semibold(b, crate::embedded::i18n::tr_notif_style(), 15.0, TEXT_PRIMARY),
+                label_text_semibold(b, crate::embedded::i18n::tr_notif_style(), 15.0, text_primary()),
                 label_text(
                     b,
                     crate::embedded::i18n::tr_notif_style_desc(),
                     12.5,
-                    TEXT_MUTED,
+                    text_muted(),
                 ),
                 opts,
             ],
@@ -183,15 +183,15 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
         card_st.gap = Some(10.0);
         card_st.padding = Some([16.0, 18.0, 16.0, 18.0]);
         card_st.radius = Some(8.0);
-        card_st.background = Some(BG_CARD);
-        card_st.border = Some((1.0, BORDER_SUBTLE));
+        card_st.background = Some(bg_card());
+        card_st.border = Some((1.0, border_subtle()));
         b.div_box(
             Some(true),
             Some(&card_st),
             None,
             vec![
-                label_text_semibold(b, crate::embedded::i18n::tr_notif_position(), 15.0, TEXT_PRIMARY),
-                label_text(b, desc, 12.5, TEXT_MUTED),
+                label_text_semibold(b, crate::embedded::i18n::tr_notif_position(), 15.0, text_primary()),
+                label_text(b, desc, 12.5, text_muted()),
                 pos_row,
             ],
         )
@@ -216,26 +216,26 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
                     b,
                     "icons/Minus.svg",
                     14.0,
-                    TEXT_PRIMARY,
+                    text_primary(),
                     KEY_NOTIF_TIMEOUT_DEC,
                     "pv_notif_timeout_dec",
-                    BG_PILL,
+                    bg_pill(),
                 ),
                 styled_text_weighted(
                     b,
                     SharedString::from_owned(timeout_text),
                     13.5,
-                    TEXT_PRIMARY,
+                    text_primary(),
                     Some(WEIGHT_SEMIBOLD),
                 ),
                 build_icon_only_button(
                     b,
                     "icons/PlusSmall.svg",
                     14.0,
-                    TEXT_PRIMARY,
+                    text_primary(),
                     KEY_NOTIF_TIMEOUT_INC,
                     "pv_notif_timeout_inc",
-                    BG_PILL,
+                    bg_pill(),
                 ),
             ],
         );
@@ -271,7 +271,7 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
             Some(&hdr_st),
             None,
             vec![
-                label_text_semibold(b, crate::embedded::i18n::tr_notif_timeout(), 15.0, TEXT_PRIMARY),
+                label_text_semibold(b, crate::embedded::i18n::tr_notif_timeout(), 15.0, text_primary()),
                 stepper,
             ],
         );
@@ -280,8 +280,8 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
         card_st.gap = Some(10.0);
         card_st.padding = Some([16.0, 18.0, 16.0, 18.0]);
         card_st.radius = Some(8.0);
-        card_st.background = Some(BG_CARD);
-        card_st.border = Some((1.0, BORDER_SUBTLE));
+        card_st.background = Some(bg_card());
+        card_st.border = Some((1.0, border_subtle()));
         b.div_box(
             Some(true),
             Some(&card_st),
@@ -292,7 +292,7 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
                     b,
                     crate::embedded::i18n::tr_notif_dismiss_desc(),
                     12.5,
-                    TEXT_MUTED,
+                    text_muted(),
                 ),
                 preset_row,
             ],
@@ -320,26 +320,26 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
                     b,
                     "icons/Minus.svg",
                     14.0,
-                    TEXT_PRIMARY,
+                    text_primary(),
                     KEY_NOTIF_LIMIT_DEC,
                     "pv_notif_limit_dec",
-                    BG_PILL,
+                    bg_pill(),
                 ),
                 styled_text_weighted(
                     b,
                     SharedString::from_owned(limit_text),
                     13.5,
-                    TEXT_PRIMARY,
+                    text_primary(),
                     Some(WEIGHT_SEMIBOLD),
                 ),
                 build_icon_only_button(
                     b,
                     "icons/PlusSmall.svg",
                     14.0,
-                    TEXT_PRIMARY,
+                    text_primary(),
                     KEY_NOTIF_LIMIT_INC,
                     "pv_notif_limit_inc",
-                    BG_PILL,
+                    bg_pill(),
                 ),
             ],
         );
@@ -373,7 +373,7 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
             Some(&hdr_st),
             None,
             vec![
-                label_text_semibold(b, crate::embedded::i18n::tr_notif_log_limit(), 15.0, TEXT_PRIMARY),
+                label_text_semibold(b, crate::embedded::i18n::tr_notif_log_limit(), 15.0, text_primary()),
                 stepper,
             ],
         );
@@ -382,8 +382,8 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
         card_st.gap = Some(10.0);
         card_st.padding = Some([16.0, 18.0, 16.0, 18.0]);
         card_st.radius = Some(8.0);
-        card_st.background = Some(BG_CARD);
-        card_st.border = Some((1.0, BORDER_SUBTLE));
+        card_st.background = Some(bg_card());
+        card_st.border = Some((1.0, border_subtle()));
         b.div_box(
             Some(true),
             Some(&card_st),
@@ -394,7 +394,7 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
                     b,
                     crate::embedded::i18n::tr_notif_limit_desc(),
                     12.5,
-                    TEXT_MUTED,
+                    text_muted(),
                 ),
                 preset_row,
             ],
@@ -416,7 +416,7 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
                 crate::embedded::i18n::tr_send_test_notif(),
                 KEY_NOTIF_TEST_SEND,
                 "pv_notif_test_send",
-                BG_ACCENT,
+                bg_accent(),
             ),
             build_icon_button(
                 b,
@@ -424,7 +424,7 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
                 crate::embedded::i18n::tr_open_notif_log(),
                 KEY_NOTIF_VIEW_TAB_LOG,
                 "pv_notif_open_log",
-                BG_PILL,
+                bg_pill(),
             ),
         ],
     );
@@ -454,10 +454,10 @@ unsafe fn build_notification_card(
     slot_idx: usize,
 ) -> AnySlot {
     let (icon_path, tint): (&'static str, Hsla) = match entry.kind {
-        NotificationKind::Success => ("icons/CheckmarkSmallBold.svg", BG_SUCCESS),
-        NotificationKind::Warning => ("icons/Warning.svg", BG_WARN_BTN),
-        NotificationKind::Error => ("icons/Warning.svg", BG_DANGER),
-        NotificationKind::Info => ("icons/CircleInformation.svg", BG_ACCENT),
+        NotificationKind::Success => ("icons/CheckmarkSmallBold.svg", bg_success()),
+        NotificationKind::Warning => ("icons/Warning.svg", bg_warn_btn()),
+        NotificationKind::Error => ("icons/Warning.svg", bg_danger()),
+        NotificationKind::Info => ("icons/CircleInformation.svg", bg_accent()),
     };
 
     let mut left_hdr_st = Style::row();
@@ -473,10 +473,10 @@ unsafe fn build_notification_card(
         b,
         SharedString::from_owned(entry.title.clone()),
         14.0,
-        TEXT_PRIMARY,
+        text_primary(),
         Some(WEIGHT_SEMIBOLD),
     ));
-    left_items.push(build_badge(b, entry.source.clone(), BG_PILL));
+    left_items.push(build_badge(b, entry.source.clone(), bg_pill()));
     let left_hdr = b.div_box(Some(false), Some(&left_hdr_st), None, left_items);
 
     let mut right_hdr_st = Style::row();
@@ -487,17 +487,17 @@ unsafe fn build_notification_card(
         b,
         SharedString::from_owned(entry.timestamp.clone()),
         11.5,
-        TEXT_MUTED,
+        text_muted(),
     )];
     if slot_idx < 100 {
         right_items.push(build_icon_only_button(
             b,
             "icons/Trash.svg",
             14.0,
-            TEXT_MUTED,
+            text_muted(),
             KEY_NOTIF_LOG_DELETE_BASE + slot_idx as u64,
             "pv_notif_del_one",
-            BG_PILL,
+            bg_pill(),
         ));
     }
     let right_hdr = b.div_box(Some(false), Some(&right_hdr_st), None, right_items);
@@ -513,8 +513,8 @@ unsafe fn build_notification_card(
     card_st.gap = Some(8.0);
     card_st.padding = Some([14.0, 16.0, 14.0, 16.0]);
     card_st.radius = Some(8.0);
-    card_st.background = Some(BG_CARD);
-    card_st.border = Some((1.0, BORDER_SUBTLE));
+    card_st.background = Some(bg_card());
+    card_st.border = Some((1.0, border_subtle()));
     b.div_box(
         Some(true),
         Some(&card_st),
@@ -525,7 +525,7 @@ unsafe fn build_notification_card(
                 b,
                 SharedString::from_owned(entry.body.clone()),
                 13.0,
-                TEXT_PRIMARY,
+                text_primary(),
             ),
         ],
     )
@@ -567,8 +567,8 @@ pub(super) unsafe fn build_notif_log_view(b: &Builders) -> AnySlot {
         st.justify = Some(JUSTIFY_CENTER);
         st.padding = Some([6.0, 12.0, 6.0, 12.0]);
         st.radius = Some(6.0);
-        st.background = Some(if active { BG_ACCENT } else { BG_PILL });
-        st.border = Some((1.0, if active { BG_ACCENT } else { BORDER_SUBTLE }));
+        st.background = Some(if active { bg_accent() } else { bg_pill() });
+        st.border = Some((1.0, if active { bg_accent() } else { border_subtle() }));
         st.pointer = true;
         b.div_box(
             Some(false),
@@ -578,7 +578,7 @@ pub(super) unsafe fn build_notif_log_view(b: &Builders) -> AnySlot {
                 b,
                 SharedString::from_owned(label),
                 12.0,
-                TEXT_PRIMARY,
+                text_primary(),
                 Some(if active { WEIGHT_SEMIBOLD } else { WEIGHT_MEDIUM }),
             )],
         )
@@ -630,7 +630,7 @@ pub(super) unsafe fn build_notif_log_view(b: &Builders) -> AnySlot {
                 crate::embedded::i18n::tr_notif_test(),
                 KEY_NOTIF_TEST_SEND,
                 "pv_notif_log_test",
-                BG_PILL,
+                bg_pill(),
             ),
             build_icon_button(
                 b,
@@ -638,7 +638,7 @@ pub(super) unsafe fn build_notif_log_view(b: &Builders) -> AnySlot {
                 crate::embedded::i18n::tr_clear_all(),
                 KEY_NOTIF_LOG_CLEAR_ALL,
                 "pv_notif_log_clear",
-                BG_DANGER,
+                bg_danger(),
             ),
         ],
     );
@@ -648,8 +648,8 @@ pub(super) unsafe fn build_notif_log_view(b: &Builders) -> AnySlot {
     toolbar_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
     toolbar_st.padding = Some([12.0, 14.0, 12.0, 14.0]);
     toolbar_st.radius = Some(8.0);
-    toolbar_st.background = Some(BG_CARD_ALT);
-    toolbar_st.border = Some((1.0, BORDER_SUBTLE));
+    toolbar_st.background = Some(bg_card_alt());
+    toolbar_st.border = Some((1.0, border_subtle()));
     let toolbar = b.div_box(
         Some(false),
         Some(&toolbar_st),
@@ -664,10 +664,10 @@ pub(super) unsafe fn build_notif_log_view(b: &Builders) -> AnySlot {
         empty_st.gap = Some(10.0);
         empty_st.padding = Some([40.0, 24.0, 40.0, 24.0]);
         empty_st.radius = Some(8.0);
-        empty_st.background = Some(BG_CARD);
-        empty_st.border = Some((1.0, BORDER_SUBTLE));
+        empty_st.background = Some(bg_card());
+        empty_st.border = Some((1.0, border_subtle()));
         let mut empty_children = Vec::new();
-        if let Some(ic) = b.icon("icons/BellSlash.svg", 32.0, TEXT_MUTED) {
+        if let Some(ic) = b.icon("icons/BellSlash.svg", 32.0, text_muted()) {
             empty_children.push(ic);
         }
         empty_children.push(label_text_semibold(
@@ -678,13 +678,13 @@ pub(super) unsafe fn build_notif_log_view(b: &Builders) -> AnySlot {
                 crate::embedded::i18n::tr_no_notifications_yet()
             },
             15.0,
-            TEXT_PRIMARY,
+            text_primary(),
         ));
         empty_children.push(label_text(
             b,
             crate::embedded::i18n::tr_notif_empty_desc(log_limit == 0),
             13.0,
-            TEXT_MUTED,
+            text_muted(),
         ));
         empty_children.push(build_icon_button(
             b,
@@ -704,7 +704,7 @@ pub(super) unsafe fn build_notif_log_view(b: &Builders) -> AnySlot {
                 KEY_NOTIF_TEST_SEND
             },
             "pv_notif_empty_act",
-            BG_ACCENT,
+            bg_accent(),
         ));
         b.div_box(Some(true), Some(&empty_st), None, empty_children)
     } else {

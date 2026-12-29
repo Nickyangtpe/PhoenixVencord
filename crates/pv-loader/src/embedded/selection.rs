@@ -32,16 +32,20 @@ pub enum VencordPage {
     PatchHelper = 7,
     Mcp = 8,
     Logging = 9,
+    ThemeStudio = 11,
+    ThemeQuickCss = 12,
 }
 
 impl VencordPage {
     /// Preferred display ordering for Vencord Settings pages.
-    pub const ALL: [VencordPage; 9] = [
+    pub const ALL: [VencordPage; 11] = [
         VencordPage::Vencord,
         VencordPage::Plugins,
         VencordPage::Mcp,
         VencordPage::Logging,
         VencordPage::Themes,
+        VencordPage::ThemeStudio,
+        VencordPage::ThemeQuickCss,
         VencordPage::Updater,
         VencordPage::Cloud,
         VencordPage::Backup,
@@ -63,6 +67,8 @@ impl VencordPage {
             7 => Some(VencordPage::PatchHelper),
             8 => Some(VencordPage::Mcp),
             9 => Some(VencordPage::Logging),
+            11 => Some(VencordPage::ThemeStudio),
+            12 => Some(VencordPage::ThemeQuickCss),
             _ => None,
         }
     }
@@ -78,6 +84,8 @@ impl VencordPage {
             VencordPage::Mcp => "vencord_mcp",
             VencordPage::Logging => "vencord_logging",
             VencordPage::Themes => "vencord_themes",
+            VencordPage::ThemeStudio => "vencord_theme_studio",
+            VencordPage::ThemeQuickCss => "vencord_theme_quickcss",
             VencordPage::Updater => "vencord_updater",
             VencordPage::Cloud => "vencord_cloud",
             VencordPage::Backup => "vencord_backup",
@@ -103,6 +111,8 @@ impl VencordPage {
             VencordPage::Mcp => &[19, 16, CARRIER],
             VencordPage::Logging => &[14, 8, 22, 16, CARRIER],
             VencordPage::Themes => &[11],
+            VencordPage::ThemeStudio => &[11, 21, 16],
+            VencordPage::ThemeQuickCss => &[16, 11],
             VencordPage::Updater => &[1],
             VencordPage::Cloud => &[3],
             VencordPage::Backup => &[2],

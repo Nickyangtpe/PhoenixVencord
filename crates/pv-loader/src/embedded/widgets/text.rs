@@ -2,7 +2,7 @@
 
 use super::super::gpui::{AnySlot, Builders, SharedString};
 use super::super::style::{Hsla, Length, Style, ALIGN_CENTER};
-use super::tokens::*;
+use super::tokens::{current_palette, text_on_bg, WEIGHT_BOLD, WEIGHT_SEMIBOLD};
 
 /// Renders a single line of text with explicit font size, color, and optional weight.
 pub unsafe fn text_styled(
@@ -43,7 +43,7 @@ pub unsafe fn badge(b: &Builders, text: String, bg: Hsla) -> AnySlot {
     st.padding = Some([4.0, 10.0, 4.0, 10.0]);
     st.radius = Some(10.0);
     st.background = Some(bg);
-    let txt = text_styled(b, SharedString::from_owned(text), 12.0, TEXT_PRIMARY, None);
+    let txt = text_styled(b, SharedString::from_owned(text), 12.0, text_on_bg(bg), None);
     b.div_box(Some(false), Some(&st), None, vec![txt])
 }
 
@@ -70,9 +70,10 @@ pub unsafe fn status_tag(b: &Builders, text: &'static str, bg: Hsla, fg: Hsla) -
 
 /// Full-width 1px subtle horizontal divider.
 pub unsafe fn divider(b: &Builders) -> AnySlot {
+    let p = current_palette();
     let mut st = Style::default();
     st.width = Some(Length::Fraction(1.0));
     st.height = Some(Length::Px(1.0));
-    st.background = Some(BORDER_SUBTLE);
+    st.background = Some(p.border_subtle);
     b.div_box(None, Some(&st), None, Vec::new())
 }

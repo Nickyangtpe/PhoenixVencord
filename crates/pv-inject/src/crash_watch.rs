@@ -628,6 +628,23 @@ fn write_minidump(state: &WatcherState, h_process: Handle, tid: u32, code: u32) 
     }
 }
 
+/// Returns `true` when an `EXIT_PROCESS_DEBUG_EVENT` exit code represents an
+/// unexpected crash that bypassed second-chance SEH handling (for example,
+/// Rust panic exit `0x65` / `0x66` or a fatal NTSTATUS code).
+pub(super) fn is_abnormal_exit_code(code: u32) -> bool {
+    match code {
+        0 => false,
+        // STATUS_CONTROL_C_EXIT (Ctrl+C / console closed) and 0xFFFFFFFF (-1 from
+        // `TerminateProcess` / `Stop-Process -Force` / Task Manager kill).
+        0xC000_013A | 0xFFFF_FFFF => false,
+        // Rust panic (`exit(101)`) and double-panic / abort (`exit(102)`)
+        0x0000_0065 | 0x0000_0066 => true,
+        // Any other NTSTATUS error/warning exit code (0x8000_0000..=0xFFFF_FFFE)
+        c if c >= 0x8000_0000 => true,
+        _ => false,
+    }
+}
+
 pub(super) fn run_crash_watcher(pid: u32, log_path: Option<PathBuf>) -> i32 {
     if pid == 0 {
         return 2;
@@ -681,6 +698,8 @@ pub(super) fn run_crash_watcher(pid: u32, log_path: Option<PathBuf>) -> i32 {
         modules: Vec::new(),
         symbols_enabled: sym_ok != 0,
     };
+    let mut saw_second_chance = false;
+    let mut last_first_chance: Option<String> = None;
     let mut event = DebugEvent::default();
     loop {
         if unsafe { WaitForDebugEvent(&mut event, 250) } == 0 {
@@ -712,8 +731,10 @@ pub(super) fn run_crash_watcher(pid: u32, log_path: Option<PathBuf>) -> i32 {
                             &log_path,
                             &format!("[crash-watch] first-chance {line}"),
                         );
+                        last_first_chance = Some(line);
                     }
                 } else {
+                    saw_second_chance = true;
                     let line = capture_exception_snapshot(
                         &state,
                         h_process,
@@ -758,7 +779,30 @@ pub(super) fn run_crash_watcher(pid: u32, log_path: Option<PathBuf>) -> i32 {
                     &log_path,
                     &format!("[crash-watch] exited pid={pid} exit_code={exit_code:#010x}"),
                 );
+                let abnormal = !saw_second_chance && is_abnormal_exit_code(exit_code);
+                if abnormal {
+                    log_watch_line(
+                        &log_path,
+                        &format!(
+                            "[crash-watch] abnormal exit captured pid={pid} exit_code={exit_code:#010x}"
+                        ),
+                    );
+                    if dump_enabled {
+                        write_minidump(&state, h_process, event.thread_id, exit_code);
+                    }
+                }
                 unsafe { ContinueDebugEvent(event.process_id, event.thread_id, status) };
+                if abnormal {
+                    let snapshot = match last_first_chance.as_deref() {
+                        Some(prev) => format!(
+                            "exit_code={exit_code:#010x} (no second-chance SEH)\r\nlast-first-chance: {prev}"
+                        ),
+                        None => format!(
+                            "exit_code={exit_code:#010x} (abnormal exit / Rust panic without second-chance SEH)"
+                        ),
+                    };
+                    show_crash_dialog(&state, &snapshot, exit_code);
+                }
                 break;
             }
             RIP_EVENT => {

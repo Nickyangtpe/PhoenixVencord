@@ -1,8 +1,8 @@
 //! MCP Audit & Catalog sub-tab builder.
 
 use super::{
-    build_styled_button, compact_json, label_text, styled_text, BG_CARD_ALT, BG_INPUT,
-    BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
+    build_styled_button, compact_json, label_text, styled_text, bg_card_alt, bg_input,
+    border_subtle, text_muted, text_primary,
 };
 use super::mcp::build_mcp_section;
 use crate::embedded::gpui::{AnySlot, Builders, SharedString};
@@ -19,7 +19,7 @@ pub(super) unsafe fn build_audit_tab(
 ) -> AnySlot {
             let mut log_rows: Vec<AnySlot> = Vec::new();
             if audit_rows.is_empty() {
-                log_rows.push(label_text(b, crate::embedded::i18n::tr_mcp_no_audit_entries(), 12.0, TEXT_MUTED));
+                log_rows.push(label_text(b, crate::embedded::i18n::tr_mcp_no_audit_entries(), 12.0, text_muted()));
             } else {
                 for row in audit_rows.iter().rev() {
                     let ts = row.get("ts").and_then(Value::as_str).unwrap_or("");
@@ -38,7 +38,7 @@ pub(super) unsafe fn build_audit_tab(
                             compact_json(&rest, 110)
                         )),
                         11.0,
-                        TEXT_PRIMARY,
+                        text_primary(),
                     ));
                 }
             }
@@ -46,8 +46,8 @@ pub(super) unsafe fn build_audit_tab(
             log_box_st.gap = Some(4.0);
             log_box_st.padding = Some([10.0, 12.0, 10.0, 12.0]);
             log_box_st.radius = Some(6.0);
-            log_box_st.background = Some(BG_INPUT);
-            log_box_st.border = Some((1.0, BORDER_SUBTLE));
+            log_box_st.background = Some(bg_input());
+            log_box_st.border = Some((1.0, border_subtle()));
             let log_box = b.div_box(Some(true), Some(&log_box_st), None, log_rows);
             let audit_card = build_mcp_section(
                 b,
@@ -60,7 +60,7 @@ pub(super) unsafe fn build_audit_tab(
                         crate::embedded::i18n::tr_clear(),
                         KEY_MCP_CLEAR_AUDIT,
                         "pv_mcp_clr_aud",
-                        BG_CARD_ALT,
+                        bg_card_alt(),
                     ),
                 ],
             );
@@ -73,9 +73,9 @@ pub(super) unsafe fn build_audit_tab(
                 st.align = Some(ALIGN_CENTER);
                 st.padding = Some([4.0, 10.0, 4.0, 10.0]);
                 st.radius = Some(6.0);
-                st.background = Some(BG_INPUT);
-                st.border = Some((1.0, BORDER_SUBTLE));
-                let txt = styled_text(b, SharedString::from_owned(label), 12.0, TEXT_PRIMARY);
+                st.background = Some(bg_input());
+                st.border = Some((1.0, border_subtle()));
+                let txt = styled_text(b, SharedString::from_owned(label), 12.0, text_primary());
                 b.div_box(Some(false), Some(&st), None, vec![txt])
             };
             let risk_pills = b.div_box(
@@ -119,13 +119,13 @@ pub(super) unsafe fn build_audit_tab(
                             reg_status["unsupported"].as_u64().unwrap_or(0) as usize,
                         )),
                         12.0,
-                        TEXT_PRIMARY,
+                        text_primary(),
                     ),
                     styled_text(
                         b,
                         SharedString::from_owned(crate::embedded::i18n::tr_mcp_top_categories(&top_cats)),
                         11.0,
-                        TEXT_MUTED,
+                        text_muted(),
                     ),
                 ],
             );

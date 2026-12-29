@@ -141,6 +141,69 @@ pub struct SwitchRowBuf(pub [u8; MAX_SWITCH_ROW_LEN]);
 #[repr(C, align(16))]
 struct SvgSlot([u8; 0x1000]);
 
+#[repr(C, align(16))]
+struct ImgSlot([u8; 0x580]);
+
+/// Matches GPUI `ImageSource` (32 bytes at `Img + 0x4f8` on 2.0.102170):
+/// - tag `0`: `Resource::Uri(SharedUri)` (`SharedString` at `+8`)
+/// - tag `1`: `Resource::Path(Arc<Path>)` (fat ptr `(arc_inner_ptr, len)` at `+8`)
+/// - tag `2`: `Resource::Embedded(SharedString)` (`SharedString` at `+8`)
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ImageSource {
+    pub tag: u64,
+    pub s: SharedString,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ImagePathSource {
+    pub tag: u64,
+    pub ptr: *const u8,
+    pub len: usize,
+    pub pad: u64,
+}
+
+/// Interns a path string inside a leaked `ArcInner<str>` (`strong = 1 << 60`,
+/// `weak = 1`) matching Rust/MSVC `Arc<Path>` layout (`sub_14971F060` / `sub_14BA538C0`).
+///
+/// Strictly bounded to `MAX_INTERNED_PATHS` entries so transient paths (e.g.
+/// video frames) can never cause an unbounded allocation leak.
+fn intern_arc_path(path: &str) -> (*const u8, usize) {
+    const MAX_INTERNED_PATHS: usize = 64;
+    static CACHE: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+    static WARNED_CAP: AtomicBool = AtomicBool::new(false);
+    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = map.lock() {
+        if let Some(&ptr) = guard.get(path) {
+            return (ptr as *const u8, path.len());
+        }
+        if guard.len() >= MAX_INTERNED_PATHS {
+            if !WARNED_CAP.swap(true, Ordering::AcqRel) {
+                crate::abi_log(format!(
+                    "[img] intern_arc_path cap ({MAX_INTERNED_PATHS}) reached; refusing unbounded leak for {path}"
+                ));
+            }
+            return (std::ptr::null(), 0);
+        }
+        let bytes = path.as_bytes();
+        let total = (16 + bytes.len() + 7) & !7;
+        let layout = std::alloc::Layout::from_size_align(total, 8)
+            .expect("valid Arc<Path> layout");
+        let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
+        if !ptr.is_null() {
+            unsafe {
+                (ptr as *mut usize).write(1usize << 60);
+                (ptr.add(8) as *mut usize).write(1);
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.add(16), bytes.len());
+            }
+            guard.insert(path.to_owned(), ptr as usize);
+            return (ptr as *const u8, bytes.len());
+        }
+    }
+    (std::ptr::null(), 0)
+}
+
 /// Verifies that `addr` holds a valid 32-byte `AnyElement` (`[arena, data, vtable, 0]`).
 pub fn holds_element(addr: usize) -> bool {
     let Some(w0) = read_word(addr) else {
@@ -168,6 +231,8 @@ pub struct Builders {
     pub into_any: Two,
     pub push_child: Two,
     pub element_style: OneRet,
+    pub render_effects_mut: Option<OneRet>,
+    pub backdrop_blur_into_any: Option<Two>,
     pub element_group: OneRet,
     pub element_text: Two,
     pub svg_new: Two,
@@ -175,6 +240,9 @@ pub struct Builders {
     pub svg_into_any: Two,
     pub svg_size: usize,
     pub svg_style_box: usize,
+    pub img_new: Option<Two>,
+    pub img_into_any: Option<Two>,
+    pub img_style_offset: usize,
     pub switch_new: SwitchNewFn,
     pub switch_label: SwitchSetFn,
     pub switch_desc: SwitchSetFn,
@@ -194,6 +262,10 @@ impl Builders {
             into_any: std::mem::transmute(base + prof.rva_into_any),
             push_child: std::mem::transmute(base + prof.rva_push_child),
             element_style: std::mem::transmute(base + prof.rva_element_style),
+            render_effects_mut: (prof.rva_render_effects_mut != 0)
+                .then(|| std::mem::transmute(base + prof.rva_render_effects_mut)),
+            backdrop_blur_into_any: (prof.rva_backdrop_blur_into_any != 0)
+                .then(|| std::mem::transmute(base + prof.rva_backdrop_blur_into_any)),
             element_group: std::mem::transmute(base + prof.rva_element_group),
             element_text: std::mem::transmute(base + prof.rva_element_text),
             svg_new: std::mem::transmute(base + prof.rva_svg_new),
@@ -201,12 +273,83 @@ impl Builders {
             svg_into_any: std::mem::transmute(base + prof.rva_svg_into_any),
             svg_size: prof.svg_size,
             svg_style_box: prof.svg_style_box,
+            img_new: (prof.rva_img_new != 0)
+                .then(|| std::mem::transmute(base + prof.rva_img_new)),
+            img_into_any: (prof.rva_img_into_any != 0)
+                .then(|| std::mem::transmute(base + prof.rva_img_into_any)),
+            img_style_offset: prof.img_style_offset,
             switch_new: std::mem::transmute(base + prof.rva_switch_new),
             switch_label: std::mem::transmute(base + prof.rva_switch_label),
             switch_desc: std::mem::transmute(base + prof.rva_switch_desc),
             switch_into_any: std::mem::transmute(base + prof.rva_switch_into_div),
             app_notify: std::mem::transmute(base + prof.rva_app_notify),
         }
+    }
+
+    unsafe fn apply_backdrop_blur(&self, _style_ptr: usize, _st: &Style) {
+        // NOTE: `rva_render_effects_mut` (`0x0ae9_2b60`, `sub_14AE92B60`) belongs to
+        // `leyline::ElStyle`, NOT to `gpui::StyleRefinement*`. Keep disabled;
+        // native GPU backdrop blur is now applied via `wrap_backdrop_blur` using
+        // `mana_gpui::components::render_effects::BackdropBlurred::into_any`
+        // (`sub_14B112430` on `2.0.102170`).
+        let _ = self.render_effects_mut;
+    }
+
+    /// Wraps an `AnyElement` in Discord Phoenix's native GPU `BackdropBlurred`
+    /// element (`mana_gpui::components::render_effects::BackdropBlurred::into_any`).
+    /// Returns `child` unchanged if the build lacks a verified RVA or `blur_px <= 0`.
+    pub unsafe fn wrap_backdrop_blur(
+        &self,
+        child: AnySlot,
+        blur_px: f32,
+        radius: f32,
+    ) -> AnySlot {
+        let Some(blur_fn) = self.backdrop_blur_into_any else {
+            return child;
+        };
+        if !(blur_px.is_finite() && blur_px > 0.0) {
+            return child;
+        }
+        let r = if radius.is_finite() && radius > 0.0 {
+            radius
+        } else {
+            0.0
+        };
+        #[repr(C, align(16))]
+        struct BackdropBlurredInput {
+            child: AnySlot,
+            radii: [f32; 4],
+            blur_radius: f32,
+            scale_x: f32,
+            scale_y: f32,
+            pad: u32,
+        }
+        let input = BackdropBlurredInput {
+            child,
+            radii: [r, r, r, r],
+            blur_radius: blur_px,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            pad: 0,
+        };
+        let mut out = AnySlot::zeroed();
+        blur_fn((&raw mut out) as usize, (&raw const input) as usize);
+        static LOGGED_BLUR: AtomicBool = AtomicBool::new(false);
+        if !LOGGED_BLUR.swap(true, Ordering::AcqRel) {
+            crate::abi_log(format!(
+                "[glass] native BackdropBlurred wrapped blur_px={blur_px:.1} r={r:.1} out_w0={:#x} out_w2={:#x}",
+                out.0[0], out.0[2]
+            ));
+        }
+        out
+    }
+
+    #[inline]
+    unsafe fn maybe_wrap_backdrop_blur(&self, out: AnySlot, _st: Option<&Style>) -> AnySlot {
+        // Auto-wrapping nested containers in `BackdropBlurred` during video
+        // playback stalls the UI/GPU thread and makes controls unresponsive.
+        // Keep `wrap_backdrop_blur` available for explicit opt-in use only.
+        out
     }
 
     pub unsafe fn text(&self, s: SharedString) -> AnySlot {
@@ -245,6 +388,7 @@ impl Builders {
                         crate::abi_log("[emb] style::write returned false (tag mismatch)".into());
                     }
                 }
+                self.apply_backdrop_blur(style_ptr, st);
             }
         }
         if !style_sets_flex {
@@ -270,7 +414,7 @@ impl Builders {
         }
         let mut out = AnySlot::zeroed();
         (self.into_any)((&raw mut out) as usize, div_ptr);
-        out
+        self.maybe_wrap_backdrop_blur(out, st)
     }
 
     /// Same as `div_box`, plus marks `Interactivity::blocks_hits = true` (`occlude`)
@@ -291,6 +435,7 @@ impl Builders {
             let style_ptr = (self.element_style)(div_ptr);
             if style_ptr != 0 {
                 let _ = style::write(style_ptr as *mut u8, st);
+                self.apply_backdrop_blur(style_ptr, st);
             }
         }
         if !style_sets_flex {
@@ -319,7 +464,7 @@ impl Builders {
         }
         let mut out = AnySlot::zeroed();
         (self.into_any)((&raw mut out) as usize, div_ptr);
-        out
+        self.maybe_wrap_backdrop_blur(out, st)
     }
 
     /// Build a scrollable column `Div` with an attached GPUI `ElementId` so
@@ -344,6 +489,7 @@ impl Builders {
                     crate::abi_log("[emb] div_scroll_box style::write returned false".into());
                 }
             }
+            self.apply_backdrop_blur(style_ptr, st);
         }
         let group_ptr = (self.element_group)(div_ptr);
         if group_ptr != 0 {
@@ -354,7 +500,7 @@ impl Builders {
         }
         let mut out = AnySlot::zeroed();
         (self.into_any)((&raw mut out) as usize, div_ptr);
-        out
+        self.maybe_wrap_backdrop_blur(out, Some(st))
     }
 
     pub unsafe fn switch_row(
@@ -469,7 +615,93 @@ impl Builders {
         (self.svg_into_any)((&raw mut out) as usize, second_ptr);
         Some(out)
     }
-}
+
+    /// Build a native GPUI `Img` element from a URI/embedded `SharedString`
+    /// (`tag = 0` for `Resource::Uri`, `tag = 2` for `Resource::Embedded`).
+    pub unsafe fn img_from_uri(
+        &self,
+        uri: SharedString,
+        st: Option<&Style>,
+        tag: u64,
+    ) -> Option<AnySlot> {
+        let (img_new, img_into_any) = (self.img_new?, self.img_into_any?);
+        let mut slot = Box::new(ImgSlot([0u8; 0x580]));
+        let slot_ptr = (&raw mut slot.0) as usize;
+        let src = ImageSource { tag, s: uri };
+        img_new(slot_ptr, (&raw const src) as usize);
+        if let Some(st) = st {
+            if self.img_style_offset != 0 && self.img_style_offset + 8 <= 0x568 {
+                let style_ptr = *((slot_ptr + self.img_style_offset) as *const usize);
+                let wrote = if style_ptr >= 0x10000 {
+                    style::write(style_ptr as *mut u8, st)
+                } else {
+                    false
+                };
+                static LOGGED_IMG: AtomicBool = AtomicBool::new(false);
+                if !LOGGED_IMG.swap(true, Ordering::AcqRel) {
+                    crate::abi_log(format!(
+                        "[img] img_from_uri tag={tag} off={:#x} style_ptr={style_ptr:#x} wrote={wrote} w538={} d540={}",
+                        self.img_style_offset,
+                        *((slot_ptr + 0x538) as *const u16),
+                        *((slot_ptr + 0x540) as *const u32),
+                    ));
+                }
+            }
+        }
+        let mut out = AnySlot::zeroed();
+        img_into_any((&raw mut out) as usize, slot_ptr);
+        Some(out)
+    }
+
+    /// Build a native GPUI `Img` element from a local filesystem path using
+    /// `ImageSource::Resource(Resource::Path(Arc<Path>))` (tag `1`) and
+    /// `object_fit` (`0 = Fill`, `1 = Contain`, `2 = Cover`).
+    pub unsafe fn img_from_path(
+        &self,
+        path: &str,
+        st: Option<&Style>,
+        object_fit: u8,
+    ) -> Option<AnySlot> {
+        let (img_new, img_into_any) = (self.img_new?, self.img_into_any?);
+        let (ptr, len) = intern_arc_path(path);
+        if ptr.is_null() || len == 0 {
+            return None;
+        }
+        let mut slot = Box::new(ImgSlot([0u8; 0x580]));
+        let slot_ptr = (&raw mut slot.0) as usize;
+        let src = ImagePathSource {
+            tag: 1,
+            ptr,
+            len,
+            pad: 0,
+        };
+        img_new(slot_ptr, (&raw const src) as usize);
+        // `Img + 0x538` holds `object_fit: ObjectFit` (default `1 = Contain`).
+        *((slot_ptr + 0x538) as *mut u8) = object_fit;
+        if let Some(st) = st {
+            if self.img_style_offset != 0 && self.img_style_offset + 8 <= 0x568 {
+                let style_ptr = *((slot_ptr + self.img_style_offset) as *const usize);
+                let wrote = if style_ptr >= 0x10000 {
+                    style::write(style_ptr as *mut u8, st)
+                } else {
+                    false
+                };
+                static LOGGED_PATH_IMG: AtomicBool = AtomicBool::new(false);
+                if !LOGGED_PATH_IMG.swap(true, Ordering::AcqRel) {
+                    crate::abi_log(format!(
+                        "[img] img_from_path tag=1 len={len} off={:#x} style_ptr={style_ptr:#x} wrote={wrote} w538={} d540={}",
+                        self.img_style_offset,
+                        *((slot_ptr + 0x538) as *const u16),
+                        *((slot_ptr + 0x540) as *const u32),
+                    ));
+                }
+            }
+        }
+        let mut out = AnySlot::zeroed();
+        img_into_any((&raw mut out) as usize, slot_ptr);
+        Some(out)
+    }
+} 
 
 #[repr(C)]
 struct RcBox {
@@ -715,14 +947,36 @@ static LAST_APP: AtomicUsize = AtomicUsize::new(0);
 static LAST_ENTITY: AtomicUsize = AtomicUsize::new(0);
 static ROOT_APP: AtomicUsize = AtomicUsize::new(0);
 static ROOT_ENTITY: AtomicUsize = AtomicUsize::new(0);
+static WROOT_APP: AtomicUsize = AtomicUsize::new(0);
+static WROOT_ENTITY: AtomicUsize = AtomicUsize::new(0);
+static CHROME_APP: AtomicUsize = AtomicUsize::new(0);
+static CHROME_ENTITY: AtomicUsize = AtomicUsize::new(0);
 static SIDEBAR_ENTITY: AtomicUsize = AtomicUsize::new(0);
 static NOTIFY_BASE: AtomicUsize = AtomicUsize::new(0);
 static ANIM_FRAME_REQUESTED: AtomicBool = AtomicBool::new(false);
 static ANIM_FULL_REDRAW_REQUESTED: AtomicBool = AtomicBool::new(false);
 static ANIM_PUMP_START: AtomicUsize = AtomicUsize::new(0);
+static UI_REDRAW_POSTER: AtomicUsize = AtomicUsize::new(0);
 
 pub fn register_anim_pump_start(f: fn()) {
     ANIM_PUMP_START.store(f as usize, Ordering::Release);
+}
+
+/// Registers a thread-safe callback that posts a wakeup message to the main
+/// UI thread's HWND so background workers never call `app_notify` cross-thread
+/// (which panics GPUI's `RefCell` with `exit_code=0x65`).
+pub fn register_ui_redraw_poster(f: fn()) {
+    UI_REDRAW_POSTER.store(f as usize, Ordering::Release);
+}
+
+/// Safely requests a redraw from a background thread by posting a message to
+/// the main UI thread's subclassed HWND. Never calls `app_notify` directly.
+pub fn request_redraw_from_worker() {
+    let ptr = UI_REDRAW_POSTER.load(Ordering::Acquire);
+    if ptr != 0 {
+        let f: fn() = unsafe { std::mem::transmute(ptr) };
+        f();
+    }
 }
 
 /// Schedules a full redraw on the next frame via the main UI thread's `WM_TIMER`
@@ -772,6 +1026,11 @@ pub fn record_redraw_context(base: usize, cx: usize) {
 /// Records the top-level `Root` render context separately so that Settings
 /// (`DeveloperPage`) redraws never overwrite the `Root` entity used to refresh
 /// global modal overlays immediately on click.
+pub fn record_wroot_app_entity(_base: usize, _app: usize, _entity_ptr: usize) {
+    // Disabled: `window_root_render` (0x0661_bf7f) does not pass a valid `&mut App`
+    // in `rdx`; storing it caused 0xC0000005 inside `rva_app_notify` (+0xb9293d4).
+}
+
 pub fn record_root_app_entity(base: usize, app: usize, entity: usize) {
     if app != 0 && (entity >> 32) != 0 {
         NOTIFY_BASE.store(base, Ordering::Release);
@@ -791,6 +1050,20 @@ pub fn record_root_redraw_context(base: usize, cx: usize) {
         NOTIFY_BASE.store(base, Ordering::Release);
         ROOT_APP.store(app, Ordering::Release);
         ROOT_ENTITY.store(entity, Ordering::Release);
+    }
+}
+
+pub fn record_chrome_redraw_context(base: usize, cx: usize) {
+    let Some(app) = read_word(cx + CX_APP_OFFSET) else {
+        return;
+    };
+    let Some(entity) = read_word(cx + CX_ENTITY_OFFSET) else {
+        return;
+    };
+    if app != 0 && (entity >> 32) != 0 {
+        NOTIFY_BASE.store(base, Ordering::Release);
+        CHROME_APP.store(app, Ordering::Release);
+        CHROME_ENTITY.store(entity, Ordering::Release);
     }
 }
 
@@ -823,6 +1096,32 @@ pub fn has_redraw_context() -> bool {
     base != 0 && (has_last || has_root || has_sidebar)
 }
 
+/// Returns `true` if `app_ptr` has a readable `App` entity-observer map header
+/// at `+0x580` (base pointer) and `+0x588` (bucket mask) before invoking
+/// `rva_app_notify`. Prevents 0xC0000005 if a recorded `app` pointer is stale
+/// or came from a mismatched struct layout.
+fn is_valid_app_notify_target(app: usize) -> bool {
+    if app == 0 {
+        return false;
+    }
+    let Some(ctrl_ptr) = read_word(app + 0x580) else {
+        return false;
+    };
+    let Some(mask) = read_word(app + 0x588) else {
+        return false;
+    };
+    // Empty or corrupt control table pointers fail closed.
+    if ctrl_ptr < 0x10000 || (ctrl_ptr & 0x7) != 0 {
+        return false;
+    }
+    // Hashbrown bucket masks are `(2^k - 1)` and must be non-zero and reasonable.
+    if mask == 0 || (mask & (mask + 1)) != 0 || mask > (1 << 24) {
+        return false;
+    }
+    // Probe the first 16-byte control group readably.
+    read_word(ctrl_ptr).is_some()
+}
+
 pub fn notify_sidebar_only_redraw() {
     let base = NOTIFY_BASE.load(Ordering::Acquire);
     if base == 0 {
@@ -831,8 +1130,12 @@ pub fn notify_sidebar_only_redraw() {
     let last_app = LAST_APP.load(Ordering::Acquire);
     let root_app = ROOT_APP.load(Ordering::Acquire);
     let sidebar_entity = SIDEBAR_ENTITY.load(Ordering::Acquire);
-    let sidebar_app = if root_app != 0 { root_app } else { last_app };
-    if sidebar_app != 0 && (sidebar_entity >> 32) != 0 {
+    let sidebar_app = if is_valid_app_notify_target(root_app) {
+        root_app
+    } else {
+        last_app
+    };
+    if is_valid_app_notify_target(sidebar_app) && (sidebar_entity >> 32) != 0 {
         let f: AppNotifyFn = unsafe { std::mem::transmute(base + build::current().rva_app_notify) };
         let idx = sidebar_entity as u32;
         let ver = (sidebar_entity >> 32) as u32;
@@ -840,6 +1143,35 @@ pub fn notify_sidebar_only_redraw() {
     } else {
         notify_redraw();
     }
+}
+
+/// Notifies only the `Root` entity (or `last_app` fallback) without dirtying
+/// `Sidebar` / `Chrome` entities. Used by the video frame pump so D3D11
+/// re-composites the updated atlas texture with minimal main-thread layout work.
+/// Returns `true` if a valid target was notified.
+pub fn notify_root_only() -> bool {
+    let base = NOTIFY_BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return false;
+    }
+    let f: AppNotifyFn = unsafe { std::mem::transmute(base + build::current().rva_app_notify) };
+    let root_app = ROOT_APP.load(Ordering::Acquire);
+    let root_entity = ROOT_ENTITY.load(Ordering::Acquire);
+    if is_valid_app_notify_target(root_app) && (root_entity >> 32) != 0 {
+        let idx = root_entity as u32;
+        let ver = (root_entity >> 32) as u32;
+        unsafe { f(root_app, idx, ver) };
+        return true;
+    }
+    let last_app = LAST_APP.load(Ordering::Acquire);
+    let last_entity = LAST_ENTITY.load(Ordering::Acquire);
+    if is_valid_app_notify_target(last_app) && (last_entity >> 32) != 0 {
+        let idx = last_entity as u32;
+        let ver = (last_entity >> 32) as u32;
+        unsafe { f(last_app, idx, ver) };
+        return true;
+    }
+    false
 }
 
 pub fn notify_redraw() {
@@ -860,8 +1192,19 @@ pub fn notify_redraw() {
     let sidebar_entity = SIDEBAR_ENTITY.load(Ordering::Acquire);
     let f: AppNotifyFn = unsafe { std::mem::transmute(base + build::current().rva_app_notify) };
     let mut notified = false;
-    let sidebar_app = if root_app != 0 { root_app } else { last_app };
-    if sidebar_app != 0 && (sidebar_entity >> 32) != 0 {
+    let mut skipped_invalid = 0u32;
+    if last_app != 0 && !is_valid_app_notify_target(last_app) {
+        skipped_invalid += 1;
+    }
+    if root_app != 0 && !is_valid_app_notify_target(root_app) {
+        skipped_invalid += 1;
+    }
+    let sidebar_app = if is_valid_app_notify_target(root_app) {
+        root_app
+    } else {
+        last_app
+    };
+    if is_valid_app_notify_target(sidebar_app) && (sidebar_entity >> 32) != 0 {
         let idx = sidebar_entity as u32;
         let ver = (sidebar_entity >> 32) as u32;
         pv_log!(
@@ -873,7 +1216,7 @@ pub fn notify_redraw() {
         unsafe { f(sidebar_app, idx, ver) };
         notified = true;
     }
-    if last_app != 0
+    if is_valid_app_notify_target(last_app)
         && (last_entity >> 32) != 0
         && (last_app != sidebar_app || last_entity != sidebar_entity)
     {
@@ -888,7 +1231,7 @@ pub fn notify_redraw() {
         unsafe { f(last_app, idx, ver) };
         notified = true;
     }
-    if root_app != 0
+    if is_valid_app_notify_target(root_app)
         && (root_entity >> 32) != 0
         && (root_app != last_app || root_entity != last_entity)
         && (root_app != sidebar_app || root_entity != sidebar_entity)
@@ -904,7 +1247,42 @@ pub fn notify_redraw() {
         unsafe { f(root_app, idx, ver) };
         notified = true;
     }
+    let chrome_app = CHROME_APP.load(Ordering::Acquire);
+    let chrome_entity = CHROME_ENTITY.load(Ordering::Acquire);
+    if is_valid_app_notify_target(chrome_app)
+        && (chrome_entity >> 32) != 0
+        && (chrome_app != last_app || chrome_entity != last_entity)
+        && (chrome_app != root_app || chrome_entity != root_entity)
+        && (chrome_app != sidebar_app || chrome_entity != sidebar_entity)
+    {
+        let idx = chrome_entity as u32;
+        let ver = (chrome_entity >> 32) as u32;
+        unsafe { f(chrome_app, idx, ver) };
+        notified = true;
+    }
+    let wroot_app = WROOT_APP.load(Ordering::Acquire);
+    let wroot_entity = WROOT_ENTITY.load(Ordering::Acquire);
+    if is_valid_app_notify_target(wroot_app)
+        && (wroot_entity >> 32) != 0
+        && (wroot_app != last_app || wroot_entity != last_entity)
+        && (wroot_app != root_app || wroot_entity != root_entity)
+        && (wroot_app != sidebar_app || wroot_entity != sidebar_entity)
+        && (wroot_app != chrome_app || wroot_entity != chrome_entity)
+    {
+        let idx = wroot_entity as u32;
+        let ver = (wroot_entity >> 32) as u32;
+        unsafe { f(wroot_app, idx, ver) };
+        notified = true;
+    }
     if !notified {
+        static SKIP_LOG_COUNT: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
+        let n = SKIP_LOG_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+        if n <= 3 || n % 300 == 0 {
+            crate::abi_log(format!(
+                "[gpui] notify_redraw skipped #{n} last_app={last_app:#x} root_app={root_app:#x} chrome_app={chrome_app:#x} invalid={skipped_invalid}"
+            ));
+        }
         pv_log!(
             LogCategory::Ui,
             LogLevel::Trace,

@@ -45,6 +45,7 @@ const STARTF_USESHOWWINDOW: u32 = 0x0000_0001;
 /// `SW_SHOWNOACTIVATE`: show the window without activating / stealing focus.
 const SW_SHOWNOACTIVATE: u16 = 4;
 /// `DESKTOP_ALL_ACCESS` for the isolated test desktop.
+#[allow(dead_code)]
 const DESKTOP_ALL_ACCESS: u32 = 0x000F_01FF;
 const PROC_THREAD_ATTRIBUTE_PARENT_PROCESS: usize = 0x0002_0000;
 const MEM_COMMIT: u32 = 0x0000_1000;

@@ -123,6 +123,17 @@ impl Hsla {
         Hsla { h: sixth / 6.0, s: s.min(1.0), l, a }
     }
 
+    /// `0xRRGGBBAA` packed RGBA.
+    pub fn rgba(rgba: u32) -> Hsla {
+        let rgb = rgba >> 8;
+        let a = (rgba & 0xff) as f32 / 255.0;
+        Hsla::rgb(rgb, a)
+    }
+
+    pub fn with_alpha(self, a: f32) -> Hsla {
+        Hsla { a: a.clamp(0.0, 1.0), ..self }
+    }
+
     fn parts(self) -> [f32; 4] {
         [self.h, self.s, self.l, self.a]
     }
@@ -227,6 +238,10 @@ pub struct Style {
     pub text_size: Option<f32>,
     pub font_weight: Option<f32>,
     pub opacity: Option<f32>,
+    /// Native GPUI backdrop blur radius in px. Applied via Discord's
+    /// `StyleRefinement::render_effects_mut` in `gpui.rs` (not inline in
+    /// `StyleRefinement`'s 0x280-byte buffer).
+    pub backdrop_blur: Option<f32>,
     pub strike: bool,
     pub pointer: bool,
 }

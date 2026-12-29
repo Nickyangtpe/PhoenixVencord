@@ -29,6 +29,9 @@ pub(super) fn handle_click(key: u64) {
     if key != KEY_MCP_PHRASE_FOCUS && key != KEY_MCP_PHRASE_CLEAR {
         MCP_PHRASE_FOCUSED.store(false, Ordering::Release);
     }
+    if key != KEY_THEME_HEX_FOCUS && key != KEY_THEME_HEX_APPLY && key != KEY_THEME_HEX_CLEAR {
+        THEME_HEX_INPUT_FOCUSED.store(false, Ordering::Release);
+    }
     if click_mcp::handle_mcp_click(key) {
         return;
     }
@@ -66,7 +69,7 @@ pub(super) fn handle_click(key: u64) {
                 notify_redraw();
             }
         }
-        k if (KEY_TAB_BASE + 1..=KEY_TAB_BASE + 9).contains(&k) => {
+        k if (KEY_TAB_BASE + 1..=KEY_TAB_BASE + 12).contains(&k) => {
             if let Some(page) = VencordPage::of_number((k - KEY_TAB_BASE) as u8) {
                 FILTER_DROPDOWN_OPEN.store(false, Ordering::Release);
                 SELECTION.select(Some(page));
@@ -509,8 +512,761 @@ pub(super) fn handle_click(key: u64) {
             THEME_SUBTAB.store(0, Ordering::Release);
             notify_redraw();
         }
+        KEY_THEME_TAB_STUDIO => {
+            THEME_SUBTAB.store(2, Ordering::Release);
+            notify_redraw();
+        }
         KEY_THEME_TAB_ONLINE => {
-            THEME_SUBTAB.store(1, Ordering::Release);
+            THEME_SUBTAB.store(3, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_THEME_STUDIO_PROJECT_ORIGINAL => {
+            create_studio_project(StudioProjectSource::Original, None);
+            notify_redraw();
+        }
+        KEY_THEME_STUDIO_PROJECT_CSS => {
+            create_studio_project(StudioProjectSource::Css, None);
+            notify_redraw();
+        }
+        KEY_THEME_STUDIO_PROJECT_CLOSE => {
+            studio_project_clear_source();
+            set_status(crate::embedded::i18n::tr_studio_project_closed());
+            notify_redraw();
+        }
+        k if (KEY_THEME_STUDIO_PROJECT_INSTALLED_BASE
+            ..KEY_THEME_STUDIO_PROJECT_INSTALLED_BASE + 20)
+            .contains(&k) =>
+        {
+            let idx = (k - KEY_THEME_STUDIO_PROJECT_INSTALLED_BASE) as usize;
+            create_studio_project(StudioProjectSource::Installed, Some(idx));
+            notify_redraw();
+        }
+        k if (KEY_THEME_STUDIO_DEC_BASE..KEY_THEME_STUDIO_DEC_BASE + STUDIO_PARAM_COUNT as u64)
+            .contains(&k) =>
+        {
+            if !require_studio_project() {
+                return;
+            }
+            let idx = (k - KEY_THEME_STUDIO_DEC_BASE) as usize;
+            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                let step = StudioDraft::step_for(idx);
+                let min = StudioDraft::min_for(idx);
+                if let Some(f) = d.field_mut(idx) {
+                    *f = f.saturating_sub(step).max(min);
+                }
+                d.mark_edited(idx);
+            }
+            studio_project_save_draft();
+            apply_studio_draft_live();
+            notify_redraw();
+        }
+        k if (KEY_THEME_STUDIO_INC_BASE..KEY_THEME_STUDIO_INC_BASE + STUDIO_PARAM_COUNT as u64)
+            .contains(&k) =>
+        {
+            if !require_studio_project() {
+                return;
+            }
+            let idx = (k - KEY_THEME_STUDIO_INC_BASE) as usize;
+            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                let step = StudioDraft::step_for(idx);
+                let max = StudioDraft::max_for(idx);
+                if let Some(f) = d.field_mut(idx) {
+                    *f = (*f).saturating_add(step).min(max);
+                }
+                d.mark_edited(idx);
+            }
+            studio_project_save_draft();
+            apply_studio_draft_live();
+            notify_redraw();
+        }
+        KEY_THEME_STUDIO_OPEN_ASSETS => {
+            if !require_studio_project() {
+                return;
+            }
+            let ws = studio_workspace_dir();
+            ensure_neutral_workspace(&ws);
+            let assets = ws.join("assets");
+            let _ = std::fs::create_dir_all(&assets);
+            open_path_in_shell(&assets);
+            set_status(crate::embedded::i18n::tr_theme_pack_workspace_ready(
+                &assets.display().to_string(),
+            ));
+            notify_redraw();
+        }
+        KEY_THEME_STUDIO_RESET => {
+            if !require_studio_project() {
+                return;
+            }
+            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                *d = StudioDraft::default();
+            }
+            studio_project_save_draft();
+            apply_studio_draft_live();
+            notify_redraw();
+        }
+        k if (KEY_THEME_STUDIO_BLUR_MODE_BASE..KEY_THEME_STUDIO_BLUR_MODE_BASE + 4).contains(&k) => {
+            if !require_studio_project() {
+                return;
+            }
+            let mode = (k - KEY_THEME_STUDIO_BLUR_MODE_BASE) as u8;
+            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                d.blur_mode = mode;
+                d.mark_bit(STUDIO_BIT_BLUR_MODE);
+            }
+            studio_project_save_draft();
+            apply_studio_draft_live();
+            notify_redraw();
+        }
+        k if (KEY_THEME_STUDIO_PRESET_BASE
+            ..KEY_THEME_STUDIO_PRESET_BASE + STUDIO_PRESET_COUNT as u64)
+            .contains(&k) =>
+        {
+            if !require_studio_project() {
+                return;
+            }
+            let idx = (k - KEY_THEME_STUDIO_PRESET_BASE) as usize;
+            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                d.apply_preset(idx);
+            }
+            studio_project_save_draft();
+            apply_studio_draft_live();
+            notify_redraw();
+        }
+        KEY_SECTION_NITRO_TOGGLE => {
+            let cur = SECTION_NITRO_OPEN.load(Ordering::Acquire);
+            SECTION_NITRO_OPEN.store(!cur, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_SECTION_NITRO_CUSTOM_TOGGLE => {
+            let cur = SECTION_NITRO_CUSTOM_OPEN.load(Ordering::Acquire);
+            SECTION_NITRO_CUSTOM_OPEN.store(!cur, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_SECTION_COLOR_PICKER_TOGGLE => {
+            let cur = SECTION_COLOR_PICKER_OPEN.load(Ordering::Acquire);
+            SECTION_COLOR_PICKER_OPEN.store(!cur, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_SECTION_STUDIO_MEDIA_TOGGLE => {
+            let cur = SECTION_STUDIO_MEDIA_OPEN.load(Ordering::Acquire);
+            SECTION_STUDIO_MEDIA_OPEN.store(!cur, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_SECTION_STUDIO_COLORS_TOGGLE => {
+            let cur = SECTION_STUDIO_COLORS_OPEN.load(Ordering::Acquire);
+            SECTION_STUDIO_COLORS_OPEN.store(!cur, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_SECTION_STUDIO_SLIDERS_TOGGLE => {
+            let cur = SECTION_STUDIO_SLIDERS_OPEN.load(Ordering::Acquire);
+            SECTION_STUDIO_SLIDERS_OPEN.store(!cur, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_SECTION_STUDIO_PACK_TOGGLE => {
+            let cur = SECTION_STUDIO_PACK_OPEN.load(Ordering::Acquire);
+            SECTION_STUDIO_PACK_OPEN.store(!cur, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_SECTION_VIDEO_VFX_TOGGLE => {
+            let cur = SECTION_VIDEO_VFX_OPEN.load(Ordering::Acquire);
+            SECTION_VIDEO_VFX_OPEN.store(!cur, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_THEME_NITRO_CLEAR => {
+            if let Ok(mut host) = host_state().lock() {
+                host.config.theme.nitro_preset = None;
+                host.config.theme.nitro_custom = None;
+            }
+            save_config_to_env();
+            refresh_theme_overlay_from_host();
+            mark_theme_dirty();
+            let _ = apply_theme_now();
+            set_status(crate::embedded::i18n::tr_cleared_theme_overrides());
+            notify_redraw();
+        }
+        k if (KEY_COLOR_SWATCH_EXTRA_BASE..KEY_COLOR_SWATCH_EXTRA_BASE + 12).contains(&k) => {
+            let s_idx = (k - KEY_COLOR_SWATCH_EXTRA_BASE) as usize;
+            if let Some(hex) = THEME_PICKER_SWATCHES.get(s_idx) {
+                if let Some(rgb) = u32::from_str_radix(hex.trim_start_matches('#'), 16).ok() {
+                    apply_extra_picker_rgba((rgb << 8) | 0xFF);
+                    notify_redraw();
+                }
+            }
+        }
+        k if (KEY_COLOR_RGB_DEC_EXTRA_BASE..KEY_COLOR_RGB_DEC_EXTRA_BASE + 3).contains(&k) => {
+            let ch = (k - KEY_COLOR_RGB_DEC_EXTRA_BASE) as usize;
+            adjust_extra_picker_channel(ch, -16);
+            notify_redraw();
+        }
+        k if (KEY_COLOR_RGB_INC_EXTRA_BASE..KEY_COLOR_RGB_INC_EXTRA_BASE + 3).contains(&k) => {
+            let ch = (k - KEY_COLOR_RGB_INC_EXTRA_BASE) as usize;
+            adjust_extra_picker_channel(ch, 16);
+            notify_redraw();
+        }
+        k if (KEY_COLOR_RGB_STEP_EXTRA_BASE..KEY_COLOR_RGB_STEP_EXTRA_BASE + 48).contains(&k) => {
+            let off = (k - KEY_COLOR_RGB_STEP_EXTRA_BASE) as usize;
+            let ch = off / 16;
+            let seg = off % 16;
+            let val = (seg * 17) as u8;
+            set_extra_picker_channel(ch, val);
+            notify_redraw();
+        }
+        k if (KEY_PALETTE_TARGET_BASE..KEY_PALETTE_TARGET_BASE + 3).contains(&k) => {
+            let idx = (k - KEY_PALETTE_TARGET_BASE) as u8;
+            STUDIO_PALETTE_TARGET.store(idx, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_THEME_NITRO_CUSTOM_TARGET_C1 | KEY_THEME_NITRO_CUSTOM_TARGET_C2 => {
+            let idx = if key == KEY_THEME_NITRO_CUSTOM_TARGET_C1 { 0 } else { 1 };
+            NITRO_PALETTE_TARGET.store(idx, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_PALETTE_PANEL_AUTO => {
+            if !require_studio_project() {
+                return;
+            }
+            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                d.panel_rgba = None;
+                d.mark_bit(STUDIO_BIT_PANEL);
+            }
+            studio_project_save_draft();
+            apply_studio_draft_live();
+            notify_redraw();
+        }
+        k if (KEY_THEME_NITRO_PRESET_BASE..KEY_THEME_NITRO_PRESET_BASE + 24).contains(&k) => {
+            let pid = (k - KEY_THEME_NITRO_PRESET_BASE) as u32;
+            let (disabled, clear_bg) = if let Ok(mut host) = host_state().lock() {
+                let res = clear_conflicting_theme_modes(
+                    &mut host.config.theme,
+                    ThemeOverrideMode::NitroPreset,
+                );
+                host.config.theme.nitro_preset = Some(pid);
+                res
+            } else {
+                (Vec::new(), false)
+            };
+            if clear_bg {
+                crate::backdrop::update_config(None);
+            }
+            save_config_to_env();
+            refresh_theme_overlay_from_host();
+            mark_theme_dirty();
+            let _ = apply_theme_now();
+            notify_disabled_conflicts(disabled, ThemeOverrideMode::NitroPreset);
+            let name = crate::theme_overlay::NITRO_PRESETS
+                .iter()
+                .find(|p| p.id == pid)
+                .map(|p| p.name)
+                .unwrap_or("Nitro");
+            set_status(crate::embedded::i18n::tr_nitro_preset_applied(name));
+            notify_redraw();
+        }
+        KEY_THEME_NITRO_CUSTOM_DARK_TOGGLE => {
+            let updated = if let Ok(mut nc) = NITRO_CUSTOM_DRAFT.lock() {
+                if nc.color1.is_empty() {
+                    *nc = pv_core::NitroCustomThemeConfig::default();
+                }
+                nc.dark = !nc.dark;
+                Some(nc.clone())
+            } else {
+                None
+            };
+            if let Some(nc) = updated {
+                let is_active = host_state()
+                    .lock()
+                    .map(|mut host| {
+                        if host.config.theme.nitro_custom.is_some() {
+                            host.config.theme.nitro_custom = Some(nc);
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if is_active {
+                    save_config_to_env();
+                    refresh_theme_overlay_from_host();
+                    mark_theme_dirty();
+                    let _ = apply_theme_now();
+                }
+            }
+            notify_redraw();
+        }
+        k if (KEY_THEME_NITRO_CUSTOM_ANGLE_BASE..KEY_THEME_NITRO_CUSTOM_ANGLE_BASE + 8)
+            .contains(&k) =>
+        {
+            let ai = (k - KEY_THEME_NITRO_CUSTOM_ANGLE_BASE) as usize;
+            const ANGLES: [f32; 8] = [0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0];
+            if let Some(&deg) = ANGLES.get(ai) {
+                let updated = if let Ok(mut nc) = NITRO_CUSTOM_DRAFT.lock() {
+                    if nc.color1.is_empty() {
+                        *nc = pv_core::NitroCustomThemeConfig::default();
+                    }
+                    nc.angle_deg = deg;
+                    Some(nc.clone())
+                } else {
+                    None
+                };
+                if let Some(nc) = updated {
+                    let is_active = host_state()
+                        .lock()
+                        .map(|mut host| {
+                            if host.config.theme.nitro_custom.is_some() {
+                                host.config.theme.nitro_custom = Some(nc);
+                                true
+                            } else {
+                                false
+                            }
+                        })
+                        .unwrap_or(false);
+                    if is_active {
+                        save_config_to_env();
+                        refresh_theme_overlay_from_host();
+                        mark_theme_dirty();
+                        let _ = apply_theme_now();
+                    }
+                }
+                notify_redraw();
+            }
+        }
+        KEY_THEME_NITRO_CUSTOM_INTENSITY_DEC | KEY_THEME_NITRO_CUSTOM_INTENSITY_INC => {
+            let delta = if key == KEY_THEME_NITRO_CUSTOM_INTENSITY_INC {
+                10.0
+            } else {
+                -10.0
+            };
+            let updated = if let Ok(mut nc) = NITRO_CUSTOM_DRAFT.lock() {
+                if nc.color1.is_empty() {
+                    *nc = pv_core::NitroCustomThemeConfig::default();
+                }
+                nc.intensity = (nc.intensity + delta).clamp(0.0, 100.0);
+                Some(nc.clone())
+            } else {
+                None
+            };
+            if let Some(nc) = updated {
+                let is_active = host_state()
+                    .lock()
+                    .map(|mut host| {
+                        if host.config.theme.nitro_custom.is_some() {
+                            host.config.theme.nitro_custom = Some(nc);
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if is_active {
+                    save_config_to_env();
+                    refresh_theme_overlay_from_host();
+                    mark_theme_dirty();
+                    let _ = apply_theme_now();
+                }
+            }
+            notify_redraw();
+        }
+        KEY_THEME_NITRO_CUSTOM_APPLY => {
+            let nc = NITRO_CUSTOM_DRAFT
+                .lock()
+                .map(|g| {
+                    if g.color1.is_empty() {
+                        pv_core::NitroCustomThemeConfig::default()
+                    } else {
+                        g.clone()
+                    }
+                })
+                .unwrap_or_default();
+            let (disabled, clear_bg) = if let Ok(mut host) = host_state().lock() {
+                let res = clear_conflicting_theme_modes(
+                    &mut host.config.theme,
+                    ThemeOverrideMode::NitroCustom,
+                );
+                host.config.theme.nitro_custom = Some(nc);
+                res
+            } else {
+                (Vec::new(), false)
+            };
+            if clear_bg {
+                crate::backdrop::update_config(None);
+            }
+            save_config_to_env();
+            refresh_theme_overlay_from_host();
+            mark_theme_dirty();
+            let _ = apply_theme_now();
+            notify_disabled_conflicts(disabled, ThemeOverrideMode::NitroCustom);
+            set_status(crate::embedded::i18n::tr_nitro_custom_applied());
+            notify_redraw();
+        }
+        KEY_THEME_STUDIO_UPLOAD_MEDIA => {
+            if !require_studio_project() {
+                return;
+            }
+            let dismissed = host_state()
+                .lock()
+                .map(|h| h.config.video.perf_warn_video_dismissed)
+                .unwrap_or(false);
+            if !dismissed {
+                crate::embedded::modal::open_perf_warn_modal(
+                    crate::embedded::modal::PerfWarnKind::OpenMediaLibrary,
+                );
+            } else {
+                crate::embedded::modal::open_media_library_modal();
+            }
+        }
+        KEY_MEDIA_LIB_OPEN_PRESETS => {
+            let presets = crate::media_library_dir().join("presets");
+            let _ = std::fs::create_dir_all(&presets);
+            open_path_in_shell(&presets);
+            notify_redraw();
+        }
+        KEY_MEDIA_LIB_IMPORT_NEW => {
+            std::thread::Builder::new()
+                .name("pv-import-media-lib".to_string())
+                .spawn(|| {
+                    let Some(src) = (unsafe { crate::ui::pick_media_file_dialog() }) else {
+                        return;
+                    };
+                    match pv_core::media_library::import_media_to_library(
+                        &crate::media_library_dir(),
+                        &src,
+                    ) {
+                        Ok(item) => {
+                            crate::embedded::modal::refresh_media_library_items();
+                            set_status(crate::embedded::i18n::tr_studio_media_uploaded(
+                                &item.display_name,
+                            ));
+                        }
+                        Err(e) => set_status(format!("Media import error: {e}")),
+                    }
+                    notify_redraw();
+                })
+                .ok();
+        }
+        k if (KEY_MEDIA_LIB_ITEM_BASE..KEY_MEDIA_LIB_ITEM_BASE + 100).contains(&k) => {
+            let idx = (k - KEY_MEDIA_LIB_ITEM_BASE) as usize;
+            if let Some(item) = crate::embedded::modal::get_media_library_item(idx) {
+                install_media_item_to_workspace(&item);
+                crate::embedded::modal::close_media_library_modal();
+            }
+        }
+        KEY_PERF_WARN_CONTINUE => {
+            if let Some((kind, dont_show)) = crate::embedded::modal::take_perf_warn_state() {
+                if dont_show {
+                    if let Ok(mut host) = host_state().lock() {
+                        match kind {
+                            crate::embedded::modal::PerfWarnKind::QuickCssEnable
+                            | crate::embedded::modal::PerfWarnKind::QuickCssReload => {
+                                host.config.video.perf_warn_quickcss_dismissed = true;
+                            }
+                            crate::embedded::modal::PerfWarnKind::OpenMediaLibrary
+                            | crate::embedded::modal::PerfWarnKind::ActivateThemeFile(_) => {
+                                host.config.video.perf_warn_video_dismissed = true;
+                            }
+                        }
+                    }
+                    save_config_to_env();
+                }
+                match kind {
+                    crate::embedded::modal::PerfWarnKind::QuickCssEnable => {
+                        let _ = set_quickcss_enabled(true);
+                        set_status(crate::embedded::i18n::tr_quickcss_toggled_status(true));
+                        notify_redraw();
+                    }
+                    crate::embedded::modal::PerfWarnKind::QuickCssReload => {
+                        let css_len = reload_quickcss();
+                        set_status(crate::embedded::i18n::tr_reloaded_quickcss(css_len));
+                        notify_redraw();
+                    }
+                    crate::embedded::modal::PerfWarnKind::OpenMediaLibrary => {
+                        crate::embedded::modal::open_media_library_modal();
+                    }
+                    crate::embedded::modal::PerfWarnKind::ActivateThemeFile(idx) => {
+                        activate_local_theme_by_idx(idx);
+                    }
+                }
+            }
+        }
+        KEY_VIDEO_AUDIO_TOGGLE => {
+            if let Ok(mut host) = host_state().lock() {
+                host.config.video.audio_enabled = !host.config.video.audio_enabled;
+                crate::video_audio::sync_from_config(&host.config.video);
+            }
+            crate::video_backdrop::sync_audio_worker_if_enabled();
+            save_config_to_env();
+            notify_redraw();
+        }
+        KEY_VIDEO_AUDIO_VOL_DEC | KEY_VIDEO_AUDIO_VOL_INC => {
+            let inc = key == KEY_VIDEO_AUDIO_VOL_INC;
+            if let Ok(mut host) = host_state().lock() {
+                host.config.video.audio_volume = if inc {
+                    host.config.video.audio_volume.saturating_add(10).min(100)
+                } else {
+                    host.config.video.audio_volume.saturating_sub(10)
+                };
+                crate::video_audio::sync_from_config(&host.config.video);
+            }
+            save_config_to_env();
+            notify_redraw();
+        }
+        k if (KEY_VIDEO_VC_MODE_BASE..KEY_VIDEO_VC_MODE_BASE + 3).contains(&k) => {
+            let mode = (k - KEY_VIDEO_VC_MODE_BASE) as u8;
+            if let Ok(mut host) = host_state().lock() {
+                host.config.video.vc_behavior = mode;
+                crate::video_audio::sync_from_config(&host.config.video);
+            }
+            save_config_to_env();
+            notify_redraw();
+        }
+        k if (KEY_VIDEO_OTHER_APP_BASE..KEY_VIDEO_OTHER_APP_BASE + 3).contains(&k) => {
+            let mode = (k - KEY_VIDEO_OTHER_APP_BASE) as u8;
+            if let Ok(mut host) = host_state().lock() {
+                host.config.video.other_audio_behavior = mode;
+                crate::video_audio::sync_from_config(&host.config.video);
+            }
+            save_config_to_env();
+            notify_redraw();
+        }
+        k if (KEY_VIDEO_AUTOPAUSE_BASE..KEY_VIDEO_AUTOPAUSE_BASE + 3).contains(&k) => {
+            let mode = (k - KEY_VIDEO_AUTOPAUSE_BASE) as u8;
+            if let Ok(mut host) = host_state().lock() {
+                host.config.video.auto_pause_mode = mode;
+                crate::video_audio::sync_from_config(&host.config.video);
+            }
+            save_config_to_env();
+            notify_redraw();
+        }
+        KEY_THEME_STUDIO_CLEAR_MEDIA => {
+            if !require_studio_project() {
+                return;
+            }
+            let ws = studio_workspace_dir();
+            let assets = ws.join("assets");
+            if let Ok(rd) = std::fs::read_dir(&assets) {
+                for ent in rd.flatten() {
+                    let _ = std::fs::remove_file(ent.path());
+                }
+            }
+            if let Ok(mut m) = THEME_STUDIO_MEDIA.lock() {
+                *m = None;
+            }
+            let manifest_path = ws.join("manifest.json");
+            if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
+                if let Ok(mut mf) = serde_json::from_str::<pv_core::ThemePackManifest>(&raw) {
+                    mf.background = None;
+                    mf.background_display_name = None;
+                    if let Ok(updated) = serde_json::to_string_pretty(&mf) {
+                        let _ = std::fs::write(&manifest_path, updated);
+                    }
+                }
+            }
+            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                if studio_project_source() == Some(StudioProjectSource::Installed) {
+                    d.mark_bit(STUDIO_BIT_BG_CLEAR);
+                }
+            }
+            studio_project_save_draft();
+            crate::backdrop::update_config(None);
+            apply_studio_draft_live();
+            notify_redraw();
+        }
+        KEY_THEME_VIDEO_PLAY_PAUSE => {
+            if !require_studio_project() {
+                return;
+            }
+            let next_paused = if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                d.video_paused = !d.video_paused;
+                d.mark_bit(STUDIO_BIT_VIDEO);
+                d.video_paused
+            } else {
+                false
+            };
+            studio_project_save_draft();
+            crate::video_backdrop::set_playback_state(|s| s.paused = next_paused);
+            notify_redraw();
+        }
+        k if (KEY_THEME_VIDEO_LOOP_BASE..KEY_THEME_VIDEO_LOOP_BASE + 3).contains(&k) => {
+            if !require_studio_project() {
+                return;
+            }
+            let mode = (k - KEY_THEME_VIDEO_LOOP_BASE) as u8;
+            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                d.video_loop_mode = mode;
+                d.mark_bit(STUDIO_BIT_VIDEO);
+            }
+            studio_project_save_draft();
+            crate::video_backdrop::set_playback_state(|s| s.loop_mode = mode);
+            notify_redraw();
+        }
+        KEY_THEME_VIDEO_SPEED_DEC | KEY_THEME_VIDEO_SPEED_INC => {
+            if !require_studio_project() {
+                return;
+            }
+            let inc = key == KEY_THEME_VIDEO_SPEED_INC;
+            let next_speed = if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                d.video_speed_pct = if inc {
+                    d.video_speed_pct.saturating_add(25).min(200)
+                } else {
+                    d.video_speed_pct.saturating_sub(25).max(25)
+                };
+                d.mark_bit(STUDIO_BIT_VIDEO);
+                d.video_speed_pct
+            } else {
+                100
+            };
+            studio_project_save_draft();
+            crate::video_backdrop::set_playback_state(|s| s.speed_pct = next_speed);
+            notify_redraw();
+        }
+        KEY_THEME_VIDEO_MIRROR => {
+            if !require_studio_project() {
+                return;
+            }
+            let next_m = if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                d.video_mirror = !d.video_mirror;
+                d.mark_bit(STUDIO_BIT_VIDEO);
+                d.video_mirror
+            } else {
+                false
+            };
+            studio_project_save_draft();
+            crate::video_backdrop::set_playback_state(|s| s.mirror = next_m);
+            notify_redraw();
+        }
+        KEY_THEME_VIDEO_GRAYSCALE => {
+            if !require_studio_project() {
+                return;
+            }
+            let next_g = if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                d.video_grayscale = !d.video_grayscale;
+                d.mark_bit(STUDIO_BIT_VIDEO);
+                d.video_grayscale
+            } else {
+                false
+            };
+            studio_project_save_draft();
+            crate::video_backdrop::set_playback_state(|s| s.grayscale = next_g);
+            notify_redraw();
+        }
+        KEY_THEME_VIDEO_VIGNETTE_DEC | KEY_THEME_VIDEO_VIGNETTE_INC => {
+            if !require_studio_project() {
+                return;
+            }
+            let inc = key == KEY_THEME_VIDEO_VIGNETTE_INC;
+            let next_v = if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                d.video_vignette_pct = if inc {
+                    d.video_vignette_pct.saturating_add(15).min(100)
+                } else {
+                    d.video_vignette_pct.saturating_sub(15)
+                };
+                d.mark_bit(STUDIO_BIT_VIDEO);
+                d.video_vignette_pct
+            } else {
+                0
+            };
+            studio_project_save_draft();
+            crate::video_backdrop::set_playback_state(|s| s.vignette_pct = next_v);
+            notify_redraw();
+        }
+        k if (KEY_THEME_VIDEO_FPS_BASE..KEY_THEME_VIDEO_FPS_BASE + 8).contains(&k) => {
+            const FPS_OPTIONS: [u8; 8] = [0, 15, 24, 30, 60, 120, 144, 240];
+            let fps = FPS_OPTIONS[(k - KEY_THEME_VIDEO_FPS_BASE) as usize];
+            let active_media = super::themes::resolve_active_media_name();
+            if !crate::video_backdrop::is_fps_allowed(fps, active_media.as_deref()) {
+                return;
+            }
+            if fps > 60 {
+                let label = fps.to_string();
+                let modal = pv_core::ModalDef {
+                    id: "pv_video_high_fps_warning".to_string(),
+                    title: crate::embedded::i18n::tr_studio_video_high_perf_title().to_string(),
+                    content: crate::embedded::i18n::tr_studio_video_high_perf_body(true, &label),
+                    actions: vec![
+                        pv_core::ModalAction {
+                            id: "cancel".to_string(),
+                            label: crate::embedded::i18n::tr_studio_video_high_perf_cancel().to_string(),
+                            variant: pv_core::ModalActionVariant::Secondary,
+                        },
+                        pv_core::ModalAction {
+                            id: "confirm".to_string(),
+                            label: crate::embedded::i18n::tr_studio_video_high_perf_confirm().to_string(),
+                            variant: pv_core::ModalActionVariant::Critical,
+                        },
+                    ],
+                    checkbox_label: None,
+                    tabs: Vec::new(),
+                };
+                pv_core::open_modal(
+                    modal,
+                    Some(std::sync::Arc::new(move |res| {
+                        if res.action_id.as_deref() == Some("confirm") {
+                            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                                d.video_fps_limit = fps;
+                            }
+                            crate::video_backdrop::set_playback_state(|s| s.fps_limit = fps);
+                            notify_redraw();
+                        }
+                    })),
+                );
+            } else {
+                if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                    d.video_fps_limit = fps;
+                }
+                crate::video_backdrop::set_playback_state(|s| s.fps_limit = fps);
+            }
+            notify_redraw();
+        }
+        k if (KEY_THEME_VIDEO_QUALITY_BASE..KEY_THEME_VIDEO_QUALITY_BASE + 7).contains(&k) => {
+            let q = (k - KEY_THEME_VIDEO_QUALITY_BASE) as u8;
+            let active_media = super::themes::resolve_active_media_name();
+            if !crate::video_backdrop::is_quality_allowed(q, active_media.as_deref()) {
+                return;
+            }
+            if q > 4 {
+                let label = crate::embedded::i18n::tr_studio_video_quality(q);
+                let modal = pv_core::ModalDef {
+                    id: "pv_video_high_quality_warning".to_string(),
+                    title: crate::embedded::i18n::tr_studio_video_high_perf_title().to_string(),
+                    content: crate::embedded::i18n::tr_studio_video_high_perf_body(false, label),
+                    actions: vec![
+                        pv_core::ModalAction {
+                            id: "cancel".to_string(),
+                            label: crate::embedded::i18n::tr_studio_video_high_perf_cancel().to_string(),
+                            variant: pv_core::ModalActionVariant::Secondary,
+                        },
+                        pv_core::ModalAction {
+                            id: "confirm".to_string(),
+                            label: crate::embedded::i18n::tr_studio_video_high_perf_confirm().to_string(),
+                            variant: pv_core::ModalActionVariant::Critical,
+                        },
+                    ],
+                    checkbox_label: None,
+                    tabs: Vec::new(),
+                };
+                pv_core::open_modal(
+                    modal,
+                    Some(std::sync::Arc::new(move |res| {
+                        if res.action_id.as_deref() == Some("confirm") {
+                            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                                d.video_quality = q;
+                            }
+                            crate::video_backdrop::set_quality(q);
+                            notify_redraw();
+                        }
+                    })),
+                );
+            } else {
+                if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                    d.video_quality = q;
+                }
+                crate::video_backdrop::set_quality(q);
+            }
+            notify_redraw();
+        }
+        KEY_THEME_STUDIO_APPLY_PREVIEW => {
+            if !require_studio_project() {
+                return;
+            }
+            apply_studio_draft_live();
             notify_redraw();
         }
         KEY_OPEN_SETTINGS_DIR => {
@@ -543,6 +1299,42 @@ pub(super) fn handle_click(key: u64) {
             let css_len = reload_quickcss();
             let count = list_local_themes().len();
             set_status(crate::embedded::i18n::tr_reloaded_themes(count, css_len));
+            notify_redraw();
+        }
+        KEY_ENABLE_CSS => {
+            let next_on = host_state()
+                .lock()
+                .map(|h| h.config.theme.css.is_none())
+                .unwrap_or(true);
+            if next_on {
+                let dismissed = host_state()
+                    .lock()
+                    .map(|h| h.config.video.perf_warn_quickcss_dismissed)
+                    .unwrap_or(false);
+                if !dismissed {
+                    crate::embedded::modal::open_perf_warn_modal(
+                        crate::embedded::modal::PerfWarnKind::QuickCssEnable,
+                    );
+                    return;
+                }
+            }
+            let _ = set_quickcss_enabled(next_on);
+            set_status(crate::embedded::i18n::tr_quickcss_toggled_status(next_on));
+            notify_redraw();
+        }
+        KEY_RELOAD_QUICKCSS => {
+            let dismissed = host_state()
+                .lock()
+                .map(|h| h.config.video.perf_warn_quickcss_dismissed)
+                .unwrap_or(false);
+            if !dismissed {
+                crate::embedded::modal::open_perf_warn_modal(
+                    crate::embedded::modal::PerfWarnKind::QuickCssReload,
+                );
+                return;
+            }
+            let css_len = reload_quickcss();
+            set_status(crate::embedded::i18n::tr_reloaded_quickcss(css_len));
             notify_redraw();
         }
         KEY_BACKUP_EXPORT => {
@@ -597,64 +1389,390 @@ pub(super) fn handle_click(key: u64) {
             notify_redraw();
         }
         KEY_CLEAR_THEME => {
+            // Full reset back to stock Discord appearance: clear base theme,
+            // Nitro preset/custom, accent, token overrides, active `.theme.css` / `.pvtheme`, and QuickCSS.
             if let Ok(mut host) = host_state().lock() {
                 host.config.theme.base_theme = None;
+                host.config.theme.nitro_preset = None;
+                host.config.theme.nitro_custom = None;
                 host.config.theme.accent_hex = None;
                 host.config.theme.colors.clear();
-                host.config.theme.css = None;
                 host.config.theme.css_file = None;
+                host.config.theme.css = None;
+            }
+            if let Ok(mut s) = THEME_HEX_INPUT.lock() {
+                s.clear();
+            }
+            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                *d = StudioDraft::default();
+            }
+            studio_project_clear_source();
+            if let Ok(mut m) = THEME_STUDIO_MEDIA.lock() {
+                *m = None;
+            }
+            if let Ok(mut nc) = NITRO_CUSTOM_DRAFT.lock() {
+                *nc = pv_core::NitroCustomThemeConfig {
+                    color1: String::new(),
+                    color2: String::new(),
+                    angle_deg: 135.0,
+                    intensity: 50.0,
+                    dark: true,
+                };
+            }
+            crate::backdrop::update_config(None);
+            save_config_to_env();
+            refresh_theme_overlay_from_host();
+            mark_theme_dirty();
+            let _ = apply_theme_now();
+            set_status(crate::embedded::i18n::tr_cleared_theme_overrides());
+            notify_redraw();
+        }
+        KEY_THEME_CLEAR_ACCENT => {
+            if let Ok(mut host) = host_state().lock() {
+                host.config.theme.accent_hex = None;
+            }
+            if THEME_PICKER_TARGET.load(Ordering::Acquire) == 0 {
+                if let Ok(mut s) = THEME_HEX_INPUT.lock() {
+                    s.clear();
+                }
             }
             save_config_to_env();
             refresh_theme_overlay_from_host();
             mark_theme_dirty();
-            set_status(crate::embedded::i18n::tr_cleared_theme_overrides());
+            let _ = apply_theme_now();
+            set_status(crate::embedded::i18n::tr_accent_cleared());
             notify_redraw();
         }
-        k if (KEY_THEME_PRESET_BASE..KEY_THEME_PRESET_BASE + 4).contains(&k) => {
+        k if (KEY_THEME_TARGET_BASE..KEY_THEME_TARGET_BASE + 8).contains(&k) => {
+            let idx = (k - KEY_THEME_TARGET_BASE) as usize;
+            THEME_PICKER_TARGET.store(idx as u8, Ordering::Release);
+            let current = current_theme_target_hex(idx).unwrap_or_default();
+            if let Ok(mut s) = THEME_HEX_INPUT.lock() {
+                *s = current;
+            }
+            notify_redraw();
+        }
+        k if (KEY_THEME_PICKER_SWATCH_BASE..KEY_THEME_PICKER_SWATCH_BASE + 12).contains(&k) => {
+            let s_idx = (k - KEY_THEME_PICKER_SWATCH_BASE) as usize;
+            let t_idx = THEME_PICKER_TARGET.load(Ordering::Acquire) as usize;
+            if let Some(hex) = THEME_PICKER_SWATCHES.get(s_idx) {
+                apply_color_to_target(t_idx, Some((*hex).to_string()));
+                if let Ok(mut s) = THEME_HEX_INPUT.lock() {
+                    *s = (*hex).to_string();
+                }
+                set_status(crate::embedded::i18n::tr_theme_color_updated(
+                    crate::embedded::i18n::tr_theme_target(t_idx),
+                    hex,
+                ));
+                notify_redraw();
+            }
+        }
+        KEY_THEME_HEX_FOCUS => {
+            ensure_search_wndproc_installed();
+            PLUGIN_SEARCH_FOCUSED.store(false, Ordering::Release);
+            MCP_PHRASE_FOCUSED.store(false, Ordering::Release);
+            MCP_SCOPE_INPUT_FOCUSED.store(false, Ordering::Release);
+            if let Ok(mut f) = FOCUSED_PLUGIN_STR_IDX.lock() {
+                *f = None;
+            }
+            THEME_HEX_INPUT_FOCUSED.store(true, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_THEME_HEX_APPLY => {
+            apply_theme_hex_input();
+            notify_redraw();
+        }
+        KEY_THEME_HEX_CLEAR => {
+            let t_idx = THEME_PICKER_TARGET.load(Ordering::Acquire) as usize;
+            apply_color_to_target(t_idx, None);
+            if let Ok(mut s) = THEME_HEX_INPUT.lock() {
+                s.clear();
+            }
+            set_status(crate::embedded::i18n::tr_theme_color_cleared(
+                crate::embedded::i18n::tr_theme_target(t_idx),
+            ));
+            notify_redraw();
+        }
+        k if (KEY_THEME_RGB_DEC_BASE..KEY_THEME_RGB_DEC_BASE + 3).contains(&k) => {
+            let ch = (k - KEY_THEME_RGB_DEC_BASE) as usize;
+            adjust_theme_target_channel(ch, -16);
+            notify_redraw();
+        }
+        k if (KEY_THEME_RGB_INC_BASE..KEY_THEME_RGB_INC_BASE + 3).contains(&k) => {
+            let ch = (k - KEY_THEME_RGB_INC_BASE) as usize;
+            adjust_theme_target_channel(ch, 16);
+            notify_redraw();
+        }
+        k if (KEY_THEME_RGB_STEP_BASE..KEY_THEME_RGB_STEP_BASE + 48).contains(&k) => {
+            let off = (k - KEY_THEME_RGB_STEP_BASE) as usize;
+            let ch = off / 16;
+            let seg = off % 16;
+            let val = (seg * 17) as u8;
+            set_theme_target_channel(ch, val);
+            notify_redraw();
+        }
+        k if (KEY_THEME_PRESET_BASE..KEY_THEME_PRESET_BASE + 5).contains(&k) => {
             let idx = (k - KEY_THEME_PRESET_BASE) as usize;
             let preset = match idx {
                 1 => Some("dark".to_string()),
                 2 => Some("light".to_string()),
                 3 => Some("midnight".to_string()),
+                4 => Some("darker".to_string()),
                 _ => None,
             };
-            if let Ok(mut host) = host_state().lock() {
+            let (disabled, clear_bg) = if let Ok(mut host) = host_state().lock() {
+                let res = clear_conflicting_theme_modes(
+                    &mut host.config.theme,
+                    ThemeOverrideMode::Base,
+                );
                 host.config.theme.base_theme = preset;
+                res
+            } else {
+                (Vec::new(), false)
+            };
+            if clear_bg {
+                crate::backdrop::update_config(None);
             }
             save_config_to_env();
             refresh_theme_overlay_from_host();
             mark_theme_dirty();
+            let _ = apply_theme_now();
+            notify_disabled_conflicts(disabled, ThemeOverrideMode::Base);
             set_status(crate::embedded::i18n::tr_manatheme_preset_status(
                 crate::embedded::i18n::tr_theme_preset(idx),
             ));
             notify_redraw();
         }
-        k if (KEY_THEME_FILE_BASE..KEY_THEME_FILE_BASE + 128).contains(&k) => {
-            let idx = (k - KEY_THEME_FILE_BASE) as usize;
-            let themes = list_local_themes();
-            if let Some(path) = themes.get(idx) {
-                let path_str = path.to_string_lossy().to_string();
-                let mut active_now = false;
+        k if (KEY_THEME_ACCENT_BASE..KEY_THEME_ACCENT_BASE + 6).contains(&k) => {
+            let idx = (k - KEY_THEME_ACCENT_BASE) as usize;
+            if let Some(hex) = THEME_ACCENT_HEX.get(idx) {
                 if let Ok(mut host) = host_state().lock() {
-                    if host.config.theme.css_file.as_deref() == Some(path_str.as_str()) {
-                        host.config.theme.css_file = None;
-                        active_now = false;
-                    } else {
-                        host.config.theme.css_file = Some(path_str);
-                        active_now = true;
-                    }
+                    host.config.theme.accent_hex = Some((*hex).to_string());
                 }
                 save_config_to_env();
                 refresh_theme_overlay_from_host();
                 mark_theme_dirty();
+                let _ = apply_theme_now();
+                set_status(crate::embedded::i18n::tr_accent_preset_status(
+                    crate::embedded::i18n::tr_accent_preset(idx),
+                ));
+                notify_redraw();
+            }
+        }
+        KEY_THEME_PACK_NEW => {
+            if !require_studio_project() {
+                return;
+            }
+            let ws = studio_workspace_dir();
+            ensure_neutral_workspace(&ws);
+            open_path_in_shell(&ws);
+            set_status(crate::embedded::i18n::tr_theme_pack_workspace_ready(
+                &ws.display().to_string(),
+            ));
+            notify_redraw();
+        }
+        KEY_THEME_PACK_EDIT_CSS => {
+            if !require_studio_project() {
+                return;
+            }
+            let ws = studio_workspace_dir();
+            ensure_neutral_workspace(&ws);
+            let css_path = ws.join("theme.css");
+            open_path_in_shell(&css_path);
+            set_status(crate::embedded::i18n::tr_theme_pack_workspace_ready(
+                &css_path.display().to_string(),
+            ));
+            notify_redraw();
+        }
+        KEY_THEME_PACK_BUILD => {
+            if !require_studio_project() {
+                return;
+            }
+            let ws = studio_workspace_dir();
+            ensure_neutral_workspace(&ws);
+            let out_name = "my-custom-theme.pvtheme";
+            let out_path = themes_dir().join(out_name);
+            match pv_core::pack_theme_workspace(&ws, &out_path) {
+                Ok(count) => {
+                    set_status(crate::embedded::i18n::tr_theme_pack_built(out_name, count));
+                }
+                Err(e) => set_status(format!("Pack failed: {e}")),
+            }
+            notify_redraw();
+        }
+        KEY_THEME_PACK_UNPACK => {
+            let active_pack = host_state()
+                .lock()
+                .ok()
+                .and_then(|h| h.config.theme.css_file.clone())
+                .filter(|s| pv_core::is_theme_pack_path(std::path::Path::new(s)))
+                .map(std::path::PathBuf::from)
+                .or_else(|| {
+                    list_local_themes()
+                        .into_iter()
+                        .find(|p| pv_core::is_theme_pack_path(p))
+                });
+            if let Some(pack_path) = active_pack {
+                let ws = themes_dir().join("custom-workspace");
+                match pv_core::unpack_theme_pack(&pack_path, &ws) {
+                    Ok(_) => {
+                        if let Ok(mut host) = host_state().lock() {
+                            let _ = clear_conflicting_theme_modes(
+                                &mut host.config.theme,
+                                ThemeOverrideMode::Studio,
+                            );
+                            host.config.theme.css_file = Some(ws.to_string_lossy().to_string());
+                        }
+                        let _ = studio_project_set_source(StudioProjectSource::Installed);
+                        if let Ok(mut m) = THEME_STUDIO_MEDIA.lock() {
+                            *m = None;
+                        }
+                        save_config_to_env();
+                        refresh_theme_overlay_from_host();
+                        mark_theme_dirty();
+                        let _ = apply_theme_now();
+                        SELECTION.select(Some(VencordPage::ThemeStudio));
+                        set_status(crate::embedded::i18n::tr_theme_pack_workspace_ready(
+                            &ws.display().to_string(),
+                        ));
+                    }
+                    Err(e) => set_status(format!("Unpack failed: {e}")),
+                }
+            } else {
+                set_status(crate::embedded::i18n::tr_theme_pack_none_found().to_string());
+            }
+            notify_redraw();
+        }
+        KEY_THEME_PACK_EXPORT => {
+            let (css_text, base_theme, accent_hex, colors, active_css_file) = host_state()
+                .lock()
+                .map(|h| {
+                    (
+                        h.config.theme.css.clone().unwrap_or_default(),
+                        h.config.theme.base_theme.clone(),
+                        h.config.theme.accent_hex.clone(),
+                        h.config.theme.colors.clone(),
+                        h.config.theme.css_file.clone(),
+                    )
+                })
+                .unwrap_or_default();
+            let mut css_buf = String::from(":root {\n");
+            if let Some(ref hex) = accent_hex {
+                css_buf.push_str(&format!("  --brand-experiment: {hex};\n"));
+                css_buf.push_str(&format!("  --accent-color: {hex};\n"));
+            }
+            for (k, v) in &colors {
+                let norm = k.trim_start_matches('-');
+                css_buf.push_str(&format!("  --{norm}: {v};\n"));
+            }
+            css_buf.push_str("}\n");
+            if let Some(ref src_path) = active_css_file {
+                if let Ok(existing) = std::fs::read_to_string(src_path) {
+                    if !pv_core::is_theme_pack_path(std::path::Path::new(src_path)) {
+                        css_buf.push_str("\n");
+                        css_buf.push_str(&existing);
+                        css_buf.push_str("\n");
+                    }
+                }
+            }
+            if !css_text.trim().is_empty() {
+                css_buf.push_str("\n");
+                css_buf.push_str(&css_text);
+                css_buf.push_str("\n");
+            }
+            let mut assets: Vec<(String, Vec<u8>)> = Vec::new();
+            let mut bg_entry: Option<String> = None;
+            if let Some(bg_path_str) = crate::backdrop::cached_path() {
+                let bg_path = std::path::Path::new(&bg_path_str);
+                if let Ok(bytes) = std::fs::read(bg_path) {
+                    let ext = bg_path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("png")
+                        .to_ascii_lowercase();
+                    let rel = format!("assets/backdrop.{ext}");
+                    bg_entry = Some(rel.clone());
+                    assets.push((rel, bytes));
+                }
+            }
+            let manifest = pv_core::ThemePackManifest {
+                name: "Phoenix Custom Theme".to_string(),
+                author: "User".to_string(),
+                version: "1.0.0".to_string(),
+                description: "Exported from PhoenixVencord".to_string(),
+                css_entry: "theme.css".to_string(),
+                background: bg_entry,
+                background_display_name: None,
+                base_theme,
+            };
+            let out_name = "custom-export.pvtheme";
+            let out_path = themes_dir().join(out_name);
+            let asset_refs: Vec<(&str, &[u8])> =
+                assets.iter().map(|(k, v)| (k.as_str(), v.as_slice())).collect();
+            match pv_core::create_theme_pack(&out_path, &manifest, &css_buf, &asset_refs) {
+                Ok(()) => set_status(crate::embedded::i18n::tr_theme_pack_exported(out_name)),
+                Err(e) => set_status(format!("Export failed: {e}")),
+            }
+            notify_redraw();
+        }
+        KEY_THEME_PACK_IMPORT => {
+            let themes = list_local_themes();
+            let pack = themes
+                .iter()
+                .find(|p| pv_core::is_theme_pack_path(p));
+            if let Some(path) = pack {
+                let path_str = path.to_string_lossy().to_string();
                 let name = path
                     .file_name()
                     .and_then(|n| n.to_str())
-                    .unwrap_or("theme");
-                set_status(crate::embedded::i18n::tr_local_theme_status(
-                    active_now, name,
-                ));
-                notify_redraw();
+                    .unwrap_or("theme.pvtheme");
+                let (disabled, _) = if let Ok(mut host) = host_state().lock() {
+                    let res = clear_conflicting_theme_modes(
+                        &mut host.config.theme,
+                        ThemeOverrideMode::LocalFile,
+                    );
+                    host.config.theme.css_file = Some(path_str);
+                    res
+                } else {
+                    (Vec::new(), false)
+                };
+                save_config_to_env();
+                refresh_theme_overlay_from_host();
+                mark_theme_dirty();
+                let _ = apply_theme_now();
+                notify_disabled_conflicts(disabled, ThemeOverrideMode::LocalFile);
+                set_status(crate::embedded::i18n::tr_theme_pack_imported(name));
+            } else {
+                set_status(crate::embedded::i18n::tr_theme_pack_none_found().to_string());
+            }
+            notify_redraw();
+        }
+        k if (KEY_THEME_FILE_BASE..KEY_THEME_FILE_BASE + 64).contains(&k) => {
+            let idx = (k - KEY_THEME_FILE_BASE) as usize;
+            let themes = list_local_themes();
+            if let Some(path) = themes.get(idx) {
+                let path_str = path.to_string_lossy().to_string();
+                let is_pack = pv_core::is_theme_pack_path(path);
+                let (is_currently_active, quickcss_on, video_dismissed) = host_state()
+                    .lock()
+                    .map(|h| {
+                        (
+                            h.config.theme.css_file.as_deref() == Some(path_str.as_str()),
+                            h.config.theme.css.is_some(),
+                            h.config.video.perf_warn_video_dismissed,
+                        )
+                    })
+                    .unwrap_or((false, false, false));
+                if !is_currently_active && !is_pack && !quickcss_on {
+                    return;
+                }
+                if !is_currently_active && !video_dismissed && theme_file_has_video_backdrop(path) {
+                    crate::embedded::modal::open_perf_warn_modal(
+                        crate::embedded::modal::PerfWarnKind::ActivateThemeFile(idx),
+                    );
+                    return;
+                }
+                activate_local_theme_by_idx(idx);
             }
         }
         k if (KEY_PLUGIN_SELECT_BASE..KEY_PLUGIN_SELECT_BASE + 512).contains(&k) => {
@@ -796,4 +1914,543 @@ pub(super) fn handle_click(key: u64) {
         }
         _ => {}
     }
+}
+
+fn normalize_hex_rgb(raw: &str) -> Option<String> {
+    let s = raw.trim().trim_start_matches('#');
+    match s.len() {
+        3 if s.chars().all(|c| c.is_ascii_hexdigit()) => {
+            let mut out = String::with_capacity(7);
+            out.push('#');
+            for ch in s.chars() {
+                let lo = ch.to_ascii_lowercase();
+                out.push(lo);
+                out.push(lo);
+            }
+            Some(out)
+        }
+        6 if s.chars().all(|c| c.is_ascii_hexdigit()) => {
+            Some(format!("#{}", s.to_ascii_lowercase()))
+        }
+        8 if s.chars().all(|c| c.is_ascii_hexdigit()) => {
+            Some(format!("#{}", s.to_ascii_lowercase()))
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn current_theme_target_hex(target_idx: usize) -> Option<String> {
+    let slot = THEME_COLOR_TARGETS.get(target_idx).copied().flatten();
+    host_state().lock().ok().and_then(|h| match slot {
+        None => h.config.theme.accent_hex.clone(),
+        Some(tok) => h.config.theme.colors.get(tok).cloned(),
+    })
+}
+
+fn effective_target_rgb(target_idx: usize) -> (u8, u8, u8) {
+    if let Some(hex) = current_theme_target_hex(target_idx) {
+        if let Some(rgba) = pv_core::config::parse_hex_rgba(&hex) {
+            return (((rgba >> 24) & 0xFF) as u8, ((rgba >> 16) & 0xFF) as u8, ((rgba >> 8) & 0xFF) as u8);
+        }
+    }
+    let p = crate::embedded::widgets::tokens::current_palette();
+    let hsla = match target_idx {
+        1 => p.bg_surface,
+        2 => p.bg_card,
+        3 => p.bg_input,
+        4 => p.text_primary,
+        5 => p.text_muted,
+        6 => p.text_link,
+        7 => p.border_subtle,
+        _ => p.bg_accent,
+    };
+    crate::embedded::widgets::tokens::hsla_to_rgb_u8(hsla)
+}
+
+fn apply_color_to_target(target_idx: usize, hex: Option<String>) {
+    let slot = THEME_COLOR_TARGETS.get(target_idx).copied().flatten();
+    if let Ok(mut host) = host_state().lock() {
+        match (slot, hex) {
+            (None, v) => host.config.theme.accent_hex = v,
+            (Some(tok), Some(v)) => {
+                host.config.theme.colors.insert(tok.to_string(), v);
+            }
+            (Some(tok), None) => {
+                host.config.theme.colors.remove(tok);
+            }
+        }
+    }
+    save_config_to_env();
+    refresh_theme_overlay_from_host();
+    mark_theme_dirty();
+    let _ = apply_theme_now();
+}
+
+pub(super) fn apply_theme_hex_input() {
+    let t_idx = THEME_PICKER_TARGET.load(Ordering::Acquire) as usize;
+    let raw = THEME_HEX_INPUT.lock().map(|s| s.clone()).unwrap_or_default();
+    if let Some(norm) = normalize_hex_rgb(&raw) {
+        apply_color_to_target(t_idx, Some(norm.clone()));
+        if let Ok(mut s) = THEME_HEX_INPUT.lock() {
+            *s = norm.clone();
+        }
+        set_status(crate::embedded::i18n::tr_theme_color_updated(
+            crate::embedded::i18n::tr_theme_target(t_idx),
+            &norm,
+        ));
+    } else {
+        set_status(crate::embedded::i18n::tr_theme_invalid_hex());
+    }
+}
+
+fn theme_file_has_video_backdrop(path: &std::path::Path) -> bool {
+    let css_text = if pv_core::is_theme_pack_path(path) {
+        let pack_cache = crate::backdrop::cache_dir().join("themepacks");
+        match pv_core::load_theme_pack(path, &pack_cache) {
+            Ok(pack) => {
+                if let Some(ref bg) = pack.manifest.background {
+                    if crate::video_backdrop::is_video_extension(bg) {
+                        return true;
+                    }
+                }
+                pack.css_text
+            }
+            Err(_) => return false,
+        }
+    } else {
+        std::fs::read_to_string(path).unwrap_or_default()
+    };
+    pv_core::parse_css_backdrop_config(&css_text, None)
+        .is_some_and(|b| crate::video_backdrop::is_video_extension(&b.image_url))
+}
+
+fn activate_local_theme_by_idx(idx: usize) {
+    let themes = list_local_themes();
+    let Some(path) = themes.get(idx) else {
+        return;
+    };
+    let path_str = path.to_string_lossy().to_string();
+    let mut active_now = false;
+    let incoming = if is_studio_css_file(&path_str) {
+        ThemeOverrideMode::Studio
+    } else {
+        ThemeOverrideMode::LocalFile
+    };
+    let (disabled, clear_bg) = if let Ok(mut host) = host_state().lock() {
+        if host.config.theme.css_file.as_deref() == Some(path_str.as_str()) {
+            host.config.theme.css_file = None;
+            active_now = false;
+            (Vec::new(), true)
+        } else {
+            let res = clear_conflicting_theme_modes(&mut host.config.theme, incoming);
+            host.config.theme.css_file = Some(path_str);
+            active_now = true;
+            res
+        }
+    } else {
+        (Vec::new(), false)
+    };
+    if clear_bg {
+        crate::backdrop::update_config(None);
+    }
+    save_config_to_env();
+    refresh_theme_overlay_from_host();
+    mark_theme_dirty();
+    let _ = apply_theme_now();
+    if active_now {
+        notify_disabled_conflicts(disabled, incoming);
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("theme");
+    set_status(crate::embedded::i18n::tr_local_theme_status(
+        active_now, name,
+    ));
+    notify_redraw();
+}
+
+fn require_studio_project() -> bool {
+    if studio_project_source().is_some() {
+        true
+    } else {
+        set_status(crate::embedded::i18n::tr_studio_project_required());
+        notify_redraw();
+        false
+    }
+}
+
+fn ensure_neutral_workspace(ws: &std::path::Path) {
+    let assets_dir = ws.join("assets");
+    let _ = std::fs::create_dir_all(&assets_dir);
+    let manifest_path = ws.join("manifest.json");
+    if !manifest_path.exists() {
+        let mf = pv_core::ThemePackManifest {
+            name: "My Custom Theme".to_string(),
+            author: "User".to_string(),
+            version: "1.0.0".to_string(),
+            description: "Custom theme workspace".to_string(),
+            css_entry: "theme.css".to_string(),
+            background: None,
+            background_display_name: None,
+            base_theme: None,
+        };
+        if let Ok(json) = serde_json::to_vec_pretty(&mf) {
+            let _ = std::fs::write(&manifest_path, json);
+        }
+    }
+    let css_path = ws.join("theme.css");
+    if !css_path.exists() {
+        let _ = std::fs::write(&css_path, "");
+    }
+}
+
+fn create_studio_project(source: StudioProjectSource, installed_idx: Option<usize>) {
+    let ws = studio_workspace_dir();
+    let _ = std::fs::create_dir_all(ws.join("assets"));
+    // Wipe previous workspace assets so a new project starts clean.
+    if let Ok(rd) = std::fs::read_dir(ws.join("assets")) {
+        for ent in rd.flatten() {
+            let _ = std::fs::remove_file(ent.path());
+        }
+    }
+    match source {
+        StudioProjectSource::Original => {
+            let _ = std::fs::write(ws.join("theme.css"), "");
+            let _ = std::fs::remove_file(ws.join("manifest.json"));
+            ensure_neutral_workspace(&ws);
+        }
+        StudioProjectSource::Css => {
+            let _ = std::fs::write(ws.join("theme.css"), "");
+            let _ = std::fs::remove_file(ws.join("manifest.json"));
+            ensure_neutral_workspace(&ws);
+            open_path_in_shell(&ws.join("theme.css"));
+        }
+        StudioProjectSource::Installed => {
+            let themes = list_local_themes();
+            let Some(src_path) = installed_idx.and_then(|i| themes.get(i)) else {
+                set_status(crate::embedded::i18n::tr_studio_project_installed_none());
+                return;
+            };
+            if pv_core::is_theme_pack_path(src_path) {
+                if let Err(e) = pv_core::unpack_theme_pack(src_path, &ws) {
+                    set_status(format!("Unpack failed: {e}"));
+                    return;
+                }
+            } else {
+                let raw = std::fs::read_to_string(src_path).unwrap_or_default();
+                let _ = std::fs::write(ws.join("theme.css"), raw);
+                let _ = std::fs::remove_file(ws.join("manifest.json"));
+                ensure_neutral_workspace(&ws);
+            }
+        }
+    }
+    if let Err(e) = studio_project_set_source(source) {
+        set_status(format!("Project error: {e}"));
+        return;
+    }
+    apply_studio_draft_live();
+    set_status(crate::embedded::i18n::tr_studio_project_created(source.label()));
+}
+
+fn install_media_item_to_workspace(item: &pv_core::media_library::MediaItem) {
+    if !require_studio_project() {
+        return;
+    }
+    let ws = studio_workspace_dir();
+    ensure_neutral_workspace(&ws);
+    match pv_core::media_library::install_media_to_workspace(
+        &crate::media_library_dir(),
+        item,
+        &ws,
+    ) {
+        Ok((dest_name, display_name)) => {
+            let dest = ws.join("assets").join(&dest_name);
+            if let Ok(mut m) = THEME_STUDIO_MEDIA.lock() {
+                *m = Some(dest.to_string_lossy().to_string());
+            }
+            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                d.edited_mask &= !STUDIO_BIT_BG_CLEAR;
+            }
+            // Persist original display_name in workspace manifest.json
+            let manifest_path = ws.join("manifest.json");
+            if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
+                if let Ok(mut mf) = serde_json::from_str::<pv_core::ThemePackManifest>(&raw) {
+                    mf.background = Some(format!("assets/{dest_name}"));
+                    mf.background_display_name = Some(display_name.clone());
+                    if let Ok(updated) = serde_json::to_string_pretty(&mf) {
+                        let _ = std::fs::write(&manifest_path, updated);
+                    }
+                }
+            }
+            studio_project_save_draft();
+            apply_studio_draft_live();
+            set_status(crate::embedded::i18n::tr_studio_media_uploaded(&display_name));
+        }
+        Err(e) => set_status(format!("Media install error: {e}")),
+    }
+    notify_redraw();
+}
+
+fn apply_studio_draft_live() {
+    if studio_project_source().is_none() {
+        return;
+    }
+    let ws = studio_workspace_dir();
+    ensure_neutral_workspace(&ws);
+    let draft = THEME_STUDIO_DRAFT.lock().map(|d| *d).unwrap_or_default();
+    let first_media = std::fs::read_dir(ws.join("assets"))
+        .ok()
+        .and_then(|rd| {
+            rd.flatten().find_map(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                let l = name.to_ascii_lowercase();
+                if l.ends_with(".png")
+                    || l.ends_with(".jpg")
+                    || l.ends_with(".jpeg")
+                    || l.ends_with(".webp")
+                    || l.ends_with(".bmp")
+                    || l.ends_with(".gif")
+                    || crate::video_backdrop::is_video_extension(&l)
+                {
+                    Some(format!("assets/{name}"))
+                } else {
+                    None
+                }
+            })
+        });
+    let accent_hex = (draft.edited_mask & STUDIO_BIT_ACCENT != 0).then(|| draft.accent_hex_string());
+    let css = draft.to_css(accent_hex.as_deref(), first_media.as_deref());
+    write_studio_css_block(&ws, &css);
+    let ws_str = ws.to_string_lossy().to_string();
+    let (disabled, clear_bg) = if let Ok(mut host) = host_state().lock() {
+        let res = clear_conflicting_theme_modes(
+            &mut host.config.theme,
+            ThemeOverrideMode::Studio,
+        );
+        host.config.theme.css_file = Some(ws_str);
+        res
+    } else {
+        (Vec::new(), false)
+    };
+    if clear_bg {
+        crate::backdrop::update_config(None);
+    }
+    save_config_to_env();
+    refresh_theme_overlay_from_host();
+    mark_theme_dirty();
+    let _ = apply_theme_now();
+    notify_disabled_conflicts(disabled, ThemeOverrideMode::Studio);
+    set_status(crate::embedded::i18n::tr_studio_applied().to_string());
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ThemeOverrideMode {
+    Base,
+    NitroPreset,
+    NitroCustom,
+    LocalFile,
+    Studio,
+}
+
+fn theme_mode_label(mode: ThemeOverrideMode) -> &'static str {
+    match mode {
+        ThemeOverrideMode::Base => crate::embedded::i18n::tr_theme_kind_base(),
+        ThemeOverrideMode::NitroPreset => crate::embedded::i18n::tr_theme_kind_nitro(),
+        ThemeOverrideMode::NitroCustom => crate::embedded::i18n::tr_theme_kind_custom_nitro(),
+        ThemeOverrideMode::LocalFile => crate::embedded::i18n::tr_theme_kind_local(),
+        ThemeOverrideMode::Studio => crate::embedded::i18n::tr_theme_kind_studio(),
+    }
+}
+
+fn is_studio_css_file(path: &str) -> bool {
+    std::path::Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| {
+            n.eq_ignore_ascii_case("my-custom-theme.pvtheme")
+                || n.eq_ignore_ascii_case("custom-workspace")
+        })
+}
+
+fn clear_conflicting_theme_modes(
+    theme: &mut pv_core::config::ThemeConfig,
+    incoming: ThemeOverrideMode,
+) -> (Vec<&'static str>, bool) {
+    let mut disabled = Vec::new();
+    let mut clear_backdrop = false;
+    if incoming != ThemeOverrideMode::Base && theme.base_theme.take().is_some() {
+        disabled.push(theme_mode_label(ThemeOverrideMode::Base));
+    }
+    if incoming != ThemeOverrideMode::NitroPreset && theme.nitro_preset.take().is_some() {
+        disabled.push(theme_mode_label(ThemeOverrideMode::NitroPreset));
+    }
+    if incoming != ThemeOverrideMode::NitroCustom && theme.nitro_custom.take().is_some() {
+        disabled.push(theme_mode_label(ThemeOverrideMode::NitroCustom));
+    }
+    if incoming != ThemeOverrideMode::LocalFile && incoming != ThemeOverrideMode::Studio {
+        if let Some(prev) = theme.css_file.take() {
+            let prev_mode = if is_studio_css_file(&prev) {
+                ThemeOverrideMode::Studio
+            } else {
+                ThemeOverrideMode::LocalFile
+            };
+            disabled.push(theme_mode_label(prev_mode));
+            clear_backdrop = true;
+        }
+    } else if let Some(prev) = theme.css_file.as_deref() {
+        let prev_mode = if is_studio_css_file(prev) {
+            ThemeOverrideMode::Studio
+        } else {
+            ThemeOverrideMode::LocalFile
+        };
+        if prev_mode != incoming {
+            disabled.push(theme_mode_label(prev_mode));
+            theme.css_file = None;
+            clear_backdrop = true;
+        }
+    }
+    (disabled, clear_backdrop)
+}
+
+fn notify_disabled_conflicts(disabled: Vec<&'static str>, incoming: ThemeOverrideMode) {
+    if disabled.is_empty() {
+        return;
+    }
+    let old_list = disabled.join(", ");
+    let new_label = theme_mode_label(incoming);
+    crate::embedded::notifications::show_info_toast(
+        crate::embedded::i18n::tr_theme_switch_toast_title(),
+        &crate::embedded::i18n::tr_theme_disabled_conflict(&old_list, new_label),
+    );
+}
+
+fn current_extra_picker_rgb() -> (u8, u8, u8) {
+    let rgba = if SELECTION.current() == Some(VencordPage::ThemeStudio) {
+        let tgt = STUDIO_PALETTE_TARGET.load(Ordering::Acquire);
+        THEME_STUDIO_DRAFT
+            .lock()
+            .map(|d| match tgt {
+                0 => d.accent_rgba,
+                1 => d.tint_rgba,
+                _ => d.panel_rgb(),
+            })
+            .unwrap_or(0x5865_f2ff)
+    } else {
+        let tgt = NITRO_PALETTE_TARGET.load(Ordering::Acquire);
+        NITRO_CUSTOM_DRAFT
+            .lock()
+            .map(|nc| {
+                let hex = if tgt == 0 { &nc.color1 } else { &nc.color2 };
+                let fallback = if tgt == 0 { 0x5348_caff } else { 0x1407_30ff };
+                if hex.is_empty() {
+                    fallback
+                } else {
+                    pv_core::parse_hex_rgba(hex).unwrap_or(fallback)
+                }
+            })
+            .unwrap_or(0x5348_caff)
+    };
+    (
+        ((rgba >> 24) & 0xFF) as u8,
+        ((rgba >> 16) & 0xFF) as u8,
+        ((rgba >> 8) & 0xFF) as u8,
+    )
+}
+
+fn apply_extra_picker_rgba(rgba: u32) {
+    if SELECTION.current() == Some(VencordPage::ThemeStudio) {
+        if !require_studio_project() {
+            return;
+        }
+        let tgt = STUDIO_PALETTE_TARGET.load(Ordering::Acquire);
+        if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+            match tgt {
+                0 => {
+                    d.accent_rgba = rgba;
+                    d.mark_bit(STUDIO_BIT_ACCENT);
+                }
+                1 => {
+                    d.tint_rgba = rgba;
+                    d.mark_bit(STUDIO_BIT_TINT);
+                }
+                _ => {
+                    d.panel_rgba = Some(rgba);
+                    d.mark_bit(STUDIO_BIT_PANEL);
+                }
+            }
+        }
+        studio_project_save_draft();
+        apply_studio_draft_live();
+    } else {
+        let hex = format!("#{:06x}", (rgba >> 8) & 0xFF_FFFF);
+        let tgt = NITRO_PALETTE_TARGET.load(Ordering::Acquire);
+        if let Ok(mut nc) = NITRO_CUSTOM_DRAFT.lock() {
+            if nc.color1.is_empty() {
+                *nc = pv_core::NitroCustomThemeConfig::default();
+            }
+            if tgt == 0 {
+                nc.color1 = hex;
+            } else {
+                nc.color2 = hex;
+            }
+        }
+    }
+}
+
+fn set_extra_picker_channel(ch: usize, val: u8) {
+    let (mut r, mut g, mut b) = current_extra_picker_rgb();
+    match ch {
+        0 => r = val,
+        1 => g = val,
+        2 => b = val,
+        _ => return,
+    }
+    let rgba = ((r as u32) << 24) | ((g as u32) << 16) | ((b as u32) << 8) | 0xFF;
+    apply_extra_picker_rgba(rgba);
+}
+
+fn adjust_extra_picker_channel(ch: usize, delta: i16) {
+    let (r, g, b) = current_extra_picker_rgb();
+    let cur = match ch {
+        0 => r,
+        1 => g,
+        2 => b,
+        _ => return,
+    };
+    let next = (cur as i16 + delta).clamp(0, 255) as u8;
+    set_extra_picker_channel(ch, next);
+}
+
+pub(super) fn set_theme_target_channel(ch: usize, val: u8) {
+    let t_idx = THEME_PICKER_TARGET.load(Ordering::Acquire) as usize;
+    let (mut r, mut g, mut b) = effective_target_rgb(t_idx);
+    match ch {
+        0 => r = val,
+        1 => g = val,
+        2 => b = val,
+        _ => return,
+    }
+    let hex = format!("#{r:02x}{g:02x}{b:02x}");
+    apply_color_to_target(t_idx, Some(hex.clone()));
+    if let Ok(mut s) = THEME_HEX_INPUT.lock() {
+        *s = hex.clone();
+    }
+    set_status(crate::embedded::i18n::tr_theme_color_updated(
+        crate::embedded::i18n::tr_theme_target(t_idx),
+        &hex,
+    ));
+}
+
+fn adjust_theme_target_channel(ch: usize, delta: i16) {
+    let t_idx = THEME_PICKER_TARGET.load(Ordering::Acquire) as usize;
+    let (r, g, b) = effective_target_rgb(t_idx);
+    let cur = match ch {
+        0 => r,
+        1 => g,
+        2 => b,
+        _ => return,
+    };
+    let next = (cur as i16 + delta).clamp(0, 255) as u8;
+    set_theme_target_channel(ch, next);
 }

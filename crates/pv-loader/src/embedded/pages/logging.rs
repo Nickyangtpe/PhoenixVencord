@@ -13,7 +13,7 @@ use pv_core::{LogCategory, LogLevel, LoggingConfig};
 
 use super::{
     build_divider, build_icon_only_button, build_owned_button, build_styled_button, label_text,
-    BG_PILL, BG_SUCCESS, TEXT_MUTED, TEXT_PRIMARY,
+    bg_pill, bg_success, text_muted, text_primary,
 };
 
 const LOG_CATEGORY_COUNT: usize = pv_core::logging::CATEGORY_COUNT;
@@ -99,20 +99,20 @@ pub(super) unsafe fn build_logging_tab(b: &Builders) -> AnySlot {
             b,
             "icons/Minus.svg",
             14.0,
-            TEXT_PRIMARY,
+            text_primary(),
             KEY_LOG_LEVEL_PREV,
             "pv_log_level_prev",
-            BG_PILL,
+            bg_pill(),
         );
-        let cur = label_text(b, level_title(global_level), 13.0, TEXT_PRIMARY);
+        let cur = label_text(b, level_title(global_level), 13.0, text_primary());
         let next = build_icon_only_button(
             b,
             "icons/PlusSmall.svg",
             14.0,
-            TEXT_PRIMARY,
+            text_primary(),
             KEY_LOG_LEVEL_NEXT,
             "pv_log_level_next",
-            BG_PILL,
+            bg_pill(),
         );
         let row = b.div_box(
             Some(false),
@@ -127,12 +127,12 @@ pub(super) unsafe fn build_logging_tab(b: &Builders) -> AnySlot {
             Some(&col_st),
             None,
             vec![
-                label_text(b, crate::embedded::i18n::tr_global_log_level(), 14.0, TEXT_PRIMARY),
+                label_text(b, crate::embedded::i18n::tr_global_log_level(), 14.0, text_primary()),
                 label_text(
                     b,
                     crate::embedded::i18n::tr_log_level_desc(),
                     12.0,
-                    TEXT_MUTED,
+                    text_muted(),
                 ),
                 row,
             ],
@@ -153,21 +153,21 @@ pub(super) unsafe fn build_logging_tab(b: &Builders) -> AnySlot {
                     crate::embedded::i18n::tr_open_settings_folder(),
                     KEY_LOG_OPEN_FOLDER,
                     "pv_log_open_folder",
-                    BG_PILL,
+                    bg_pill(),
                 ),
                 build_styled_button(
                     b,
                     crate::embedded::i18n::tr_show_log_paths(),
                     KEY_LOG_SHOW_PATH,
                     "pv_log_show_paths",
-                    BG_PILL,
+                    bg_pill(),
                 ),
                 build_styled_button(
                     b,
                     crate::embedded::i18n::tr_reset_logging_defaults(),
                     KEY_LOG_RESET,
                     "pv_log_reset",
-                    BG_PILL,
+                    bg_pill(),
                 ),
             ],
         );
@@ -200,9 +200,9 @@ pub(super) unsafe fn build_logging_tab(b: &Builders) -> AnySlot {
             key,
             "pv_log_cat_btn",
             if effective == LogLevel::Off {
-                BG_PILL
+                bg_pill()
             } else {
-                BG_SUCCESS
+                bg_success()
             },
         );
         let mut row_st = Style::row();
@@ -219,8 +219,8 @@ pub(super) unsafe fn build_logging_tab(b: &Builders) -> AnySlot {
             Some(&info_col_st),
             None,
             vec![
-                label_text(b, cat.title(), 13.0, TEXT_PRIMARY),
-                label_text(b, cat.description(), 11.0, TEXT_MUTED),
+                label_text(b, cat.title(), 13.0, text_primary()),
+                label_text(b, cat.description(), 11.0, text_muted()),
             ],
         );
         let row = b.div_box(
@@ -260,7 +260,7 @@ pub(super) unsafe fn build_logging_tab(b: &Builders) -> AnySlot {
             label,
             key,
             "pv_log_plugin_btn",
-            BG_PILL,
+            bg_pill(),
         ));
     }
     let plugin_wrap = {

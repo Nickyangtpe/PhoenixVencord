@@ -31,21 +31,9 @@ const ENTER_MS: f32 = 240.0;
 const EXIT_MS: f32 = 180.0;
 const SLIDE_PX: f32 = 40.0;
 
-const TOAST_BG: Hsla = Hsla { h: 0.62, s: 0.05, l: 0.16, a: 0.98 };
-const TOAST_BORDER: Hsla = Hsla { h: 0.62, s: 0.05, l: 0.25, a: 1.0 };
-const TOAST_TITLE: Hsla = Hsla { h: 0.60, s: 0.10, l: 0.95, a: 1.0 };
-const TOAST_BODY: Hsla = Hsla { h: 0.60, s: 0.07, l: 0.84, a: 1.0 };
-const TOAST_MUTED: Hsla = Hsla { h: 0.60, s: 0.05, l: 0.62, a: 1.0 };
-const TRACK_BG: Hsla = Hsla { h: 0.62, s: 0.05, l: 0.24, a: 0.65 };
+use super::widgets::tokens::{current_palette, ThemePalette};
 
-const ACCENT_INFO: Hsla = Hsla { h: 0.65, s: 0.86, l: 0.65, a: 1.0 };
-const ACCENT_INFO_BG: Hsla = Hsla { h: 0.65, s: 0.70, l: 0.55, a: 0.18 };
-const ACCENT_SUCCESS: Hsla = Hsla { h: 0.40, s: 0.65, l: 0.45, a: 1.0 };
-const ACCENT_SUCCESS_BG: Hsla = Hsla { h: 0.40, s: 0.65, l: 0.45, a: 0.18 };
 const ACCENT_WARNING: Hsla = Hsla { h: 0.11, s: 0.86, l: 0.57, a: 1.0 };
-const ACCENT_WARNING_BG: Hsla = Hsla { h: 0.11, s: 0.86, l: 0.57, a: 0.18 };
-const ACCENT_ERROR: Hsla = Hsla { h: 0.99, s: 0.68, l: 0.54, a: 1.0 };
-const ACCENT_ERROR_BG: Hsla = Hsla { h: 0.99, s: 0.68, l: 0.54, a: 0.18 };
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -190,6 +178,24 @@ fn show_in_app_toast(entry: &NotificationEntry, cfg: &NotificationsConfig) {
     request_anim_frame();
 }
 
+/// Shows a transient in-app PV toast notification immediately inside the
+/// Discord window (used for theme mutual-exclusion notices and quick feedback).
+pub fn show_info_toast(title: &str, body: &str) {
+    let cfg = crate::host_state()
+        .lock()
+        .map(|h| h.config.notifications.clone())
+        .unwrap_or_default();
+    let entry = NotificationEntry {
+        id: 0,
+        timestamp: String::new(),
+        title: title.to_string(),
+        body: body.to_string(),
+        source: "PhoenixVencord".to_string(),
+        kind: NotificationKind::Info,
+    };
+    show_in_app_toast(&entry, &cfg);
+}
+
 pub fn has_active_toasts() -> bool {
     toasts().lock().map(|l| !l.is_empty()).unwrap_or(false)
 }
@@ -242,16 +248,16 @@ fn toast_anim_params(toast: &ActiveToast, now: Instant) -> (f32, f32, Option<f32
     (opacity, offset_x, progress)
 }
 
-fn kind_visual(kind: NotificationKind) -> (&'static str, Hsla, Hsla) {
+fn kind_visual(kind: NotificationKind, p: ThemePalette) -> (&'static str, Hsla, Hsla) {
     match kind {
         NotificationKind::Success => (
             "icons/CheckmarkSmallBold.svg",
-            ACCENT_SUCCESS,
-            ACCENT_SUCCESS_BG,
+            p.bg_success,
+            p.bg_success.with_alpha(0.18),
         ),
-        NotificationKind::Warning => ("icons/Warning.svg", ACCENT_WARNING, ACCENT_WARNING_BG),
-        NotificationKind::Error => ("icons/Warning.svg", ACCENT_ERROR, ACCENT_ERROR_BG),
-        NotificationKind::Info => ("icons/CircleInformation.svg", ACCENT_INFO, ACCENT_INFO_BG),
+        NotificationKind::Warning => ("icons/Warning.svg", ACCENT_WARNING, ACCENT_WARNING.with_alpha(0.18)),
+        NotificationKind::Error => ("icons/Warning.svg", p.bg_danger, p.bg_danger.with_alpha(0.18)),
+        NotificationKind::Info => ("icons/CircleInformation.svg", p.bg_accent, p.bg_accent.with_alpha(0.18)),
     }
 }
 
@@ -302,11 +308,12 @@ pub unsafe fn build_toast_layer(b: &Builders) -> Option<AnySlot> {
         request_anim_frame();
     }
 
+    let p = current_palette();
     let top_right = snapshot[0].position == "top-right";
     let mut cards: Vec<AnySlot> = Vec::with_capacity(snapshot.len());
     for (idx, toast) in snapshot.iter().enumerate() {
         let (opacity, offset_x, progress) = toast_anim_params(toast, now);
-        let (icon_path, accent, accent_bg) = kind_visual(toast.kind);
+        let (icon_path, accent, accent_bg) = kind_visual(toast.kind, p);
         let dismiss_key = KEY_NOTIF_TOAST_DISMISS_BASE + idx as u64;
 
         let mut bar_st = Style::default();
@@ -331,10 +338,10 @@ pub unsafe fn build_toast_layer(b: &Builders) -> Option<AnySlot> {
             b,
             toast.title.clone(),
             13.0,
-            TOAST_TITLE,
+            p.text_primary,
             Some(WEIGHT_SEMIBOLD),
         );
-        let src_elem = owned_text(b, toast.source.clone(), 11.0, TOAST_MUTED, None);
+        let src_elem = owned_text(b, toast.source.clone(), 11.0, p.text_muted, None);
         let mut hdr_st = Style::row();
         hdr_st.align = Some(ALIGN_CENTER);
         hdr_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
@@ -342,7 +349,7 @@ pub unsafe fn build_toast_layer(b: &Builders) -> Option<AnySlot> {
         hdr_st.width = Some(Length::Fraction(1.0));
         let header = b.div_box(Some(false), Some(&hdr_st), None, vec![title_elem, src_elem]);
 
-        let body_elem = owned_text(b, toast.body.clone(), 12.5, TOAST_BODY, None);
+        let body_elem = owned_text(b, toast.body.clone(), 12.5, p.text_primary, None);
         let mut col_st = Style::column();
         col_st.grow = Some(1.0);
         col_st.shrink = Some(1.0);
@@ -358,7 +365,7 @@ pub unsafe fn build_toast_layer(b: &Builders) -> Option<AnySlot> {
         close_st.radius = Some(4.0);
         close_st.shrink = Some(0.0);
         close_st.pointer = true;
-        let close_children = b.icon("icons/XSmall.svg", 14.0, TOAST_MUTED).into_iter().collect();
+        let close_children = b.icon("icons/XSmall.svg", 14.0, p.text_muted).into_iter().collect();
         let close_btn = b.div_box(
             Some(false),
             Some(&close_st),
@@ -389,7 +396,7 @@ pub unsafe fn build_toast_layer(b: &Builders) -> Option<AnySlot> {
             let mut track_st = Style::row();
             track_st.width = Some(Length::Fraction(1.0));
             track_st.height = Some(Length::Px(2.5));
-            track_st.background = Some(TRACK_BG);
+            track_st.background = Some(p.border_subtle.with_alpha(0.65));
             let track = b.div_box(None, Some(&track_st), None, vec![fill]);
             card_children.push(track);
         }
@@ -397,8 +404,8 @@ pub unsafe fn build_toast_layer(b: &Builders) -> Option<AnySlot> {
         let mut card_st = Style::column();
         card_st.width = Some(Length::Px(340.0));
         card_st.radius = Some(10.0);
-        card_st.background = Some(TOAST_BG);
-        card_st.border = Some((1.0, TOAST_BORDER));
+        card_st.background = Some(p.bg_modal.with_alpha(0.98));
+        card_st.border = Some((1.0, p.border_subtle));
         card_st.clip = true;
         card_st.opacity = Some(opacity);
         if offset_x > 0.05 {
