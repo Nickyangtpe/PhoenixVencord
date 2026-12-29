@@ -32,9 +32,9 @@ static META: PluginMeta = PluginMeta {
 
 pub struct SendTimestamps;
 
-/// Parses `12:00`, `3:51`, `12:00 AM`, `0:13PM` (without backticks) into `(hour24, minute)`.
-fn parse_hh_mm(inner: &str) -> Option<(u32, u32)> {
-    // Match upstream `/`\d{1,2}:\d{2} ?(?:AM|PM)?`/gi` (no leading/trailing whitespace).
+/// Parses `12:00`, `3:51:20`, `12:00 AM`, `0:13PM` (without backticks) into
+/// `(hour24, minute, second, has_seconds)`.
+fn parse_hh_mm_ss(inner: &str) -> Option<(u32, u32, u32, bool)> {
     if inner != inner.trim() {
         return None;
     }
@@ -47,12 +47,31 @@ fn parse_hh_mm(inner: &str) -> Option<(u32, u32)> {
         (lower.as_str(), None)
     };
 
-    let (h_str, m_str) = time_part.split_once(':')?;
+    let mut parts = time_part.split(':');
+    let h_str = parts.next()?;
+    let m_str = parts.next()?;
+    let s_opt = parts.next();
+    if parts.next().is_some() {
+        return None;
+    }
     if !(1..=2).contains(&h_str.len()) || m_str.len() != 2 {
         return None;
     }
     let mut hour: u32 = h_str.parse().ok()?;
     let minute: u32 = m_str.parse().ok()?;
+    let (second, has_seconds) = match s_opt {
+        Some(s_str) => {
+            if s_str.len() != 2 {
+                return None;
+            }
+            let s: u32 = s_str.parse().ok()?;
+            if s > 59 {
+                return None;
+            }
+            (s, true)
+        }
+        None => (0, false),
+    };
     if minute > 59 {
         return None;
     }
@@ -78,18 +97,18 @@ fn parse_hh_mm(inner: &str) -> Option<(u32, u32)> {
                 return None;
             }
             if hour == 24 {
-                if minute != 0 {
+                if minute != 0 || second != 0 {
                     return None;
                 }
                 hour = 0;
             }
         }
     }
-    Some((hour, minute))
+    Some((hour, minute, second, has_seconds))
 }
 
-/// Computes `<t:UNIX:t>` relative to `now_unix` (UTC day boundary), advancing by 24h if the
-/// target time has already passed today (matching Vencord's `if (Date.now() > date.getTime()) +1 day`).
+/// Computes `<t:UNIX:t>` (or `:T` when seconds are specified) relative to `now_unix` (UTC day boundary),
+/// advancing by 24h if the target time has already passed today.
 pub fn replace_timestamps_at(content: &str, now_unix: u64, utc_offset_secs: i64) -> String {
     let mut out = String::with_capacity(content.len());
     let mut rest = content;
@@ -102,15 +121,17 @@ pub fn replace_timestamps_at(content: &str, now_unix: u64, utc_offset_secs: i64)
             return out;
         };
         let inner = &after_open[..close];
-        if let Some((hour, minute)) = parse_hh_mm(inner) {
+        if let Some((hour, minute, second, has_seconds)) = parse_hh_mm_ss(inner) {
             let local_now = now_unix as i64 + utc_offset_secs;
             let day_start_local = local_now.div_euclid(86_400) * 86_400;
-            let mut target_local = day_start_local + (hour as i64) * 3600 + (minute as i64) * 60;
+            let mut target_local =
+                day_start_local + (hour as i64) * 3600 + (minute as i64) * 60 + (second as i64);
             if local_now > target_local {
                 target_local += 86_400;
             }
             let target_unix = target_local - utc_offset_secs;
-            out.push_str(&format!("<t:{target_unix}:t>"));
+            let fmt = if has_seconds { 'T' } else { 't' };
+            out.push_str(&format!("<t:{target_unix}:{fmt}>"));
         } else {
             out.push('`');
             out.push_str(inner);
@@ -244,6 +265,10 @@ mod tests {
         assert_eq!(
             replace_timestamps_at("`1:15PM`", now, 0),
             "<t:1767273300:t>"
+        );
+        assert_eq!(
+            replace_timestamps_at("`15:30:45`", now, 0),
+            "<t:1767281445:T>"
         );
     }
 

@@ -97,6 +97,29 @@ fn is_message_mutation(method: HttpMethod, route: &str) -> bool {
         || (method == HttpMethod::Patch && route_matches("/channels/*/messages/*", route))
 }
 
+fn is_message_fetch(method: HttpMethod, route: &str) -> bool {
+    method == HttpMethod::Get && route_matches("/channels/*/messages", route)
+}
+
+fn unindent_message_obj(msg: &mut Value) -> bool {
+    let Some(Value::Object(obj)) = Some(msg) else {
+        return false;
+    };
+    let Some(Value::String(content)) = obj.get_mut("content") else {
+        return false;
+    };
+    if !content.contains("```") {
+        return false;
+    }
+    let updated = unindent_message_content(content);
+    if updated != *content {
+        *content = updated;
+        true
+    } else {
+        false
+    }
+}
+
 impl Plugin for Unindent {
     fn meta(&self) -> &PluginMeta {
         &META
@@ -106,34 +129,50 @@ impl Plugin for Unindent {
         matches!(
             kind,
             EventKind::RestRequest { method, route } if is_message_mutation(*method, route)
+        ) || matches!(
+            kind,
+            EventKind::RestResponse { method, route, .. } if is_message_fetch(*method, route)
+        ) || matches!(
+            kind,
+            EventKind::GatewayDispatch {
+                event_name: "MESSAGE_CREATE" | "MESSAGE_UPDATE"
+            }
         )
     }
 
     fn on_event(&self, _host: &mut dyn Host, event: Event<'_>) -> Verdict {
-        let Event::RestRequest {
-            method,
-            route,
-            body,
-            ..
-        } = event
-        else {
-            return Verdict::Pass;
+        let changed = match event {
+            Event::RestRequest {
+                method,
+                route,
+                body: Some(body),
+                ..
+            } if is_message_mutation(method, route) => unindent_message_obj(body),
+            Event::RestResponse {
+                method,
+                route,
+                body: Some(body),
+                ..
+            } if is_message_fetch(method, route) => {
+                if let Some(arr) = body.as_array_mut() {
+                    let mut any = false;
+                    for msg in arr {
+                        if unindent_message_obj(msg) {
+                            any = true;
+                        }
+                    }
+                    any
+                } else {
+                    unindent_message_obj(body)
+                }
+            }
+            Event::GatewayDispatch {
+                event_name: "MESSAGE_CREATE" | "MESSAGE_UPDATE",
+                d,
+            } => unindent_message_obj(d),
+            _ => false,
         };
-
-        if !is_message_mutation(method, route) {
-            return Verdict::Pass;
-        }
-
-        let Some(Value::Object(obj)) = body.as_mut() else {
-            return Verdict::Pass;
-        };
-        let Some(Value::String(content)) = obj.get_mut("content") else {
-            return Verdict::Pass;
-        };
-
-        let updated = unindent_message_content(content);
-        if updated != *content {
-            *content = updated;
+        if changed {
             Verdict::Changed
         } else {
             Verdict::Pass
@@ -182,5 +221,35 @@ mod tests {
             body.unwrap()["content"],
             "```ts\nconst x = 1;\n    const y = 2;\n```"
         );
+    }
+
+    #[test]
+    fn rewrites_incoming_dispatch_and_rest_messages() {
+        let mut cfg = Config::default();
+        cfg.set_enabled("unindent", true);
+        let mut state = HostState::new(cfg);
+        let chain = Chain::new(vec![Box::new(Unindent)]);
+
+        let mut dispatch = json!({
+            "id": "1",
+            "content": "```py\n    def f():\n        return 1\n```"
+        });
+        let out = chain.run_dispatch(&mut state, "MESSAGE_CREATE", &mut dispatch);
+        assert_eq!(out, ChainOutcome::Changed);
+        assert_eq!(dispatch["content"], "```py\ndef f():\n    return 1\n```");
+
+        let mut rest_body = Some(json!([{
+            "id": "2",
+            "content": "```rs\n    let a = 1;\n```"
+        }]));
+        let out2 = chain.run_rest_response(
+            &mut state,
+            HttpMethod::Get,
+            "/channels/123/messages",
+            200,
+            &mut rest_body,
+        );
+        assert_eq!(out2, ChainOutcome::Changed);
+        assert_eq!(rest_body.unwrap()[0]["content"], "```rs\nlet a = 1;\n```");
     }
 }

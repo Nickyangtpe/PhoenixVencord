@@ -55,6 +55,10 @@ impl Plugin for AlwaysAnimate {
                 us.insert("animate_stickers".to_string(), Value::from(0));
                 changed = true;
             }
+            if us.get("gif_auto_play").and_then(Value::as_bool) != Some(true) {
+                us.insert("gif_auto_play".to_string(), Value::Bool(true));
+                changed = true;
+            }
             if changed {
                 return Verdict::Changed;
             }
@@ -76,11 +80,12 @@ mod tests {
         let mut host = HostState::new(cfg);
         let chain = Chain::new(vec![Box::new(AlwaysAnimate)]);
 
-        let mut d = json!({ "user_settings": { "animate_emoji": false, "animate_stickers": 2 } });
+        let mut d = json!({ "user_settings": { "animate_emoji": false, "animate_stickers": 2, "gif_auto_play": false } });
         let out = chain.run_dispatch(&mut host, "READY", &mut d);
         assert_eq!(out, ChainOutcome::Changed);
         assert_eq!(d["user_settings"]["animate_emoji"], true);
         assert_eq!(d["user_settings"]["animate_stickers"], 0);
+        assert_eq!(d["user_settings"]["gif_auto_play"], true);
     }
 
     #[test]
