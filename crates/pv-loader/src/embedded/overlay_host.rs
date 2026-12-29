@@ -193,12 +193,14 @@ unsafe extern "C" fn layer_host_render_detour(
         let has_media_lib = super::modal::is_media_library_modal_open();
         let has_perf_warn = super::modal::is_perf_warn_modal_open();
         let has_studio_close = super::modal::is_studio_close_modal_open();
+        let has_timestamp_picker = super::modal::is_timestamp_modal_open();
         let has_toasts = super::notifications::has_active_toasts();
         let has_view_raw = super::view_raw_ui::is_open();
         if top_modal.is_none()
             && !has_media_lib
             && !has_perf_warn
             && !has_studio_close
+            && !has_timestamp_picker
             && !has_toasts
             && !has_view_raw
         {
@@ -227,7 +229,7 @@ unsafe extern "C" fn layer_host_render_detour(
         let mut mounted_modal = false;
         let mut used_deferred = false;
         let mut modal_id = String::new();
-        if top_modal.is_some() || has_media_lib || has_perf_warn || has_studio_close {
+        if top_modal.is_some() || has_media_lib || has_perf_warn || has_studio_close || has_timestamp_picker {
             if let Some(ref m) = top_modal {
                 modal_id = m.id.clone();
                 let modal_title = m.title.clone();
@@ -248,6 +250,8 @@ unsafe extern "C" fn layer_host_render_detour(
                     "pv_studio_close".to_string()
                 } else if has_perf_warn {
                     "pv_perf_warn".to_string()
+                } else if has_timestamp_picker {
+                    "pv_timestamp_picker".to_string()
                 } else {
                     "pv_media_library".to_string()
                 };

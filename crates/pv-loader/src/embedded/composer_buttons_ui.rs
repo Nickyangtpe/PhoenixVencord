@@ -12,7 +12,10 @@
 //! original slot-5 element inside a horizontal `div_box`.
 
 use super::gpui::{self, notify_redraw, request_anim_frame, AnySlot, AppNotifyFn, Builders};
-use super::keys::{KEY_COMPOSER_SILENT_MESSAGE_TOGGLE, KEY_COMPOSER_SILENT_TYPING_TOGGLE};
+use super::keys::{
+    KEY_COMPOSER_SEND_TIMESTAMPS, KEY_COMPOSER_SILENT_MESSAGE_TOGGLE,
+    KEY_COMPOSER_SILENT_TYPING_TOGGLE,
+};
 use super::memory::is_readable;
 use super::style::{Hsla, Length, Style, ALIGN_CENTER, JUSTIFY_CENTER};
 use super::widgets::controls::icon_only_button;
@@ -114,9 +117,9 @@ fn get_bool_setting(cfg: &pv_core::Config, id: &str, key: &str, default: bool) -
         .unwrap_or(default)
 }
 
-fn read_toggle_states() -> (bool, bool, bool, bool) {
+fn read_toggle_states() -> (bool, bool, bool, bool, bool) {
     let Ok(hs) = crate::host_state().try_lock() else {
-        return (false, false, false, false);
+        return (false, false, false, false, false);
     };
     let show_typing = hs.config.is_enabled("silentTyping", false);
     let typing_active = if show_typing {
@@ -130,7 +133,14 @@ fn read_toggle_states() -> (bool, bool, bool, bool) {
     } else {
         false
     };
-    (show_typing, typing_active, show_silent_msg, silent_msg_active)
+    let show_timestamps = hs.config.is_enabled("sendTimestamps", false);
+    (
+        show_typing,
+        typing_active,
+        show_silent_msg,
+        silent_msg_active,
+        show_timestamps,
+    )
 }
 
 /// Notifies all live GPUI entities in `app`'s `EntityMap` (`app + 0x28`) so the
@@ -203,8 +213,9 @@ unsafe extern "C" fn composer_send_slot_detour(
     let orig: ComposerSendSlotFn = std::mem::transmute(tramp);
     let ret = orig(sret, a2, a3, a4, a5);
 
-    let (show_typing, typing_active, show_silent_msg, silent_msg_active) = read_toggle_states();
-    if !show_typing && !show_silent_msg {
+    let (show_typing, typing_active, show_silent_msg, silent_msg_active, show_timestamps) =
+        read_toggle_states();
+    if !show_typing && !show_silent_msg && !show_timestamps {
         return ret;
     }
 
@@ -214,7 +225,25 @@ unsafe extern "C" fn composer_send_slot_detour(
     }
 
     let b = Builders::from_base(base);
-    let mut children: Vec<AnySlot> = Vec::with_capacity(3);
+    let mut children: Vec<AnySlot> = Vec::with_capacity(4);
+
+    if show_timestamps {
+        let picker_open = super::modal::is_timestamp_modal_open();
+        let (bg, icon_color) = if picker_open {
+            (bg_accent(), text_primary())
+        } else {
+            (bg_card_alt(), text_muted())
+        };
+        children.push(icon_only_button(
+            &b,
+            "icons/Clock.svg",
+            16.0,
+            icon_color,
+            KEY_COMPOSER_SEND_TIMESTAMPS,
+            "pv-composer-send-timestamps",
+            bg,
+        ));
+    }
 
     if show_typing {
         let (bg, icon_color) = if typing_active {

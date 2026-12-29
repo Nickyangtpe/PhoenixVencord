@@ -7,7 +7,8 @@
 //!   textarea context menu item, and `/silenttype` command.
 //! - On the network layer, we intercept `POST /channels/{id}/typing` and reply locally with 204,
 //!   except for channel IDs listed in `showTypingIn` (comma-separated).
-//! - UI toggle button, context menu, and slash command are deferred to Phase 3 (GPUI hooks).
+//! - Native GPUI composer toggle button is implemented in
+//!   `pv-loader/src/embedded/composer_buttons_ui.rs`.
 
 use pv_core::{
     route_matches, Event, EventKind, Host, HttpMethod, Plugin, PluginMeta, SettingDef,

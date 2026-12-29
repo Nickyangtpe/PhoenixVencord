@@ -10,7 +10,8 @@ use super::keys::{
     KEY_MEDIA_LIB_CLOSE, KEY_MEDIA_LIB_IMPORT_NEW, KEY_MEDIA_LIB_ITEM_BASE,
     KEY_MEDIA_LIB_OPEN_PRESETS, KEY_MODAL_ABSORB, KEY_PERF_WARN_CANCEL,
     KEY_PERF_WARN_CONTINUE, KEY_PERF_WARN_DONT_SHOW, KEY_STUDIO_CLOSE_CANCEL,
-    KEY_STUDIO_CLOSE_DISCARD, KEY_STUDIO_CLOSE_SAVE,
+    KEY_STUDIO_CLOSE_DISCARD, KEY_STUDIO_CLOSE_SAVE, KEY_TIMESTAMP_ADJ_BASE, KEY_TIMESTAMP_COPY,
+    KEY_TIMESTAMP_FMT_BASE, KEY_TIMESTAMP_MODAL_CLOSE, KEY_TIMESTAMP_PRESET_BASE,
 };
 use super::style::{
     Hsla, Length, Style, ALIGN_CENTER, JUSTIFY_CENTER, JUSTIFY_END, JUSTIFY_SPACE_BETWEEN,
@@ -133,10 +134,338 @@ unsafe fn owned_text(b: &Builders, text: String, size: f32, color: Hsla) -> AnyS
     b.div_box(None, Some(&st), None, vec![txt])
 }
 
+#[derive(Clone, Copy)]
+struct TimestampPickerState {
+    open: bool,
+    target_unix: i64,
+    selected_fmt: char,
+    copied: bool,
+}
+
+static TIMESTAMP_PICKER_STATE: Mutex<TimestampPickerState> = Mutex::new(TimestampPickerState {
+    open: false,
+    target_unix: 0,
+    selected_fmt: 'f',
+    copied: false,
+});
+
+const TS_FORMATS: [char; 7] = ['t', 'T', 'd', 'D', 'f', 'F', 'R'];
+const TS_PRESET_DELTAS: [i64; 7] = [0, 300, 900, 1800, 3600, 10_800, 86_400];
+const TS_ADJ_DELTAS: [i64; 6] = [-3600, 3600, -300, 300, -60, 60];
+
+pub fn is_timestamp_modal_open() -> bool {
+    TIMESTAMP_PICKER_STATE
+        .lock()
+        .map_or(false, |s| s.open)
+}
+
+pub fn open_timestamp_modal() {
+    let now = pv_plugins::send_timestamps::current_unix_secs() as i64;
+    if let Ok(mut s) = TIMESTAMP_PICKER_STATE.lock() {
+        s.open = true;
+        s.target_unix = now;
+        s.copied = false;
+    }
+    notify_redraw();
+}
+
+pub fn close_timestamp_modal() {
+    if let Ok(mut s) = TIMESTAMP_PICKER_STATE.lock() {
+        s.open = false;
+    }
+    notify_redraw();
+}
+
+unsafe fn render_timestamp_picker_modal(b: &Builders) -> AnySlot {
+    let p = current_palette();
+    let state = TIMESTAMP_PICKER_STATE
+        .lock()
+        .map(|s| *s)
+        .unwrap_or(TimestampPickerState {
+            open: true,
+            target_unix: pv_plugins::send_timestamps::current_unix_secs() as i64,
+            selected_fmt: 'f',
+            copied: false,
+        });
+    let now_unix = pv_plugins::send_timestamps::current_unix_secs() as i64;
+    let utc_offset = pv_plugins::send_timestamps::local_utc_offset_secs();
+    let tag = format!("<t:{}:{}>", state.target_unix, state.selected_fmt);
+    let live_preview = pv_plugins::send_timestamps::format_discord_timestamp_preview(
+        state.target_unix,
+        now_unix,
+        utc_offset,
+        state.selected_fmt,
+    );
+
+    // Title row
+    let mut icon_box_st = Style::row();
+    icon_box_st.align = Some(ALIGN_CENTER);
+    icon_box_st.gap = Some(8.0);
+    let mut title_children = Vec::new();
+    if let Some(ic) = b.icon("icons/Clock.svg", 18.0, p.bg_accent) {
+        title_children.push(ic);
+    }
+    let mut title_st = Style::default();
+    title_st.text_size = Some(17.0);
+    title_st.font_weight = Some(WEIGHT_BOLD);
+    title_st.text_color = Some(p.text_primary);
+    title_children.push(b.div_box(None, Some(&title_st), None, vec![b.text(SharedString::of(super::i18n::tr_ts_picker_title()))]));
+    let title_left = b.div_box(None, Some(&icon_box_st), None, title_children);
+
+    let mut close_st = Style::row();
+    close_st.align = Some(ALIGN_CENTER);
+    close_st.justify = Some(JUSTIFY_CENTER);
+    close_st.width = Some(Length::Px(28.0));
+    close_st.height = Some(Length::Px(28.0));
+    close_st.radius = Some(6.0);
+    close_st.background = Some(p.bg_pill);
+    close_st.pointer = true;
+    let close_btn = b.div_box(
+        Some(false),
+        Some(&close_st),
+        Some((KEY_TIMESTAMP_MODAL_CLOSE, "ts_modal_close")),
+        b.icon("icons/XSmall.svg", 14.0, p.text_muted).into_iter().collect(),
+    );
+
+    let mut title_row_st = Style::row();
+    title_row_st.align = Some(ALIGN_CENTER);
+    title_row_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+    title_row_st.width = Some(Length::Fraction(1.0));
+    let title_row = b.div_box(None, Some(&title_row_st), None, vec![title_left, close_btn]);
+
+    // Preview banner
+    let mut prev_box_st = Style::row();
+    prev_box_st.align = Some(ALIGN_CENTER);
+    prev_box_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+    prev_box_st.width = Some(Length::Fraction(1.0));
+    prev_box_st.padding = Some([10.0, 12.0, 10.0, 12.0]);
+    prev_box_st.radius = Some(8.0);
+    prev_box_st.background = Some(p.bg_card_alt);
+    prev_box_st.border = Some((1.0, p.border_subtle));
+    let prev_left = owned_text(b, live_preview, 14.0, p.text_primary);
+    let prev_right = owned_text(b, tag, 12.0, p.text_muted);
+    let prev_box = b.div_box(None, Some(&prev_box_st), None, vec![prev_left, prev_right]);
+
+    // Quick presets
+    let preset_labels = [
+        super::i18n::tr_ts_picker_now(),
+        "+5m",
+        "+15m",
+        "+30m",
+        "+1h",
+        "+3h",
+        "+1d",
+    ];
+    let mut preset_btns = Vec::new();
+    for (idx, lbl) in preset_labels.iter().enumerate() {
+        let mut bst = Style::row();
+        bst.align = Some(ALIGN_CENTER);
+        bst.justify = Some(JUSTIFY_CENTER);
+        bst.padding = Some([5.0, 10.0, 5.0, 10.0]);
+        bst.radius = Some(6.0);
+        bst.background = Some(p.bg_pill);
+        bst.border = Some((1.0, p.border_subtle));
+        bst.pointer = true;
+        preset_btns.push(b.div_box(
+            Some(false),
+            Some(&bst),
+            Some((KEY_TIMESTAMP_PRESET_BASE + idx as u64, "ts_preset")),
+            vec![owned_text(b, (*lbl).to_string(), 12.0, p.text_primary)],
+        ));
+    }
+    let mut row_wrap_st = Style::row();
+    row_wrap_st.gap = Some(6.0);
+    row_wrap_st.align = Some(ALIGN_CENTER);
+    let preset_row = b.div_box(None, Some(&row_wrap_st), None, preset_btns);
+    let preset_sec = b.div_box(
+        None,
+        Some(&{
+            let mut s = Style::column();
+            s.gap = Some(5.0);
+            s
+        }),
+        None,
+        vec![owned_text(b, super::i18n::tr_ts_picker_presets().to_string(), 11.5, p.text_muted), preset_row],
+    );
+
+    // Fine adjustments
+    let adj_labels = ["-1h", "+1h", "-5m", "+5m", "-1m", "+1m"];
+    let mut adj_btns = Vec::new();
+    for (idx, lbl) in adj_labels.iter().enumerate() {
+        let mut bst = Style::row();
+        bst.align = Some(ALIGN_CENTER);
+        bst.justify = Some(JUSTIFY_CENTER);
+        bst.padding = Some([5.0, 10.0, 5.0, 10.0]);
+        bst.radius = Some(6.0);
+        bst.background = Some(p.bg_pill);
+        bst.border = Some((1.0, p.border_subtle));
+        bst.pointer = true;
+        adj_btns.push(b.div_box(
+            Some(false),
+            Some(&bst),
+            Some((KEY_TIMESTAMP_ADJ_BASE + idx as u64, "ts_adj")),
+            vec![owned_text(b, (*lbl).to_string(), 12.0, p.text_primary)],
+        ));
+    }
+    let adj_row = b.div_box(None, Some(&row_wrap_st), None, adj_btns);
+    let adj_sec = b.div_box(
+        None,
+        Some(&{
+            let mut s = Style::column();
+            s.gap = Some(5.0);
+            s
+        }),
+        None,
+        vec![owned_text(b, super::i18n::tr_ts_picker_adjust().to_string(), 11.5, p.text_muted), adj_row],
+    );
+
+    // Format rows
+    let mut fmt_rows = Vec::new();
+    for (idx, &fmt) in TS_FORMATS.iter().enumerate() {
+        let active = state.selected_fmt == fmt;
+        let mut rst = Style::row();
+        rst.align = Some(ALIGN_CENTER);
+        rst.justify = Some(JUSTIFY_SPACE_BETWEEN);
+        rst.width = Some(Length::Fraction(1.0));
+        rst.padding = Some([7.0, 10.0, 7.0, 10.0]);
+        rst.radius = Some(6.0);
+        rst.background = Some(if active { p.bg_accent.with_alpha(0.22) } else { p.bg_card_alt });
+        rst.border = Some((1.0, if active { p.bg_accent } else { p.border_subtle }));
+        rst.pointer = true;
+        let label_txt = format!("{} (:{fmt})", super::i18n::tr_ts_fmt_label(fmt));
+        let sample = pv_plugins::send_timestamps::format_discord_timestamp_preview(
+            state.target_unix,
+            now_unix,
+            utc_offset,
+            fmt,
+        );
+        fmt_rows.push(b.div_box(
+            Some(false),
+            Some(&rst),
+            Some((KEY_TIMESTAMP_FMT_BASE + idx as u64, "ts_fmt")),
+            vec![
+                owned_text(b, label_txt, 12.5, if active { p.text_primary } else { p.text_muted }),
+                owned_text(b, sample, 12.5, p.text_primary),
+            ],
+        ));
+    }
+    let fmt_list = b.div_box(
+        None,
+        Some(&{
+            let mut s = Style::column();
+            s.gap = Some(4.0);
+            s.width = Some(Length::Fraction(1.0));
+            s
+        }),
+        None,
+        fmt_rows,
+    );
+    let fmt_sec = b.div_box(
+        None,
+        Some(&{
+            let mut s = Style::column();
+            s.gap = Some(5.0);
+            s.width = Some(Length::Fraction(1.0));
+            s
+        }),
+        None,
+        vec![owned_text(b, super::i18n::tr_ts_picker_format().to_string(), 11.5, p.text_muted), fmt_list],
+    );
+
+    // Footer buttons
+    let mut cancel_st = Style::row();
+    cancel_st.align = Some(ALIGN_CENTER);
+    cancel_st.padding = Some([8.0, 14.0, 8.0, 14.0]);
+    cancel_st.radius = Some(6.0);
+    cancel_st.background = Some(p.bg_pill);
+    cancel_st.pointer = true;
+    let cancel_btn = b.div_box(
+        Some(false),
+        Some(&cancel_st),
+        Some((KEY_TIMESTAMP_MODAL_CLOSE, "ts_cancel")),
+        vec![owned_text(b, super::i18n::tr_studio_close_cancel().to_string(), 13.0, p.text_primary)],
+    );
+
+    let copy_fg = text_on_bg(p.bg_accent);
+    let mut copy_st = Style::row();
+    copy_st.align = Some(ALIGN_CENTER);
+    copy_st.gap = Some(6.0);
+    copy_st.padding = Some([8.0, 16.0, 8.0, 16.0]);
+    copy_st.radius = Some(6.0);
+    copy_st.background = Some(p.bg_accent);
+    copy_st.pointer = true;
+    let mut copy_children = Vec::new();
+    let icon_path = if state.copied { "icons/CheckmarkSmallBold.svg" } else { "icons/Copy.svg" };
+    if let Some(ic) = b.icon(icon_path, 14.0, copy_fg) {
+        copy_children.push(ic);
+    }
+    let copy_label = if state.copied {
+        super::i18n::tr_ts_picker_copied()
+    } else {
+        super::i18n::tr_ts_picker_copy()
+    };
+    copy_children.push(owned_text(b, copy_label.to_string(), 13.0, copy_fg));
+    let copy_btn = b.div_box(
+        Some(false),
+        Some(&copy_st),
+        Some((KEY_TIMESTAMP_COPY, "ts_copy")),
+        copy_children,
+    );
+
+    let mut footer_st = Style::row();
+    footer_st.align = Some(ALIGN_CENTER);
+    footer_st.justify = Some(JUSTIFY_END);
+    footer_st.gap = Some(8.0);
+    footer_st.width = Some(Length::Fraction(1.0));
+    let footer = b.div_box(None, Some(&footer_st), None, vec![cancel_btn, copy_btn]);
+
+    let mut card_st = Style::column();
+    card_st.background = Some(p.bg_modal);
+    card_st.border = Some((1.0, p.border_subtle));
+    card_st.radius = Some(12.0);
+    card_st.padding = Some([18.0, 20.0, 18.0, 20.0]);
+    card_st.gap = Some(12.0);
+    card_st.width = Some(Length::Px(460.0));
+    let card = b.div_box_occlude(
+        Some(true),
+        Some(&card_st),
+        Some((KEY_MODAL_ABSORB, "ts_picker_card")),
+        vec![title_row, prev_box, preset_sec, adj_sec, fmt_sec, footer],
+    );
+
+    let mut backdrop_st = Style::default();
+    backdrop_st.inset = Some([Some(0.0); 4]);
+    backdrop_st.width = Some(Length::Fraction(1.0));
+    backdrop_st.height = Some(Length::Fraction(1.0));
+    backdrop_st.background = Some(p.bg_scrim);
+    backdrop_st.pointer = true;
+    let backdrop = b.div_box_occlude(
+        None,
+        Some(&backdrop_st),
+        Some((KEY_TIMESTAMP_MODAL_CLOSE, "ts_picker_backdrop")),
+        Vec::new(),
+    );
+    let mut overlay_st = Style::column();
+    overlay_st.inset = Some([Some(0.0); 4]);
+    overlay_st.width = Some(Length::Fraction(1.0));
+    overlay_st.height = Some(Length::Fraction(1.0));
+    overlay_st.align = Some(ALIGN_CENTER);
+    overlay_st.justify = Some(JUSTIFY_CENTER);
+    b.div_box_occlude(
+        Some(true),
+        Some(&overlay_st),
+        Some((KEY_MODAL_ABSORB, "ts_picker_overlay")),
+        vec![backdrop, card],
+    )
+}
+
 /// Builds the GPUI modal overlay element if a modal is currently queued.
 pub unsafe fn build_modal_layer(b: &Builders) -> Option<AnySlot> {
     if is_studio_close_modal_open() {
         return Some(render_studio_close_modal(b));
+    }
+    if is_timestamp_modal_open() {
+        return Some(render_timestamp_picker_modal(b));
     }
     if let Some((kind, dont_show)) = PERF_WARN_MODAL.lock().ok().and_then(|g| g.clone()) {
         return Some(render_perf_warn_modal(b, &kind, dont_show));
@@ -836,6 +1165,47 @@ pub fn handle_modal_click(key: u64) -> bool {
     }
     if key == KEY_MEDIA_LIB_CLOSE {
         close_media_library_modal();
+        return true;
+    }
+    if key == KEY_TIMESTAMP_MODAL_CLOSE {
+        close_timestamp_modal();
+        return true;
+    }
+    if (KEY_TIMESTAMP_PRESET_BASE..KEY_TIMESTAMP_PRESET_BASE + 7).contains(&key) {
+        let idx = (key - KEY_TIMESTAMP_PRESET_BASE) as usize;
+        let now = pv_plugins::send_timestamps::current_unix_secs() as i64;
+        if let Ok(mut s) = TIMESTAMP_PICKER_STATE.lock() {
+            s.target_unix = now + TS_PRESET_DELTAS[idx];
+            s.copied = false;
+        }
+        notify_redraw();
+        return true;
+    }
+    if (KEY_TIMESTAMP_ADJ_BASE..KEY_TIMESTAMP_ADJ_BASE + 6).contains(&key) {
+        let idx = (key - KEY_TIMESTAMP_ADJ_BASE) as usize;
+        if let Ok(mut s) = TIMESTAMP_PICKER_STATE.lock() {
+            s.target_unix = s.target_unix.saturating_add(TS_ADJ_DELTAS[idx]);
+            s.copied = false;
+        }
+        notify_redraw();
+        return true;
+    }
+    if (KEY_TIMESTAMP_FMT_BASE..KEY_TIMESTAMP_FMT_BASE + 7).contains(&key) {
+        let idx = (key - KEY_TIMESTAMP_FMT_BASE) as usize;
+        if let Ok(mut s) = TIMESTAMP_PICKER_STATE.lock() {
+            s.selected_fmt = TS_FORMATS[idx];
+            s.copied = false;
+        }
+        notify_redraw();
+        return true;
+    }
+    if key == KEY_TIMESTAMP_COPY {
+        if let Ok(mut s) = TIMESTAMP_PICKER_STATE.lock() {
+            let tag = format!("<t:{}:{}>", s.target_unix, s.selected_fmt);
+            pv_core::copy_to_clipboard(&tag);
+            s.copied = true;
+        }
+        notify_redraw();
         return true;
     }
     if key == KEY_MODAL_BACKDROP

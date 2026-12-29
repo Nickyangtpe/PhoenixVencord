@@ -6,7 +6,8 @@
 //! Differences from Vencord:
 //! - Vencord adds a chat-bar toggle button and optionally auto-disables after one message (`autoDisable`).
 //! - On the network layer, we set `flags |= (1 << 12)` (`4096`) on `POST /channels/*/messages`
-//!   when the plugin is enabled; chat-bar button UI is deferred to Phase 3.
+//!   when the plugin is enabled; native GPUI composer toggle button is implemented in
+//!   `pv-loader/src/embedded/composer_buttons_ui.rs`.
 
 use pv_core::{
     route_matches, Event, EventKind, Host, HttpMethod, Plugin, PluginMeta, SettingDef,

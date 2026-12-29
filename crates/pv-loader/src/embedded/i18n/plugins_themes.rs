@@ -4578,3 +4578,197 @@ pub fn tr_studio_project_deleted() -> &'static str {
         ru: "Проект удалён.",
     )
 }
+
+pub fn tr_ts_picker_title() -> &'static str {
+    tr_lang!(
+        en: "Timestamp Picker",
+        zh_tw: "時間戳記選擇器",
+        zh_cn: "时间戳选择器",
+        ja: "タイムスタンプピッカー",
+        ko: "타임스탬프 선택기",
+        de: "Zeitstempel-Auswahl",
+        fr: "Sélecteur d'horodatage",
+        es: "Selector de marca de tiempo",
+        pt_br: "Seletor de carimbo de data/hora",
+        ru: "Выбор временной метки",
+    )
+}
+
+pub fn tr_ts_picker_presets() -> &'static str {
+    tr_lang!(
+        en: "Quick Presets",
+        zh_tw: "快速預設",
+        zh_cn: "快速预设",
+        ja: "クイックプリセット",
+        ko: "빠른 프리셋",
+        de: "Schnellauswahl",
+        fr: "Préréglages rapides",
+        es: "Preajustes rápidos",
+        pt_br: "Predefinições rápidas",
+        ru: "Быстрый выбор",
+    )
+}
+
+pub fn tr_ts_picker_adjust() -> &'static str {
+    tr_lang!(
+        en: "Adjust Time",
+        zh_tw: "微調時間",
+        zh_cn: "微调时间",
+        ja: "時間調整",
+        ko: "시간 조정",
+        de: "Zeit anpassen",
+        fr: "Ajuster l'heure",
+        es: "Ajustar hora",
+        pt_br: "Ajustar horário",
+        ru: "Настройка времени",
+    )
+}
+
+pub fn tr_ts_picker_format() -> &'static str {
+    tr_lang!(
+        en: "Format Style",
+        zh_tw: "顯示格式",
+        zh_cn: "显示格式",
+        ja: "表示形式",
+        ko: "표시 형식",
+        de: "Anzeigeformat",
+        fr: "Format d'affichage",
+        es: "Formato",
+        pt_br: "Formato",
+        ru: "Формат",
+    )
+}
+
+pub fn tr_ts_picker_now() -> &'static str {
+    tr_lang!(
+        en: "Now",
+        zh_tw: "現在",
+        zh_cn: "现在",
+        ja: "現在",
+        ko: "현재",
+        de: "Jetzt",
+        fr: "Maintenant",
+        es: "Ahora",
+        pt_br: "Agora",
+        ru: "Сейчас",
+    )
+}
+
+pub fn tr_ts_picker_copy() -> &'static str {
+    tr_lang!(
+        en: "Copy Timestamp",
+        zh_tw: "複製時間戳記",
+        zh_cn: "复制时间戳",
+        ja: "タイムスタンプをコピー",
+        ko: "타임스탬프 복사",
+        de: "Zeitstempel kopieren",
+        fr: "Copier l'horodatage",
+        es: "Copiar marca de tiempo",
+        pt_br: "Copiar carimbo",
+        ru: "Копировать метку",
+    )
+}
+
+pub fn tr_ts_picker_copied() -> &'static str {
+    tr_lang!(
+        en: "Copied to Clipboard!",
+        zh_tw: "已複製到剪貼簿！",
+        zh_cn: "已复制到剪贴板！",
+        ja: "クリップボードにコピーしました！",
+        ko: "클립보드에 복사되었습니다!",
+        de: "In die Zwischenablage kopiert!",
+        fr: "Copié dans le presse-papiers !",
+        es: "¡Copiado al portapapeles!",
+        pt_br: "Copiado para a área de transferência!",
+        ru: "Скопировано в буфер обмена!",
+    )
+}
+
+pub fn tr_ts_fmt_label(fmt: char) -> &'static str {
+    match fmt {
+        't' => tr_lang!(
+            en: "Short Time",
+            zh_tw: "短時間",
+            zh_cn: "短时间",
+            ja: "短い時刻",
+            ko: "짧은 시간",
+            de: "Kurze Zeit",
+            fr: "Heure courte",
+            es: "Hora corta",
+            pt_br: "Hora curta",
+            ru: "Короткое время",
+        ),
+        'T' => tr_lang!(
+            en: "Long Time",
+            zh_tw: "長時間（含秒）",
+            zh_cn: "长时间（含秒）",
+            ja: "長い時刻",
+            ko: "긴 시간",
+            de: "Lange Zeit",
+            fr: "Heure longue",
+            es: "Hora larga",
+            pt_br: "Hora longa",
+            ru: "Длинное время",
+        ),
+        'd' => tr_lang!(
+            en: "Short Date",
+            zh_tw: "短日期",
+            zh_cn: "短日期",
+            ja: "短い日付",
+            ko: "짧은 날짜",
+            de: "Kurzes Datum",
+            fr: "Date courte",
+            es: "Fecha corta",
+            pt_br: "Data curta",
+            ru: "Короткая дата",
+        ),
+        'D' => tr_lang!(
+            en: "Long Date",
+            zh_tw: "長日期",
+            zh_cn: "长日期",
+            ja: "長い日付",
+            ko: "긴 날짜",
+            de: "Langes Datum",
+            fr: "Date longue",
+            es: "Fecha larga",
+            pt_br: "Data longa",
+            ru: "Длинная дата",
+        ),
+        'f' => tr_lang!(
+            en: "Short Date/Time",
+            zh_tw: "短日期與時間",
+            zh_cn: "短日期与时间",
+            ja: "短い日時",
+            ko: "짧은 날짜/시간",
+            de: "Kurzes Datum/Zeit",
+            fr: "Date/heure courte",
+            es: "Fecha/hora corta",
+            pt_br: "Data/hora curta",
+            ru: "Короткие дата и время",
+        ),
+        'F' => tr_lang!(
+            en: "Long Date/Time",
+            zh_tw: "完整日期與時間",
+            zh_cn: "完整日期与时间",
+            ja: "長い日時",
+            ko: "긴 날짜/시간",
+            de: "Langes Datum/Zeit",
+            fr: "Date/heure longue",
+            es: "Fecha/hora larga",
+            pt_br: "Data/hora longa",
+            ru: "Полные дата и время",
+        ),
+        _ => tr_lang!(
+            en: "Relative",
+            zh_tw: "相對時間",
+            zh_cn: "相对时间",
+            ja: "相対時間",
+            ko: "상대 시간",
+            de: "Relativ",
+            fr: "Relatif",
+            es: "Relativo",
+            pt_br: "Relativo",
+            ru: "Относительное время",
+        ),
+    }
+}

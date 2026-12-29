@@ -5,8 +5,8 @@
 //! Differences from Vencord:
 //! - Vencord trims both outgoing messages (`onBeforeMessageSend` / `onBeforeMessageEdit`) and
 //!   rendered codeblocks in the UI.
-//! - On the network layer, we rewrite `content` in `POST /channels/*/messages` and
-//!   `PATCH /channels/*/messages/*`. Incoming display-side unindenting is deferred to Phase 3 (UI).
+//! - On the network layer, we rewrite both outgoing `POST /channels/*/messages` /
+//!   `PATCH /channels/*/messages/*` payloads and incoming Gateway/REST message payloads.
 
 use pv_core::{
     route_matches, Event, EventKind, Host, HttpMethod, Plugin, PluginMeta, Verdict,

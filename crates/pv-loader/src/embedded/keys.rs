@@ -176,6 +176,7 @@ pub const KEY_LANG_OPTION_BASE: u64 = 6823; // + idx (10 langs -> 6823..=6832)
 pub const KEY_NOTIF_TOAST_DISMISS_BASE: u64 = 6840; // + slot idx (max 10)
 pub const KEY_COMPOSER_SILENT_TYPING_TOGGLE: u64 = 6850;
 pub const KEY_COMPOSER_SILENT_MESSAGE_TOGGLE: u64 = 6851;
+pub const KEY_COMPOSER_SEND_TIMESTAMPS: u64 = 6852;
 pub const KEY_VIEW_RAW_BACKDROP: u64 = 6860;
 pub const KEY_VIEW_RAW_CLOSE: u64 = 6861;
 pub const KEY_VIEW_RAW_COPY_JSON: u64 = 6862;
@@ -319,6 +320,12 @@ pub const KEY_STUDIO_PROJECT_SWITCH_BASE: u64 = 7810; // + 0..=29
 pub const KEY_STUDIO_PROJECT_DELETE_BASE: u64 = 7840; // + 0..=29
 pub const KEY_STUDIO_PROJECT_NEW_CANCEL: u64 = 7870;
 pub const KEY_STUDIO_PROJECT_SWITCH_TOGGLE: u64 = 7871;
+// SendTimestamps modal picker controls (8000..=8029)
+pub const KEY_TIMESTAMP_MODAL_CLOSE: u64 = 8000;
+pub const KEY_TIMESTAMP_PRESET_BASE: u64 = 8001; // + 0..=6 (Now, +5m, +15m, +30m, +1h, +3h, +1d)
+pub const KEY_TIMESTAMP_ADJ_BASE: u64 = 8010;    // + 0..=5 (-1h, +1h, -5m, +5m, -1m, +1m)
+pub const KEY_TIMESTAMP_FMT_BASE: u64 = 8016;    // + 0..=6 (t, T, d, D, f, F, R)
+pub const KEY_TIMESTAMP_COPY: u64 = 8025;
 
 #[cfg(test)]
 mod tests {
@@ -387,6 +394,7 @@ mod tests {
             ("theme_extra_picker", KEY_COLOR_SWATCH_EXTRA_BASE, 7439),
             ("media_lib_and_warn", KEY_MEDIA_LIB_CLOSE, 7599),
             ("theme_studio_v2", KEY_THEME_STUDIO_TRACK_BASE, 7999),
+            ("timestamp_picker", KEY_TIMESTAMP_MODAL_CLOSE, 8029),
         ];
         for i in 0..ranges.len() {
             for j in (i + 1)..ranges.len() {

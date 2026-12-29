@@ -1,12 +1,8 @@
 //! SendTimestamps — converts backticked `` `HH:MM` `` / `` `H:MM AM/PM` `` shortcuts in outgoing
-//! messages into Discord `<t:UNIX:t>` timestamps.
+//! messages into Discord `<t:UNIX:t>` timestamps, and provides a native GPUI composer
+//! button + Timestamp Picker modal (`composer_buttons_ui.rs` + `modal.rs`).
 //!
 //! Upstream Vencord reference: `../Vencord/src/plugins/sendTimestamps/index.tsx` (GPL-3.0-or-later).
-//!
-//! Differences from Vencord:
-//! - Vencord also adds a chat-bar button and modal timestamp picker in the React UI.
-//! - On the network layer, we implement the `replaceMessageContents` shortcut conversion on
-//!   `POST /channels/*/messages` and `PATCH /channels/*/messages/*` (chat-bar UI is Phase 3).
 
 use pv_core::{
     route_matches, Event, EventKind, Host, HttpMethod, Plugin, PluginMeta, SettingDef,
@@ -143,7 +139,7 @@ pub fn replace_timestamps_at(content: &str, now_unix: u64, utc_offset_secs: i64)
     out
 }
 
-fn local_utc_offset_secs() -> i64 {
+pub fn local_utc_offset_secs() -> i64 {
     #[cfg(windows)]
     {
         #[repr(C)]
@@ -187,10 +183,77 @@ fn local_utc_offset_secs() -> i64 {
     0
 }
 
-fn current_unix_secs() -> u64 {
+pub fn current_unix_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+/// Converts days since 1970-01-01 to `(year, month 1..=12, day 1..=31)`.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u32;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    (year, m, d)
+}
+
+/// Formats a human-readable preview for each of Discord's 7 `<t:UNIX:FMT>` styles.
+pub fn format_discord_timestamp_preview(
+    unix_secs: i64,
+    now_unix: i64,
+    utc_offset_secs: i64,
+    fmt: char,
+) -> String {
+    let local = unix_secs.saturating_add(utc_offset_secs);
+    let days = local.div_euclid(86_400);
+    let tod = local.rem_euclid(86_400);
+    let hour = (tod / 3600) as u32;
+    let min = ((tod % 3600) / 60) as u32;
+    let sec = (tod % 60) as u32;
+    let (year, month, day) = civil_from_days(days);
+    // 1970-01-01 was Thursday (index 4 when Sun=0).
+    let dow = (days + 4).rem_euclid(7) as usize;
+    const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let month_name = MONTHS[(month.saturating_sub(1) as usize).min(11)];
+    match fmt {
+        't' => format!("{hour:02}:{min:02}"),
+        'T' => format!("{hour:02}:{min:02}:{sec:02}"),
+        'd' => format!("{year:04}-{month:02}-{day:02}"),
+        'D' => format!("{month_name} {day}, {year}"),
+        'f' => format!("{month_name} {day}, {year} {hour:02}:{min:02}"),
+        'F' => format!("{}, {month_name} {day}, {year} {hour:02}:{min:02}", WEEKDAYS[dow]),
+        'R' => {
+            let diff = unix_secs.saturating_sub(now_unix);
+            let abs = diff.unsigned_abs();
+            let (val, unit) = if abs < 60 {
+                (abs, "s")
+            } else if abs < 3600 {
+                (abs / 60, "m")
+            } else if abs < 86_400 {
+                (abs / 3600, "h")
+            } else {
+                (abs / 86_400, "d")
+            };
+            if abs < 5 {
+                "now".to_string()
+            } else if diff > 0 {
+                format!("in {val}{unit}")
+            } else {
+                format!("{val}{unit} ago")
+            }
+        }
+        _ => format!("<t:{unix_secs}>"),
+    }
 }
 
 fn is_message_mutation(method: HttpMethod, route: &str) -> bool {
