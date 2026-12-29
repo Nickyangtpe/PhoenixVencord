@@ -651,6 +651,116 @@ pub(crate) fn apply_blur_effect(
     }
 }
 
+pub(crate) fn box_blur_h_rgb(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
+    if w == 0 || h == 0 {
+        return;
+    }
+    let need = w * h * 4;
+    if src.len() < need || dst.len() < need {
+        return;
+    }
+    if r == 0 {
+        dst[..need].copy_from_slice(&src[..need]);
+        return;
+    }
+    let win = (r * 2 + 1) as u32;
+    let recip = (1u32 << 16).div_ceil(win);
+    let max_x = w - 1;
+    let row_bytes = w * 4;
+    for y in 0..h {
+        let row = y * row_bytes;
+        let src_row = &src[row..row + row_bytes];
+        let dst_row = &mut dst[row..row + row_bytes];
+        let mut s0 = src_row[0] as u32 * (r as u32 + 1);
+        let mut s1 = src_row[1] as u32 * (r as u32 + 1);
+        let mut s2 = src_row[2] as u32 * (r as u32 + 1);
+        for i in 1..=r {
+            let px = i.min(max_x) * 4;
+            s0 += src_row[px] as u32;
+            s1 += src_row[px + 1] as u32;
+            s2 += src_row[px + 2] as u32;
+        }
+        for x in 0..w {
+            let out_px = x * 4;
+            dst_row[out_px] = ((s0 * recip) >> 16).min(255) as u8;
+            dst_row[out_px + 1] = ((s1 * recip) >> 16).min(255) as u8;
+            dst_row[out_px + 2] = ((s2 * recip) >> 16).min(255) as u8;
+            dst_row[out_px + 3] = 0xFF;
+            let sub_px = x.saturating_sub(r) * 4;
+            let add_px = (x + r + 1).min(max_x) * 4;
+            s0 = s0 + src_row[add_px] as u32 - src_row[sub_px] as u32;
+            s1 = s1 + src_row[add_px + 1] as u32 - src_row[sub_px + 1] as u32;
+            s2 = s2 + src_row[add_px + 2] as u32 - src_row[sub_px + 2] as u32;
+        }
+    }
+}
+
+pub(crate) fn box_blur_v_rgb_with_scratch(
+    src: &[u8],
+    dst: &mut [u8],
+    w: usize,
+    h: usize,
+    r: usize,
+    col_sum: &mut Vec<[u32; 3]>,
+) {
+    if w == 0 || h == 0 {
+        return;
+    }
+    let need = w * h * 4;
+    if src.len() < need || dst.len() < need {
+        return;
+    }
+    if r == 0 {
+        dst[..need].copy_from_slice(&src[..need]);
+        return;
+    }
+    let win = (r * 2 + 1) as u32;
+    let recip = (1u32 << 16).div_ceil(win);
+    let row_bytes = w * 4;
+    let max_y = h - 1;
+    if col_sum.len() != w {
+        col_sum.resize(w, [0u32; 3]);
+    }
+
+    let first_row = &src[0..row_bytes];
+    let r_plus_1 = r as u32 + 1;
+    for (x, s) in col_sum.iter_mut().enumerate() {
+        let px = x * 4;
+        s[0] = first_row[px] as u32 * r_plus_1;
+        s[1] = first_row[px + 1] as u32 * r_plus_1;
+        s[2] = first_row[px + 2] as u32 * r_plus_1;
+    }
+    for i in 1..=r {
+        let row_off = i.min(max_y) * row_bytes;
+        let src_row = &src[row_off..row_off + row_bytes];
+        for (x, s) in col_sum.iter_mut().enumerate() {
+            let px = x * 4;
+            s[0] += src_row[px] as u32;
+            s[1] += src_row[px + 1] as u32;
+            s[2] += src_row[px + 2] as u32;
+        }
+    }
+
+    for y in 0..h {
+        let out_off = y * row_bytes;
+        let dst_row = &mut dst[out_off..out_off + row_bytes];
+        let sub_off = y.saturating_sub(r) * row_bytes;
+        let add_off = (y + r + 1).min(max_y) * row_bytes;
+        let sub_row = &src[sub_off..sub_off + row_bytes];
+        let add_row = &src[add_off..add_off + row_bytes];
+        for (x, s) in col_sum.iter_mut().enumerate() {
+            let px = x * 4;
+            dst_row[px] = ((s[0] * recip) >> 16).min(255) as u8;
+            dst_row[px + 1] = ((s[1] * recip) >> 16).min(255) as u8;
+            dst_row[px + 2] = ((s[2] * recip) >> 16).min(255) as u8;
+            dst_row[px + 3] = 0xFF;
+            s[0] = s[0] + add_row[px] as u32 - sub_row[px] as u32;
+            s[1] = s[1] + add_row[px + 1] as u32 - sub_row[px + 1] as u32;
+            s[2] = s[2] + add_row[px + 2] as u32 - sub_row[px + 2] as u32;
+        }
+    }
+}
+
 pub(crate) fn box_blur_h(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
     if w == 0 || h == 0 {
         return;

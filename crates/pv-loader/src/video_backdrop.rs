@@ -802,10 +802,19 @@ fn downscale_bgra_into(
             if row_off.saturating_add(row_bytes) <= src.len() {
                 let src_row = &src[row_off..row_off + row_bytes];
                 let dst_row = &mut out[y * row_bytes..(y + 1) * row_bytes];
-                // Single-pass 32-bit copy that forces opaque alpha (BGRA byte 3 = 0xFF).
-                for (sp, dp) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
-                    let px = u32::from_le_bytes([sp[0], sp[1], sp[2], 0xFF]);
-                    dp.copy_from_slice(&px.to_le_bytes());
+                // Fast 64-bit (2-pixel) pass forcing opaque alpha (byte 3 = 0xFF).
+                let (s8, s_rem) = src_row.split_at(src_row.len() & !7);
+                let (d8, d_rem) = dst_row.split_at_mut(dst_row.len() & !7);
+                for (sp, dp) in s8.chunks_exact(8).zip(d8.chunks_exact_mut(8)) {
+                    let v = u64::from_le_bytes([sp[0], sp[1], sp[2], sp[3], sp[4], sp[5], sp[6], sp[7]]);
+                    let opaque = v | 0xFF00_0000_FF00_0000;
+                    dp.copy_from_slice(&opaque.to_le_bytes());
+                }
+                for (sp, dp) in s_rem.chunks_exact(4).zip(d_rem.chunks_exact_mut(4)) {
+                    dp[0] = sp[0];
+                    dp[1] = sp[1];
+                    dp[2] = sp[2];
+                    dp[3] = 0xFF;
                 }
             }
         }
@@ -828,10 +837,15 @@ fn downscale_bgra_into(
         if row_off.saturating_add(src_w.saturating_mul(4)) > src.len() {
             continue;
         }
-        let src_row = &src[row_off..];
+        let src_row = &src[row_off..row_off + src_w * 4];
         let dst_row = &mut out[y * row_bytes..(y + 1) * row_bytes];
         for (dp, &sx_off) in dst_row.chunks_exact_mut(4).zip(x_offsets.iter()) {
-            let px = u32::from_le_bytes([src_row[sx_off], src_row[sx_off + 1], src_row[sx_off + 2], 0xFF]);
+            let px = u32::from_le_bytes([
+                src_row[sx_off],
+                src_row[sx_off + 1],
+                src_row[sx_off + 2],
+                src_row[sx_off + 3],
+            ]) | 0xFF00_0000;
             dp.copy_from_slice(&px.to_le_bytes());
         }
     }
@@ -884,6 +898,7 @@ fn apply_video_effects_inplace(
     cfg: VideoEffectConfig,
     pb: &VideoPlaybackState,
     blur_tmp: &mut Vec<u8>,
+    blur_col_sum: &mut Vec<[u32; 3]>,
     bloom_tmp: &mut Vec<u8>,
     vig_x: &mut Vec<u32>,
     vig_y: &mut Vec<u32>,
@@ -913,10 +928,10 @@ fn apply_video_effects_inplace(
             // Soft Bloom on live video: reuse scratch buffer to avoid per-frame 1MB+ allocs
             bloom_tmp.clear();
             bloom_tmp.extend_from_slice(buf);
-            crate::backdrop::box_blur_h(buf, blur_tmp, w, h, radius);
-            crate::backdrop::box_blur_v(blur_tmp, buf, w, h, radius);
-            crate::backdrop::box_blur_h(buf, blur_tmp, w, h, radius);
-            crate::backdrop::box_blur_v(blur_tmp, buf, w, h, radius);
+            crate::backdrop::box_blur_h_rgb(buf, blur_tmp, w, h, radius);
+            crate::backdrop::box_blur_v_rgb_with_scratch(blur_tmp, buf, w, h, radius, blur_col_sum);
+            crate::backdrop::box_blur_h_rgb(buf, blur_tmp, w, h, radius);
+            crate::backdrop::box_blur_v_rgb_with_scratch(blur_tmp, buf, w, h, radius, blur_col_sum);
             for (d, s) in buf.chunks_exact_mut(4).zip(bloom_tmp.chunks_exact(4)) {
                 d[0] = ((s[0] as u16 * 140 + d[0] as u16 * 116) >> 8).min(255) as u8;
                 d[1] = ((s[1] as u16 * 140 + d[1] as u16 * 116) >> 8).min(255) as u8;
@@ -924,10 +939,10 @@ fn apply_video_effects_inplace(
             }
         } else {
             let r1 = (radius / 2).max(1);
-            crate::backdrop::box_blur_h(buf, blur_tmp, w, h, r1);
-            crate::backdrop::box_blur_v(blur_tmp, buf, w, h, r1);
-            crate::backdrop::box_blur_h(buf, blur_tmp, w, h, radius);
-            crate::backdrop::box_blur_v(blur_tmp, buf, w, h, radius);
+            crate::backdrop::box_blur_h_rgb(buf, blur_tmp, w, h, r1);
+            crate::backdrop::box_blur_v_rgb_with_scratch(blur_tmp, buf, w, h, r1, blur_col_sum);
+            crate::backdrop::box_blur_h_rgb(buf, blur_tmp, w, h, radius);
+            crate::backdrop::box_blur_v_rgb_with_scratch(blur_tmp, buf, w, h, radius, blur_col_sum);
         }
     }
 
@@ -1031,6 +1046,7 @@ pub(crate) fn apply_video_effects(
 ) -> Vec<u8> {
     let mut out = frame.bgra.clone();
     let mut tmp = Vec::new();
+    let mut col_sum = Vec::new();
     let mut bloom = Vec::new();
     let mut vx = Vec::new();
     let mut vy = Vec::new();
@@ -1041,6 +1057,7 @@ pub(crate) fn apply_video_effects(
         VideoEffectConfig::from_backdrop(cfg),
         pb,
         &mut tmp,
+        &mut col_sum,
         &mut bloom,
         &mut vx,
         &mut vy,
@@ -1268,12 +1285,28 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
         // Reusable scratch buffers: zero per-frame 1MB+ heap allocations.
         let mut frame_buf: Vec<u8> = Vec::new();
         let mut blur_tmp: Vec<u8> = Vec::new();
+        let mut blur_col_sum: Vec<[u32; 3]> = Vec::new();
         let mut bloom_tmp: Vec<u8> = Vec::new();
         let mut vig_x: Vec<u32> = Vec::new();
         let mut vig_y: Vec<u32> = Vec::new();
         let mut x_offsets: Vec<usize> = Vec::new();
+        // Yield CPU scheduling to the UI thread and ABOVE_NORMAL audio thread.
+        let k32 = LoadLibraryW(crate::backdrop::wide_z("kernel32.dll").as_ptr());
+        if !k32.is_null() {
+            let get_cur_thr = GetProcAddress(k32, b"GetCurrentThread\0".as_ptr());
+            let set_thr_prio = GetProcAddress(k32, b"SetThreadPriority\0".as_ptr());
+            if !get_cur_thr.is_null() && !set_thr_prio.is_null() {
+                let gct: unsafe extern "system" fn() -> *mut c_void = std::mem::transmute(get_cur_thr);
+                let stp: unsafe extern "system" fn(*mut c_void, i32) -> i32 =
+                    std::mem::transmute(set_thr_prio);
+                let _ = stp(gct(), -1); // THREAD_PRIORITY_BELOW_NORMAL
+            }
+        }
+
         let initial_fx = VideoEffectConfig::from_backdrop(&initial_cfg);
         let mut next_deadline = Instant::now();
+        let mut sync_origin: Option<(Instant, i64)> = None;
+        let mut last_speed_pct: u8 = playback_state().speed_pct;
         let mut pingpong_buf: Vec<DecodedFrame> = Vec::new();
         let mut pingpong_rev = false;
         let mut pingpong_idx: usize = 0;
@@ -1291,6 +1324,10 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
 
         while GENERATION.load(Ordering::Acquire) == gen_id {
             let pb = playback_state();
+            if pb.speed_pct != last_speed_pct {
+                last_speed_pct = pb.speed_pct;
+                sync_origin = None;
+            }
             crate::video_audio::set_playback_sync(pb.paused, pb.speed_pct);
             let fx_cfg = active_cfg_lock()
                 .lock()
@@ -1298,11 +1335,18 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                 .and_then(|g| g.as_ref().map(VideoEffectConfig::from_backdrop))
                 .unwrap_or(initial_fx);
 
+            if pb.loop_mode != 1 && !pingpong_buf.is_empty() {
+                pingpong_buf.clear();
+                pingpong_buf.shrink_to_fit();
+                pingpong_rev = false;
+                pingpong_idx = 0;
+            }
             let (suspend_video, _) =
                 crate::video_audio::evaluate_suspension(pb.paused, pb.loop_mode == 2 && finished_once);
             if wrote_poster && suspend_video {
                 std::thread::sleep(Duration::from_millis(100));
                 next_deadline = Instant::now();
+                sync_origin = None;
                 continue;
             }
             let mut frame_size: Option<(usize, usize)> = None;
@@ -1377,11 +1421,55 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                     next_deadline = Instant::now();
                     continue;
                 }
+                // Keep video PTS paced to real time * speed_pct even when fps_limit < source_fps
+                // or speed_pct > 100 by skipping intermediate decode/effects work.
+                let mut skip_count = 0u8;
+                while (flags & MF_SOURCE_READERF_ENDOFSTREAM) == 0
+                    && !sample.is_null()
+                    && skip_count < 4
+                {
+                    let now_pts = Instant::now();
+                    let (orig_t, orig_pts) = match sync_origin {
+                        Some((t, p)) if ts >= p => (t, p),
+                        _ => {
+                            sync_origin = Some((now_pts, ts));
+                            break;
+                        }
+                    };
+                    let speed = (pb.speed_pct as f64 / 100.0).clamp(0.25, 2.0);
+                    let target_pts = orig_pts
+                        + (now_pts.duration_since(orig_t).as_secs_f64() * 10_000_000.0 * speed)
+                            as i64;
+                    if target_pts - ts > 15_000_000 {
+                        sync_origin = Some((now_pts, ts));
+                        break;
+                    }
+                    let frame_step_100ns = (10_000_000.0 / source_fps.clamp(1.0, 240.0) as f64) as i64;
+                    if ts + frame_step_100ns >= target_pts {
+                        break;
+                    }
+                    com_release(sample);
+                    sample = std::ptr::null_mut();
+                    skip_count += 1;
+                    let r2 = read_sample(
+                        reader,
+                        MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+                        0,
+                        &mut stream_idx,
+                        &mut flags,
+                        &mut ts,
+                        &mut sample,
+                    );
+                    if r2 < 0 || (flags & MF_SOURCE_READERF_ERROR) != 0 {
+                        break;
+                    }
+                }
                 if (flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0 {
                     consecutive_errors = 0;
                     if !sample.is_null() {
                         com_release(sample);
                     }
+                    sync_origin = None;
                     match pb.loop_mode {
                         1 if !pingpong_buf.is_empty() => {
                             pingpong_rev = true;
@@ -1477,10 +1565,21 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                         fx_cfg,
                         &pb,
                         &mut blur_tmp,
+                        &mut blur_col_sum,
                         &mut bloom_tmp,
                         &mut vig_x,
                         &mut vig_y,
                     );
+                } else {
+                    if !blur_tmp.is_empty() {
+                        blur_tmp = Vec::new();
+                    }
+                    if !blur_col_sum.is_empty() {
+                        blur_col_sum = Vec::new();
+                    }
+                    if !bloom_tmp.is_empty() {
+                        bloom_tmp = Vec::new();
+                    }
                 }
                 let out_buf: &mut Vec<u8> = &mut frame_buf;
                 let seq = FRAME_SEQ.fetch_add(1, Ordering::AcqRel) + 1;

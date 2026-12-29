@@ -957,6 +957,7 @@ unsafe fn rgb_slider_row_with_keys(
     dec_base: u64,
     inc_base: u64,
     step_base: u64,
+    track_base: u64,
 ) -> AnySlot {
     let (r, g, bl) = rgb;
     let cur_val = match ch {
@@ -1012,7 +1013,9 @@ unsafe fn rgb_slider_row_with_keys(
     track_st.gap = Some(2.0);
     track_st.grow = Some(1.0);
     track_st.shrink = Some(1.0);
+    track_st.height = Some(Length::Px(26.0));
     track_st.min_width = Some(Length::Px(0.0));
+    track_st.pointer = true;
     let mut segs = Vec::with_capacity(16);
     for seg in 0..16usize {
         let v = (seg * 17) as u8;
@@ -1042,7 +1045,7 @@ unsafe fn rgb_slider_row_with_keys(
     let track = b.div_box(
         Some(false),
         Some(&track_st),
-        Some((dec_base + ch as u64, "pv_rgb_track")),
+        Some((track_base + ch as u64, "pv_rgb_track")),
         segs,
     );
 
@@ -1087,6 +1090,7 @@ unsafe fn rgb_slider_row(
         KEY_THEME_RGB_DEC_BASE,
         KEY_THEME_RGB_INC_BASE,
         KEY_THEME_RGB_STEP_BASE,
+        KEY_THEME_RGB_TRACK_BASE,
     )
 }
 
@@ -1208,23 +1212,104 @@ unsafe fn segmented_subtab(
     b.div_box(Some(false), Some(&st), Some((key, elem_id)), vec![txt])
 }
 
+unsafe fn studio_slider_track(
+    b: &Builders,
+    p: ThemePalette,
+    frac: f32,
+    active: bool,
+    track_key: u64,
+    elem_id: &'static str,
+) -> AnySlot {
+    let f = frac.clamp(0.0, 1.0);
+    let mut track_st = Style::row();
+    track_st.align = Some(ALIGN_CENTER);
+    track_st.grow = Some(1.0);
+    track_st.shrink = Some(1.0);
+    track_st.height = Some(Length::Px(26.0));
+    track_st.min_width = Some(Length::Px(80.0));
+    track_st.pointer = true;
+
+    let mut left_st = Style::default();
+    left_st.width = Some(Length::Px(0.0));
+    left_st.grow = Some(f.max(0.001));
+    left_st.shrink = Some(1.0);
+    left_st.height = Some(Length::Px(6.0));
+    left_st.corners = Some([3.0, 0.0, 0.0, 3.0]);
+    left_st.background = Some(if active { p.bg_accent } else { p.text_muted });
+
+    let mut knob_st = Style::default();
+    knob_st.width = Some(Length::Px(14.0));
+    knob_st.height = Some(Length::Px(14.0));
+    knob_st.min_width = Some(Length::Px(14.0));
+    knob_st.min_height = Some(Length::Px(14.0));
+    knob_st.shrink = Some(0.0);
+    knob_st.radius = Some(7.0);
+    knob_st.background = Some(p.text_primary);
+    knob_st.border = Some((2.0, if active { p.bg_accent } else { p.text_muted }));
+
+    let mut right_st = Style::default();
+    right_st.width = Some(Length::Px(0.0));
+    right_st.grow = Some((1.0 - f).max(0.001));
+    right_st.shrink = Some(1.0);
+    right_st.height = Some(Length::Px(6.0));
+    right_st.corners = Some([0.0, 3.0, 3.0, 0.0]);
+    right_st.background = Some(p.bg_input);
+    right_st.border = Some((0.5, p.border_subtle));
+
+    b.div_box(
+        Some(false),
+        Some(&track_st),
+        Some((track_key, elem_id)),
+        vec![
+            b.div_box(None, Some(&left_st), None, Vec::new()),
+            b.div_box(None, Some(&knob_st), None, Vec::new()),
+            b.div_box(None, Some(&right_st), None, Vec::new()),
+        ],
+    )
+}
+
+unsafe fn studio_reset_icon_btn(
+    b: &Builders,
+    p: ThemePalette,
+    key: u64,
+    elem_id: &'static str,
+    edited: bool,
+) -> AnySlot {
+    let mut bst = Style::row();
+    bst.align = Some(ALIGN_CENTER);
+    bst.justify = Some(JUSTIFY_CENTER);
+    bst.width = Some(Length::Px(24.0));
+    bst.height = Some(Length::Px(24.0));
+    bst.min_width = Some(Length::Px(24.0));
+    bst.min_height = Some(Length::Px(24.0));
+    bst.radius = Some(6.0);
+    bst.background = Some(if edited { p.bg_pill } else { p.bg_input });
+    bst.border = Some((1.0, if edited { p.bg_accent } else { p.border_subtle }));
+    bst.pointer = true;
+    let tint = if edited { p.text_primary } else { p.text_muted };
+    let children = b.icon("icons/Undo.svg", 12.0, tint).into_iter().collect();
+    b.div_box(Some(false), Some(&bst), Some((key, elem_id)), children)
+}
+
 unsafe fn studio_stepper_row(
     b: &Builders,
     p: ThemePalette,
     idx: usize,
     value: u8,
+    min_val: u8,
     max_val: u8,
     unit: &'static str,
+    edited: bool,
 ) -> AnySlot {
     let mut row_st = Style::row();
     row_st.align = Some(ALIGN_CENTER);
-    row_st.gap = Some(10.0);
+    row_st.gap = Some(8.0);
     row_st.width = Some(Length::Fraction(1.0));
     row_st.min_width = Some(Length::Px(0.0));
 
     let mut lbl_st = Style::row();
-    lbl_st.width = Some(Length::Px(170.0));
-    lbl_st.min_width = Some(Length::Px(150.0));
+    lbl_st.width = Some(Length::Px(165.0));
+    lbl_st.min_width = Some(Length::Px(145.0));
     let lbl = b.div_box(
         Some(false),
         Some(&lbl_st),
@@ -1233,7 +1318,7 @@ unsafe fn studio_stepper_row(
             b,
             SharedString::of(crate::embedded::i18n::tr_studio_param(idx)),
             12.5,
-            p.text_primary,
+            if edited { p.text_primary } else { p.text_muted },
             Some(WEIGHT_MEDIUM),
         )],
     );
@@ -1242,10 +1327,10 @@ unsafe fn studio_stepper_row(
         let mut bst = Style::row();
         bst.align = Some(ALIGN_CENTER);
         bst.justify = Some(JUSTIFY_CENTER);
-        bst.width = Some(Length::Px(26.0));
-        bst.height = Some(Length::Px(26.0));
-        bst.min_width = Some(Length::Px(26.0));
-        bst.min_height = Some(Length::Px(26.0));
+        bst.width = Some(Length::Px(24.0));
+        bst.height = Some(Length::Px(24.0));
+        bst.min_width = Some(Length::Px(24.0));
+        bst.min_height = Some(Length::Px(24.0));
         bst.radius = Some(6.0);
         bst.background = Some(p.bg_input);
         bst.border = Some((1.0, p.border_subtle));
@@ -1265,35 +1350,21 @@ unsafe fn studio_stepper_row(
         "pv_studio_inc",
     );
 
-    let frac = if max_val > 0 {
-        (value as f32 / max_val as f32).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let mut track_st = Style::row();
-    track_st.align = Some(ALIGN_CENTER);
-    track_st.grow = Some(1.0);
-    track_st.shrink = Some(1.0);
-    track_st.height = Some(Length::Px(8.0));
-    track_st.radius = Some(4.0);
-    track_st.background = Some(p.bg_input);
-    track_st.border = Some((0.5, p.border_subtle));
-    let mut fill_st = Style::default();
-    fill_st.width = Some(Length::Fraction(frac.max(0.02)));
-    fill_st.height = Some(Length::Px(8.0));
-    fill_st.radius = Some(4.0);
-    fill_st.background = Some(p.bg_accent);
-    let track = b.div_box(
-        Some(false),
-        Some(&track_st),
-        Some((KEY_THEME_STUDIO_DEC_BASE + idx as u64, "pv_studio_track")),
-        vec![b.div_box(None, Some(&fill_st), None, Vec::new())],
+    let span = (max_val.saturating_sub(min_val)).max(1) as f32;
+    let frac = ((value.saturating_sub(min_val)) as f32 / span).clamp(0.0, 1.0);
+    let track = studio_slider_track(
+        b,
+        p,
+        frac,
+        true,
+        KEY_THEME_STUDIO_TRACK_BASE + idx as u64,
+        "pv_studio_track",
     );
 
     let mut val_st = Style::row();
     val_st.justify = Some(JUSTIFY_CENTER);
-    val_st.width = Some(Length::Px(46.0));
-    val_st.min_width = Some(Length::Px(46.0));
+    val_st.width = Some(Length::Px(44.0));
+    val_st.min_width = Some(Length::Px(44.0));
     let val_box = b.div_box(
         Some(false),
         Some(&val_st),
@@ -1306,12 +1377,19 @@ unsafe fn studio_stepper_row(
             Some(WEIGHT_SEMIBOLD),
         )],
     );
+    let reset_btn = studio_reset_icon_btn(
+        b,
+        p,
+        KEY_THEME_STUDIO_RESET_PARAM_BASE + idx as u64,
+        "pv_studio_param_reset",
+        edited,
+    );
 
     b.div_box(
         Some(false),
         Some(&row_st),
         None,
-        vec![lbl, dec_btn, track, inc_btn, val_box],
+        vec![lbl, dec_btn, track, inc_btn, val_box, reset_btn],
     )
 }
 
@@ -1959,6 +2037,7 @@ unsafe fn render_original_color_picker(
                 KEY_COLOR_RGB_DEC_EXTRA_BASE,
                 KEY_COLOR_RGB_INC_EXTRA_BASE,
                 KEY_COLOR_RGB_STEP_EXTRA_BASE,
+                KEY_THEME_RGB_EXTRA_TRACK_BASE,
             ),
             rgb_slider_row_with_keys(
                 b,
@@ -1969,6 +2048,7 @@ unsafe fn render_original_color_picker(
                 KEY_COLOR_RGB_DEC_EXTRA_BASE,
                 KEY_COLOR_RGB_INC_EXTRA_BASE,
                 KEY_COLOR_RGB_STEP_EXTRA_BASE,
+                KEY_THEME_RGB_EXTRA_TRACK_BASE,
             ),
             rgb_slider_row_with_keys(
                 b,
@@ -1979,6 +2059,7 @@ unsafe fn render_original_color_picker(
                 KEY_COLOR_RGB_DEC_EXTRA_BASE,
                 KEY_COLOR_RGB_INC_EXTRA_BASE,
                 KEY_COLOR_RGB_STEP_EXTRA_BASE,
+                KEY_THEME_RGB_EXTRA_TRACK_BASE,
             ),
         ],
     );
@@ -2566,44 +2647,187 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
             inst_row_st.gap = Some(8.0);
             let inst_row = b.div_box(Some(false), Some(&inst_row_st), None, installed_items);
 
+            let saved_projects = super::studio_list_projects();
+            let mut card_children = vec![
+                start_row,
+                soft_divider(b, p),
+                sub_section_label(
+                    b,
+                    p,
+                    crate::embedded::i18n::tr_studio_project_installed_label(),
+                ),
+                inst_row,
+            ];
+            if !saved_projects.is_empty() {
+                let mut saved_col_st = Style::column();
+                saved_col_st.gap = Some(6.0);
+                saved_col_st.width = Some(Length::Fraction(1.0));
+                let mut saved_rows = Vec::new();
+                for (idx, meta) in saved_projects.iter().take(30).enumerate() {
+                    let mut row_st = Style::row();
+                    row_st.align = Some(ALIGN_CENTER);
+                    row_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+                    row_st.gap = Some(8.0);
+                    row_st.width = Some(Length::Fraction(1.0));
+                    let mut sel_st = Style::row();
+                    sel_st.align = Some(ALIGN_CENTER);
+                    sel_st.grow = Some(1.0);
+                    sel_st.shrink = Some(1.0);
+                    sel_st.padding = Some([7.0, 12.0, 7.0, 12.0]);
+                    sel_st.radius = Some(7.0);
+                    sel_st.background = Some(p.bg_input);
+                    sel_st.border = Some((1.0, p.border_subtle));
+                    sel_st.pointer = true;
+                    let sel_btn = b.div_box(
+                        Some(false),
+                        Some(&sel_st),
+                        Some((KEY_STUDIO_PROJECT_SWITCH_BASE + idx as u64, "pv_studio_proj_open")),
+                        vec![styled_text(
+                            b,
+                            SharedString::from_owned(format!("{} ({})", meta.name, meta.source)),
+                            12.0,
+                            p.text_primary,
+                        )],
+                    );
+                    let mut del_st = Style::row();
+                    del_st.align = Some(ALIGN_CENTER);
+                    del_st.justify = Some(JUSTIFY_CENTER);
+                    del_st.width = Some(Length::Px(28.0));
+                    del_st.height = Some(Length::Px(28.0));
+                    del_st.radius = Some(7.0);
+                    del_st.background = Some(p.bg_input);
+                    del_st.border = Some((1.0, p.border_subtle));
+                    del_st.pointer = true;
+                    let del_children = b.icon("icons/Trash.svg", 12.0, p.text_muted).into_iter().collect();
+                    let del_btn = b.div_box(
+                        Some(false),
+                        Some(&del_st),
+                        Some((KEY_STUDIO_PROJECT_DELETE_BASE + idx as u64, "pv_studio_proj_del")),
+                        del_children,
+                    );
+                    saved_rows.push(b.div_box(Some(false), Some(&row_st), None, vec![sel_btn, del_btn]));
+                }
+                card_children.push(soft_divider(b, p));
+                card_children.push(sub_section_label(
+                    b,
+                    p,
+                    crate::embedded::i18n::tr_studio_project_saved_list(),
+                ));
+                card_children.push(b.div_box(Some(false), Some(&saved_col_st), None, saved_rows));
+            }
             let project_card = theme_card(
                 b,
                 p,
                 crate::embedded::i18n::tr_studio_project_title(),
                 Some(SharedString::of(crate::embedded::i18n::tr_studio_project_desc())),
                 None,
-                vec![
-                    start_row,
-                    soft_divider(b, p),
-                    sub_section_label(
-                        b,
-                        p,
-                        crate::embedded::i18n::tr_studio_project_installed_label(),
-                    ),
-                    inst_row,
-                ],
+                card_children,
             );
             return b.div_box(Some(true), Some(&col_st), None, vec![header_bar, project_card]);
         };
 
-        let mut proj_bar_st = Style::row();
-        proj_bar_st.align = Some(ALIGN_CENTER);
-        proj_bar_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
-        proj_bar_st.wrap = true;
-        proj_bar_st.gap = Some(8.0);
+        let mut proj_bar_st = Style::column();
+        proj_bar_st.gap = Some(10.0);
         proj_bar_st.padding = Some([10.0, 14.0, 10.0, 14.0]);
         proj_bar_st.radius = Some(8.0);
         proj_bar_st.background = Some(p.bg_card);
         proj_bar_st.border = Some((1.0, p.border_subtle));
         proj_bar_st.width = Some(Length::Fraction(1.0));
+
+        let mut proj_top_st = Style::row();
+        proj_top_st.align = Some(ALIGN_CENTER);
+        proj_top_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+        proj_top_st.wrap = true;
+        proj_top_st.gap = Some(8.0);
+        proj_top_st.width = Some(Length::Fraction(1.0));
+
+        let proj_name = super::studio_active_project_name();
+        let rename_focused = super::STUDIO_RENAME_FOCUSED.load(Ordering::Acquire);
+        let mut name_row_st = Style::row();
+        name_row_st.align = Some(ALIGN_CENTER);
+        name_row_st.gap = Some(8.0);
+        let mut name_items: Vec<AnySlot> = Vec::new();
+        if rename_focused {
+            let input_val = super::STUDIO_RENAME_INPUT
+                .lock()
+                .map(|s| s.clone())
+                .unwrap_or_default();
+            let mut inp_st = Style::row();
+            inp_st.align = Some(ALIGN_CENTER);
+            inp_st.width = Some(Length::Px(190.0));
+            inp_st.padding = Some([5.0, 10.0, 5.0, 10.0]);
+            inp_st.radius = Some(6.0);
+            inp_st.background = Some(p.bg_input);
+            inp_st.border = Some((1.5, p.bg_accent));
+            inp_st.pointer = true;
+            name_items.push(b.div_box(
+                Some(false),
+                Some(&inp_st),
+                Some((KEY_STUDIO_PROJECT_RENAME_FOCUS, "pv_studio_rename_inp")),
+                vec![styled_text(b, SharedString::from_owned(input_val), 12.5, p.text_primary)],
+            ));
+            name_items.push(build_styled_button(
+                b,
+                crate::embedded::i18n::tr_studio_project_save_name(),
+                KEY_STUDIO_PROJECT_RENAME_SAVE,
+                "pv_studio_rename_save",
+                p.bg_accent,
+            ));
+        } else {
+            let display_title = if proj_name.is_empty() {
+                crate::embedded::i18n::tr_studio_project_active(project_source.label())
+            } else {
+                format!("{proj_name} ({})", project_source.label())
+            };
+            name_items.push(styled_text_weighted(
+                b,
+                SharedString::from_owned(display_title),
+                13.0,
+                p.text_primary,
+                Some(WEIGHT_SEMIBOLD),
+            ));
+            name_items.push(build_styled_button(
+                b,
+                crate::embedded::i18n::tr_studio_project_rename(),
+                KEY_STUDIO_PROJECT_RENAME_FOCUS,
+                "pv_studio_rename_btn",
+                p.bg_pill,
+            ));
+        }
+        let name_block = b.div_box(Some(false), Some(&name_row_st), None, name_items);
+
         let mut proj_btns_st = Style::row();
         proj_btns_st.align = Some(ALIGN_CENTER);
-        proj_btns_st.gap = Some(8.0);
+        proj_btns_st.wrap = true;
+        proj_btns_st.gap = Some(6.0);
+        let picker_open = super::STUDIO_PROJECT_PICKER_OPEN.load(Ordering::Acquire);
+        let switcher_open = super::STUDIO_PROJECT_SWITCHER_OPEN.load(Ordering::Acquire);
         let proj_btns = b.div_box(
             Some(false),
             Some(&proj_btns_st),
             None,
             vec![
+                build_styled_button(
+                    b,
+                    crate::embedded::i18n::tr_studio_project_new(),
+                    KEY_STUDIO_PROJECT_NEW,
+                    "pv_studio_proj_new",
+                    if picker_open { p.bg_accent } else { p.bg_pill },
+                ),
+                build_styled_button(
+                    b,
+                    crate::embedded::i18n::tr_studio_project_switch(),
+                    KEY_STUDIO_PROJECT_SWITCH_TOGGLE,
+                    "pv_studio_proj_switch",
+                    if switcher_open { p.bg_accent } else { p.bg_pill },
+                ),
+                build_styled_button(
+                    b,
+                    crate::embedded::i18n::tr_studio_project_export(),
+                    KEY_STUDIO_PROJECT_EXPORT,
+                    "pv_studio_proj_export",
+                    p.bg_accent,
+                ),
                 build_styled_button(
                     b,
                     crate::embedded::i18n::tr_studio_project_open_css(),
@@ -2620,23 +2844,137 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
                 ),
             ],
         );
-        let project_status_bar = b.div_box(
+        let mut proj_bar_children = vec![b.div_box(
             Some(false),
-            Some(&proj_bar_st),
+            Some(&proj_top_st),
             None,
-            vec![
-                styled_text_weighted(
+            vec![name_block, proj_btns],
+        )];
+        if picker_open {
+            let mut pk_st = Style::row();
+            pk_st.wrap = true;
+            pk_st.align = Some(ALIGN_CENTER);
+            pk_st.gap = Some(8.0);
+            let mut pk_items = vec![
+                build_styled_button(
                     b,
-                    SharedString::from_owned(crate::embedded::i18n::tr_studio_project_active(
-                        project_source.label(),
-                    )),
-                    12.5,
-                    p.text_primary,
-                    Some(WEIGHT_SEMIBOLD),
+                    crate::embedded::i18n::tr_studio_project_btn_original(),
+                    KEY_THEME_STUDIO_PROJECT_ORIGINAL,
+                    "pv_studio_proj_original",
+                    p.bg_accent,
                 ),
-                proj_btns,
-            ],
-        );
+                build_styled_button(
+                    b,
+                    crate::embedded::i18n::tr_studio_project_btn_css(),
+                    KEY_THEME_STUDIO_PROJECT_CSS,
+                    "pv_studio_proj_css",
+                    p.bg_pill,
+                ),
+                build_styled_button(
+                    b,
+                    crate::embedded::i18n::tr_studio_close_cancel(),
+                    KEY_STUDIO_PROJECT_NEW_CANCEL,
+                    "pv_studio_proj_new_cancel",
+                    p.bg_input,
+                ),
+            ];
+            for (idx, path) in list_local_themes().iter().take(12).enumerate() {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("theme")
+                    .to_string();
+                let mut bst = Style::row();
+                bst.align = Some(ALIGN_CENTER);
+                bst.padding = Some([6.0, 10.0, 6.0, 10.0]);
+                bst.radius = Some(6.0);
+                bst.background = Some(p.bg_input);
+                bst.border = Some((1.0, p.border_subtle));
+                bst.pointer = true;
+                pk_items.push(b.div_box(
+                    Some(false),
+                    Some(&bst),
+                    Some((
+                        KEY_THEME_STUDIO_PROJECT_INSTALLED_BASE + idx as u64,
+                        "pv_studio_proj_installed",
+                    )),
+                    vec![styled_text(b, SharedString::from_owned(name), 12.0, p.text_primary)],
+                ));
+            }
+            proj_bar_children.push(soft_divider(b, p));
+            proj_bar_children.push(b.div_box(Some(false), Some(&pk_st), None, pk_items));
+        }
+        if switcher_open {
+            let saved = super::studio_list_projects();
+            let active_id = super::studio_active_project_id();
+            let mut sw_col_st = Style::column();
+            sw_col_st.gap = Some(6.0);
+            sw_col_st.width = Some(Length::Fraction(1.0));
+            let mut sw_items: Vec<AnySlot> = vec![styled_text_weighted(
+                b,
+                SharedString::of(crate::embedded::i18n::tr_studio_project_saved_list()),
+                12.0,
+                p.text_muted,
+                Some(WEIGHT_SEMIBOLD),
+            )];
+            if saved.is_empty() {
+                sw_items.push(styled_text(
+                    b,
+                    SharedString::of(crate::embedded::i18n::tr_studio_project_none_saved()),
+                    12.0,
+                    p.text_muted,
+                ));
+            } else {
+                for (idx, meta) in saved.iter().take(30).enumerate() {
+                    let is_cur = active_id.as_deref() == Some(meta.id.as_str());
+                    let mut row_st = Style::row();
+                    row_st.align = Some(ALIGN_CENTER);
+                    row_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+                    row_st.gap = Some(8.0);
+                    row_st.width = Some(Length::Fraction(1.0));
+                    let mut sel_st = Style::row();
+                    sel_st.align = Some(ALIGN_CENTER);
+                    sel_st.grow = Some(1.0);
+                    sel_st.shrink = Some(1.0);
+                    sel_st.padding = Some([6.0, 10.0, 6.0, 10.0]);
+                    sel_st.radius = Some(6.0);
+                    sel_st.background = Some(if is_cur { p.bg_accent } else { p.bg_input });
+                    sel_st.border = Some((1.0, p.border_subtle));
+                    sel_st.pointer = true;
+                    let sel_btn = b.div_box(
+                        Some(false),
+                        Some(&sel_st),
+                        Some((KEY_STUDIO_PROJECT_SWITCH_BASE + idx as u64, "pv_studio_proj_sw_item")),
+                        vec![styled_text(
+                            b,
+                            SharedString::from_owned(format!("{} ({})", meta.name, meta.source)),
+                            12.0,
+                            if is_cur { p.text_on_accent } else { p.text_primary },
+                        )],
+                    );
+                    let mut del_st = Style::row();
+                    del_st.align = Some(ALIGN_CENTER);
+                    del_st.justify = Some(JUSTIFY_CENTER);
+                    del_st.width = Some(Length::Px(26.0));
+                    del_st.height = Some(Length::Px(26.0));
+                    del_st.radius = Some(6.0);
+                    del_st.background = Some(p.bg_input);
+                    del_st.border = Some((1.0, p.border_subtle));
+                    del_st.pointer = true;
+                    let del_children = b.icon("icons/Trash.svg", 12.0, p.text_muted).into_iter().collect();
+                    let del_btn = b.div_box(
+                        Some(false),
+                        Some(&del_st),
+                        Some((KEY_STUDIO_PROJECT_DELETE_BASE + idx as u64, "pv_studio_proj_del")),
+                        del_children,
+                    );
+                    sw_items.push(b.div_box(Some(false), Some(&row_st), None, vec![sel_btn, del_btn]));
+                }
+            }
+            proj_bar_children.push(soft_divider(b, p));
+            proj_bar_children.push(b.div_box(Some(false), Some(&sw_col_st), None, sw_items));
+        }
+        let project_status_bar = b.div_box(Some(false), Some(&proj_bar_st), None, proj_bar_children);
 
         let draft = THEME_STUDIO_DRAFT.lock().map(|d| *d).unwrap_or_default();
         let mut preview_wrap_st = Style::row();
@@ -2732,41 +3070,320 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
         blur_mode_row_st.wrap = true;
         let blur_mode_row = b.div_box(Some(false), Some(&blur_mode_row_st), None, blur_mode_items);
 
-        let rows = vec![
-            studio_stepper_row(b, p, 0, draft.blur_px, StudioDraft::max_for(0), "px"),
-            studio_stepper_row(b, p, 8, draft.bg_brightness_pct, StudioDraft::max_for(8), "%"),
-            studio_stepper_row(b, p, 9, draft.tint_alpha_pct, StudioDraft::max_for(9), "%"),
-            studio_stepper_row(b, p, 1, draft.padding_px, StudioDraft::max_for(1), "px"),
-            studio_stepper_row(b, p, 2, draft.roundness_px, StudioDraft::max_for(2), "px"),
-            studio_stepper_row(b, p, 13, draft.border_alpha_pct, StudioDraft::max_for(13), "%"),
-            studio_stepper_row(b, p, 3, draft.serverlist_pct, StudioDraft::max_for(3), "%"),
-            studio_stepper_row(b, p, 4, draft.left_pct, StudioDraft::max_for(4), "%"),
-            studio_stepper_row(b, p, 5, draft.middle_pct, StudioDraft::max_for(5), "%"),
-            studio_stepper_row(b, p, 6, draft.right_pct, StudioDraft::max_for(6), "%"),
-            studio_stepper_row(b, p, 7, draft.overlay_pct, StudioDraft::max_for(7), "%"),
-            studio_stepper_row(b, p, 16, draft.card_alpha_pct, StudioDraft::max_for(16), "%"),
-            studio_stepper_row(b, p, 17, draft.header_alpha_pct, StudioDraft::max_for(17), "%"),
-            studio_stepper_row(b, p, 18, draft.hover_alpha_pct, StudioDraft::max_for(18), "%"),
-            studio_stepper_row(b, p, 10, draft.msg_alpha_pct, StudioDraft::max_for(10), "%"),
-            studio_stepper_row(b, p, 11, draft.composer_alpha_pct, StudioDraft::max_for(11), "%"),
-            studio_stepper_row(b, p, 12, draft.user_panel_pct, StudioDraft::max_for(12), "%"),
-            studio_stepper_row(b, p, 14, draft.msg_spacing_px, StudioDraft::max_for(14), "px"),
-            studio_stepper_row(b, p, 15, draft.avatar_round_pct, StudioDraft::max_for(15), "%"),
-        ];
-        let studio_sliders_open = SECTION_STUDIO_SLIDERS_OPEN.load(Ordering::Acquire);
-        let sliders_t = section_anim_step(&STUDIO_SLIDERS_ANIM, studio_sliders_open);
-        let total_sliders = rows.len();
-        let extra_sliders = total_sliders.saturating_sub(5);
-        let shown_sliders = 5 + ((extra_sliders as f32 * sliders_t).ceil() as usize).min(extra_sliders);
-        let mut body = vec![studio_colors_picker, soft_divider(b, p), blur_mode_row];
-        body.extend(rows.into_iter().take(shown_sliders));
-        if total_sliders > 5 {
-            body.push(multi_option_toggle(
+        let srow = |idx: usize, val: u8, unit: &'static str| -> AnySlot {
+            studio_stepper_row(
                 b,
                 p,
-                KEY_SECTION_STUDIO_SLIDERS_TOGGLE,
-                studio_sliders_open,
-                extra_sliders,
+                idx,
+                val,
+                StudioDraft::min_for(idx),
+                StudioDraft::max_for(idx),
+                unit,
+                draft.is_edited(idx),
+            )
+        };
+        let target_raw = super::STUDIO_OBJECT_TARGET.load(Ordering::Acquire);
+        let is_global = target_raw == 255;
+        let mut target_sel_st = Style::row();
+        target_sel_st.wrap = true;
+        target_sel_st.align = Some(ALIGN_CENTER);
+        target_sel_st.gap = Some(6.0);
+        let mut target_btns = Vec::with_capacity(pv_core::config::STUDIO_OBJECT_COUNT + 1);
+        target_btns.push(build_styled_button(
+            b,
+            crate::embedded::i18n::tr_studio_obj_global(),
+            KEY_STUDIO_OBJ_SELECT_GLOBAL,
+            "pv_studio_obj_global",
+            if is_global { p.bg_accent } else { p.bg_pill },
+        ));
+        for i in 0..pv_core::config::STUDIO_OBJECT_COUNT {
+            let active = !is_global && target_raw as usize == i;
+            let has_ov = !draft.panel_overrides[i].is_empty();
+            let bg = if active {
+                p.bg_accent
+            } else if has_ov {
+                p.bg_input
+            } else {
+                p.bg_pill
+            };
+            target_btns.push(build_styled_button(
+                b,
+                crate::embedded::i18n::tr_studio_obj_name(i),
+                KEY_STUDIO_OBJ_SELECT_BASE + i as u64,
+                "pv_studio_obj_sel",
+                bg,
+            ));
+        }
+        let target_selector = b.div_box(Some(false), Some(&target_sel_st), None, target_btns);
+
+        let mut body: Vec<AnySlot> = vec![target_selector, soft_divider(b, p)];
+        if is_global {
+            let rows = vec![
+                srow(0, draft.blur_px, "px"),
+                srow(8, draft.bg_brightness_pct, "%"),
+                srow(9, draft.tint_alpha_pct, "%"),
+                srow(1, draft.padding_px, "px"),
+                srow(2, draft.roundness_px, "px"),
+                srow(13, draft.border_alpha_pct, "%"),
+                srow(3, draft.serverlist_pct, "%"),
+                srow(4, draft.left_pct, "%"),
+                srow(5, draft.middle_pct, "%"),
+                srow(6, draft.right_pct, "%"),
+                srow(7, draft.overlay_pct, "%"),
+                srow(16, draft.card_alpha_pct, "%"),
+                srow(17, draft.header_alpha_pct, "%"),
+                srow(18, draft.hover_alpha_pct, "%"),
+                srow(10, draft.msg_alpha_pct, "%"),
+                srow(11, draft.composer_alpha_pct, "%"),
+                srow(12, draft.user_panel_pct, "%"),
+                srow(14, draft.msg_spacing_px, "px"),
+                srow(15, draft.avatar_round_pct, "%"),
+            ];
+            let studio_sliders_open = SECTION_STUDIO_SLIDERS_OPEN.load(Ordering::Acquire);
+            let sliders_t = section_anim_step(&STUDIO_SLIDERS_ANIM, studio_sliders_open);
+            let total_sliders = rows.len();
+            let extra_sliders = total_sliders.saturating_sub(5);
+            let shown_sliders = 5 + ((extra_sliders as f32 * sliders_t).ceil() as usize).min(extra_sliders);
+            body.push(studio_colors_picker);
+            body.push(soft_divider(b, p));
+            body.push(blur_mode_row);
+            body.extend(rows.into_iter().take(shown_sliders));
+            if total_sliders > 5 {
+                body.push(multi_option_toggle(
+                    b,
+                    p,
+                    KEY_SECTION_STUDIO_SLIDERS_TOGGLE,
+                    studio_sliders_open,
+                    extra_sliders,
+                ));
+            }
+        } else {
+            let obj_idx = (target_raw as usize).min(pv_core::config::STUDIO_OBJECT_COUNT - 1);
+            let ov = draft.panel_overrides[obj_idx];
+            let build_obj_swatch_row = |label: &'static str,
+                                        cur_rgba: Option<u32>,
+                                        swatch_base: u64,
+                                        swatch_eid: &'static str,
+                                        auto_key: u64,
+                                        auto_eid: &'static str| -> AnySlot {
+                let mut r_st = Style::row();
+                r_st.wrap = true;
+                r_st.align = Some(ALIGN_CENTER);
+                r_st.gap = Some(6.0);
+                let mut lbl_st = Style::row();
+                lbl_st.width = Some(Length::Px(120.0));
+                lbl_st.min_width = Some(Length::Px(110.0));
+                let lbl = b.div_box(
+                    Some(false),
+                    Some(&lbl_st),
+                    None,
+                    vec![styled_text_weighted(
+                        b,
+                        SharedString::of(label),
+                        12.0,
+                        p.text_primary,
+                        Some(WEIGHT_MEDIUM),
+                    )],
+                );
+                let mut items = Vec::with_capacity(10);
+                items.push(lbl);
+                for (s, hex) in THEME_PICKER_SWATCHES.iter().take(8).enumerate() {
+                    let rgb = u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(0x5865f2);
+                    let rgba = (rgb << 8) | 0xFF;
+                    let selected = cur_rgba == Some(rgba);
+                    let mut sw_st = Style::default();
+                    sw_st.width = Some(Length::Px(22.0));
+                    sw_st.height = Some(Length::Px(22.0));
+                    sw_st.min_width = Some(Length::Px(22.0));
+                    sw_st.min_height = Some(Length::Px(22.0));
+                    sw_st.radius = Some(11.0);
+                    sw_st.background = Some(Hsla::rgb(rgb, 1.0));
+                    sw_st.border = Some((
+                        if selected { 2.0 } else { 1.0 },
+                        if selected { p.text_primary } else { p.border_subtle },
+                    ));
+                    sw_st.pointer = true;
+                    items.push(b.div_box(
+                        Some(false),
+                        Some(&sw_st),
+                        Some((swatch_base + s as u64, swatch_eid)),
+                        Vec::new(),
+                    ));
+                }
+                items.push(build_styled_button(
+                    b,
+                    crate::embedded::i18n::tr_studio_obj_auto(),
+                    auto_key,
+                    auto_eid,
+                    if cur_rgba.is_none() { p.bg_accent } else { p.bg_pill },
+                ));
+                b.div_box(Some(false), Some(&r_st), None, items)
+            };
+            body.push(build_obj_swatch_row(
+                crate::embedded::i18n::tr_studio_obj_bg_color(),
+                ov.bg_rgba,
+                KEY_STUDIO_OBJ_BG_SWATCH_BASE,
+                "pv_studio_obj_bg_swatch",
+                KEY_STUDIO_OBJ_BG_AUTO,
+                "pv_studio_obj_bg_auto",
+            ));
+            body.push(build_obj_swatch_row(
+                crate::embedded::i18n::tr_studio_obj_border_color(),
+                ov.border_rgba,
+                KEY_STUDIO_OBJ_BORDER_SWATCH_BASE,
+                "pv_studio_obj_border_swatch",
+                KEY_STUDIO_OBJ_BORDER_AUTO,
+                "pv_studio_obj_border_auto",
+            ));
+            body.push(build_obj_swatch_row(
+                crate::embedded::i18n::tr_studio_obj_accent_color(),
+                ov.accent_rgba,
+                KEY_STUDIO_OBJ_ACCENT_SWATCH_BASE,
+                "pv_studio_obj_accent_swatch",
+                KEY_STUDIO_OBJ_ACCENT_AUTO,
+                "pv_studio_obj_accent_auto",
+            ));
+            body.push(build_obj_swatch_row(
+                crate::embedded::i18n::tr_studio_obj_text_color(),
+                ov.text_rgba,
+                KEY_STUDIO_OBJ_TEXT_SWATCH_BASE,
+                "pv_studio_obj_text_swatch",
+                KEY_STUDIO_OBJ_TEXT_AUTO,
+                "pv_studio_obj_text_auto",
+            ));
+            body.push(soft_divider(b, p));
+            let build_obj_slider_row = |label: &'static str,
+                                        val_opt: Option<u8>,
+                                        dec_key: u64,
+                                        inc_key: u64,
+                                        track_key: u64,
+                                        reset_key: u64| -> AnySlot {
+                let mut r_st = Style::row();
+                r_st.align = Some(ALIGN_CENTER);
+                r_st.gap = Some(8.0);
+                r_st.width = Some(Length::Fraction(1.0));
+                r_st.min_width = Some(Length::Px(0.0));
+                let mut lbl_st = Style::row();
+                lbl_st.width = Some(Length::Px(165.0));
+                lbl_st.min_width = Some(Length::Px(145.0));
+                let lbl = b.div_box(
+                    Some(false),
+                    Some(&lbl_st),
+                    None,
+                    vec![styled_text_weighted(
+                        b,
+                        SharedString::of(label),
+                        12.5,
+                        if val_opt.is_some() { p.text_primary } else { p.text_muted },
+                        Some(WEIGHT_MEDIUM),
+                    )],
+                );
+                let step_btn = |key: u64, icon: &'static str, eid: &'static str| -> AnySlot {
+                    let mut bst = Style::row();
+                    bst.align = Some(ALIGN_CENTER);
+                    bst.justify = Some(JUSTIFY_CENTER);
+                    bst.width = Some(Length::Px(24.0));
+                    bst.height = Some(Length::Px(24.0));
+                    bst.min_width = Some(Length::Px(24.0));
+                    bst.min_height = Some(Length::Px(24.0));
+                    bst.radius = Some(6.0);
+                    bst.background = Some(p.bg_input);
+                    bst.border = Some((1.0, p.border_subtle));
+                    bst.pointer = true;
+                    let children = b.icon(icon, 12.0, p.text_primary).into_iter().collect();
+                    b.div_box(Some(false), Some(&bst), Some((key, eid)), children)
+                };
+                let dec_btn = step_btn(dec_key, "icons/Minus.svg", "pv_studio_obj_dec");
+                let inc_btn = step_btn(inc_key, "icons/PlusSmall.svg", "pv_studio_obj_inc");
+                let frac = (val_opt.unwrap_or(50) as f32 / 100.0).clamp(0.0, 1.0);
+                let track = studio_slider_track(
+                    b,
+                    p,
+                    frac,
+                    val_opt.is_some(),
+                    track_key,
+                    "pv_studio_obj_track",
+                );
+                let val_txt = match val_opt {
+                    Some(v) => SharedString::from_owned(format!("{v}%")),
+                    None => SharedString::of(crate::embedded::i18n::tr_studio_obj_auto()),
+                };
+                let mut val_st = Style::row();
+                val_st.justify = Some(JUSTIFY_CENTER);
+                val_st.width = Some(Length::Px(44.0));
+                val_st.min_width = Some(Length::Px(44.0));
+                let val_box = b.div_box(
+                    Some(false),
+                    Some(&val_st),
+                    None,
+                    vec![styled_text_weighted(
+                        b,
+                        val_txt,
+                        12.0,
+                        p.text_primary,
+                        Some(WEIGHT_SEMIBOLD),
+                    )],
+                );
+                let reset_btn = studio_reset_icon_btn(
+                    b,
+                    p,
+                    reset_key,
+                    "pv_studio_obj_param_reset",
+                    val_opt.is_some(),
+                );
+                b.div_box(
+                    Some(false),
+                    Some(&r_st),
+                    None,
+                    vec![lbl, dec_btn, track, inc_btn, val_box, reset_btn],
+                )
+            };
+            body.push(build_obj_slider_row(
+                crate::embedded::i18n::tr_studio_obj_opacity(),
+                ov.opacity_pct,
+                KEY_STUDIO_OBJ_ALPHA_DEC,
+                KEY_STUDIO_OBJ_ALPHA_INC,
+                KEY_THEME_STUDIO_OBJ_TRACK_BASE,
+                KEY_STUDIO_OBJ_ALPHA_RESET,
+            ));
+            body.push(build_obj_slider_row(
+                crate::embedded::i18n::tr_studio_obj_border_opacity(),
+                ov.border_alpha_pct,
+                KEY_STUDIO_OBJ_BORDER_ALPHA_DEC,
+                KEY_STUDIO_OBJ_BORDER_ALPHA_INC,
+                KEY_THEME_STUDIO_OBJ_TRACK_BASE + 1,
+                KEY_STUDIO_OBJ_BORDER_ALPHA_RESET,
+            ));
+            body.push(build_obj_slider_row(
+                crate::embedded::i18n::tr_studio_obj_accent_opacity(),
+                ov.accent_alpha_pct,
+                KEY_STUDIO_OBJ_ACCENT_ALPHA_DEC,
+                KEY_STUDIO_OBJ_ACCENT_ALPHA_INC,
+                KEY_THEME_STUDIO_OBJ_TRACK_BASE + 2,
+                KEY_STUDIO_OBJ_ACCENT_ALPHA_RESET,
+            ));
+            body.push(build_obj_slider_row(
+                crate::embedded::i18n::tr_studio_obj_text_opacity(),
+                ov.text_alpha_pct,
+                KEY_STUDIO_OBJ_TEXT_ALPHA_DEC,
+                KEY_STUDIO_OBJ_TEXT_ALPHA_INC,
+                KEY_THEME_STUDIO_OBJ_TRACK_BASE + 3,
+                KEY_STUDIO_OBJ_TEXT_ALPHA_RESET,
+            ));
+            let mut obj_foot_st = Style::row();
+            obj_foot_st.align = Some(ALIGN_CENTER);
+            obj_foot_st.gap = Some(8.0);
+            body.push(b.div_box(
+                Some(false),
+                Some(&obj_foot_st),
+                None,
+                vec![build_styled_button(
+                    b,
+                    crate::embedded::i18n::tr_studio_obj_reset(),
+                    KEY_STUDIO_OBJ_RESET,
+                    "pv_studio_obj_reset",
+                    p.bg_pill,
+                )],
             ));
         }
         let controls_card = theme_card(

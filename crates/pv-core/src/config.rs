@@ -855,8 +855,54 @@ pub fn parse_css_backdrop_config(
 /// Used by Studio themes and tint-based `.theme.css` files even when no
 /// `--background-image` URL is provided, so real Discord surfaces match the
 /// Studio live preview.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PanelObjectOverride {
+    pub bg_rgba: Option<u32>,
+    pub opacity_pct: Option<u8>,
+    pub border_rgba: Option<u32>,
+    pub border_alpha_pct: Option<u8>,
+    pub accent_rgba: Option<u32>,
+    pub accent_alpha_pct: Option<u8>,
+    pub text_rgba: Option<u32>,
+    pub text_alpha_pct: Option<u8>,
+}
+
+impl PanelObjectOverride {
+    pub fn is_empty(&self) -> bool {
+        self.bg_rgba.is_none()
+            && self.opacity_pct.is_none()
+            && self.border_rgba.is_none()
+            && self.border_alpha_pct.is_none()
+            && self.accent_rgba.is_none()
+            && self.accent_alpha_pct.is_none()
+            && self.text_rgba.is_none()
+            && self.text_alpha_pct.is_none()
+    }
+}
+
+pub const STUDIO_OBJECT_COUNT: usize = 14;
+
+pub const STUDIO_OBJECT_SLUGS: [&str; STUDIO_OBJECT_COUNT] = [
+    "servers",
+    "channels",
+    "chat",
+    "members",
+    "user-panel",
+    "messages",
+    "composer",
+    "header",
+    "modals",
+    "buttons",
+    "reactions",
+    "scrollbar",
+    "voice",
+    "text",
+];
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TintSurfaceConfig {
+    pub has_global_tint: bool,
     pub tint_colour: u32,
     pub tint_brightness: f32,
     pub serverlist_brightness: f32,
@@ -872,6 +918,7 @@ pub struct TintSurfaceConfig {
     pub hover_opacity: f32,
     pub user_panel_bg: Option<u32>,
     pub user_panel_opacity: f32,
+    pub panel_overrides: [PanelObjectOverride; STUDIO_OBJECT_COUNT],
 }
 
 pub fn parse_css_tint_surface_config(
@@ -910,13 +957,14 @@ pub fn parse_css_tint_surface_config(
         rest = &after_open[close + 1..];
     }
 
-    let has_tint_or_studio = raw_vars.contains_key("tint-colour")
+    let has_global_tint = raw_vars.contains_key("tint-colour")
         || raw_vars.contains_key("tint-color")
         || raw_vars.contains_key("pv-user-panel-bg")
         || raw_vars.contains_key("pv-composer-opacity")
         || raw_vars.contains_key("pv-border-opacity")
         || raw_vars.contains_key("pv-liquid-glass");
-    if !has_tint_or_studio {
+    let has_obj_overrides = raw_vars.keys().any(|k| k.starts_with("pv-obj-"));
+    if !has_global_tint && !has_obj_overrides {
         return None;
     }
 
@@ -981,7 +1029,36 @@ pub fn parse_css_tint_surface_config(
         .and_then(|s| parse_css_unit_f32(s))
         .unwrap_or(1.0);
 
+    let mut panel_overrides = [PanelObjectOverride::default(); STUDIO_OBJECT_COUNT];
+    for (idx, slug) in STUDIO_OBJECT_SLUGS.iter().enumerate() {
+        let bg_key = format!("pv-obj-{slug}-bg");
+        let alpha_key = format!("pv-obj-{slug}-alpha");
+        let border_key = format!("pv-obj-{slug}-border");
+        let border_alpha_key = format!("pv-obj-{slug}-border-alpha");
+        let accent_key = format!("pv-obj-{slug}-accent");
+        let accent_alpha_key = format!("pv-obj-{slug}-accent-alpha");
+        let text_key = format!("pv-obj-{slug}-text");
+        let text_alpha_key = format!("pv-obj-{slug}-text-alpha");
+        let parse_pct = |k: &str| {
+            raw_vars
+                .get(k)
+                .and_then(|s| parse_css_unit_f32(s))
+                .map(|v| (v * 100.0).round().clamp(0.0, 100.0) as u8)
+        };
+        panel_overrides[idx] = PanelObjectOverride {
+            bg_rgba: raw_vars.get(&bg_key).and_then(|s| parse_css_color_value(s)),
+            opacity_pct: parse_pct(&alpha_key),
+            border_rgba: raw_vars.get(&border_key).and_then(|s| parse_css_color_value(s)),
+            border_alpha_pct: parse_pct(&border_alpha_key),
+            accent_rgba: raw_vars.get(&accent_key).and_then(|s| parse_css_color_value(s)),
+            accent_alpha_pct: parse_pct(&accent_alpha_key),
+            text_rgba: raw_vars.get(&text_key).and_then(|s| parse_css_color_value(s)),
+            text_alpha_pct: parse_pct(&text_alpha_key),
+        };
+    }
+
     Some(TintSurfaceConfig {
+        has_global_tint,
         tint_colour,
         tint_brightness,
         serverlist_brightness,
@@ -997,6 +1074,7 @@ pub fn parse_css_tint_surface_config(
         hover_opacity,
         user_panel_bg,
         user_panel_opacity,
+        panel_overrides,
     })
 }
 

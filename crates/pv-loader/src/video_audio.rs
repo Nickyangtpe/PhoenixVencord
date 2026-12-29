@@ -36,6 +36,7 @@ static BEHAVIOR_LOCK: OnceLock<Mutex<VideoBehaviorState>> = OnceLock::new();
 static AUDIO_GEN: AtomicU64 = AtomicU64::new(0);
 static OTHER_AUDIO_CACHED: AtomicBool = AtomicBool::new(false);
 static OTHER_AUDIO_LAST_CHECK_MS: AtomicU64 = AtomicU64::new(0);
+static OTHER_AUDIO_PROBE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static AUDIO_SPEED_PCT: AtomicU8 = AtomicU8::new(100);
 static AUDIO_PAUSED: AtomicBool = AtomicBool::new(false);
 static AUDIO_VOLUME_PCT: AtomicU32 = AtomicU32::new(50);
@@ -90,17 +91,30 @@ fn now_ms() -> u64 {
 }
 
 /// Returns `true` when at least one *other* process has an active Windows audio
-/// session with audible peak level (`> 0.0005`). Cached for 350ms to keep overhead near zero.
+/// session with audible peak level (`> 0.002`). Refreshed asynchronously on a
+/// background thread every ~750ms so COM enumeration never stalls audio/video threads.
 pub fn is_other_app_playing_audio() -> bool {
     let now = now_ms();
     let last = OTHER_AUDIO_LAST_CHECK_MS.load(Ordering::Acquire);
-    if now.saturating_sub(last) < 350 {
-        return OTHER_AUDIO_CACHED.load(Ordering::Acquire);
+    if now.saturating_sub(last) >= 750
+        && OTHER_AUDIO_PROBE_IN_FLIGHT
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    {
+        OTHER_AUDIO_LAST_CHECK_MS.store(now, Ordering::Release);
+        if std::thread::Builder::new()
+            .name("pv-audio-probe".to_string())
+            .spawn(|| {
+                let playing = unsafe { probe_other_audio_sessions() };
+                OTHER_AUDIO_CACHED.store(playing, Ordering::Release);
+                OTHER_AUDIO_PROBE_IN_FLIGHT.store(false, Ordering::Release);
+            })
+            .is_err()
+        {
+            OTHER_AUDIO_PROBE_IN_FLIGHT.store(false, Ordering::Release);
+        }
     }
-    OTHER_AUDIO_LAST_CHECK_MS.store(now, Ordering::Release);
-    let playing = unsafe { probe_other_audio_sessions() };
-    OTHER_AUDIO_CACHED.store(playing, Ordering::Release);
-    playing
+    OTHER_AUDIO_CACHED.load(Ordering::Acquire)
 }
 
 /// Returns `(should_pause_video, should_mute_audio)` based on current behavior rules.
@@ -494,6 +508,10 @@ fn audio_worker(gen_id: u64, src_path: PathBuf) {
             std::mem::transmute(GetProcAddress(winmm, b"waveOutWrite\0".as_ptr()));
         let wave_out_reset: unsafe extern "system" fn(usize) -> u32 =
             std::mem::transmute(GetProcAddress(winmm, b"waveOutReset\0".as_ptr()));
+        let wave_out_pause: unsafe extern "system" fn(usize) -> u32 =
+            std::mem::transmute(GetProcAddress(winmm, b"waveOutPause\0".as_ptr()));
+        let wave_out_restart: unsafe extern "system" fn(usize) -> u32 =
+            std::mem::transmute(GetProcAddress(winmm, b"waveOutRestart\0".as_ptr()));
         let wave_out_close: unsafe extern "system" fn(usize) -> u32 =
             std::mem::transmute(GetProcAddress(winmm, b"waveOutClose\0".as_ptr()));
         let wave_out_set_vol: unsafe extern "system" fn(usize, u32) -> u32 =
@@ -625,11 +643,13 @@ fn audio_worker(gen_id: u64, src_path: PathBuf) {
         ) -> i32 = std::mem::transmute(*com_vtbl(reader).add(9));
 
         let mut was_muted = true;
+        let mut wave_paused = false;
         let mut seen_sync_seq = VIDEO_SYNC_SEQ.load(Ordering::Acquire);
         let mut last_audio_ts: i64 = 0;
         let mut pending_pcm: Vec<u8> = Vec::new();
         let chunk_bytes = ((sample_rate as usize) / 25 * (block_align as usize))
             .max((block_align as usize) * 256);
+        let chunk_duration_100ns: i64 = 400_000; // ~40ms per ring slot
 
         while AUDIO_GEN.load(Ordering::Acquire) == gen_id {
             let (_pause_vid, mute_audio) =
@@ -639,9 +659,9 @@ fn audio_worker(gen_id: u64, src_path: PathBuf) {
                 if !was_muted {
                     was_muted = true;
                     need_fade_in = true;
-                    pending_pcm.clear();
-                    if wave_opened {
-                        let _ = wave_out_reset(h_wave_out);
+                    if wave_opened && !wave_paused {
+                        let _ = wave_out_pause(h_wave_out);
+                        wave_paused = true;
                     }
                 }
                 std::thread::sleep(Duration::from_millis(60));
@@ -666,20 +686,45 @@ fn audio_worker(gen_id: u64, src_path: PathBuf) {
                 }
             }
 
+            let base_speed = (AUDIO_SPEED_PCT.load(Ordering::Acquire).clamp(25, 200) as f32) / 100.0;
+            let queued_count = ring_hdrs
+                .iter()
+                .filter(|h| (h.dw_flags & WHDR_DONE) == 0)
+                .count() as i64;
+            let slot_media_100ns = ((chunk_duration_100ns as f32) * base_speed) as i64;
+            let played_audio_pts = last_audio_ts.saturating_sub(queued_count * slot_media_100ns);
             let cur_sync_seq = VIDEO_SYNC_SEQ.load(Ordering::Acquire);
             let video_pts = VIDEO_PTS_100NS.load(Ordering::Acquire);
-            let drift = (video_pts - last_audio_ts).abs();
-            // Only hard-reset on explicit loop/seek or severe (>1.5s) drift.
-            // Transient stalls during UI changes must NEVER call `waveOutReset`
-            // mid-waveform because aborting in-flight buffers causes crash-like crackling.
-            if was_muted || cur_sync_seq != seen_sync_seq || drift > 15_000_000 {
+            let av_drift = played_audio_pts - video_pts;
+
+            if was_muted {
                 was_muted = false;
+                if wave_paused {
+                    let _ = wave_out_restart(h_wave_out);
+                    wave_paused = false;
+                }
+                if av_drift.abs() > 5_000_000 || cur_sync_seq != seen_sync_seq {
+                    need_fade_in = true;
+                    pending_pcm.clear();
+                    seen_sync_seq = cur_sync_seq;
+                    let _ = wave_out_reset(h_wave_out);
+                    let pv = PropVariant {
+                        vt: VT_I8,
+                        w1: 0,
+                        w2: 0,
+                        w3: 0,
+                        val: video_pts.max(0),
+                        pad: 0,
+                    };
+                    let _ = set_pos(reader, &GUID_NULL, &pv);
+                    last_audio_ts = video_pts;
+                }
+            } else if cur_sync_seq != seen_sync_seq || av_drift.abs() > 30_000_000 {
+                // Hard-reset only on explicit loop/seek or catastrophic (>3.0s) desync.
                 need_fade_in = true;
                 pending_pcm.clear();
                 seen_sync_seq = cur_sync_seq;
-                if wave_opened {
-                    let _ = wave_out_reset(h_wave_out);
-                }
+                let _ = wave_out_reset(h_wave_out);
                 let pv = PropVariant {
                     vt: VT_I8,
                     w1: 0,
@@ -692,13 +737,9 @@ fn audio_worker(gen_id: u64, src_path: PathBuf) {
                 last_audio_ts = video_pts;
             }
 
-            let queued_count = ring_hdrs
-                .iter()
-                .filter(|h| (h.dw_flags & WHDR_DONE) == 0)
-                .count();
-            // Only throttle gently when audio is well ahead AND a healthy buffer cushion is queued.
-            if last_audio_ts - video_pts > 4_000_000 && queued_count >= 6 {
-                std::thread::sleep(Duration::from_millis(12));
+            // Gentle pause-free throttle if audio is >500ms ahead with healthy ring cushion.
+            if av_drift > 5_000_000 && queued_count >= 6 {
+                std::thread::sleep(Duration::from_millis(14));
                 continue;
             }
 
@@ -723,7 +764,18 @@ fn audio_worker(gen_id: u64, src_path: PathBuf) {
                 let _ = wave_out_unprep(h_wave_out, hdr, std::mem::size_of::<WaveHdr>() as u32);
             }
 
-            while pending_pcm.len() < chunk_bytes && AUDIO_GEN.load(Ordering::Acquire) == gen_id {
+            let drift_nudge = if av_drift < -1_500_000 {
+                1.05 // audio behind video: gently catch up
+            } else if av_drift > 1_500_000 {
+                0.96 // audio ahead of video: gently yield
+            } else {
+                1.0
+            };
+            let eff_rate = (base_speed * drift_nudge).clamp(0.25, 2.20);
+            let ba = (block_align as usize).max(1);
+            let needed_src_bytes = (((chunk_bytes as f32) * eff_rate).ceil() as usize / ba).max(1) * ba;
+
+            while pending_pcm.len() < needed_src_bytes && AUDIO_GEN.load(Ordering::Acquire) == gen_id {
                 let mut stream_idx: u32 = 0;
                 let mut flags: u32 = 0;
                 let mut ts: i64 = 0;
@@ -798,16 +850,27 @@ fn audio_worker(gen_id: u64, src_path: PathBuf) {
             if pending_pcm.is_empty() {
                 continue;
             }
-            let take_len = pending_pcm.len().min(chunk_bytes);
-            let ba = (block_align as usize).max(1);
+            let take_len = pending_pcm.len().min(needed_src_bytes);
             let take_aligned = (take_len / ba) * ba;
             if take_aligned == 0 {
                 continue;
             }
             let buf = &mut ring_bufs[ring_idx];
-            buf.clear();
-            buf.extend_from_slice(&pending_pcm[..take_aligned]);
+            if bits_per_sample == 16 && (eff_rate - 1.0).abs() > 0.005 {
+                resample_pcm_i16_into(
+                    &pending_pcm[..take_aligned],
+                    channels as usize,
+                    eff_rate,
+                    buf,
+                );
+            } else {
+                buf.clear();
+                buf.extend_from_slice(&pending_pcm[..take_aligned]);
+            }
             pending_pcm.drain(..take_aligned);
+            if buf.is_empty() {
+                continue;
+            }
 
             if bits_per_sample == 16 {
                 let gain = if vol_pct < 100 {
@@ -866,5 +929,58 @@ fn audio_worker(gen_id: u64, src_path: PathBuf) {
         }
         com_release(reader);
         let _ = mf_shutdown();
+    }
+}
+
+/// Linearly resamples interleaved 16-bit signed PCM at `rate` (e.g. `2.0` = 2x speed,
+/// `0.5` = 0.5x speed) into `out`, reusing `out`'s allocation.
+fn resample_pcm_i16_into(src: &[u8], channels: usize, rate: f32, out: &mut Vec<u8>) {
+    out.clear();
+    let ch = channels.max(1);
+    let frame_bytes = ch * 2;
+    let in_frames = src.len() / frame_bytes;
+    if in_frames == 0 {
+        return;
+    }
+    let r = (rate as f64).clamp(0.25, 2.5);
+    let out_frames = ((in_frames as f64) / r).round().max(1.0) as usize;
+    out.reserve(out_frames * frame_bytes);
+    for of in 0..out_frames {
+        let src_pos = (of as f64) * r;
+        let i0 = (src_pos.floor() as usize).min(in_frames - 1);
+        let i1 = (i0 + 1).min(in_frames - 1);
+        let frac = (src_pos - (i0 as f64)) as f32;
+        for c in 0..ch {
+            let o0 = (i0 * ch + c) * 2;
+            let o1 = (i1 * ch + c) * 2;
+            let s0 = i16::from_le_bytes([src[o0], src[o0 + 1]]) as f32;
+            let s1 = i16::from_le_bytes([src[o1], src[o1 + 1]]) as f32;
+            let interp = (s0 + (s1 - s0) * frac).round().clamp(-32768.0, 32767.0) as i16;
+            out.extend_from_slice(&interp.to_le_bytes());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resample_pcm_i16_into;
+
+    #[test]
+    fn resample_pcm_scales_length_and_preserves_channels() {
+        let mut src = Vec::new();
+        for i in 0..100i16 {
+            src.extend_from_slice(&(i * 100).to_le_bytes());
+            src.extend_from_slice(&(-i * 100).to_le_bytes());
+        }
+        let mut out = Vec::new();
+        resample_pcm_i16_into(&src, 2, 2.0, &mut out);
+        assert_eq!(out.len(), 200); // 50 stereo frames * 4 bytes
+        let ch0 = i16::from_le_bytes([out[4], out[5]]);
+        let ch1 = i16::from_le_bytes([out[6], out[7]]);
+        assert_eq!(ch0, 200);
+        assert_eq!(ch1, -200);
+
+        resample_pcm_i16_into(&src, 2, 0.5, &mut out);
+        assert_eq!(out.len(), 800); // 200 stereo frames * 4 bytes
     }
 }

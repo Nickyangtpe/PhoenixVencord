@@ -230,8 +230,24 @@ pub(super) static SECTION_COLOR_PICKER_OPEN: AtomicBool = AtomicBool::new(false)
 pub(super) static SECTION_STUDIO_MEDIA_OPEN: AtomicBool = AtomicBool::new(false);
 pub(super) static SECTION_STUDIO_COLORS_OPEN: AtomicBool = AtomicBool::new(false);
 pub(super) static SECTION_STUDIO_SLIDERS_OPEN: AtomicBool = AtomicBool::new(false);
+pub(super) static SECTION_STUDIO_OBJECTS_OPEN: AtomicBool = AtomicBool::new(false);
 pub(super) static SECTION_STUDIO_PACK_OPEN: AtomicBool = AtomicBool::new(false);
 pub(super) static SECTION_VIDEO_VFX_OPEN: AtomicBool = AtomicBool::new(false);
+/// Active per-object target index (`255` = Global Frame & Backdrop, `0..STUDIO_OBJECT_COUNT` = specific object).
+pub(super) static STUDIO_OBJECT_TARGET: AtomicU8 = AtomicU8::new(255);
+/// Whether the active Studio project has unsaved edits since open/last explicit save.
+pub(super) static STUDIO_DIRTY: AtomicBool = AtomicBool::new(false);
+/// Whether the Studio close-confirmation modal is currently open.
+pub(crate) static STUDIO_CLOSE_CONFIRM_OPEN: AtomicBool = AtomicBool::new(false);
+/// Inline rename state for the active Studio project.
+pub(super) static STUDIO_RENAME_FOCUSED: AtomicBool = AtomicBool::new(false);
+pub(super) static STUDIO_RENAME_INPUT: Mutex<String> = Mutex::new(String::new());
+/// Whether the "New Project" source picker is open while another project is active.
+pub(super) static STUDIO_PROJECT_PICKER_OPEN: AtomicBool = AtomicBool::new(false);
+/// Whether the "Switch Project" list is expanded.
+pub(super) static STUDIO_PROJECT_SWITCHER_OPEN: AtomicBool = AtomicBool::new(false);
+static STUDIO_LIVE_APPLY_DUE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static STUDIO_APPLY_TIMER_PENDING: AtomicBool = AtomicBool::new(false);
 pub(super) static NITRO_CUSTOM_DRAFT: Mutex<pv_core::NitroCustomThemeConfig> =
     Mutex::new(pv_core::NitroCustomThemeConfig {
         color1: String::new(),
@@ -290,6 +306,7 @@ pub(super) struct StudioDraft {
     pub video_fps_limit: u8,    // 0 = Auto (source FPS), else 15/24/30/60/120/144/240
     pub video_quality: u8,      // 0 = 270p, 1 = 360p, 2 = 540p, 3 = 720p, 4 = 1080p, 5 = 1440p, 6 = 2160p
     pub edited_mask: u32,       // Which CSS properties the user has changed in this project
+    pub panel_overrides: [pv_core::config::PanelObjectOverride; pv_core::config::STUDIO_OBJECT_COUNT],
 }
 
 pub(super) const STUDIO_PARAM_COUNT: usize = 19;
@@ -345,6 +362,7 @@ impl Default for StudioDraft {
             video_fps_limit: 30,
             video_quality: 3,
             edited_mask: 0,
+            panel_overrides: [pv_core::config::PanelObjectOverride::default(); pv_core::config::STUDIO_OBJECT_COUNT],
         }
     }
 }
@@ -755,6 +773,33 @@ impl StudioDraft {
                 self.video_vignette_pct as f32 / 100.0
             ));
         }
+        for (idx, slug) in pv_core::config::STUDIO_OBJECT_SLUGS.iter().enumerate() {
+            let ov = self.panel_overrides[idx];
+            if let Some(bg) = ov.bg_rgba {
+                decls.push(format!("  --pv-obj-{slug}-bg: #{:06x};", (bg >> 8) & 0x00ff_ffff));
+            }
+            if let Some(a) = ov.opacity_pct {
+                decls.push(format!("  --pv-obj-{slug}-alpha: {:.2};", a as f32 / 100.0));
+            }
+            if let Some(bd) = ov.border_rgba {
+                decls.push(format!("  --pv-obj-{slug}-border: #{:06x};", (bd >> 8) & 0x00ff_ffff));
+            }
+            if let Some(ba) = ov.border_alpha_pct {
+                decls.push(format!("  --pv-obj-{slug}-border-alpha: {:.2};", ba as f32 / 100.0));
+            }
+            if let Some(ac) = ov.accent_rgba {
+                decls.push(format!("  --pv-obj-{slug}-accent: #{:06x};", (ac >> 8) & 0x00ff_ffff));
+            }
+            if let Some(aa) = ov.accent_alpha_pct {
+                decls.push(format!("  --pv-obj-{slug}-accent-alpha: {:.2};", aa as f32 / 100.0));
+            }
+            if let Some(tx) = ov.text_rgba {
+                decls.push(format!("  --pv-obj-{slug}-text: #{:06x};", (tx >> 8) & 0x00ff_ffff));
+            }
+            if let Some(ta) = ov.text_alpha_pct {
+                decls.push(format!("  --pv-obj-{slug}-text-alpha: {:.2};", ta as f32 / 100.0));
+            }
+        }
         if decls.is_empty() {
             return String::new();
         }
@@ -822,6 +867,42 @@ impl StudioDraft {
             _ => 10,
         }
     }
+
+    pub fn default_for(idx: usize) -> u8 {
+        let def = Self::default();
+        match idx {
+            0 => def.blur_px,
+            1 => def.padding_px,
+            2 => def.roundness_px,
+            3 => def.serverlist_pct,
+            4 => def.left_pct,
+            5 => def.middle_pct,
+            6 => def.right_pct,
+            7 => def.overlay_pct,
+            8 => def.bg_brightness_pct,
+            9 => def.tint_alpha_pct,
+            10 => def.msg_alpha_pct,
+            11 => def.composer_alpha_pct,
+            12 => def.user_panel_pct,
+            13 => def.border_alpha_pct,
+            14 => def.msg_spacing_px,
+            15 => def.avatar_round_pct,
+            16 => def.card_alpha_pct,
+            17 => def.header_alpha_pct,
+            18 => def.hover_alpha_pct,
+            _ => 0,
+        }
+    }
+
+    pub fn clear_edited(&mut self, idx: usize) {
+        if idx < STUDIO_PARAM_COUNT {
+            self.edited_mask &= !(1u32 << idx);
+        }
+    }
+
+    pub fn is_edited(&self, idx: usize) -> bool {
+        idx < STUDIO_PARAM_COUNT && (self.edited_mask & (1u32 << idx)) != 0
+    }
 }
 
 pub(super) static THEME_STUDIO_DRAFT: Mutex<StudioDraft> = Mutex::new(StudioDraft {
@@ -857,6 +938,16 @@ pub(super) static THEME_STUDIO_DRAFT: Mutex<StudioDraft> = Mutex::new(StudioDraf
     video_fps_limit: 30,
     video_quality: 3,
     edited_mask: 0,
+    panel_overrides: [pv_core::config::PanelObjectOverride {
+        bg_rgba: None,
+        opacity_pct: None,
+        border_rgba: None,
+        border_alpha_pct: None,
+        accent_rgba: None,
+        accent_alpha_pct: None,
+        text_rgba: None,
+        text_alpha_pct: None,
+    }; pv_core::config::STUDIO_OBJECT_COUNT],
 });
 pub(super) static THEME_STUDIO_MEDIA: Mutex<Option<String>> = Mutex::new(None);
 
@@ -901,10 +992,35 @@ impl StudioProjectSource {
     }
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) struct StudioProjectMeta {
+    pub id: String,
+    pub name: String,
+    pub source: String,
+    pub updated_ms: u64,
+}
+
 static STUDIO_PROJECT_SOURCE: Mutex<Option<StudioProjectSource>> = Mutex::new(None);
 static STUDIO_PROJECT_PERSISTED: Mutex<Option<StudioProjectSource>> = Mutex::new(None);
+static STUDIO_ACTIVE_PROJECT_ID: Mutex<Option<String>> = Mutex::new(None);
+static STUDIO_ACTIVE_PROJECT_NAME: Mutex<String> = Mutex::new(String::new());
+
+pub(super) fn studio_projects_root() -> std::path::PathBuf {
+    themes_dir().join("studio-projects")
+}
+
+fn studio_active_ptr_path() -> std::path::PathBuf {
+    studio_projects_root().join(".active-project")
+}
 
 pub(super) fn studio_workspace_dir() -> std::path::PathBuf {
+    if let Ok(g) = STUDIO_ACTIVE_PROJECT_ID.lock() {
+        if let Some(id) = g.as_ref() {
+            if !id.is_empty() {
+                return studio_projects_root().join(id);
+            }
+        }
+    }
     themes_dir().join("custom-workspace")
 }
 
@@ -916,10 +1032,88 @@ fn studio_draft_path() -> std::path::PathBuf {
     studio_workspace_dir().join(".pv-studio-draft.json")
 }
 
+fn studio_meta_path(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join(".pv-project.json")
+}
+
+pub(super) fn studio_active_project_name() -> String {
+    STUDIO_ACTIVE_PROJECT_NAME
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default()
+}
+
+pub(super) fn studio_active_project_id() -> Option<String> {
+    STUDIO_ACTIVE_PROJECT_ID
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+}
+
+pub(super) fn studio_list_projects() -> Vec<StudioProjectMeta> {
+    let root = studio_projects_root();
+    let Ok(rd) = std::fs::read_dir(&root) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for ent in rd.flatten() {
+        let path = ent.path();
+        if !path.is_dir() {
+            continue;
+        }
+        if let Ok(raw) = std::fs::read_to_string(studio_meta_path(&path)) {
+            if let Ok(meta) = serde_json::from_str::<StudioProjectMeta>(&raw) {
+                out.push(meta);
+            }
+        }
+    }
+    out.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms).then_with(|| a.name.cmp(&b.name)));
+    out
+}
+
+fn studio_next_default_name() -> String {
+    let existing: std::collections::HashSet<String> = studio_list_projects()
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+    let prefix = crate::embedded::i18n::tr_studio_default_project_prefix();
+    let mut n = 1usize;
+    loop {
+        let cand = format!("{prefix}{n}");
+        if !existing.contains(&cand) {
+            return cand;
+        }
+        n += 1;
+    }
+}
+
 fn studio_project_persisted_source() -> Option<StudioProjectSource> {
     if let Ok(g) = STUDIO_PROJECT_PERSISTED.lock() {
         if let Some(src) = *g {
             return Some(src);
+        }
+    }
+    if let Ok(active_id) = std::fs::read_to_string(studio_active_ptr_path()) {
+        let id = active_id.trim().to_string();
+        let dir = studio_projects_root().join(&id);
+        if dir.is_dir() {
+            if let Ok(raw_meta) = std::fs::read_to_string(studio_meta_path(&dir)) {
+                if let Ok(meta) = serde_json::from_str::<StudioProjectMeta>(&raw_meta) {
+                    if let Some(src) = StudioProjectSource::parse(&meta.source) {
+                        if let Ok(mut gid) = STUDIO_ACTIVE_PROJECT_ID.lock() {
+                            *gid = Some(id);
+                        }
+                        if let Ok(mut gname) = STUDIO_ACTIVE_PROJECT_NAME.lock() {
+                            *gname = meta.name;
+                        }
+                        studio_project_load_draft(src);
+                        if let Ok(mut g) = STUDIO_PROJECT_PERSISTED.lock() {
+                            *g = Some(src);
+                        }
+                        return Some(src);
+                    }
+                }
+            }
         }
     }
     let raw = std::fs::read_to_string(studio_project_marker_path()).ok()?;
@@ -940,11 +1134,31 @@ pub(super) fn studio_project_source() -> Option<StudioProjectSource> {
     studio_project_persisted_source()
 }
 
-/// Resets the in-memory draft and persists it so a freshly created project
-/// begins from its neutral baseline without stale slider edits.
+/// Creates a new named project in its own dedicated folder under `studio-projects/`
+/// (auto-named e.g. `未命名的專案1`), resets the draft, and sets it active.
 pub(super) fn studio_project_set_source(source: StudioProjectSource) -> Result<(), String> {
-    let ws = studio_workspace_dir();
+    let root = studio_projects_root();
+    std::fs::create_dir_all(&root).map_err(|e| format!("failed to create {}: {e}", root.display()))?;
+    let id = format!("proj-{}", now_epoch_ms());
+    let name = studio_next_default_name();
+    let ws = root.join(&id);
     std::fs::create_dir_all(&ws).map_err(|e| format!("failed to create {}: {e}", ws.display()))?;
+    let meta = StudioProjectMeta {
+        id: id.clone(),
+        name: name.clone(),
+        source: source.as_str().to_string(),
+        updated_ms: now_epoch_ms(),
+    };
+    if let Ok(meta_json) = serde_json::to_string_pretty(&meta) {
+        let _ = std::fs::write(studio_meta_path(&ws), meta_json);
+    }
+    let _ = std::fs::write(studio_active_ptr_path(), &id);
+    if let Ok(mut gid) = STUDIO_ACTIVE_PROJECT_ID.lock() {
+        *gid = Some(id);
+    }
+    if let Ok(mut gname) = STUDIO_ACTIVE_PROJECT_NAME.lock() {
+        *gname = name;
+    }
     std::fs::write(studio_project_marker_path(), source.as_str())
         .map_err(|e| format!("failed to write project marker: {e}"))?;
     if let Ok(mut g) = STUDIO_PROJECT_SOURCE.lock() {
@@ -959,12 +1173,94 @@ pub(super) fn studio_project_set_source(source: StudioProjectSource) -> Result<(
     if let Ok(mut m) = THEME_STUDIO_MEDIA.lock() {
         *m = None;
     }
+    STUDIO_DIRTY.store(false, Ordering::Release);
+    STUDIO_PROJECT_PICKER_OPEN.store(false, Ordering::Release);
+    STUDIO_PROJECT_SWITCHER_OPEN.store(false, Ordering::Release);
     studio_project_save_draft();
     Ok(())
 }
 
+pub(super) fn studio_project_switch(id: &str) -> Result<StudioProjectSource, String> {
+    let dir = studio_projects_root().join(id);
+    let raw_meta = std::fs::read_to_string(studio_meta_path(&dir))
+        .map_err(|e| format!("project not found: {e}"))?;
+    let meta: StudioProjectMeta = serde_json::from_str(&raw_meta)
+        .map_err(|e| format!("invalid project metadata: {e}"))?;
+    let src = StudioProjectSource::parse(&meta.source)
+        .ok_or_else(|| "invalid project source".to_string())?;
+    let _ = std::fs::write(studio_active_ptr_path(), id);
+    if let Ok(mut gid) = STUDIO_ACTIVE_PROJECT_ID.lock() {
+        *gid = Some(id.to_string());
+    }
+    if let Ok(mut gname) = STUDIO_ACTIVE_PROJECT_NAME.lock() {
+        *gname = meta.name;
+    }
+    if let Ok(mut g) = STUDIO_PROJECT_SOURCE.lock() {
+        *g = Some(src);
+    }
+    if let Ok(mut g) = STUDIO_PROJECT_PERSISTED.lock() {
+        *g = Some(src);
+    }
+    if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+        *d = StudioDraft::default();
+    }
+    if let Ok(mut m) = THEME_STUDIO_MEDIA.lock() {
+        *m = None;
+    }
+    studio_project_load_draft(src);
+    STUDIO_DIRTY.store(false, Ordering::Release);
+    STUDIO_PROJECT_PICKER_OPEN.store(false, Ordering::Release);
+    STUDIO_PROJECT_SWITCHER_OPEN.store(false, Ordering::Release);
+    Ok(src)
+}
+
+pub(super) fn studio_project_rename_active(new_name: &str) -> bool {
+    let trimmed = new_name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Some(id) = studio_active_project_id() else {
+        return false;
+    };
+    let dir = studio_projects_root().join(&id);
+    if let Ok(raw) = std::fs::read_to_string(studio_meta_path(&dir)) {
+        if let Ok(mut meta) = serde_json::from_str::<StudioProjectMeta>(&raw) {
+            meta.name = trimmed.to_string();
+            meta.updated_ms = now_epoch_ms();
+            if let Ok(json) = serde_json::to_string_pretty(&meta) {
+                let _ = std::fs::write(studio_meta_path(&dir), json);
+            }
+        }
+    }
+    if let Ok(mut gname) = STUDIO_ACTIVE_PROJECT_NAME.lock() {
+        *gname = trimmed.to_string();
+    }
+    true
+}
+
+pub(super) fn studio_project_delete(id: &str) {
+    let dir = studio_projects_root().join(id);
+    if dir.is_dir() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    if studio_active_project_id().as_deref() == Some(id) {
+        studio_project_clear_source();
+    }
+}
+
 pub(super) fn studio_project_clear_source() {
+    STUDIO_DIRTY.store(false, Ordering::Release);
+    STUDIO_RENAME_FOCUSED.store(false, Ordering::Release);
+    STUDIO_PROJECT_PICKER_OPEN.store(false, Ordering::Release);
+    STUDIO_PROJECT_SWITCHER_OPEN.store(false, Ordering::Release);
+    let _ = std::fs::remove_file(studio_active_ptr_path());
     let _ = std::fs::remove_file(studio_project_marker_path());
+    if let Ok(mut gid) = STUDIO_ACTIVE_PROJECT_ID.lock() {
+        *gid = None;
+    }
+    if let Ok(mut gname) = STUDIO_ACTIVE_PROJECT_NAME.lock() {
+        gname.clear();
+    }
     if let Ok(mut g) = STUDIO_PROJECT_SOURCE.lock() {
         *g = None;
     }
@@ -976,6 +1272,14 @@ pub(super) fn studio_project_clear_source() {
     }
     if let Ok(mut m) = THEME_STUDIO_MEDIA.lock() {
         *m = None;
+    }
+}
+
+pub(crate) fn studio_close_on_external_css() {
+    if studio_project_source().is_some() {
+        STUDIO_LIVE_APPLY_DUE_MS.store(0, Ordering::Release);
+        studio_project_save_draft();
+        studio_project_clear_source();
     }
 }
 
@@ -999,6 +1303,60 @@ pub(super) fn studio_project_load_draft(source: StudioProjectSource) {
             }
         }
     }
+}
+
+fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub(super) fn schedule_studio_live_apply() {
+    STUDIO_DIRTY.store(true, Ordering::Release);
+    STUDIO_LIVE_APPLY_DUE_MS.store(now_epoch_ms().saturating_add(75), Ordering::Release);
+    if !STUDIO_APPLY_TIMER_PENDING.swap(true, Ordering::AcqRel) {
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(85));
+            STUDIO_APPLY_TIMER_PENDING.store(false, Ordering::Release);
+            super::gpui::notify_redraw();
+        });
+    }
+}
+
+pub(crate) fn flush_due_studio_live_apply() {
+    let due = STUDIO_LIVE_APPLY_DUE_MS.load(Ordering::Acquire);
+    if due != 0 && now_epoch_ms() >= due {
+        if STUDIO_LIVE_APPLY_DUE_MS
+            .compare_exchange(due, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            studio_project_save_draft();
+            click_dispatch::apply_studio_draft_live();
+        }
+    }
+}
+
+pub(super) fn flush_studio_live_apply_now() {
+    STUDIO_LIVE_APPLY_DUE_MS.store(0, Ordering::Release);
+    studio_project_save_draft();
+    click_dispatch::apply_studio_draft_live();
+}
+
+pub(crate) fn studio_close_save() {
+    STUDIO_LIVE_APPLY_DUE_MS.store(0, Ordering::Release);
+    studio_project_save_draft();
+    click_dispatch::apply_studio_draft_live();
+    studio_project_clear_source();
+    set_status(crate::embedded::i18n::tr_studio_project_saved());
+    super::gpui::notify_redraw();
+}
+
+pub(crate) fn studio_close_discard() {
+    STUDIO_LIVE_APPLY_DUE_MS.store(0, Ordering::Release);
+    studio_project_clear_source();
+    set_status(crate::embedded::i18n::tr_studio_project_closed());
+    super::gpui::notify_redraw();
 }
 
 pub(super) const STUDIO_CSS_BEGIN: &str = "/* pv-studio-begin */";

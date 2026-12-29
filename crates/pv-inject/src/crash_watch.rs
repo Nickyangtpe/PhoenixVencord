@@ -9,6 +9,7 @@ const CREATE_PROCESS_DEBUG_EVENT: u32 = 3;
 const EXIT_PROCESS_DEBUG_EVENT: u32 = 5;
 const LOAD_DLL_DEBUG_EVENT: u32 = 6;
 const UNLOAD_DLL_DEBUG_EVENT: u32 = 7;
+const OUTPUT_DEBUG_STRING_EVENT: u32 = 8;
 const RIP_EVENT: u32 = 9;
 const PROCESS_ALL_ACCESS: u32 = 0x001F_0FFF;
 const THREAD_ALL_ACCESS: u32 = 0x001F_FFFF;
@@ -700,6 +701,7 @@ pub(super) fn run_crash_watcher(pid: u32, log_path: Option<PathBuf>) -> i32 {
     };
     let mut saw_second_chance = false;
     let mut last_first_chance: Option<String> = None;
+    let mut last_debug_strings: std::collections::VecDeque<String> = std::collections::VecDeque::new();
     let mut event = DebugEvent::default();
     loop {
         if unsafe { WaitForDebugEvent(&mut event, 250) } == 0 {
@@ -793,17 +795,85 @@ pub(super) fn run_crash_watcher(pid: u32, log_path: Option<PathBuf>) -> i32 {
                 }
                 unsafe { ContinueDebugEvent(event.process_id, event.thread_id, status) };
                 if abnormal {
-                    let snapshot = match last_first_chance.as_deref() {
-                        Some(prev) => format!(
-                            "exit_code={exit_code:#010x} (no second-chance SEH)\r\nlast-first-chance: {prev}"
-                        ),
-                        None => format!(
-                            "exit_code={exit_code:#010x} (abnormal exit / Rust panic without second-chance SEH)"
-                        ),
-                    };
+                    let mut extra_diag: Vec<String> = Vec::new();
+                    if let Some(p) = &state.log_path {
+                        if let Ok(content) = std::fs::read_to_string(p) {
+                            for line in content.lines().rev().take(60) {
+                                if line.contains("[crash-exit]")
+                                    || line.contains("[crash-terminate]")
+                                    || line.contains("[crash-failfast]")
+                                    || line.contains("[crash-panic]")
+                                    || line.contains("[crash-veh]")
+                                    || line.contains("[discord-stderr]")
+                                {
+                                    extra_diag.push(line.to_string());
+                                    if extra_diag.len() >= 6 {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    extra_diag.reverse();
+                    let mut parts = Vec::new();
+                    parts.push(format!("exit_code={exit_code:#010x}"));
+                    if let Some(prev) = last_first_chance.as_deref() {
+                        parts.push(format!("last-first-chance: {prev}"));
+                    }
+                    for d in extra_diag {
+                        parts.push(d);
+                    }
+                    for s in &last_debug_strings {
+                        parts.push(format!("dbg: {s}"));
+                    }
+                    if parts.len() == 1 {
+                        parts.push("(abnormal exit / Rust panic without second-chance SEH)".to_string());
+                    }
+                    let snapshot = parts.join("\r\n");
                     show_crash_dialog(&state, &snapshot, exit_code);
                 }
                 break;
+            }
+            OUTPUT_DEBUG_STRING_EVENT => {
+                let lp_data = read_u64_le(&event.u, 0) as *const c_void;
+                let f_unicode = read_u16_le(&event.u, 8);
+                let n_len = read_u16_le(&event.u, 10) as usize;
+                if !lp_data.is_null() && n_len > 0 {
+                    let byte_len = if f_unicode != 0 { n_len.saturating_mul(2) } else { n_len }.min(1024);
+                    let mut buf = vec![0u8; byte_len];
+                    let mut read = 0usize;
+                    let ok = unsafe {
+                        ReadProcessMemory(
+                            h_process,
+                            lp_data,
+                            buf.as_mut_ptr() as *mut c_void,
+                            byte_len,
+                            &mut read,
+                        )
+                    };
+                    if ok != 0 && read > 0 {
+                        let raw = &buf[..read];
+                        let text = if f_unicode != 0 {
+                            let u16s: Vec<u16> = raw
+                                .chunks_exact(2)
+                                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                                .take_while(|&w| w != 0)
+                                .collect();
+                            String::from_utf16_lossy(&u16s)
+                        } else {
+                            let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+                            String::from_utf8_lossy(&raw[..end]).into_owned()
+                        };
+                        let trimmed = text.trim();
+                        if !trimmed.is_empty() {
+                            if last_debug_strings.len() >= 8 {
+                                last_debug_strings.pop_front();
+                            }
+                            last_debug_strings.push_back(trimmed.to_string());
+                            log_watch_line(&log_path, &format!("[crash-watch] dbg: {trimmed}"));
+                        }
+                    }
+                }
             }
             RIP_EVENT => {
                 let error = read_u32_le(&event.u, 0);

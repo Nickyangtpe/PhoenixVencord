@@ -1143,7 +1143,180 @@ fn blend_tint_rgba(base_rgb: u32, tint_rgba: u32, tint_amt: f32, out_alpha: u8) 
     (r << 24) | (g << 16) | (b << 8) | (out_alpha as u32)
 }
 
+fn apply_panel_object_overrides(
+    overrides: &[pv_core::config::PanelObjectOverride; pv_core::config::STUDIO_OBJECT_COUNT],
+    out: &mut BTreeMap<String, u32>,
+) {
+    const N: usize = pv_core::config::STUDIO_OBJECT_COUNT;
+    const BG_TOKENS: [&[&str]; N] = [
+        // 0: servers
+        &["background-base-lowest"],
+        // 1: channels
+        &["background-base-lower"],
+        // 2: chat
+        &[
+            "background-base-low",
+            "bg-base-primary",
+            "background-primary",
+            "background-default",
+            "chat-background",
+            "chat-background-default",
+            "channel-background-default",
+            "standalone-channel-content-background",
+        ],
+        // 3: members
+        &["home-background"],
+        // 4: user-panel
+        &["panel-bg", "background-secondary-alt"],
+        // 5: messages & cards
+        &[
+            "card-primary-bg",
+            "card-muted-bg",
+            "card-secondary-bg",
+            "card-secondary-background",
+            "card-secondary-background-default",
+            "card-background-default",
+            "background-surface-high",
+            "background-surface-higher",
+            "background-surface-highest",
+            "bg-surface-raised",
+            "bg-base-secondary",
+            "background-secondary",
+            "background-accent",
+            "embed-background",
+            "embed-background-alternate",
+            "background-code",
+            "user-profile-activity-toolbar-background",
+        ],
+        // 6: composer
+        &[
+            "input-background-default",
+            "channeltextarea-background",
+            "chat-input-background",
+            "redesign-chat-input-background",
+            "share-chat-input-background",
+        ],
+        // 7: header
+        &[
+            "header-background",
+            "tab-bar-background",
+            "navigator-header-tint",
+            "app-frame-background",
+        ],
+        // 8: modals & popouts (2.0.102170 Mana tokens)
+        &[
+            "modal-background",
+            "modal-footer-background",
+            "background-floating",
+            "bg-surface-overlay",
+            "user-profile-container-background",
+            "user-profile-toolbar-background",
+        ],
+        // 9: buttons & controls (2.0.102170 Mana tokens)
+        &[
+            "interactive-accent-background-default",
+            "background-brand",
+            "switch-background-selected-default",
+            "checkbox-background-selected-default",
+            "interactive-background-default",
+        ],
+        // 10: reactions & badges (2.0.102170 Mana tokens)
+        &[
+            "reaction-background-default",
+            "reaction-background-reacted-default",
+            "badge-primary-background",
+            "badge-secondary-background",
+        ],
+        // 11: scrollbar (2.0.102170 Mana tokens)
+        &[
+            "scrollbar-auto-track",
+            "scrollbar-thin-track",
+            "scrollbar-auto-scrollbar-color-track",
+            "slider-track-background",
+        ],
+        // 12: voice & video tiles (2.0.102170 Mana tokens)
+        &[
+            "voice-video-video-tile-background",
+            "voice-channel-user-limit-background",
+            "background-voice-muted",
+        ],
+        // 13: global text & icons (2.0.102170 Mana tokens)
+        &["text-default", "text-normal"],
+    ];
+    const BORDER_TOKENS: [&[&str]; N] = [
+        &["app-frame-border"],
+        &["thread-channel-spine", "spine-default"],
+        &["chat-border"],
+        &["border-muted"],
+        &["user-profile-border", "user-profile-toolbar-border"],
+        &["card-border-default", "border-subtle"],
+        &["input-border-default", "input-border-hover", "input-border-active", "border-normal"],
+        &["standalone-channel-header-border"],
+        &["border-strong"],
+        &["border-focus", "switch-border-default", "button-outline-brand-border-active"],
+        &["reaction-border-default", "reaction-border-reacted-default", "badge-primary-border"],
+        &[],
+        &["border-voice-muted"],
+        &["text-muted"],
+    ];
+    const ACCENT_TOKENS: [&[&str]; N] = [
+        &["guild-folder-background", "guild-notifications-bottom-sheet-pill-background"],
+        &["interactive-background-hover", "interactive-background-selected", "interactive-background-active"],
+        &["chat-swipe-to-reply-background", "chat-swipe-to-reply-gradient-background"],
+        &[],
+        &["user-profile-overlay-background", "user-profile-overlay-background-hover"],
+        &["message-background-hover", "message-mentioned-background-default", "message-mentioned-background-hover"],
+        &["chat-input-action-button-background", "chat-input-send-button-active-background"],
+        &["tabs-indicator-default", "tabs-indicator-overlay"],
+        &["background-scrim", "background-scrim-lightbox"],
+        &["interactive-accent-background-hover", "interactive-accent-background-active", "interactive-accent-background-selected", "slider-indicator-background"],
+        &["reaction-background-active", "reaction-background-reacted-hover", "reaction-border-hover"],
+        &["scrollbar-auto-thumb", "scrollbar-thin-thumb", "scrollbar-auto-scrollbar-color-thumb"],
+        &["voice-channel-user-limit-accent-background", "status-speaking"],
+        &["text-link", "text-brand", "icon-link"],
+    ];
+    const TEXT_TOKENS: [&[&str]; N] = [
+        &[],
+        &["channels-default", "channel-icon", "redesign-channel-name-text"],
+        &["chat-text-muted"],
+        &[],
+        &["user-profile-about-me-heading-text"],
+        &["text-code"],
+        &["input-text-default", "input-placeholder-text-default", "channel-text-area-placeholder", "chat-input-icon-default-tint"],
+        &["tab-label-text-default", "tab-label-text-focused"],
+        &[],
+        &["interactive-text-default", "interactive-text-hover", "interactive-text-active"],
+        &["reaction-text-default", "reaction-text-active", "reaction-text-hover"],
+        &[],
+        &["icon-voice-connected", "icon-voice-speaking", "icon-voice-muted", "text-voice-connected"],
+        &["icon-default", "icon-muted", "icon-strong"],
+    ];
+
+    let apply_channel = |tokens: &[&str], col: Option<u32>, alpha_pct: Option<u8>, fallback: u32, out: &mut BTreeMap<String, u32>| {
+        if col.is_some() || alpha_pct.is_some() {
+            for tok in tokens {
+                let base = col.unwrap_or_else(|| out.get(*tok).copied().unwrap_or(fallback));
+                let alpha = alpha_pct
+                    .map(|p| ((p.min(100) as f32 / 100.0) * 255.0).round() as u32)
+                    .unwrap_or(base & 0xff);
+                out.insert((*tok).to_string(), (base & 0xffff_ff00) | alpha);
+            }
+        }
+    };
+
+    for (idx, ov) in overrides.iter().enumerate() {
+        apply_channel(BG_TOKENS[idx], ov.bg_rgba, ov.opacity_pct, 0x1b1c_22ff, out);
+        apply_channel(BORDER_TOKENS[idx], ov.border_rgba, ov.border_alpha_pct, 0xffff_ff29, out);
+        apply_channel(ACCENT_TOKENS[idx], ov.accent_rgba, ov.accent_alpha_pct, 0x5865_f2cc, out);
+        apply_channel(TEXT_TOKENS[idx], ov.text_rgba, ov.text_alpha_pct, 0xf2f3_f5ff, out);
+    }
+}
+
 fn apply_tint_surfaces(t: &TintSurfaceConfig, out: &mut BTreeMap<String, u32>) {
+    if !t.has_global_tint {
+        apply_panel_object_overrides(&t.panel_overrides, out);
+        return;
+    }
     // Rich dark tinted surfaces matching the Studio live preview (even without a wallpaper image).
     let amt = (t.tint_brightness * 0.85).clamp(0.08, 0.45);
     let shade = |b: f32| -> u32 {
@@ -1242,6 +1415,7 @@ fn apply_tint_surfaces(t: &TintSurfaceConfig, out: &mut BTreeMap<String, u32>) {
     for tok in ["app-frame-border", "chat-border", "standalone-channel-header-border", "border-subtle"] {
         out.entry(tok.to_string()).or_insert(border_col);
     }
+    apply_panel_object_overrides(&t.panel_overrides, out);
 }
 
 fn apply_frosted_glass_surfaces(
@@ -1429,6 +1603,9 @@ fn apply_frosted_glass_surfaces(
         .or_insert(0xffff_ff14);
     out.entry("background-mod-normal".to_string())
         .or_insert(0xffff_ff1a);
+    if let Some(t) = tint {
+        apply_panel_object_overrides(&t.panel_overrides, out);
+    }
 }
 
 fn build_theme_overlay(cfg: &Config, backdrop: Option<&BackdropConfig>) -> ThemeOverlay {

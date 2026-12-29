@@ -184,6 +184,7 @@ unsafe extern "C" fn layer_host_render_detour(
         if let Ok(mut hs) = crate::host_state().try_lock() {
             super::message_logger_ui::drain_host_ui_signals(&mut hs);
         }
+        super::pages::flush_due_studio_live_apply();
 
         // Only wrap when a modal, raw viewer, or toast is present so idle frames have zero overhead.
         // NOTE: `layer_host_render` (`0x0894_7000`) returns an empty overlay host layered *above* the
@@ -191,9 +192,16 @@ unsafe extern "C" fn layer_host_render_detour(
         let top_modal = pv_core::get_top_modal();
         let has_media_lib = super::modal::is_media_library_modal_open();
         let has_perf_warn = super::modal::is_perf_warn_modal_open();
+        let has_studio_close = super::modal::is_studio_close_modal_open();
         let has_toasts = super::notifications::has_active_toasts();
         let has_view_raw = super::view_raw_ui::is_open();
-        if top_modal.is_none() && !has_media_lib && !has_perf_warn && !has_toasts && !has_view_raw {
+        if top_modal.is_none()
+            && !has_media_lib
+            && !has_perf_warn
+            && !has_studio_close
+            && !has_toasts
+            && !has_view_raw
+        {
             return;
         }
         if !is_writable(sret, std::mem::size_of::<AnySlot>()) || !holds_element(sret) {
@@ -219,7 +227,7 @@ unsafe extern "C" fn layer_host_render_detour(
         let mut mounted_modal = false;
         let mut used_deferred = false;
         let mut modal_id = String::new();
-        if top_modal.is_some() || has_media_lib || has_perf_warn {
+        if top_modal.is_some() || has_media_lib || has_perf_warn || has_studio_close {
             if let Some(ref m) = top_modal {
                 modal_id = m.id.clone();
                 let modal_title = m.title.clone();
@@ -236,7 +244,9 @@ unsafe extern "C" fn layer_host_render_detour(
                     "render frame has active modal id={modal_id} title={modal_title:?}"
                 );
             } else {
-                modal_id = if has_perf_warn {
+                modal_id = if has_studio_close {
+                    "pv_studio_close".to_string()
+                } else if has_perf_warn {
                     "pv_perf_warn".to_string()
                 } else {
                     "pv_media_library".to_string()

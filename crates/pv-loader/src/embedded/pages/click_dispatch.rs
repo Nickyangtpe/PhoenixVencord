@@ -32,6 +32,9 @@ pub(super) fn handle_click(key: u64) {
     if key != KEY_THEME_HEX_FOCUS && key != KEY_THEME_HEX_APPLY && key != KEY_THEME_HEX_CLEAR {
         THEME_HEX_INPUT_FOCUSED.store(false, Ordering::Release);
     }
+    if key != KEY_STUDIO_PROJECT_RENAME_FOCUS && key != KEY_STUDIO_PROJECT_RENAME_SAVE {
+        STUDIO_RENAME_FOCUSED.store(false, Ordering::Release);
+    }
     if click_mcp::handle_mcp_click(key) {
         return;
     }
@@ -529,9 +532,12 @@ pub(super) fn handle_click(key: u64) {
             notify_redraw();
         }
         KEY_THEME_STUDIO_PROJECT_CLOSE => {
-            studio_project_clear_source();
-            set_status(crate::embedded::i18n::tr_studio_project_closed());
-            notify_redraw();
+            if STUDIO_DIRTY.load(Ordering::Acquire) {
+                STUDIO_CLOSE_CONFIRM_OPEN.store(true, Ordering::Release);
+                notify_redraw();
+            } else {
+                studio_close_discard();
+            }
         }
         k if (KEY_THEME_STUDIO_PROJECT_INSTALLED_BASE
             ..KEY_THEME_STUDIO_PROJECT_INSTALLED_BASE + 20)
@@ -556,8 +562,7 @@ pub(super) fn handle_click(key: u64) {
                 }
                 d.mark_edited(idx);
             }
-            studio_project_save_draft();
-            apply_studio_draft_live();
+            schedule_studio_live_apply();
             notify_redraw();
         }
         k if (KEY_THEME_STUDIO_INC_BASE..KEY_THEME_STUDIO_INC_BASE + STUDIO_PARAM_COUNT as u64)
@@ -575,8 +580,7 @@ pub(super) fn handle_click(key: u64) {
                 }
                 d.mark_edited(idx);
             }
-            studio_project_save_draft();
-            apply_studio_draft_live();
+            schedule_studio_live_apply();
             notify_redraw();
         }
         KEY_THEME_STUDIO_OPEN_ASSETS => {
@@ -613,8 +617,7 @@ pub(super) fn handle_click(key: u64) {
                 d.blur_mode = mode;
                 d.mark_bit(STUDIO_BIT_BLUR_MODE);
             }
-            studio_project_save_draft();
-            apply_studio_draft_live();
+            schedule_studio_live_apply();
             notify_redraw();
         }
         k if (KEY_THEME_STUDIO_PRESET_BASE
@@ -628,8 +631,7 @@ pub(super) fn handle_click(key: u64) {
             if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
                 d.apply_preset(idx);
             }
-            studio_project_save_draft();
-            apply_studio_draft_live();
+            schedule_studio_live_apply();
             notify_redraw();
         }
         KEY_SECTION_NITRO_TOGGLE => {
@@ -672,6 +674,390 @@ pub(super) fn handle_click(key: u64) {
             SECTION_VIDEO_VFX_OPEN.store(!cur, Ordering::Release);
             notify_redraw();
         }
+        KEY_SECTION_STUDIO_OBJECTS_TOGGLE => {
+            let cur = SECTION_STUDIO_OBJECTS_OPEN.load(Ordering::Acquire);
+            SECTION_STUDIO_OBJECTS_OPEN.store(!cur, Ordering::Release);
+            notify_redraw();
+        }
+        k if (KEY_THEME_STUDIO_RESET_PARAM_BASE
+            ..KEY_THEME_STUDIO_RESET_PARAM_BASE + STUDIO_PARAM_COUNT as u64)
+            .contains(&k) =>
+        {
+            if !require_studio_project() {
+                return;
+            }
+            let idx = (k - KEY_THEME_STUDIO_RESET_PARAM_BASE) as usize;
+            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                if let Some(f) = d.field_mut(idx) {
+                    *f = StudioDraft::default_for(idx);
+                }
+                d.clear_edited(idx);
+            }
+            schedule_studio_live_apply();
+            notify_redraw();
+        }
+        KEY_STUDIO_OBJ_SELECT_GLOBAL => {
+            STUDIO_OBJECT_TARGET.store(255, Ordering::Release);
+            notify_redraw();
+        }
+        k if (KEY_STUDIO_OBJ_SELECT_BASE
+            ..KEY_STUDIO_OBJ_SELECT_BASE + pv_core::config::STUDIO_OBJECT_COUNT as u64)
+            .contains(&k) =>
+        {
+            let idx = (k - KEY_STUDIO_OBJ_SELECT_BASE) as u8;
+            STUDIO_OBJECT_TARGET.store(
+                idx.min((pv_core::config::STUDIO_OBJECT_COUNT - 1) as u8),
+                Ordering::Release,
+            );
+            notify_redraw();
+        }
+        k if (KEY_STUDIO_OBJ_BG_SWATCH_BASE..KEY_STUDIO_OBJ_BG_SWATCH_BASE + 8).contains(&k) => {
+            if !require_studio_project() {
+                return;
+            }
+            let s_idx = (k - KEY_STUDIO_OBJ_BG_SWATCH_BASE) as usize;
+            if let Some(hex) = THEME_PICKER_SWATCHES.get(s_idx) {
+                if let Ok(rgb) = u32::from_str_radix(hex.trim_start_matches('#'), 16) {
+                    let obj_idx = (STUDIO_OBJECT_TARGET.load(Ordering::Acquire) as usize)
+                        .min(pv_core::config::STUDIO_OBJECT_COUNT - 1);
+                    if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                        d.panel_overrides[obj_idx].bg_rgba = Some((rgb << 8) | 0xFF);
+                    }
+                    schedule_studio_live_apply();
+                    notify_redraw();
+                }
+            }
+        }
+        KEY_STUDIO_OBJ_BG_AUTO => {
+            if !require_studio_project() {
+                return;
+            }
+            let obj_idx = (STUDIO_OBJECT_TARGET.load(Ordering::Acquire) as usize)
+                .min(pv_core::config::STUDIO_OBJECT_COUNT - 1);
+            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                d.panel_overrides[obj_idx].bg_rgba = None;
+            }
+            schedule_studio_live_apply();
+            notify_redraw();
+        }
+        k if (KEY_STUDIO_OBJ_BORDER_SWATCH_BASE..KEY_STUDIO_OBJ_BORDER_SWATCH_BASE + 8)
+            .contains(&k) =>
+        {
+            if !require_studio_project() {
+                return;
+            }
+            let s_idx = (k - KEY_STUDIO_OBJ_BORDER_SWATCH_BASE) as usize;
+            if let Some(hex) = THEME_PICKER_SWATCHES.get(s_idx) {
+                if let Ok(rgb) = u32::from_str_radix(hex.trim_start_matches('#'), 16) {
+                    let obj_idx = (STUDIO_OBJECT_TARGET.load(Ordering::Acquire) as usize)
+                        .min(pv_core::config::STUDIO_OBJECT_COUNT - 1);
+                    if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                        d.panel_overrides[obj_idx].border_rgba = Some((rgb << 8) | 0xFF);
+                    }
+                    schedule_studio_live_apply();
+                    notify_redraw();
+                }
+            }
+        }
+        KEY_STUDIO_OBJ_BORDER_AUTO => {
+            if !require_studio_project() {
+                return;
+            }
+            let obj_idx = (STUDIO_OBJECT_TARGET.load(Ordering::Acquire) as usize)
+                .min(pv_core::config::STUDIO_OBJECT_COUNT - 1);
+            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                d.panel_overrides[obj_idx].border_rgba = None;
+            }
+            schedule_studio_live_apply();
+            notify_redraw();
+        }
+        k if (KEY_STUDIO_OBJ_ACCENT_SWATCH_BASE..KEY_STUDIO_OBJ_ACCENT_SWATCH_BASE + 8)
+            .contains(&k) =>
+        {
+            if !require_studio_project() {
+                return;
+            }
+            let s_idx = (k - KEY_STUDIO_OBJ_ACCENT_SWATCH_BASE) as usize;
+            if let Some(hex) = THEME_PICKER_SWATCHES.get(s_idx) {
+                if let Ok(rgb) = u32::from_str_radix(hex.trim_start_matches('#'), 16) {
+                    let obj_idx = (STUDIO_OBJECT_TARGET.load(Ordering::Acquire) as usize)
+                        .min(pv_core::config::STUDIO_OBJECT_COUNT - 1);
+                    if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                        d.panel_overrides[obj_idx].accent_rgba = Some((rgb << 8) | 0xFF);
+                    }
+                    schedule_studio_live_apply();
+                    notify_redraw();
+                }
+            }
+        }
+        KEY_STUDIO_OBJ_ACCENT_AUTO => {
+            if !require_studio_project() {
+                return;
+            }
+            let obj_idx = (STUDIO_OBJECT_TARGET.load(Ordering::Acquire) as usize)
+                .min(pv_core::config::STUDIO_OBJECT_COUNT - 1);
+            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                d.panel_overrides[obj_idx].accent_rgba = None;
+            }
+            schedule_studio_live_apply();
+            notify_redraw();
+        }
+        k if (KEY_STUDIO_OBJ_TEXT_SWATCH_BASE..KEY_STUDIO_OBJ_TEXT_SWATCH_BASE + 8)
+            .contains(&k) =>
+        {
+            if !require_studio_project() {
+                return;
+            }
+            let s_idx = (k - KEY_STUDIO_OBJ_TEXT_SWATCH_BASE) as usize;
+            if let Some(hex) = THEME_PICKER_SWATCHES.get(s_idx) {
+                if let Ok(rgb) = u32::from_str_radix(hex.trim_start_matches('#'), 16) {
+                    let obj_idx = (STUDIO_OBJECT_TARGET.load(Ordering::Acquire) as usize)
+                        .min(pv_core::config::STUDIO_OBJECT_COUNT - 1);
+                    if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                        d.panel_overrides[obj_idx].text_rgba = Some((rgb << 8) | 0xFF);
+                    }
+                    schedule_studio_live_apply();
+                    notify_redraw();
+                }
+            }
+        }
+        KEY_STUDIO_OBJ_TEXT_AUTO => {
+            if !require_studio_project() {
+                return;
+            }
+            let obj_idx = (STUDIO_OBJECT_TARGET.load(Ordering::Acquire) as usize)
+                .min(pv_core::config::STUDIO_OBJECT_COUNT - 1);
+            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                d.panel_overrides[obj_idx].text_rgba = None;
+            }
+            schedule_studio_live_apply();
+            notify_redraw();
+        }
+        KEY_STUDIO_OBJ_ALPHA_DEC | KEY_STUDIO_OBJ_ALPHA_INC => {
+            if !require_studio_project() {
+                return;
+            }
+            let inc = key == KEY_STUDIO_OBJ_ALPHA_INC;
+            let obj_idx = (STUDIO_OBJECT_TARGET.load(Ordering::Acquire) as usize)
+                .min(pv_core::config::STUDIO_OBJECT_COUNT - 1);
+            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                let cur = d.panel_overrides[obj_idx].opacity_pct.unwrap_or(50);
+                let next = if inc {
+                    cur.saturating_add(5).min(100)
+                } else {
+                    cur.saturating_sub(5)
+                };
+                d.panel_overrides[obj_idx].opacity_pct = Some(next);
+            }
+            schedule_studio_live_apply();
+            notify_redraw();
+        }
+        KEY_STUDIO_OBJ_BORDER_ALPHA_DEC | KEY_STUDIO_OBJ_BORDER_ALPHA_INC => {
+            if !require_studio_project() {
+                return;
+            }
+            let inc = key == KEY_STUDIO_OBJ_BORDER_ALPHA_INC;
+            let obj_idx = (STUDIO_OBJECT_TARGET.load(Ordering::Acquire) as usize)
+                .min(pv_core::config::STUDIO_OBJECT_COUNT - 1);
+            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                let cur = d.panel_overrides[obj_idx].border_alpha_pct.unwrap_or(50);
+                let next = if inc {
+                    cur.saturating_add(5).min(100)
+                } else {
+                    cur.saturating_sub(5)
+                };
+                d.panel_overrides[obj_idx].border_alpha_pct = Some(next);
+            }
+            schedule_studio_live_apply();
+            notify_redraw();
+        }
+        KEY_STUDIO_OBJ_ACCENT_ALPHA_DEC | KEY_STUDIO_OBJ_ACCENT_ALPHA_INC => {
+            if !require_studio_project() {
+                return;
+            }
+            let inc = key == KEY_STUDIO_OBJ_ACCENT_ALPHA_INC;
+            let obj_idx = (STUDIO_OBJECT_TARGET.load(Ordering::Acquire) as usize)
+                .min(pv_core::config::STUDIO_OBJECT_COUNT - 1);
+            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                let cur = d.panel_overrides[obj_idx].accent_alpha_pct.unwrap_or(50);
+                let next = if inc {
+                    cur.saturating_add(5).min(100)
+                } else {
+                    cur.saturating_sub(5)
+                };
+                d.panel_overrides[obj_idx].accent_alpha_pct = Some(next);
+            }
+            schedule_studio_live_apply();
+            notify_redraw();
+        }
+        KEY_STUDIO_OBJ_TEXT_ALPHA_DEC | KEY_STUDIO_OBJ_TEXT_ALPHA_INC => {
+            if !require_studio_project() {
+                return;
+            }
+            let inc = key == KEY_STUDIO_OBJ_TEXT_ALPHA_INC;
+            let obj_idx = (STUDIO_OBJECT_TARGET.load(Ordering::Acquire) as usize)
+                .min(pv_core::config::STUDIO_OBJECT_COUNT - 1);
+            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                let cur = d.panel_overrides[obj_idx].text_alpha_pct.unwrap_or(50);
+                let next = if inc {
+                    cur.saturating_add(5).min(100)
+                } else {
+                    cur.saturating_sub(5)
+                };
+                d.panel_overrides[obj_idx].text_alpha_pct = Some(next);
+            }
+            schedule_studio_live_apply();
+            notify_redraw();
+        }
+        KEY_STUDIO_OBJ_ALPHA_RESET => {
+            if !require_studio_project() {
+                return;
+            }
+            let obj_idx = (STUDIO_OBJECT_TARGET.load(Ordering::Acquire) as usize)
+                .min(pv_core::config::STUDIO_OBJECT_COUNT - 1);
+            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                d.panel_overrides[obj_idx].opacity_pct = None;
+            }
+            schedule_studio_live_apply();
+            notify_redraw();
+        }
+        KEY_STUDIO_OBJ_BORDER_ALPHA_RESET => {
+            if !require_studio_project() {
+                return;
+            }
+            let obj_idx = (STUDIO_OBJECT_TARGET.load(Ordering::Acquire) as usize)
+                .min(pv_core::config::STUDIO_OBJECT_COUNT - 1);
+            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                d.panel_overrides[obj_idx].border_alpha_pct = None;
+            }
+            schedule_studio_live_apply();
+            notify_redraw();
+        }
+        KEY_STUDIO_OBJ_ACCENT_ALPHA_RESET => {
+            if !require_studio_project() {
+                return;
+            }
+            let obj_idx = (STUDIO_OBJECT_TARGET.load(Ordering::Acquire) as usize)
+                .min(pv_core::config::STUDIO_OBJECT_COUNT - 1);
+            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                d.panel_overrides[obj_idx].accent_alpha_pct = None;
+            }
+            schedule_studio_live_apply();
+            notify_redraw();
+        }
+        KEY_STUDIO_OBJ_TEXT_ALPHA_RESET => {
+            if !require_studio_project() {
+                return;
+            }
+            let obj_idx = (STUDIO_OBJECT_TARGET.load(Ordering::Acquire) as usize)
+                .min(pv_core::config::STUDIO_OBJECT_COUNT - 1);
+            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                d.panel_overrides[obj_idx].text_alpha_pct = None;
+            }
+            schedule_studio_live_apply();
+            notify_redraw();
+        }
+        KEY_STUDIO_OBJ_RESET => {
+            if !require_studio_project() {
+                return;
+            }
+            let obj_idx = (STUDIO_OBJECT_TARGET.load(Ordering::Acquire) as usize)
+                .min(pv_core::config::STUDIO_OBJECT_COUNT - 1);
+            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+                d.panel_overrides[obj_idx] = pv_core::config::PanelObjectOverride::default();
+            }
+            schedule_studio_live_apply();
+            notify_redraw();
+        }
+        KEY_STUDIO_PROJECT_NEW => {
+            let cur = STUDIO_PROJECT_PICKER_OPEN.load(Ordering::Acquire);
+            STUDIO_PROJECT_PICKER_OPEN.store(!cur, Ordering::Release);
+            STUDIO_PROJECT_SWITCHER_OPEN.store(false, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_STUDIO_PROJECT_NEW_CANCEL => {
+            STUDIO_PROJECT_PICKER_OPEN.store(false, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_STUDIO_PROJECT_SWITCH_TOGGLE => {
+            let cur = STUDIO_PROJECT_SWITCHER_OPEN.load(Ordering::Acquire);
+            STUDIO_PROJECT_SWITCHER_OPEN.store(!cur, Ordering::Release);
+            STUDIO_PROJECT_PICKER_OPEN.store(false, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_STUDIO_PROJECT_RENAME_FOCUS => {
+            if !STUDIO_RENAME_FOCUSED.load(Ordering::Acquire) {
+                if let Ok(mut inp) = STUDIO_RENAME_INPUT.lock() {
+                    *inp = studio_active_project_name();
+                }
+                STUDIO_RENAME_FOCUSED.store(true, Ordering::Release);
+                notify_redraw();
+            }
+        }
+        KEY_STUDIO_PROJECT_RENAME_SAVE => {
+            save_studio_project_rename();
+            STUDIO_RENAME_FOCUSED.store(false, Ordering::Release);
+            notify_redraw();
+        }
+        KEY_STUDIO_PROJECT_EXPORT => {
+            if !require_studio_project() {
+                return;
+            }
+            let ws = studio_workspace_dir();
+            ensure_neutral_workspace(&ws);
+            let raw_name = studio_active_project_name();
+            let safe_name: String = raw_name
+                .chars()
+                .map(|c| {
+                    if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                        '_'
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            let base_name = if safe_name.trim().is_empty() {
+                "my-custom-theme".to_string()
+            } else {
+                safe_name.trim().to_string()
+            };
+            let out_name = format!("{base_name}.pvtheme");
+            let out_path = themes_dir().join(&out_name);
+            match pv_core::pack_theme_workspace(&ws, &out_path) {
+                Ok(count) => {
+                    set_status(crate::embedded::i18n::tr_theme_pack_built(&out_name, count));
+                }
+                Err(e) => set_status(format!("Pack failed: {e}")),
+            }
+            notify_redraw();
+        }
+        k if (KEY_STUDIO_PROJECT_SWITCH_BASE..KEY_STUDIO_PROJECT_SWITCH_BASE + 30).contains(&k) => {
+            let idx = (k - KEY_STUDIO_PROJECT_SWITCH_BASE) as usize;
+            let projects = studio_list_projects();
+            if let Some(meta) = projects.get(idx) {
+                match studio_project_switch(&meta.id) {
+                    Ok(_) => {
+                        apply_studio_draft_live();
+                        set_status(crate::embedded::i18n::tr_studio_project_switched(&meta.name));
+                    }
+                    Err(e) => set_status(format!("Switch error: {e}")),
+                }
+                notify_redraw();
+            }
+        }
+        k if (KEY_STUDIO_PROJECT_DELETE_BASE..KEY_STUDIO_PROJECT_DELETE_BASE + 30).contains(&k) => {
+            let idx = (k - KEY_STUDIO_PROJECT_DELETE_BASE) as usize;
+            let projects = studio_list_projects();
+            if let Some(meta) = projects.get(idx) {
+                studio_project_delete(&meta.id);
+                set_status(crate::embedded::i18n::tr_studio_project_deleted());
+                notify_redraw();
+            }
+        }
+        k if (KEY_THEME_STUDIO_TRACK_BASE..KEY_THEME_STUDIO_TRACK_BASE + 32).contains(&k)
+            || (KEY_THEME_RGB_TRACK_BASE..KEY_THEME_RGB_TRACK_BASE + 6).contains(&k)
+            || (KEY_THEME_STUDIO_OBJ_TRACK_BASE..KEY_THEME_STUDIO_OBJ_TRACK_BASE + 4).contains(&k) =>
+        {}
         KEY_THEME_NITRO_CLEAR => {
             if let Ok(mut host) = host_state().lock() {
                 host.config.theme.nitro_preset = None;
@@ -729,8 +1115,7 @@ pub(super) fn handle_click(key: u64) {
                 d.panel_rgba = None;
                 d.mark_bit(STUDIO_BIT_PANEL);
             }
-            studio_project_save_draft();
-            apply_studio_draft_live();
+            schedule_studio_live_apply();
             notify_redraw();
         }
         k if (KEY_THEME_NITRO_PRESET_BASE..KEY_THEME_NITRO_PRESET_BASE + 24).contains(&k) => {
@@ -968,11 +1353,13 @@ pub(super) fn handle_click(key: u64) {
                 }
                 match kind {
                     crate::embedded::modal::PerfWarnKind::QuickCssEnable => {
+                        studio_close_on_external_css();
                         let _ = set_quickcss_enabled(true);
                         set_status(crate::embedded::i18n::tr_quickcss_toggled_status(true));
                         notify_redraw();
                     }
                     crate::embedded::modal::PerfWarnKind::QuickCssReload => {
+                        studio_close_on_external_css();
                         let css_len = reload_quickcss();
                         set_status(crate::embedded::i18n::tr_reloaded_quickcss(css_len));
                         notify_redraw();
@@ -1318,6 +1705,9 @@ pub(super) fn handle_click(key: u64) {
                     return;
                 }
             }
+            if next_on {
+                studio_close_on_external_css();
+            }
             let _ = set_quickcss_enabled(next_on);
             set_status(crate::embedded::i18n::tr_quickcss_toggled_status(next_on));
             notify_redraw();
@@ -1333,6 +1723,7 @@ pub(super) fn handle_click(key: u64) {
                 );
                 return;
             }
+            studio_close_on_external_css();
             let css_len = reload_quickcss();
             set_status(crate::embedded::i18n::tr_reloaded_quickcss(css_len));
             notify_redraw();
@@ -2058,6 +2449,9 @@ fn activate_local_theme_by_idx(idx: usize) {
     mark_theme_dirty();
     let _ = apply_theme_now();
     if active_now {
+        if incoming == ThemeOverrideMode::LocalFile {
+            studio_close_on_external_css();
+        }
         notify_disabled_conflicts(disabled, incoming);
     }
     let name = path
@@ -2070,7 +2464,18 @@ fn activate_local_theme_by_idx(idx: usize) {
     notify_redraw();
 }
 
-fn require_studio_project() -> bool {
+pub(super) fn save_studio_project_rename() {
+    let new_name = STUDIO_RENAME_INPUT
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    if studio_project_rename_active(&new_name) {
+        let trimmed = new_name.trim().to_string();
+        set_status(crate::embedded::i18n::tr_studio_project_renamed(&trimmed));
+    }
+}
+
+pub(super) fn require_studio_project() -> bool {
     if studio_project_source().is_some() {
         true
     } else {
@@ -2192,7 +2597,7 @@ fn install_media_item_to_workspace(item: &pv_core::media_library::MediaItem) {
     notify_redraw();
 }
 
-fn apply_studio_draft_live() {
+pub(super) fn apply_studio_draft_live() {
     if studio_project_source().is_none() {
         return;
     }
@@ -2380,8 +2785,7 @@ fn apply_extra_picker_rgba(rgba: u32) {
                 }
             }
         }
-        studio_project_save_draft();
-        apply_studio_draft_live();
+        schedule_studio_live_apply();
     } else {
         let hex = format!("#{:06x}", (rgba >> 8) & 0xFF_FFFF);
         let tgt = NITRO_PALETTE_TARGET.load(Ordering::Acquire);
@@ -2398,7 +2802,7 @@ fn apply_extra_picker_rgba(rgba: u32) {
     }
 }
 
-fn set_extra_picker_channel(ch: usize, val: u8) {
+pub(super) fn set_extra_picker_channel(ch: usize, val: u8) {
     let (mut r, mut g, mut b) = current_extra_picker_rgb();
     match ch {
         0 => r = val,

@@ -3953,3 +3953,628 @@ pub fn tr_studio_project_closed() -> &'static str {
         ru: "Проект Studio закрыт.",
     )
 }
+
+pub fn tr_studio_close_modal_title() -> &'static str {
+    tr_lang!(
+        en: "Unsaved Studio Changes",
+        zh_tw: "未儲存的 Studio 變更",
+        zh_cn: "未保存的 Studio 更改",
+        ja: "未保存の Studio 変更",
+        ko: "저장되지 않은 Studio 변경 사항",
+        de: "Ungespeicherte Studio-Änderungen",
+        fr: "Modifications Studio non enregistrées",
+        es: "Cambios de Studio sin guardar",
+        pt_br: "Alterações não salvas no Studio",
+        ru: "Несохранённые изменения Studio",
+    )
+}
+
+pub fn tr_studio_close_modal_body() -> &'static str {
+    tr_lang!(
+        en: "You have unsaved changes in your Theme Studio project. Save to the project folder before closing?",
+        zh_tw: "您的 Theme Studio 專案有尚未儲存的變更。要在關閉前儲存到專案資料夾嗎？",
+        zh_cn: "您的 Theme Studio 项目有尚未保存的更改。要在关闭前保存到项目文件夹吗？",
+        ja: "Theme Studio プロジェクトに未保存の変更があります。閉じる前にプロジェクトフォルダへ保存しますか？",
+        ko: "Theme Studio 프로젝트에 저장되지 않은 변경 사항이 있습니다. 닫기 전에 프로젝트 폴더에 저장할까요?",
+        de: "Ihr Theme Studio-Projekt enthält ungespeicherte Änderungen. Vor dem Schließen im Projektordner speichern?",
+        fr: "Votre projet Theme Studio contient des modifications non enregistrées. Enregistrer dans le dossier du projet avant de fermer ?",
+        es: "Tu proyecto de Theme Studio tiene cambios sin guardar. ¿Guardar en la carpeta del proyecto antes de cerrar?",
+        pt_br: "Seu projeto do Theme Studio tem alterações não salvas. Salvar na pasta do projeto antes de fechar?",
+        ru: "В проекте Theme Studio есть несохранённые изменения. Сохранить в папку проекта перед закрытием?",
+    )
+}
+
+pub fn tr_studio_close_save() -> &'static str {
+    tr_lang!(
+        en: "Save & Close",
+        zh_tw: "儲存並關閉",
+        zh_cn: "保存并关闭",
+        ja: "保存して閉じる",
+        ko: "저장 후 닫기",
+        de: "Speichern & Schließen",
+        fr: "Enregistrer et fermer",
+        es: "Guardar y cerrar",
+        pt_br: "Salvar e fechar",
+        ru: "Сохранить и закрыть",
+    )
+}
+
+pub fn tr_studio_close_discard() -> &'static str {
+    tr_lang!(
+        en: "Discard",
+        zh_tw: "不儲存直接關閉",
+        zh_cn: "不保存直接关闭",
+        ja: "破棄して閉じる",
+        ko: "저장 안 함",
+        de: "Verwerfen",
+        fr: "Ignorer",
+        es: "Descartar",
+        pt_br: "Descartar",
+        ru: "Не сохранять",
+    )
+}
+
+pub fn tr_studio_close_cancel() -> &'static str {
+    tr_lang!(
+        en: "Cancel",
+        zh_tw: "取消",
+        zh_cn: "取消",
+        ja: "キャンセル",
+        ko: "취소",
+        de: "Abbrechen",
+        fr: "Annuler",
+        es: "Cancelar",
+        pt_br: "Cancelar",
+        ru: "Отмена",
+    )
+}
+
+pub fn tr_studio_project_saved() -> &'static str {
+    tr_lang!(
+        en: "Studio project saved to workspace folder.",
+        zh_tw: "已儲存 Studio 專案至工作區資料夾。",
+        zh_cn: "已保存 Studio 项目至工作区文件夹。",
+        ja: "Studio プロジェクトをワークスペースフォルダに保存しました。",
+        ko: "Studio 프로젝트가 작업 영역 폴더에 저장되었습니다.",
+        de: "Studio-Projekt im Arbeitsbereichsordner gespeichert.",
+        fr: "Projet Studio enregistré dans le dossier de travail.",
+        es: "Proyecto Studio guardado en la carpeta del espacio de trabajo.",
+        pt_br: "Projeto Studio salvo na pasta do espaço de trabalho.",
+        ru: "Проект Studio сохранён в папку рабочей области.",
+    )
+}
+
+pub fn tr_studio_objects_title() -> &'static str {
+    tr_lang!(
+        en: "Per-Panel & Object Styling",
+        zh_tw: "各區塊與物件獨立樣式",
+        zh_cn: "各区域与对象独立样式",
+        ja: "パネル・オブジェクト別スタイル",
+        ko: "패널 및 개체별 스타일",
+        de: "Bereichs- & Objekt-Styling",
+        fr: "Style par panneau et objet",
+        es: "Estilo por panel y objeto",
+        pt_br: "Estilo por painel e objeto",
+        ru: "Стиль панелей и объектов",
+    )
+}
+
+pub fn tr_studio_objects_desc() -> &'static str {
+    tr_lang!(
+        en: "Customize background color, opacity, and border per Discord UI region.",
+        zh_tw: "針對 Discord 各個介面區塊獨立設定背景色、透明度與邊框。",
+        zh_cn: "针对 Discord 各个界面区域独立设置背景色、透明度与边框。",
+        ja: "Discord の各 UI 領域ごとに背景色・不透明度・枠線を個別に調整できます。",
+        ko: "Discord UI 영역별로 배경색, 불투명도 및 테두리를 개별 설정합니다.",
+        de: "Hintergrundfarbe, Deckkraft und Rahmen pro Discord-Bereich anpassen.",
+        fr: "Personnalisez la couleur de fond, l'opacité et la bordure par zone Discord.",
+        es: "Personaliza el color de fondo, opacidad y borde por región de Discord.",
+        pt_br: "Personalize cor de fundo, opacidade e borda por região do Discord.",
+        ru: "Настройте цвет фона, прозрачность и рамку для каждой области Discord.",
+    )
+}
+
+pub fn tr_studio_obj_name(idx: usize) -> &'static str {
+    match idx {
+        0 => tr_lang!(
+            en: "Server List",
+            zh_tw: "伺服器列表",
+            zh_cn: "服务器列表",
+            ja: "サーバー一覧",
+            ko: "서버 목록",
+            de: "Serverliste",
+            fr: "Liste des serveurs",
+            es: "Lista de servidores",
+            pt_br: "Lista de servidores",
+            ru: "Список серверов",
+        ),
+        1 => tr_lang!(
+            en: "Channel Sidebar",
+            zh_tw: "頻道側欄",
+            zh_cn: "频道侧栏",
+            ja: "チャンネル一覧",
+            ko: "채널 사이드바",
+            de: "Kanalleiste",
+            fr: "Barre des salons",
+            es: "Barra de canales",
+            pt_br: "Barra de canais",
+            ru: "Список каналов",
+        ),
+        2 => tr_lang!(
+            en: "Chat Area",
+            zh_tw: "聊天室主區",
+            zh_cn: "聊天室主区",
+            ja: "チャット領域",
+            ko: "채팅 영역",
+            de: "Chatbereich",
+            fr: "Zone de discussion",
+            es: "Área de chat",
+            pt_br: "Área de chat",
+            ru: "Область чата",
+        ),
+        3 => tr_lang!(
+            en: "Member List",
+            zh_tw: "成員列表",
+            zh_cn: "成员列表",
+            ja: "メンバー一覧",
+            ko: "멤버 목록",
+            de: "Mitgliederliste",
+            fr: "Liste des membres",
+            es: "Lista de miembros",
+            pt_br: "Lista de membros",
+            ru: "Список участников",
+        ),
+        4 => tr_lang!(
+            en: "User Panel",
+            zh_tw: "使用者面板",
+            zh_cn: "用户面板",
+            ja: "ユーザーパネル",
+            ko: "사용자 패널",
+            de: "Benutzerleiste",
+            fr: "Panneau utilisateur",
+            es: "Panel de usuario",
+            pt_br: "Painel do usuário",
+            ru: "Панель пользователя",
+        ),
+        5 => tr_lang!(
+            en: "Messages & Cards",
+            zh_tw: "訊息與卡片",
+            zh_cn: "消息与卡片",
+            ja: "メッセージ・カード",
+            ko: "메시지 및 카드",
+            de: "Nachrichten & Karten",
+            fr: "Messages et cartes",
+            es: "Mensajes y tarjetas",
+            pt_br: "Mensagens e cartões",
+            ru: "Сообщения и карточки",
+        ),
+        6 => tr_lang!(
+            en: "Message Composer",
+            zh_tw: "訊息輸入框",
+            zh_cn: "消息输入框",
+            ja: "メッセージ入力欄",
+            ko: "메시지 입력창",
+            de: "Nachrichteneingabe",
+            fr: "Zone de saisie",
+            es: "Cuadro de mensaje",
+            pt_br: "Campo de mensagem",
+            ru: "Поле ввода",
+        ),
+        7 => tr_lang!(
+            en: "Header Bar",
+            zh_tw: "頂部標題列",
+            zh_cn: "顶部标题栏",
+            ja: "ヘッダーバー",
+            ko: "상단 헤더 바",
+            de: "Kopfleiste",
+            fr: "Barre d'en-tête",
+            es: "Barra superior",
+            pt_br: "Barra superior",
+            ru: "Верхняя панель",
+        ),
+        8 => tr_lang!(
+            en: "Modals & Popouts",
+            zh_tw: "彈窗與浮層",
+            zh_cn: "弹窗与浮层",
+            ja: "モーダル・ポップアウト",
+            ko: "모달 및 팝아웃",
+            de: "Modale & Popouts",
+            fr: "Modales et popouts",
+            es: "Modales y ventanas",
+            pt_br: "Modais e popouts",
+            ru: "Модальные окна",
+        ),
+        9 => tr_lang!(
+            en: "Buttons & Pills",
+            zh_tw: "按鈕與標籤",
+            zh_cn: "按钮与标签",
+            ja: "ボタン・ピル",
+            ko: "버튼 및 배지",
+            de: "Schaltflächen",
+            fr: "Boutons et pilules",
+            es: "Botones y etiquetas",
+            pt_br: "Botões e etiquetas",
+            ru: "Кнопки и теги",
+        ),
+        10 => tr_lang!(
+            en: "Reactions & Badges",
+            zh_tw: "反應與徽章",
+            zh_cn: "反应与徽章",
+            ja: "リアクション・バッジ",
+            ko: "반응 및 배지",
+            de: "Reaktionen & Abzeichen",
+            fr: "Réactions et badges",
+            es: "Reacciones e insignias",
+            pt_br: "Reações e selos",
+            ru: "Реакции и значки",
+        ),
+        11 => tr_lang!(
+            en: "Scrollbars",
+            zh_tw: "捲軸滑塊",
+            zh_cn: "滚动条",
+            ja: "スクロールバー",
+            ko: "스크롤바",
+            de: "Bildlaufleisten",
+            fr: "Barres de défilement",
+            es: "Barras de desplazamiento",
+            pt_br: "Barras de rolagem",
+            ru: "Полосы прокрутки",
+        ),
+        12 => tr_lang!(
+            en: "Voice & Calls",
+            zh_tw: "語音通話區",
+            zh_cn: "语音通话区",
+            ja: "ボイス・通話",
+            ko: "음성 및 통화",
+            de: "Sprache & Anrufe",
+            fr: "Voix et appels",
+            es: "Voz y llamadas",
+            pt_br: "Voz e chamadas",
+            ru: "Голос и звонки",
+        ),
+        _ => tr_lang!(
+            en: "Text & Links",
+            zh_tw: "文字與連結",
+            zh_cn: "文本与链接",
+            ja: "テキスト・リンク",
+            ko: "텍스트 및 링크",
+            de: "Text & Links",
+            fr: "Texte et liens",
+            es: "Texto y enlaces",
+            pt_br: "Texto e links",
+            ru: "Текст и ссылки",
+        ),
+    }
+}
+
+pub fn tr_studio_obj_bg_color() -> &'static str {
+    tr_lang!(
+        en: "Panel Color",
+        zh_tw: "區塊背景色",
+        zh_cn: "区域背景色",
+        ja: "背景色",
+        ko: "패널 색상",
+        de: "Hintergrundfarbe",
+        fr: "Couleur du panneau",
+        es: "Color del panel",
+        pt_br: "Cor do painel",
+        ru: "Цвет панели",
+    )
+}
+
+pub fn tr_studio_obj_border_color() -> &'static str {
+    tr_lang!(
+        en: "Border Color",
+        zh_tw: "邊框顏色",
+        zh_cn: "边框颜色",
+        ja: "枠線の色",
+        ko: "테두리 색상",
+        de: "Rahmenfarbe",
+        fr: "Couleur de bordure",
+        es: "Color del borde",
+        pt_br: "Cor da borda",
+        ru: "Цвет рамки",
+    )
+}
+
+pub fn tr_studio_obj_opacity() -> &'static str {
+    tr_lang!(
+        en: "Panel Opacity",
+        zh_tw: "區塊透明度",
+        zh_cn: "区域透明度",
+        ja: "パネル不透明度",
+        ko: "패널 불투명도",
+        de: "Bereichs-Deckkraft",
+        fr: "Opacité du panneau",
+        es: "Opacidad del panel",
+        pt_br: "Opacidade do painel",
+        ru: "Прозрачность панели",
+    )
+}
+
+pub fn tr_studio_obj_border_opacity() -> &'static str {
+    tr_lang!(
+        en: "Border Opacity",
+        zh_tw: "邊框透明度",
+        zh_cn: "边框透明度",
+        ja: "枠線不透明度",
+        ko: "테두리 불투명도",
+        de: "Rahmen-Deckkraft",
+        fr: "Opacité de bordure",
+        es: "Opacidad del borde",
+        pt_br: "Opacidade da borda",
+        ru: "Прозрачность рамки",
+    )
+}
+
+pub fn tr_studio_obj_auto() -> &'static str {
+    tr_lang!(
+        en: "Auto",
+        zh_tw: "自動",
+        zh_cn: "自动",
+        ja: "自動",
+        ko: "자동",
+        de: "Auto",
+        fr: "Auto",
+        es: "Auto",
+        pt_br: "Auto",
+        ru: "Авто",
+    )
+}
+
+pub fn tr_studio_obj_reset() -> &'static str {
+    tr_lang!(
+        en: "Reset Region",
+        zh_tw: "重設此區塊",
+        zh_cn: "重置此区域",
+        ja: "この領域をリセット",
+        ko: "영역 초기화",
+        de: "Bereich zurücksetzen",
+        fr: "Réinitialiser la zone",
+        es: "Restablecer región",
+        pt_br: "Redefinir região",
+        ru: "Сбросить область",
+    )
+}
+
+pub fn tr_studio_default_project_prefix() -> &'static str {
+    tr_lang!(
+        en: "Untitled Project ",
+        zh_tw: "未命名的專案",
+        zh_cn: "未命名的项目",
+        ja: "無題のプロジェクト",
+        ko: "제목 없는 프로젝트",
+        de: "Unbenanntes Projekt ",
+        fr: "Projet sans titre ",
+        es: "Proyecto sin título ",
+        pt_br: "Projeto sem título ",
+        ru: "Проект без названия ",
+    )
+}
+
+pub fn tr_studio_obj_global() -> &'static str {
+    tr_lang!(
+        en: "Global Frame & Backdrop",
+        zh_tw: "全域外框與背景",
+        zh_cn: "全局边框与背景",
+        ja: "全体フレーム・背景",
+        ko: "전체 프레임 및 배경",
+        de: "Rahmen & Hintergrund",
+        fr: "Cadre & Arrière-plan",
+        es: "Marco y fondo global",
+        pt_br: "Quadro e fundo global",
+        ru: "Общая рамка и фон",
+    )
+}
+
+pub fn tr_studio_obj_accent_color() -> &'static str {
+    tr_lang!(
+        en: "Accent Color",
+        zh_tw: "強調色",
+        zh_cn: "强调色",
+        ja: "アクセントカラー",
+        ko: "강조 색상",
+        de: "Akzentfarbe",
+        fr: "Couleur d'accent",
+        es: "Color de acento",
+        pt_br: "Cor de destaque",
+        ru: "Акцентный цвет",
+    )
+}
+
+pub fn tr_studio_obj_text_color() -> &'static str {
+    tr_lang!(
+        en: "Text Color",
+        zh_tw: "文字顏色",
+        zh_cn: "文字颜色",
+        ja: "文字色",
+        ko: "텍스트 색상",
+        de: "Textfarbe",
+        fr: "Couleur du texte",
+        es: "Color de texto",
+        pt_br: "Cor do texto",
+        ru: "Цвет текста",
+    )
+}
+
+pub fn tr_studio_obj_accent_opacity() -> &'static str {
+    tr_lang!(
+        en: "Accent Opacity",
+        zh_tw: "強調色透明度",
+        zh_cn: "强调色透明度",
+        ja: "アクセント不透明度",
+        ko: "강조 불투명도",
+        de: "Akzent-Deckkraft",
+        fr: "Opacité d'accent",
+        es: "Opacidad de acento",
+        pt_br: "Opacidade de destaque",
+        ru: "Прозрачность акцента",
+    )
+}
+
+pub fn tr_studio_obj_text_opacity() -> &'static str {
+    tr_lang!(
+        en: "Text Opacity",
+        zh_tw: "文字透明度",
+        zh_cn: "文字透明度",
+        ja: "文字不透明度",
+        ko: "텍스트 불투명도",
+        de: "Text-Deckkraft",
+        fr: "Opacité du texte",
+        es: "Opacidad de texto",
+        pt_br: "Opacidade do texto",
+        ru: "Прозрачность текста",
+    )
+}
+
+pub fn tr_studio_project_new() -> &'static str {
+    tr_lang!(
+        en: "New Project",
+        zh_tw: "新增專案",
+        zh_cn: "新建项目",
+        ja: "新規プロジェクト",
+        ko: "새 프로젝트",
+        de: "Neues Projekt",
+        fr: "Nouveau projet",
+        es: "Nuevo proyecto",
+        pt_br: "Novo projeto",
+        ru: "Новый проект",
+    )
+}
+
+pub fn tr_studio_project_switch() -> &'static str {
+    tr_lang!(
+        en: "Switch Project",
+        zh_tw: "切換專案",
+        zh_cn: "切换项目",
+        ja: "プロジェクト切替",
+        ko: "프로젝트 전환",
+        de: "Projekt wechseln",
+        fr: "Changer de projet",
+        es: "Cambiar proyecto",
+        pt_br: "Trocar projeto",
+        ru: "Сменить проект",
+    )
+}
+
+pub fn tr_studio_project_rename() -> &'static str {
+    tr_lang!(
+        en: "Rename",
+        zh_tw: "重新命名",
+        zh_cn: "重命名",
+        ja: "名前を変更",
+        ko: "이름 변경",
+        de: "Umbenennen",
+        fr: "Renommer",
+        es: "Renombrar",
+        pt_br: "Renomear",
+        ru: "Переименовать",
+    )
+}
+
+pub fn tr_studio_project_save_name() -> &'static str {
+    tr_lang!(
+        en: "Save Name",
+        zh_tw: "儲存名稱",
+        zh_cn: "保存名称",
+        ja: "名前を保存",
+        ko: "이름 저장",
+        de: "Namen speichern",
+        fr: "Enregistrer le nom",
+        es: "Guardar nombre",
+        pt_br: "Salvar nome",
+        ru: "Сохранить имя",
+    )
+}
+
+pub fn tr_studio_project_export() -> &'static str {
+    tr_lang!(
+        en: "Export .pvtheme",
+        zh_tw: "匯出 .pvtheme",
+        zh_cn: "导出 .pvtheme",
+        ja: ".pvtheme をエクスポート",
+        ko: ".pvtheme 내보내기",
+        de: ".pvtheme exportieren",
+        fr: "Exporter .pvtheme",
+        es: "Exportar .pvtheme",
+        pt_br: "Exportar .pvtheme",
+        ru: "Экспорт .pvtheme",
+    )
+}
+
+pub fn tr_studio_project_saved_list() -> &'static str {
+    tr_lang!(
+        en: "Saved Studio Projects",
+        zh_tw: "已儲存的 Studio 專案",
+        zh_cn: "已保存的 Studio 项目",
+        ja: "保存済みプロジェクト",
+        ko: "저장된 Studio 프로젝트",
+        de: "Gespeicherte Projekte",
+        fr: "Projets Studio enregistrés",
+        es: "Proyectos guardados",
+        pt_br: "Projetos salvos",
+        ru: "Сохранённые проекты",
+    )
+}
+
+pub fn tr_studio_project_none_saved() -> &'static str {
+    tr_lang!(
+        en: "No saved Studio projects yet.",
+        zh_tw: "尚無已儲存的 Studio 專案。",
+        zh_cn: "尚无已保存的 Studio 项目。",
+        ja: "保存済みのプロジェクトはまだありません。",
+        ko: "저장된 Studio 프로젝트가 없습니다.",
+        de: "Noch keine Studio-Projekte gespeichert.",
+        fr: "Aucun projet Studio enregistré.",
+        es: "Aún no hay proyectos de Studio guardados.",
+        pt_br: "Nenhum projeto do Studio salvo ainda.",
+        ru: "Сохранённых проектов Studio пока нет.",
+    )
+}
+
+pub fn tr_studio_project_switched(name: &str) -> String {
+    tr_fmt!(
+        en: "Switched to project: {name}",
+        zh_tw: "已切換至專案：{name}",
+        zh_cn: "已切换至项目：{name}",
+        ja: "プロジェクトを切り替えました：{name}",
+        ko: "프로젝트로 전환됨: {name}",
+        de: "Zu Projekt gewechselt: {name}",
+        fr: "Projet activé : {name}",
+        es: "Cambiado al proyecto: {name}",
+        pt_br: "Alternado para o projeto: {name}",
+        ru: "Переключено на проект: {name}",
+        name = name
+    )
+}
+
+pub fn tr_studio_project_renamed(name: &str) -> String {
+    tr_fmt!(
+        en: "Renamed project to: {name}",
+        zh_tw: "已將專案重新命名為：{name}",
+        zh_cn: "已将项目重命名为：{name}",
+        ja: "プロジェクト名を変更しました：{name}",
+        ko: "프로젝트 이름 변경됨: {name}",
+        de: "Projekt umbenannt in: {name}",
+        fr: "Projet renommé en : {name}",
+        es: "Proyecto renombrado a: {name}",
+        pt_br: "Projeto renomeado para: {name}",
+        ru: "Проект переименован в: {name}",
+        name = name
+    )
+}
+
+pub fn tr_studio_project_deleted() -> &'static str {
+    tr_lang!(
+        en: "Project deleted.",
+        zh_tw: "已刪除專案。",
+        zh_cn: "已删除项目。",
+        ja: "プロジェクトを削除しました。",
+        ko: "프로젝트가 삭제되었습니다.",
+        de: "Projekt gelöscht.",
+        fr: "Projet supprimé.",
+        es: "Proyecto eliminado.",
+        pt_br: "Projeto excluído.",
+        ru: "Проект удалён.",
+    )
+}

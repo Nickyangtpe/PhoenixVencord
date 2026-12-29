@@ -327,16 +327,38 @@ fn hit_test_slider_track(x_client: i32, y_client: i32) -> Option<(u8, usize, i32
                 if let Some((key_str, prefix)) = rest.split_once('_') {
                     if let Ok(key) = key_str.parse::<u64>() {
                         if prefix == "pv_studio_track"
-                            && (KEY_THEME_STUDIO_DEC_BASE
-                                ..KEY_THEME_STUDIO_DEC_BASE + STUDIO_PARAM_COUNT as u64)
+                            && (KEY_THEME_STUDIO_TRACK_BASE
+                                ..KEY_THEME_STUDIO_TRACK_BASE + STUDIO_PARAM_COUNT as u64)
                                 .contains(&key)
                         {
-                            return Some((1, (key - KEY_THEME_STUDIO_DEC_BASE) as usize, x0, x1));
+                            return Some((1, (key - KEY_THEME_STUDIO_TRACK_BASE) as usize, x0, x1));
                         }
                         if prefix == "pv_rgb_track"
-                            && (KEY_THEME_RGB_DEC_BASE..KEY_THEME_RGB_DEC_BASE + 3).contains(&key)
+                            && (KEY_THEME_RGB_TRACK_BASE..KEY_THEME_RGB_TRACK_BASE + 3).contains(&key)
                         {
-                            return Some((2, (key - KEY_THEME_RGB_DEC_BASE) as usize, x0, x1));
+                            return Some((2, (key - KEY_THEME_RGB_TRACK_BASE) as usize, x0, x1));
+                        }
+                        if prefix == "pv_rgb_track"
+                            && (KEY_THEME_RGB_EXTRA_TRACK_BASE..KEY_THEME_RGB_EXTRA_TRACK_BASE + 3)
+                                .contains(&key)
+                        {
+                            return Some((
+                                3,
+                                (key - KEY_THEME_RGB_EXTRA_TRACK_BASE) as usize,
+                                x0,
+                                x1,
+                            ));
+                        }
+                        if prefix == "pv_studio_obj_track"
+                            && (KEY_THEME_STUDIO_OBJ_TRACK_BASE..KEY_THEME_STUDIO_OBJ_TRACK_BASE + 4)
+                                .contains(&key)
+                        {
+                            return Some((
+                                4,
+                                (key - KEY_THEME_STUDIO_OBJ_TRACK_BASE) as usize,
+                                x0,
+                                x1,
+                            ));
                         }
                     }
                 }
@@ -418,19 +440,55 @@ fn apply_slider_drag_x(x_client: i32) {
         let min_v = StudioDraft::min_for(idx) as f32;
         let max_v = StudioDraft::max_for(idx) as f32;
         let val = (min_v + frac * (max_v - min_v)).round().clamp(min_v, max_v) as u8;
+        let mut changed = false;
         if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
             if let Some(f) = d.field_mut(idx) {
-                if *f == val {
-                    return;
+                if *f != val {
+                    *f = val;
+                    changed = true;
                 }
-                *f = val;
+            }
+            if changed {
+                d.mark_edited(idx);
             }
         }
-        notify_redraw();
+        if changed {
+            schedule_studio_live_apply();
+            notify_redraw();
+        }
     } else if kind == 2 {
         let val = (frac * 255.0).round().clamp(0.0, 255.0) as u8;
         click_dispatch::set_theme_target_channel(idx, val);
         notify_redraw();
+    } else if kind == 3 {
+        let val = (frac * 255.0).round().clamp(0.0, 255.0) as u8;
+        click_dispatch::set_extra_picker_channel(idx, val);
+        notify_redraw();
+    } else if kind == 4 {
+        if !click_dispatch::require_studio_project() {
+            return;
+        }
+        let val = (frac * 100.0).round().clamp(0.0, 100.0) as u8;
+        let obj_idx = (STUDIO_OBJECT_TARGET.load(Ordering::Acquire) as usize)
+            .min(pv_core::config::STUDIO_OBJECT_COUNT - 1);
+        let mut changed = false;
+        if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+            let ov = &mut d.panel_overrides[obj_idx];
+            let slot = match idx {
+                0 => &mut ov.opacity_pct,
+                1 => &mut ov.border_alpha_pct,
+                2 => &mut ov.accent_alpha_pct,
+                _ => &mut ov.text_alpha_pct,
+            };
+            if *slot != Some(val) {
+                *slot = Some(val);
+                changed = true;
+            }
+        }
+        if changed {
+            schedule_studio_live_apply();
+            notify_redraw();
+        }
     }
 }
 
@@ -547,6 +605,26 @@ fn paste_into_theme_hex(clip: &str) {
     }
 }
 
+fn append_studio_rename_char(ch: char) {
+    if !ch.is_control() {
+        if let Ok(mut q) = STUDIO_RENAME_INPUT.lock() {
+            if q.chars().count() < 48 {
+                q.push(ch);
+            }
+        }
+    }
+}
+
+fn paste_into_studio_rename(clip: &str) {
+    if let Ok(mut q) = STUDIO_RENAME_INPUT.lock() {
+        for ch in clip.trim().chars() {
+            if !ch.is_control() && q.chars().count() < 48 {
+                q.push(ch);
+            }
+        }
+    }
+}
+
 pub(super) fn current_mcp_scope_input() -> String {
     MCP_SCOPE_INPUT
         .lock()
@@ -559,6 +637,7 @@ pub(super) fn unfocus_text_inputs() {
     MCP_PHRASE_FOCUSED.store(false, Ordering::Release);
     MCP_SCOPE_INPUT_FOCUSED.store(false, Ordering::Release);
     THEME_HEX_INPUT_FOCUSED.store(false, Ordering::Release);
+    STUDIO_RENAME_FOCUSED.store(false, Ordering::Release);
     if let Ok(mut g) = FOCUSED_PLUGIN_STR_IDX.lock() {
         *g = None;
     }
@@ -630,7 +709,8 @@ unsafe extern "system" fn search_wnd_proc(
     if matches!(
         msg,
         WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_MOUSEWHEEL | WM_KEYDOWN | WM_CHAR
-    ) {
+    ) || (msg == WM_MOUSEMOVE && (wparam & 0x0001) != 0)
+    {
         LAST_USER_INPUT_MS.store(now_ms(), Ordering::Release);
     }
     if msg == WM_PV_VIDEO_REDRAW {
@@ -815,8 +895,15 @@ unsafe extern "system" fn search_wnd_proc(
     let mcp_focused = MCP_PHRASE_FOCUSED.load(Ordering::Acquire);
     let scope_focused = MCP_SCOPE_INPUT_FOCUSED.load(Ordering::Acquire);
     let hex_focused = THEME_HEX_INPUT_FOCUSED.load(Ordering::Acquire);
+    let rename_focused = STUDIO_RENAME_FOCUSED.load(Ordering::Acquire);
     let plugin_str_focused = current_focused_plugin_str_idx().is_some();
-    if !search_focused && !mcp_focused && !scope_focused && !hex_focused && !plugin_str_focused {
+    if !search_focused
+        && !mcp_focused
+        && !scope_focused
+        && !hex_focused
+        && !rename_focused
+        && !plugin_str_focused
+    {
         return if orig != 0 {
             CallWindowProcW(orig, hwnd, msg, wparam, lparam)
         } else {
@@ -833,6 +920,8 @@ unsafe extern "system" fn search_wnd_proc(
             if wparam == VK_ESCAPE || wparam == VK_RETURN {
                 if wparam == VK_RETURN && hex_focused {
                     click_dispatch::apply_theme_hex_input();
+                } else if wparam == VK_RETURN && rename_focused {
+                    click_dispatch::save_studio_project_rename();
                 }
                 unfocus_text_inputs();
                 notify_redraw();
@@ -854,6 +943,8 @@ unsafe extern "system" fn search_wnd_proc(
                         paste_into_mcp_scope(&clip);
                     } else if hex_focused {
                         paste_into_theme_hex(&clip);
+                    } else if rename_focused {
+                        paste_into_studio_rename(&clip);
                     } else {
                         paste_into_mcp_phrase(&clip);
                     }
@@ -882,6 +973,10 @@ unsafe extern "system" fn search_wnd_proc(
                     if let Ok(mut q) = THEME_HEX_INPUT.lock() {
                         q.pop();
                     }
+                } else if rename_focused {
+                    if let Ok(mut q) = STUDIO_RENAME_INPUT.lock() {
+                        q.pop();
+                    }
                 } else if let Ok(mut q) = MCP_APPROVE_PHRASE.lock() {
                     q.pop();
                 }
@@ -905,7 +1000,7 @@ unsafe extern "system" fn search_wnd_proc(
                 }
                 return 0;
             }
-            if !search_focused && !plugin_str_focused {
+            if !search_focused && !plugin_str_focused && !rename_focused {
                 if let Some(ch) = char::from_u32(code) {
                     append_mcp_phrase_char(ch);
                     notify_redraw();
@@ -936,6 +1031,8 @@ unsafe extern "system" fn search_wnd_proc(
                             s.push(ch);
                         }
                     });
+                } else if rename_focused {
+                    append_studio_rename_char(ch);
                 } else {
                     append_search_char(ch);
                 }

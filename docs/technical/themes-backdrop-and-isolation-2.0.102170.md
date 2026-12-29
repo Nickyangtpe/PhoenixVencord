@@ -247,7 +247,78 @@
 
 ### 驗證結果與未知／待辦
 - **單元測試與產物**：`pv-loader` `143 passed; 0 failed`、`pv-inject` `2 passed; 0 failed`；Release 產物已同步覆蓋 `local/PhoenixVencord-Beta/` 與 `local/PhoenixVencord-Setup.exe`。
-- **未知 / 待查證**：
-  - `sub_151A00BA0` 各回傳分支是否使 `v373[0] != 2` 跳過 `Present`/`Present1`。
-  - `Present1` dirty-rect 清單（`v299`/`v300`）是否未涵蓋影片背景區域，或 `bg_wrap`/UI 圖層是否遮蔽或快取了另一張紋理。
-  - 將影片縮放／特效／合成進一步移至 GPU，並將原生 `backdrop_blur`（`0x01cd_f8b1` / `StyleRefinement + 0x70`）與 `liquid_glass.rs` 串接至半透明面板。
+- **已結案（詳見第 11–13 節）**：DirectComposition / `Present1` / `0x82B7` 自動刷新、影片與音訊同步/防卡頓優化、`BackdropBlurred` 與 `leyline::ElStyle` 逆向辨識、Studio v2 全物件客製化與 `0x00000065` 異常退出捕獲均已完成實作並紀錄於下方章節。
+
+---
+
+## 11. DirectComposition / `0x82B7` 刷新定案與音畫同步／防卡頓架構（2026-12-29–12-30）
+
+### 實機診斷與逆向確認（觀察，`2.0.102170`）
+- **DirectComposition 模式確認**：實機日誌（`pid=17560`）測得 `up_us=2728`（`DirectXAtlasTexture::upload` 約 2.7ms）、`f4560=0`、`f5176=0x0`、`f5336=0`、`sc=0x0`、`presented=0`。對照 `local/notes/dx_renderer_draw_102170.c:3324-3328`，`*(rcx + 5176) != -1 && *(rcx + 5336) != 2` 代表處於 DirectComposition 模式，會跳過 legacy `Present` 並走 `LABEL_428`。
+- **`damage tracker` 閃退／卡頓根因**：
+  - `dx_renderer_draw_102170.c:430-447`：`*(self + 2024) = 1` 是全螢幕重繪旗標，當 `*(self + 5456) != 0` 時會呼叫 `sub_14B92A510(self + 2440)` 拆掉並重建整份 damage tracker，每幀觸發會拖垮 UI/GPU。
+  - 改為在原地 upload 成功後僅設 `*(rcx + 2742) = 1`（丟棄過期 `Present1` dirty rects，不摧毀 damage tracker）。
+- **`WM_GPUI_FORCE_RENDER_102170` (`0x82B7`) 重入 panic 與輸入優先節流**：
+  - 在 `search_wnd_proc` 內同步直呼 `orig_fn(hwnd, 0x82B7, 0, 0)` 曾耗時 `60.7ms` 並引發 GPUI `RefCell` 重入 panic（`exit_code=0x00000065`）。
+  - `win32_input.rs` 改為 `post_ui_redraw_from_worker()` 非同步 `PostMessageW(hwnd, 0x82B7, 0, 0)`，搭配：
+    - `LAST_USER_INPUT_MS`（點擊、滾輪、鍵盤、拖曳 `WM_MOUSEMOVE` 左鍵按下後 `40ms` 內暫停背景影片投遞 `0x82B7`）。
+    - `LAST_FORCE_RENDER_DURATION_MS` 自適應間隔：`max(33, last_dur_ms * 2).min(250)` ms，且距上次繪製完成至少 `16ms`。
+- **重開影片無法播放（verbatim prefix 與 `#` 檔名截斷）**：
+  - `video_backdrop.rs::is_video_extension()` 先剝除 `file:////?/` / `//?/` / `\\?\`，且僅對 `http://` / `https://` URL 切 `?` / `#`，保留本機路徑中的 `#`（如 `pack_*` 內含 `#` 的 `.mp4`）；`backdrop.rs::strip_file_uri()` 改用完整 UTF-8 percent-decode。
+
+### 音畫同步、防爆音與低 CPU 最佳化（`video_backdrop.rs` / `video_audio.rs`）
+- **影片解碼與 CPU 最佳化（`video_backdrop.rs`）**：
+  - 解碼執行緒設為 `THREAD_PRIORITY_BELOW_NORMAL`，讓渡排程給 UI 主執行緒與音訊執行緒。
+  - 透過 `sync_origin: Option<(Instant, i64)>` 將影片 PTS 依 `speed_pct` 鎖定即時時鐘，當 `fps_limit < source_fps` 或 `speed_pct > 100` 時最多跳過 4 幀解碼與特效運算，避免畫面與聲音漸漸脫節。
+  - 新增 `Copy` 型別 `VideoEffectConfig`、原地 `apply_video_effects_inplace`（`mirror`/`grayscale`/`brightness`/`tint`/預計算 1D Q12 `vig_x`/`vig_y` 單趟處理）、`box_blur_h`/`box_blur_v` 定點倒數乘法 + row-major L1 滑動陣列，以及視窗最小化暫停解碼。
+- **音訊防卡頓、防爆音與變速同步（`video_audio.rs`）**：
+  - 執行緒設為 `THREAD_PRIORITY_ABOVE_NORMAL`，環形緩衝區擴為 16 格（約 640ms），並以 8ms 淡入避免波形突變。
+  - 將 Windows Core Audio `probe_other_audio_sessions()`（COM 列舉）移至獨立背景執行緒 `pv-audio-probe`（每 ~750ms 更新快取原子旗標），消除 `waveOut` 餵資料迴圈內的 UI/COM 阻塞。
+  - 暫停／靜音／自動切換時改用 `waveOutPause` / `waveOutRestart` 取代 `waveOutReset`（僅於 >3.0s 嚴重漂移或 loop reset 時才 reset），消除 UI 切換導致的爆音雜音。
+  - 新增 `resample_pcm_i16_into()` 線性重採樣 16-bit PCM，結合 `AUDIO_SPEED_PCT` 與 `av_drift`（`±5%` 微調）讓聲音真正跟上影片播放速度與時間軸。
+
+---
+
+## 12. `leyline::ElStyle`（`0x0ae9_2b60`）與 `BackdropBlurred`（`0x0b11_2430`）逆向紀錄（`2.0.102170`）
+
+### 逆向發現（觀察，IDA Pro 9.4 `Discord-original.exe` 2.0.102170，base `0x140000000`）
+- **`sub_14AE92B60`（RVA `0x0ae9_2b60`）型別辨識與崩潰根因**：
+  - 反編譯 `sub_14AE92B60` / `sub_14B000540` / `sub_141CDF8B1` / `sub_14AB2B880` 確認：`0x0ae9_2b60` 是 **`leyline::ElStyle::render_effects_mut`**（`+0x68` 為 `Option<Arc<gpui::StyleRefinement>>`、`+0x70` 為 `Option<Arc<RenderEffects>>`，由 `sub_14A9B7A00` 懶配置 `0x238`-byte 結構），**不是** `gpui::StyleRefinement::render_effects_mut`。
+  - 若將 `element_style`（`0x0cfe_b2f0`）回傳的原始 `gpui::StyleRefinement*` 傳給 `sub_14AE92B60`，會將其他欄位誤判為 `Arc<RenderEffects>`，進而在 `sub_14A71AC10` -> `sub_14AB2B880`（`0x14ab2bf0a`）讀取 `*(rdi + 0x18)` 時觸發 `0xC000041D` / `0xC0000005` 崩潰。
+  - `sub_141CDF8B1(leyline_el, radius_f32)` -> `sub_14B01ECE0` -> `sub_14AFBAA30` -> `sub_14AE92B60`；`sub_14AE2D9E0(out, src)` 為 `leyline::ElStyle` -> `RenderEffects` 轉換器。
+- **`BackdropBlurred::into_any`（`sub_14B112430`，RVA `0x0b11_2430`）**：
+  - Prologue：`55 56 53 48 81 ec d0 00 00 00 48 8d ac 24 80 00`。
+  - 參數：`(sret: *mut AnyElement, input: *const BackdropBlurred64)`，其中 `BackdropBlurred64`（`#[repr(C, align(16))]`，64 bytes）佈局為：`+0x00..0x20` child `AnyElement`、`+0x20..0x30` `corner_radii: [f32; 4]`、`+0x30` `blur_radius: f32`、`+0x34` `scale_x: f32`、`+0x38` `scale_y: f32`、`+0x3c` `pad: u32`。
+  - `BackdropBlurred::prepaint`（`sub_14B348C00` -> `sub_14B794A00`）於 `blur_radius > 0.0` 時呼叫 `sub_14B8BED20` 發出原生 GPU 圓角背景模糊 draw 指令，再呼叫 `sub_14CFB7B30` 繪製子元件。
+  - `BackdropBlurred` drop（`sub_14A4D79D0`）確認 `vtable = 0x15759d1a8`（size `0x78`, align `0x8`），`a1[7]`（`+0x38`）為 child `AnyElement`。
+- **目前狀態**：依使用者要求已移除 Liquid Glass 覆層與自動嵌套 `BackdropBlurred` 包覆（避免多層模糊拖垮 GPU），上述 ABI 與 RVA 保留作為未來實作單層原生 GPU 模糊的基準。
+
+---
+
+## 13. Studio v2 全物件客製化與內部異常退出（`0x00000065`）捕獲（2026-12-29–12-30）
+
+- **Studio v2 專案與全物件客製化**：
+  - `pv-core/src/config.rs` & `theme_overlay.rs`：新增 `PanelObjectOverride`、`STUDIO_OBJECT_SLUGS`（`servers`, `channels`, `chat`, `members`, `user-panel`, `messages`, `composer`, `header`）、`has_global_tint` 與 `pv-obj-{slug}-{bg,alpha,border,border-alpha}` CSS 變數解析與覆寫。
+  - `embedded/keys.rs` 分配 `7600..=7799` 作為 Studio v2 專用滑桿軌道與關閉確認彈窗鍵值；`custom-workspace` 支援專案來源（Original / Css / Installed）、`.pv-studio-draft.json` 自動儲存、`STUDIO_DIRTY` 關閉確認彈窗與 `75ms`/`85ms` 防抖套用。
+- **內部錯誤／`0x00000065` 異常退出診斷捕獲**：
+  - `crates/pv-loader/src/crash_diag.rs`：
+    - `install_stderr_capture()`：當 `STD_ERROR_HANDLE` 無效（GUI 行程）時建立匿名 Pipe 導向 `pv-stderr-cap` 背景執行緒，保留最近 32 行 `[discord-stderr]` 至 `STDERR_RING` 並寫入 `pv-loader.log`。
+    - `install_iat_exit_hooks()`：掃描 `Discord.exe` PE32+ Import Table 掛鉤 `KERNEL32.dll` 的 `ExitProcess`、`TerminateProcess`（僅限自身行程）與 `RaiseFailFastException`，在非正常退出碼（含 `0x00000065`）結束前擷取 24 層 `module+RVA` 呼叫堆疊（`[crash-exit]` / `[crash-terminate]` / `[crash-failfast]`）與 `stderr` 摘要。
+    - `veh_crash_logger` 擴充涵蓋 `0xC000_0374`、`0xC000_0602`、`0x4000_0015`、`0xC000_0008`、`0xC000_0096`。
+  - `crates/pv-inject/src/crash_watch.rs`：新增 `OUTPUT_DEBUG_STRING_EVENT`（`[crash-watch] dbg:`，保留 8 筆）與 `is_abnormal_exit_code()`（涵蓋 `0x65`、`0x66` 及非 `0xC000_013A` / `0xFFFF_FFFF` 的 `>= 0x8000_0000` NTSTATUS），於異常退出時從 `pv-loader.log` 擷取診斷段落顯示於當機回報視窗。
+
+---
+
+## 14. Studio v3 全物件統一客製化、多專案管理與影片零額外拷貝優化（2026-12-30）
+
+- **Mana Theme Token 逆向與 14 物件 4 通道覆寫**：
+  - 透過 `idat.exe` + Hex-Rays 反編譯 `Discord-original.exe` (`2.0.102170`) 之 `mana_theme_get_mut`（`0x14D3C883F`..`0x14D3D3085`，筆記 `local/notes/mana_theme_re_102170.c`）並提取 token 清單（`local/notes/mana_*_102170.txt`）。
+  - `pv-core/src/config.rs` 與 `pv-loader/src/theme_overlay.rs` 將 `STUDIO_OBJECT_COUNT` 擴展至 14 個獨立 UI 物件（`servers`, `channels`, `chat`, `members`, `user-panel`, `messages`, `composer`, `header`, `modals`, `buttons`, `reactions`, `scrollbar`, `voice`, `text`），並支援 `bg`、`border`、`accent`、`text` 4 通道色票與透明度覆寫及 `is_empty()` 判斷。
+- **統一視覺編輯器與滑桿重設計**：
+  - `embedded/keys.rs` 擴充 `theme_studio_v2` 鍵值範圍至 `7600..=7999`；`STUDIO_OBJECT_TARGET = 255` 代表「全域外框與背景」，`0..14` 對應各別物件，將原「各區塊與物件樣式」合併進統一的「視覺化版面與外觀編輯」卡片。
+  - `embedded/pages/themes.rs` 重設計 `studio_slider_track`（可拖曳軌道 + 14px 圓形滑塊頭 `knob`）與 `studio_reset_icon_btn`（`icons/Undo.svg` 單項數值還原按鈕）；`win32_input.rs` 支援 4 組物件透明度滑桿拖曳。
+- **多專案生命週期與 QuickCSS 連動**：
+  - `embedded/pages/mod.rs`、`themes.rs`、`click_dispatch.rs`、`win32_input.rs`：專案存放於 `themes/studio-projects/<id>/`（含 `.pv-project.json` 與 `.active-project` 指標），預設命名為 `未命名的專案1`（依語系 i18n），支援新增、切換、行內重新命名（`WM_CHAR` / `Enter`）、刪除、匯出 `.pvtheme` 與關閉確認；於 QuickCSS 頁面啟用/重載或啟用非 `pvtheme` 本機主題時自動呼叫 `studio_close_on_external_css()` 儲存並關閉專案。
+- **影片播放零畫質減損效能優化**：
+  - `crates/pv-loader/src/video_atlas_sink.rs`：在解碼執行緒執行 64-bit 就地 `bgra_to_rgba_inplace()`（依 `TILE_SWAP_RB` 與 `is_rgba` 追蹤），消除 `swap_buf` 額外記憶體配置與 D3D11 render thread 像素轉換負荷。
+  - `crates/pv-loader/src/video_backdrop.rs`：使用 64-bit opaque alpha pass，並在未啟用特效或非 PingPong 模式時立即釋放 `blur_tmp` / `bloom_tmp` / `pingpong_buf` 緩衝區。

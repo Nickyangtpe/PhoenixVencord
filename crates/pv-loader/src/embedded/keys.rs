@@ -276,6 +276,49 @@ pub const KEY_THEME_STUDIO_PROJECT_CLOSE: u64 = 7565;
 pub const KEY_THEME_STUDIO_PROJECT_INSTALLED_BASE: u64 = 7570; // + 0..=19
 // Invisible modal click absorber (prevents click-through on non-button areas)
 pub const KEY_MODAL_ABSORB: u64 = 7590;
+// Studio v2/v3: slider tracks, close-save modal, per-panel object customizer, projects (7600..=7999)
+pub const KEY_THEME_STUDIO_TRACK_BASE: u64 = 7600; // + 0..=31
+pub const KEY_THEME_RGB_TRACK_BASE: u64 = 7632; // + 0..=2
+pub const KEY_THEME_RGB_EXTRA_TRACK_BASE: u64 = 7635; // + 0..=2
+pub const KEY_THEME_STUDIO_OBJ_TRACK_BASE: u64 = 7638; // + 0..=3 (bg, border, accent, text opacity)
+pub const KEY_STUDIO_CLOSE_SAVE: u64 = 7650;
+pub const KEY_STUDIO_CLOSE_DISCARD: u64 = 7651;
+pub const KEY_STUDIO_CLOSE_CANCEL: u64 = 7652;
+pub const KEY_SECTION_STUDIO_OBJECTS_TOGGLE: u64 = 7660;
+pub const KEY_STUDIO_OBJ_BG_SWATCH_BASE: u64 = 7680; // + 0..=7
+pub const KEY_STUDIO_OBJ_BG_AUTO: u64 = 7688;
+pub const KEY_STUDIO_OBJ_BORDER_SWATCH_BASE: u64 = 7690; // + 0..=7
+pub const KEY_STUDIO_OBJ_BORDER_AUTO: u64 = 7698;
+pub const KEY_STUDIO_OBJ_ALPHA_DEC: u64 = 7700;
+pub const KEY_STUDIO_OBJ_ALPHA_INC: u64 = 7701;
+pub const KEY_STUDIO_OBJ_BORDER_ALPHA_DEC: u64 = 7702;
+pub const KEY_STUDIO_OBJ_BORDER_ALPHA_INC: u64 = 7703;
+pub const KEY_STUDIO_OBJ_RESET: u64 = 7704;
+pub const KEY_THEME_STUDIO_RESET_PARAM_BASE: u64 = 7710; // + 0..=31
+pub const KEY_STUDIO_OBJ_SELECT_BASE: u64 = 7742; // + 0..=15 (14 objects)
+pub const KEY_STUDIO_OBJ_SELECT_GLOBAL: u64 = 7758;
+pub const KEY_STUDIO_OBJ_ACCENT_SWATCH_BASE: u64 = 7760; // + 0..=7
+pub const KEY_STUDIO_OBJ_ACCENT_AUTO: u64 = 7768;
+pub const KEY_STUDIO_OBJ_TEXT_SWATCH_BASE: u64 = 7770; // + 0..=7
+pub const KEY_STUDIO_OBJ_TEXT_AUTO: u64 = 7778;
+pub const KEY_STUDIO_OBJ_ACCENT_ALPHA_DEC: u64 = 7780;
+pub const KEY_STUDIO_OBJ_ACCENT_ALPHA_INC: u64 = 7781;
+pub const KEY_STUDIO_OBJ_TEXT_ALPHA_DEC: u64 = 7782;
+pub const KEY_STUDIO_OBJ_TEXT_ALPHA_INC: u64 = 7783;
+pub const KEY_STUDIO_OBJ_ALPHA_RESET: u64 = 7784;
+pub const KEY_STUDIO_OBJ_BORDER_ALPHA_RESET: u64 = 7785;
+pub const KEY_STUDIO_OBJ_ACCENT_ALPHA_RESET: u64 = 7786;
+pub const KEY_STUDIO_OBJ_TEXT_ALPHA_RESET: u64 = 7787;
+pub const KEY_STUDIO_GLOBAL_TINT_RESET: u64 = 7788;
+pub const KEY_STUDIO_GLOBAL_USER_PANEL_RESET: u64 = 7789;
+pub const KEY_STUDIO_PROJECT_NEW: u64 = 7800;
+pub const KEY_STUDIO_PROJECT_RENAME_FOCUS: u64 = 7801;
+pub const KEY_STUDIO_PROJECT_RENAME_SAVE: u64 = 7802;
+pub const KEY_STUDIO_PROJECT_EXPORT: u64 = 7803;
+pub const KEY_STUDIO_PROJECT_SWITCH_BASE: u64 = 7810; // + 0..=29
+pub const KEY_STUDIO_PROJECT_DELETE_BASE: u64 = 7840; // + 0..=29
+pub const KEY_STUDIO_PROJECT_NEW_CANCEL: u64 = 7870;
+pub const KEY_STUDIO_PROJECT_SWITCH_TOGGLE: u64 = 7871;
 
 #[cfg(test)]
 mod tests {
@@ -343,6 +386,7 @@ mod tests {
             ("theme_sections", KEY_SECTION_NITRO_TOGGLE, 7369),
             ("theme_extra_picker", KEY_COLOR_SWATCH_EXTRA_BASE, 7439),
             ("media_lib_and_warn", KEY_MEDIA_LIB_CLOSE, 7599),
+            ("theme_studio_v2", KEY_THEME_STUDIO_TRACK_BASE, 7999),
         ];
         for i in 0..ranges.len() {
             for j in (i + 1)..ranges.len() {

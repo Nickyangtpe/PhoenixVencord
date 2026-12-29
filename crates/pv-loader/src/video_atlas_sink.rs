@@ -55,6 +55,7 @@ static DRAW_OBSERVER_HITS: AtomicU64 = AtomicU64::new(0);
 /// Fast-path atomic gates so idle frames pay almost zero overhead.
 static POSTER_ARMED: AtomicBool = AtomicBool::new(false);
 static TILE_BOUND: AtomicBool = AtomicBool::new(false);
+static TILE_SWAP_RB: AtomicBool = AtomicBool::new(false);
 static PENDING_READY: AtomicBool = AtomicBool::new(false);
 
 static SINK_STATE: OnceLock<Mutex<SinkState>> = OnceLock::new();
@@ -83,6 +84,7 @@ struct PendingFrame {
     gen_id: u64,
     w: usize,
     h: usize,
+    is_rgba: bool,
     bgra: Vec<u8>,
 }
 
@@ -91,8 +93,6 @@ struct SinkState {
     poster: Option<PosterFingerprint>,
     tile: Option<ActiveTile>,
     pending: PendingFrame,
-    /// Reusable swap buffer used only if the atlas texture expects RGBA.
-    swap_buf: Vec<u8>,
     logged_bind: bool,
     uploaded_count: u64,
     last_uploaded_hash: u64,
@@ -137,13 +137,21 @@ fn sample_rgb_fingerprint(bytes: &[u8], w: usize, h: usize, swap_rb: bool) -> u6
     hash
 }
 
-fn bgra_to_rgba_into(src: &[u8], dst: &mut Vec<u8>) {
-    let len = src.len() & !3;
-    dst.resize(len, 0);
-    for (sp, dp) in src[..len].chunks_exact(4).zip(dst[..len].chunks_exact_mut(4)) {
-        let px = u32::from_le_bytes([sp[0], sp[1], sp[2], sp[3]]);
-        let swapped = (px & 0xFF00_FF00) | ((px & 0x00FF_0000) >> 16) | ((px & 0x0000_00FF) << 16);
-        dp.copy_from_slice(&swapped.to_le_bytes());
+/// In-place BGRA <-> RGBA channel swap processing 2 pixels (`u64`) at a time
+/// on the background decode thread so the D3D11 render thread does zero pixel work
+/// and zero extra frame-buffer RAM is allocated.
+fn bgra_to_rgba_inplace(buf: &mut [u8]) {
+    let len = buf.len() & !3;
+    let (chunks8, rem) = buf[..len].split_at_mut(len & !7);
+    for ch in chunks8.chunks_exact_mut(8) {
+        let v = u64::from_le_bytes([ch[0], ch[1], ch[2], ch[3], ch[4], ch[5], ch[6], ch[7]]);
+        let swapped = (v & 0xFF00_FF00_FF00_FF00)
+            | ((v & 0x00FF_0000_00FF_0000) >> 16)
+            | ((v & 0x0000_00FF_0000_00FF) << 16);
+        ch.copy_from_slice(&swapped.to_le_bytes());
+    }
+    for px in rem.chunks_exact_mut(4) {
+        px.swap(0, 2);
     }
 }
 
@@ -177,6 +185,7 @@ pub fn arm_poster(gen_id: u64, w: usize, h: usize, bgra: &[u8]) {
         st.last_log_at = None;
         POSTER_ARMED.store(true, Ordering::Release);
         TILE_BOUND.store(false, Ordering::Release);
+        TILE_SWAP_RB.store(false, Ordering::Release);
         PENDING_READY.store(false, Ordering::Release);
     }
 }
@@ -188,6 +197,12 @@ pub fn submit_frame_swap(gen_id: u64, w: usize, h: usize, bgra: &mut Vec<u8>) ->
     let expected = w.saturating_mul(h).saturating_mul(4);
     if w == 0 || h == 0 || bgra.len() != expected {
         return false;
+    }
+    // Perform BGRA -> RGBA conversion on the decode thread before taking the sink
+    // mutex so the D3D11 render thread never blocks or allocates.
+    let want_rgba = TILE_BOUND.load(Ordering::Acquire) && TILE_SWAP_RB.load(Ordering::Acquire);
+    if want_rgba {
+        bgra_to_rgba_inplace(bgra);
     }
     if let Ok(mut st) = state_lock().lock() {
         // Ignore stale frames from a superseded video generation.
@@ -201,6 +216,7 @@ pub fn submit_frame_swap(gen_id: u64, w: usize, h: usize, bgra: &mut Vec<u8>) ->
         st.pending.gen_id = gen_id;
         st.pending.w = w;
         st.pending.h = h;
+        st.pending.is_rgba = want_rgba;
         std::mem::swap(&mut st.pending.bgra, bgra);
         let has_tile = st.tile.is_some_and(|t| t.gen_id == gen_id);
         PENDING_READY.store(has_tile, Ordering::Release);
@@ -331,6 +347,7 @@ unsafe extern "C" fn atlas_upload_detour(
                 bounds,
                 swap_rb,
             });
+            TILE_SWAP_RB.store(swap_rb, Ordering::Release);
             TILE_BOUND.store(true, Ordering::Release);
             if !st.pending.bgra.is_empty() && st.pending.gen_id == poster.gen_id {
                 PENDING_READY.store(true, Ordering::Release);
@@ -358,6 +375,7 @@ unsafe extern "C" fn atlas_free_tile_detour(storage: usize, tile_id_ptr: *const 
                         st.tile = None;
                         st.logged_bind = false;
                         TILE_BOUND.store(false, Ordering::Release);
+                        TILE_SWAP_RB.store(false, Ordering::Release);
                         PENDING_READY.store(false, Ordering::Release);
                         crate::abi_log(format!(
                             "[video-sink] tile freed/invalidated gen={} tex_id={} kind={} (re-arming poster)",
@@ -420,15 +438,11 @@ extern "C" fn renderer_draw_observer(rcx: usize, _rdx: usize, _r8: usize, _r9: u
         }
 
         if is_tile_slot_live(tile.storage, tile.tex_id, tile.kind) {
-            let (data_ptr, data_len) = if tile.swap_rb {
-                let mut tmp = std::mem::take(&mut st.swap_buf);
-                bgra_to_rgba_into(&st.pending.bgra, &mut tmp);
-                let pair = (tmp.as_ptr(), tmp.len());
-                st.swap_buf = tmp;
-                pair
-            } else {
-                (st.pending.bgra.as_ptr(), st.pending.bgra.len())
-            };
+            if tile.swap_rb != st.pending.is_rgba {
+                bgra_to_rgba_inplace(&mut st.pending.bgra);
+                st.pending.is_rgba = tile.swap_rb;
+            }
+            let (data_ptr, data_len) = (st.pending.bgra.as_ptr(), st.pending.bgra.len());
             let upload_orig: AtlasUploadFn = std::mem::transmute(tramp);
             let t_up = std::time::Instant::now();
             let rc = upload_orig(
@@ -487,7 +501,7 @@ extern "C" fn renderer_draw_observer(rcx: usize, _rdx: usize, _r8: usize, _r9: u
                         &st.pending.bgra,
                         st.pending.w,
                         st.pending.h,
-                        false,
+                        st.pending.is_rgba,
                     );
                     let hash_changed = frame_hash != st.last_uploaded_hash;
                     st.last_uploaded_hash = frame_hash;
@@ -609,13 +623,10 @@ mod tests {
     }
 
     #[test]
-    fn bgra_to_rgba_into_reuses_buffer_and_swaps_channels() {
-        let src = [10u8, 20, 30, 255, 40, 50, 60, 128];
-        let mut dst = Vec::with_capacity(8);
-        let ptr_before = dst.as_ptr();
-        bgra_to_rgba_into(&src, &mut dst);
-        assert_eq!(dst.as_ptr(), ptr_before);
-        assert_eq!(dst, vec![30, 20, 10, 255, 60, 50, 40, 128]);
+    fn bgra_to_rgba_inplace_swaps_channels() {
+        let mut buf = [10u8, 20, 30, 255, 40, 50, 60, 128, 1, 2, 3, 200];
+        bgra_to_rgba_inplace(&mut buf);
+        assert_eq!(buf, [30, 20, 10, 255, 60, 50, 40, 128, 3, 2, 1, 200]);
     }
 
     #[test]
