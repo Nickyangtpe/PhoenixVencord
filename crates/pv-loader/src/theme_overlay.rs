@@ -1608,6 +1608,41 @@ fn apply_frosted_glass_surfaces(
     }
 }
 
+/// Prevents outer window/chrome surface tokens from becoming transparent or
+/// translucent when `window_root_detour` has not mounted a full-window dark
+/// backdrop behind them (e.g. on the Login / Account Switcher screen or when
+/// no backdrop is active), which otherwise exposes the raw light-gray/white
+/// Win32/DirectComposition window background.
+fn sanitize_unbacked_chrome_surfaces(palette: &mut BTreeMap<String, u32>, wroot_backed: bool) {
+    if wroot_backed {
+        return;
+    }
+    const OUTER_CHROME_TOKENS: &[&str] = &[
+        "app-frame-background",
+        "bg-base-tertiary",
+        "background-tertiary",
+        "tab-bar-background",
+        "header-background",
+        "navigator-header-tint",
+        "main-surface",
+        "layer-surface",
+        "content-background",
+        "background-base-lowest",
+        "background-base-lower",
+        "background-base-low",
+    ];
+    for tok in OUTER_CHROME_TOKENS {
+        if let Some(&rgba) = palette.get(*tok) {
+            let a = rgba & 0xff;
+            if a == 0 {
+                palette.remove(*tok);
+            } else if a < 0xff {
+                palette.insert((*tok).to_string(), (rgba & 0xffff_ff00) | 0xff);
+            }
+        }
+    }
+}
+
 fn build_theme_overlay(cfg: &Config, backdrop: Option<&BackdropConfig>) -> ThemeOverlay {
     let mut overlay = ThemeOverlay::default();
     if let Some(pid) = cfg.theme.nitro_preset {
@@ -1626,7 +1661,8 @@ fn build_theme_overlay(cfg: &Config, backdrop: Option<&BackdropConfig>) -> Theme
         overlay.base_theme = base_theme_code(bt);
     }
     let tint_cfg = extract_tint_surface_config(cfg);
-    let allow_translucent = backdrop.is_some();
+    let wroot_backed = crate::embedded::overlay_host::is_wroot_backdrop_active();
+    let allow_translucent = backdrop.is_some() && wroot_backed;
     // Precedence (lowest -> highest):
     // 1. Selected local `.theme.css` file
     // 2. Inline QuickCSS snippet
@@ -1654,8 +1690,10 @@ fn build_theme_overlay(cfg: &Config, backdrop: Option<&BackdropConfig>) -> Theme
         );
     }
     if let Some(b) = backdrop {
-        if b.glass_enabled {
+        if b.glass_enabled && wroot_backed {
             apply_frosted_glass_surfaces(b, tint_cfg.as_ref(), &mut overlay.palette);
+        } else if let Some(ref t) = tint_cfg {
+            apply_tint_surfaces(t, &mut overlay.palette);
         }
     } else if let Some(ref t) = tint_cfg {
         apply_tint_surfaces(t, &mut overlay.palette);
@@ -1676,6 +1714,7 @@ fn build_theme_overlay(cfg: &Config, backdrop: Option<&BackdropConfig>) -> Theme
             }
         }
     }
+    sanitize_unbacked_chrome_surfaces(&mut overlay.palette, wroot_backed);
     overlay
 }
 
@@ -2275,5 +2314,28 @@ mod tests {
         assert_eq!(&tbl.0[0x4c..0x50], &orig);
         assert!(!super::has_saved_theme_slots());
         THEME_TABLES.lock().unwrap().retain(|t| t.addr != addr);
+    }
+
+    #[test]
+    fn unbacked_chrome_tokens_never_stay_transparent() {
+        use super::sanitize_unbacked_chrome_surfaces;
+        use std::collections::BTreeMap;
+
+        let mut pal = BTreeMap::new();
+        pal.insert("app-frame-background".to_string(), 0x0000_0000);
+        pal.insert("header-background".to_string(), 0x1418_2200);
+        pal.insert("background-base-lowest".to_string(), 0x1215_1c80);
+        pal.insert("card-primary-bg".to_string(), 0x1e24_3080);
+
+        sanitize_unbacked_chrome_surfaces(&mut pal, false);
+        assert!(!pal.contains_key("app-frame-background"));
+        assert!(!pal.contains_key("header-background"));
+        assert_eq!(pal.get("background-base-lowest").copied(), Some(0x1215_1cff));
+        assert_eq!(pal.get("card-primary-bg").copied(), Some(0x1e24_3080));
+
+        let mut backed = BTreeMap::new();
+        backed.insert("app-frame-background".to_string(), 0x0000_0000);
+        sanitize_unbacked_chrome_surfaces(&mut backed, true);
+        assert_eq!(backed.get("app-frame-background").copied(), Some(0x0000_0000));
     }
 }

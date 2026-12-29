@@ -491,6 +491,13 @@ const WROOT_EXPECTED_PROLOGUE: [u8; 15] = [
 static WROOT_TRAMPOLINE: AtomicU64 = AtomicU64::new(0);
 static WROOT_INSTALLED: AtomicBool = AtomicBool::new(false);
 static WROOT_HITS: AtomicU64 = AtomicU64::new(0);
+static WROOT_BACKDROP_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Returns true once `window_root_detour` has mounted the full-window
+/// dark/backdrop `bg_wrap` behind Discord's main workspace.
+pub(crate) fn is_wroot_backdrop_active() -> bool {
+    WROOT_BACKDROP_ACTIVE.load(Ordering::Acquire)
+}
 
 unsafe extern "C" fn window_root_detour(
     sret: usize,
@@ -514,6 +521,7 @@ unsafe extern "C" fn window_root_detour(
         // Do NOT call `record_wroot_app_entity(base, app, entity_ptr)` here!
         let path_opt = crate::backdrop::cached_path();
         if path_opt.is_none() && crate::backdrop::active_config().is_none() {
+            WROOT_BACKDROP_ACTIVE.store(false, Ordering::Release);
             return;
         }
         if !is_writable(sret, std::mem::size_of::<AnySlot>()) || !holds_element(sret) {
@@ -597,6 +605,11 @@ unsafe extern "C" fn window_root_detour(
         }
         if ok_w {
             std::ptr::write_unaligned(sret as *mut AnySlot, wrapped);
+            if !WROOT_BACKDROP_ACTIVE.swap(true, Ordering::AcqRel) {
+                crate::theme_overlay::refresh_theme_overlay_from_host();
+                crate::theme_overlay::mark_theme_dirty();
+                let _ = crate::theme_overlay::apply_theme_now();
+            }
         }
     });
 
