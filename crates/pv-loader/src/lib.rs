@@ -251,10 +251,23 @@ extern "system" fn worker(_param: *mut c_void) -> u32 {
     let log_path = std::env::var_os("PV_LOG").map(PathBuf::from);
     let mut file: Option<File> = None;
     if let Some(path) = log_path {
+        let mut target_log = path.clone();
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
+            // Store each session's log in `<log_dir>/logs/pv-loader-<ts>-<pid>.log`
+            // and compress every older `.log` in that folder to `.zip`.
+            let logs_dir = parent.join("logs");
+            let _ = std::fs::create_dir_all(&logs_dir);
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let session_log = logs_dir.join(format!("pv-loader-{ts}-{}.log", std::process::id()));
+            rotate_and_compress_old_logs(&logs_dir, &session_log);
+            std::env::set_var("PV_SESSION_LOG", &session_log);
+            target_log = session_log;
         }
-        match OpenOptions::new().create(true).append(true).open(&path) {
+        match OpenOptions::new().create(true).append(true).open(&target_log) {
             Ok(f) => {
                 file = Some(f);
                 pv_log!(
@@ -262,7 +275,7 @@ extern "system" fn worker(_param: *mut c_void) -> u32 {
                     LogLevel::Info,
                     "pv-loader/worker",
                     "log file opened path={}",
-                    path.display()
+                    target_log.display()
                 );
             }
             Err(e) => {
@@ -271,7 +284,7 @@ extern "system" fn worker(_param: *mut c_void) -> u32 {
                     LogLevel::Error,
                     "pv-loader/worker",
                     "log file open failed path={} error={e}",
-                    path.display()
+                    target_log.display()
                 );
             }
         }
@@ -491,6 +504,56 @@ pub(crate) fn config_file_path() -> std::path::PathBuf {
             .join("config.toml");
     }
     std::path::PathBuf::from("config.toml")
+}
+
+fn rotate_and_compress_old_logs(logs_dir: &std::path::Path, active_file: &std::path::Path) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let active_name = active_file.file_name().map(|n| n.to_os_string());
+    let dir = logs_dir.to_path_buf();
+    let _ = std::thread::Builder::new()
+        .name("pv-log-rotate".to_string())
+        .spawn(move || {
+            let Ok(rd) = std::fs::read_dir(&dir) else {
+                return;
+            };
+            for ent in rd.flatten() {
+                let path = ent.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if ext != "log" {
+                    continue;
+                }
+                if active_name.as_deref() == path.file_name() {
+                    continue;
+                }
+                let zip_path = path.with_extension("zip");
+                if zip_path.exists() {
+                    continue;
+                }
+                let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                let Some(zip_name) = zip_path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                let ok = std::process::Command::new("tar.exe")
+                    .args(["-a", "-c", "-f", zip_name, file_name])
+                    .current_dir(&dir)
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if ok && zip_path.is_file() {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        });
 }
 
 /// Directory containing `config.toml`, `themes/`, and `quickCss.css`.

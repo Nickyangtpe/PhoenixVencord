@@ -94,9 +94,24 @@ fn recent_stderr_summary() -> String {
     format!(" stderr=[{}]", ordered.join(" | "))
 }
 
+fn is_critical_stderr_line(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.contains("panic")
+        || lower.contains("fatal")
+        || lower.contains("exception")
+        || lower.contains("crash")
+        || lower.contains("segfault")
+        || lower.contains("abort")
+        || lower.contains("error:")
+        || lower.contains(" error ")
+}
+
 fn append_crash_line(line: &str) {
     abi_log(line.to_string());
-    if let Some(path) = std::env::var_os("PV_LOG").map(PathBuf::from) {
+    if let Some(path) = std::env::var_os("PV_SESSION_LOG")
+        .or_else(|| std::env::var_os("PV_LOG"))
+        .map(PathBuf::from)
+    {
         if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
             let _ = writeln!(f, "{line}");
             let _ = f.flush();
@@ -576,7 +591,12 @@ fn install_stderr_capture() {
                         let line = pending[..pos].trim_end_matches('\r').trim();
                         if !line.is_empty() {
                             push_stderr_line(line);
-                            append_crash_line(&format!("[discord-stderr] {line}"));
+                            // Keep full stderr in the in-memory ring buffer only so Discord's
+                            // noisy INFO/WARN output never floods pv-loader.log. Only forward
+                            // actual fatal/error/panic lines to the log file.
+                            if is_critical_stderr_line(&line) {
+                                append_crash_line(&format!("[discord-stderr] {line}"));
+                            }
                         }
                         pending.drain(..=pos);
                     }
@@ -585,7 +605,9 @@ fn install_stderr_capture() {
                         pending.clear();
                         if !line.is_empty() {
                             push_stderr_line(&line);
-                            append_crash_line(&format!("[discord-stderr] {line}"));
+                            if is_critical_stderr_line(&line) {
+                                append_crash_line(&format!("[discord-stderr] {line}"));
+                            }
                         }
                     }
                 }
