@@ -157,12 +157,75 @@ pub fn import_media_to_library(library_dir: &Path, src_path: &Path) -> Result<Me
     Ok(item)
 }
 
+/// Extracts any `.zip` preset archives placed in `presets_dir` into
+/// `presets_dir/.unpacked/<zip_stem>/` (skipped if already unpacked) so users can
+/// store compressed preset packs without keeping large raw media files around.
+fn unpack_preset_zips(presets_dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(presets_dir) else {
+        return;
+    };
+    for ent in rd.flatten() {
+        let p = ent.path();
+        if !p.is_file() {
+            continue;
+        }
+        let is_zip = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+        if !is_zip {
+            continue;
+        }
+        let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let out_dir = presets_dir.join(".unpacked").join(stem);
+        if out_dir.is_dir() {
+            continue;
+        }
+        if std::fs::create_dir_all(&out_dir).is_err() {
+            continue;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let ok = std::process::Command::new("tar.exe")
+                .args(["-xf"])
+                .arg(&p)
+                .arg("-C")
+                .arg(&out_dir)
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .is_ok_and(|s| s.success());
+            if !ok {
+                let _ = std::fs::remove_dir_all(&out_dir);
+            }
+        }
+    }
+}
+
+fn collect_preset_files_into(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for ent in rd.flatten() {
+        let p = ent.path();
+        if p.is_dir() {
+            collect_preset_files_into(&p, out);
+        } else if p.is_file() && is_supported_media_path(&p) {
+            out.push(p);
+        }
+    }
+}
+
 /// Lists all available media items in the library: user-imported items from `manifest.json`
-/// plus any default preset files placed in `library_dir/presets/`.
+/// plus any default preset files (or `.zip` preset packs) placed in `library_dir/presets/`.
 pub fn list_media_library(library_dir: &Path) -> Vec<MediaItem> {
     let Ok((_items_dir, presets_dir)) = ensure_dirs(library_dir) else {
         return Vec::new();
     };
+    unpack_preset_zips(&presets_dir);
     let manifest = load_manifest(library_dir);
     let mut out = Vec::new();
 
@@ -172,43 +235,42 @@ pub fn list_media_library(library_dir: &Path) -> Vec<MediaItem> {
         }
     }
 
-    // Scan `presets/` for user-dropped default media files.
-    if let Ok(rd) = std::fs::read_dir(&presets_dir) {
-        let mut preset_files: Vec<PathBuf> = rd
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_file() && is_supported_media_path(p))
-            .collect();
-        preset_files.sort();
-        for (idx, p) in preset_files.into_iter().enumerate() {
-            let file_name = p
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("preset")
-                .to_string();
-            let ext = p
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let display_name = p
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or(&file_name)
-                .to_string();
-            let hash = std::fs::read(&p)
-                .map(|b| hash_bytes_128(&b))
-                .unwrap_or_else(|_| format!("preset_{idx:04}"));
-            out.push(MediaItem {
-                id: format!("preset_{idx:03}"),
-                hash,
-                file_name: file_name.clone(),
-                display_name,
-                is_video: is_video_ext(&ext),
-                is_preset: true,
-                rel_path: format!("presets/{file_name}"),
-            });
-        }
+    // Scan `presets/` (including unpacked `.zip` packs) for default media files.
+    let mut preset_files: Vec<PathBuf> = Vec::new();
+    collect_preset_files_into(&presets_dir, &mut preset_files);
+    preset_files.sort();
+    for (idx, p) in preset_files.into_iter().enumerate() {
+        let file_name = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("preset")
+            .to_string();
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let display_name = p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&file_name)
+            .to_string();
+        let rel_path = p
+            .strip_prefix(library_dir)
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| format!("presets/{file_name}"));
+        let hash = std::fs::read(&p)
+            .map(|b| hash_bytes_128(&b))
+            .unwrap_or_else(|_| format!("preset_{idx:04}"));
+        out.push(MediaItem {
+            id: format!("preset_{idx:03}"),
+            hash,
+            file_name,
+            display_name,
+            is_video: is_video_ext(&ext),
+            is_preset: true,
+            rel_path,
+        });
     }
 
     out

@@ -894,7 +894,7 @@ unsafe extern "system" fn search_wnd_proc(
     }
     if matches!(
         msg,
-        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_MOUSEWHEEL | WM_KEYDOWN | WM_CHAR
+        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | 0x0205 /* WM_RBUTTONUP */ | WM_MOUSEWHEEL | WM_KEYDOWN | WM_CHAR
     ) || (msg == WM_MOUSEMOVE && (wparam & 0x0001) != 0)
     {
         LAST_USER_INPUT_MS.store(now_ms(), Ordering::Release);
@@ -1291,9 +1291,10 @@ pub(super) fn post_ui_redraw_from_worker() {
     let last_done_ms = LAST_DRAW_DONE_MS.load(Ordering::Acquire);
     let last_dur_ms = LAST_FORCE_RENDER_DURATION_MS.load(Ordering::Acquire);
     let last_input_ms = LAST_USER_INPUT_MS.load(Ordering::Acquire);
-    // Give active user input (clicks, wheel scrolling, typing) immediate UI-thread
-    // priority so background video frames never compete with interaction.
-    if now.saturating_sub(last_input_ms) < 40 {
+    // Give active user input (clicks, popout opens, wheel scrolling, typing) a clean
+    // 180ms UI-thread window so `0x82B7` force-renders never interrupt GPUI hitboxes
+    // or popout/VC menu state between mouse-down, mouse-up, and popout mount.
+    if now.saturating_sub(last_input_ms) < 180 {
         return;
     }
     // Adaptive UI budget: pace `0x82B7` redraws (~30 Hz max, or slower if a
