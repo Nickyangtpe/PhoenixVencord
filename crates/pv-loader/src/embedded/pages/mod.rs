@@ -569,7 +569,7 @@ impl StudioDraft {
         self.video_mirror = mirror;
         self.video_grayscale = gray;
         self.video_vignette_pct = vig;
-        self.edited_mask = STUDIO_ALL_BITS;
+        self.edited_mask = STUDIO_ALL_BITS & !STUDIO_BIT_BG_CLEAR;
     }
 
     pub fn mark_edited(&mut self, idx: usize) {

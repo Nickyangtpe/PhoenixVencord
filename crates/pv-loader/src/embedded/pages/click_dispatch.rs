@@ -1068,6 +1068,7 @@ pub(super) fn handle_click(key: u64) {
             crate::embedded::pages::win32_input::handle_track_click_from_cursor(k);
         }
         KEY_THEME_NITRO_CLEAR => {
+            studio_close_on_external_css();
             if let Ok(mut host) = host_state().lock() {
                 host.config.theme.nitro_preset = None;
                 host.config.theme.nitro_custom = None;
@@ -1128,6 +1129,7 @@ pub(super) fn handle_click(key: u64) {
             notify_redraw();
         }
         k if (KEY_THEME_NITRO_PRESET_BASE..KEY_THEME_NITRO_PRESET_BASE + 24).contains(&k) => {
+            studio_close_on_external_css();
             let pid = (k - KEY_THEME_NITRO_PRESET_BASE) as u32;
             let (disabled, clear_bg) = if let Ok(mut host) = host_state().lock() {
                 let res = clear_conflicting_theme_modes(
@@ -1260,6 +1262,7 @@ pub(super) fn handle_click(key: u64) {
             notify_redraw();
         }
         KEY_THEME_NITRO_CUSTOM_APPLY => {
+            studio_close_on_external_css();
             let nc = NITRO_CUSTOM_DRAFT
                 .lock()
                 .map(|g| {
@@ -1912,6 +1915,7 @@ pub(super) fn handle_click(key: u64) {
             notify_redraw();
         }
         k if (KEY_THEME_PRESET_BASE..KEY_THEME_PRESET_BASE + 5).contains(&k) => {
+            studio_close_on_external_css();
             let idx = (k - KEY_THEME_PRESET_BASE) as usize;
             let preset = match idx {
                 1 => Some("dark".to_string()),
@@ -2687,6 +2691,10 @@ fn theme_mode_label(mode: ThemeOverrideMode) -> &'static str {
 }
 
 fn is_studio_css_file(path: &str) -> bool {
+    let lower = path.replace('\\', "/").to_ascii_lowercase();
+    if lower.contains("/studio-projects/") {
+        return true;
+    }
     std::path::Path::new(path)
         .file_name()
         .and_then(|n| n.to_str())
