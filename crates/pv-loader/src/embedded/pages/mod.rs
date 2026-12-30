@@ -1497,7 +1497,9 @@ pub(super) fn schedule_studio_live_apply() {
     STUDIO_LIVE_APPLY_DUE_MS.store(now_epoch_ms().saturating_add(75), Ordering::Release);
     if !STUDIO_APPLY_TIMER_PENDING.swap(true, Ordering::AcqRel) {
         std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_millis(85));
+            // Sleep >180ms so `post_ui_redraw_from_worker()` does not suppress
+            // this wakeup under its active-input quiet window.
+            std::thread::sleep(std::time::Duration::from_millis(210));
             STUDIO_APPLY_TIMER_PENDING.store(false, Ordering::Release);
             // NEVER call `gpui::notify_redraw()` from a background thread: GPUI `App`
             // is not thread-safe and `RefCell` borrow collisions panic with 0x65.

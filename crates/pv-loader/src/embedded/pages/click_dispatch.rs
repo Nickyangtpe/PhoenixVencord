@@ -660,7 +660,7 @@ pub(super) fn handle_click(key: u64) {
             if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
                 d.apply_preset(idx);
             }
-            schedule_studio_live_apply();
+            flush_studio_live_apply_now();
             notify_redraw();
         }
         KEY_SECTION_NITRO_TOGGLE => {
@@ -722,7 +722,7 @@ pub(super) fn handle_click(key: u64) {
                 }
                 d.clear_edited(idx);
             }
-            schedule_studio_live_apply();
+            flush_studio_live_apply_now();
             notify_redraw();
         }
         KEY_STUDIO_OBJ_SELECT_GLOBAL => {
@@ -2726,6 +2726,32 @@ fn install_media_item_to_workspace(item: &pv_core::media_library::MediaItem) {
             }
             if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
                 d.edited_mask &= !STUDIO_BIT_BG_CLEAR;
+                // When applying a video/image onto the official Discord theme, automatically
+                // switch unedited surface opacities to translucent glass so the media shows through.
+                if studio_project_source() == Some(StudioProjectSource::Original) {
+                    let defaults: &[(usize, u8)] = &[
+                        (3, 20),  // serverlist
+                        (4, 25),  // left sidebar
+                        (5, 15),  // middle workspace
+                        (6, 0),   // right pane
+                        (7, 75),  // modals/popouts
+                        (10, 0),  // messages
+                        (11, 35), // composer
+                        (12, 25), // user panel
+                        (13, 18), // borders
+                        (16, 25), // cards
+                        (17, 0),  // header
+                        (18, 10), // hover
+                    ];
+                    for &(idx, val) in defaults {
+                        if d.edited_mask & (1u32 << idx) == 0 {
+                            if let Some(slot) = d.field_mut(idx) {
+                                *slot = val;
+                            }
+                            d.mark_edited(idx);
+                        }
+                    }
+                }
             }
             // Persist original display_name in workspace manifest.json
             let manifest_path = ws.join("manifest.json");

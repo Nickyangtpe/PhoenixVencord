@@ -1226,6 +1226,58 @@ unsafe fn segmented_subtab(
     b.div_box(Some(false), Some(&st), Some((key, elem_id)), vec![txt])
 }
 
+#[derive(Clone, Copy)]
+struct SliderAnimState {
+    cur: f32,
+    target: f32,
+    last_ms: u64,
+    dragging: bool,
+}
+
+static SLIDER_ANIM_MAP: Mutex<Option<std::collections::HashMap<u64, SliderAnimState>>> =
+    Mutex::new(None);
+
+fn slider_anim_step(track_key: u64, target: f32, is_dragging: bool) -> f32 {
+    let tgt = target.clamp(0.0, 1.0);
+    let now = now_ms();
+    let Ok(mut guard) = SLIDER_ANIM_MAP.lock() else {
+        return tgt;
+    };
+    let map = guard.get_or_insert_with(std::collections::HashMap::new);
+    let st = map.entry(track_key).or_insert(SliderAnimState {
+        cur: tgt,
+        target: tgt,
+        last_ms: now,
+        dragging: is_dragging,
+    });
+    if is_dragging {
+        // Keep the knob locked smoothly to the pointer during active drags.
+        st.cur = tgt;
+        st.target = tgt;
+        st.last_ms = now;
+        st.dragging = true;
+        return tgt;
+    }
+    st.dragging = false;
+    let dt = now.saturating_sub(st.last_ms).clamp(1, 50) as f32;
+    st.last_ms = now;
+    st.target = tgt;
+    let diff = tgt - st.cur;
+    if diff.abs() <= 0.002 {
+        st.cur = tgt;
+        return tgt;
+    }
+    // Exponential ease-out (~110ms settle) for crisp, fluid knob motion.
+    let alpha = (1.0 - (-dt / 42.0).exp()).clamp(0.08, 0.85);
+    st.cur += diff * alpha;
+    if (tgt - st.cur).abs() <= 0.002 {
+        st.cur = tgt;
+        return tgt;
+    }
+    request_anim_frame();
+    st.cur
+}
+
 unsafe fn studio_slider_track(
     b: &Builders,
     p: ThemePalette,
@@ -1234,7 +1286,8 @@ unsafe fn studio_slider_track(
     track_key: u64,
     elem_id: &'static str,
 ) -> AnySlot {
-    let f = frac.clamp(0.0, 1.0);
+    let is_dragging = super::win32_input::active_slider_track_key() == Some(track_key);
+    let f = slider_anim_step(track_key, frac, is_dragging);
     let mut track_st = Style::row();
     track_st.align = Some(ALIGN_CENTER);
     track_st.grow = Some(1.0);
@@ -1243,30 +1296,36 @@ unsafe fn studio_slider_track(
     track_st.min_width = Some(Length::Px(80.0));
     track_st.pointer = true;
 
+    let bar_h = if is_dragging { 8.0 } else { 6.0 };
+    let bar_r = bar_h * 0.5;
     let mut left_st = Style::default();
     left_st.width = Some(Length::Px(0.0));
     left_st.grow = Some(f.max(0.001));
     left_st.shrink = Some(1.0);
-    left_st.height = Some(Length::Px(6.0));
-    left_st.corners = Some([3.0, 0.0, 0.0, 3.0]);
-    left_st.background = Some(if active { p.bg_accent } else { p.text_muted });
+    left_st.height = Some(Length::Px(bar_h));
+    left_st.corners = Some([bar_r, 0.0, 0.0, bar_r]);
+    left_st.background = Some(if active || is_dragging { p.bg_accent } else { p.text_muted });
 
+    let knob_sz = if is_dragging { 18.0 } else { 14.0 };
     let mut knob_st = Style::default();
-    knob_st.width = Some(Length::Px(14.0));
-    knob_st.height = Some(Length::Px(14.0));
-    knob_st.min_width = Some(Length::Px(14.0));
-    knob_st.min_height = Some(Length::Px(14.0));
+    knob_st.width = Some(Length::Px(knob_sz));
+    knob_st.height = Some(Length::Px(knob_sz));
+    knob_st.min_width = Some(Length::Px(knob_sz));
+    knob_st.min_height = Some(Length::Px(knob_sz));
     knob_st.shrink = Some(0.0);
-    knob_st.radius = Some(7.0);
+    knob_st.radius = Some(knob_sz * 0.5);
     knob_st.background = Some(p.text_primary);
-    knob_st.border = Some((2.0, if active { p.bg_accent } else { p.text_muted }));
+    knob_st.border = Some((
+        if is_dragging { 3.0 } else { 2.0 },
+        if active || is_dragging { p.bg_accent } else { p.text_muted },
+    ));
 
     let mut right_st = Style::default();
     right_st.width = Some(Length::Px(0.0));
     right_st.grow = Some((1.0 - f).max(0.001));
     right_st.shrink = Some(1.0);
-    right_st.height = Some(Length::Px(6.0));
-    right_st.corners = Some([0.0, 3.0, 3.0, 0.0]);
+    right_st.height = Some(Length::Px(bar_h));
+    right_st.corners = Some([0.0, bar_r, bar_r, 0.0]);
     right_st.background = Some(p.bg_input);
     right_st.border = Some((0.5, p.border_subtle));
 
@@ -1376,10 +1435,18 @@ unsafe fn studio_stepper_row(
         "pv_studio_track",
     );
 
+    let is_dragging = super::win32_input::active_slider_track_key()
+        == Some(KEY_THEME_STUDIO_TRACK_BASE + idx as u64);
     let mut val_st = Style::row();
     val_st.justify = Some(JUSTIFY_CENTER);
-    val_st.width = Some(Length::Px(44.0));
-    val_st.min_width = Some(Length::Px(44.0));
+    val_st.align = Some(ALIGN_CENTER);
+    val_st.width = Some(Length::Px(46.0));
+    val_st.min_width = Some(Length::Px(46.0));
+    val_st.height = Some(Length::Px(22.0));
+    val_st.radius = Some(6.0);
+    if is_dragging {
+        val_st.background = Some(p.bg_accent);
+    }
     let val_box = b.div_box(
         Some(false),
         Some(&val_st),
@@ -1388,7 +1455,7 @@ unsafe fn studio_stepper_row(
             b,
             SharedString::from_owned(format!("{value}{unit}")),
             12.0,
-            p.text_primary,
+            if is_dragging { p.text_on_accent } else { p.text_primary },
             Some(WEIGHT_SEMIBOLD),
         )],
     );
@@ -3508,25 +3575,27 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
         body.push(soft_divider(b, p));
         if is_global {
             let rows = vec![
+                // 1) 背景圖片與染色
                 srow(0, draft.blur_px, "px"),
                 srow(8, draft.bg_brightness_pct, "%"),
                 srow(9, draft.tint_alpha_pct, "%"),
+                // 2) 視窗外框
                 srow(1, draft.padding_px, "px"),
                 srow(2, draft.roundness_px, "px"),
                 srow(13, draft.border_alpha_pct, "%"),
+                // 3) 各區域背景濃度
                 srow(3, draft.serverlist_pct, "%"),
                 srow(4, draft.left_pct, "%"),
                 srow(5, draft.middle_pct, "%"),
                 srow(6, draft.right_pct, "%"),
-                srow(7, draft.overlay_pct, "%"),
-                srow(16, draft.card_alpha_pct, "%"),
                 srow(17, draft.header_alpha_pct, "%"),
-                srow(18, draft.hover_alpha_pct, "%"),
-                srow(10, draft.msg_alpha_pct, "%"),
-                srow(11, draft.composer_alpha_pct, "%"),
                 srow(12, draft.user_panel_pct, "%"),
-                srow(14, draft.msg_spacing_px, "px"),
-                srow(15, draft.avatar_round_pct, "%"),
+                srow(7, draft.overlay_pct, "%"),
+                // 4) 元件與互動
+                srow(16, draft.card_alpha_pct, "%"),
+                srow(11, draft.composer_alpha_pct, "%"),
+                srow(10, draft.msg_alpha_pct, "%"),
+                srow(18, draft.hover_alpha_pct, "%"),
             ];
             let studio_sliders_open = SECTION_STUDIO_SLIDERS_OPEN.load(Ordering::Acquire);
             let sliders_t = section_anim_step(&STUDIO_SLIDERS_ANIM, studio_sliders_open);
@@ -3697,10 +3766,17 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
                     Some(v) => SharedString::from_owned(format!("{v}%")),
                     None => SharedString::of(crate::embedded::i18n::tr_studio_obj_auto()),
                 };
+                let is_dragging = super::win32_input::active_slider_track_key() == Some(track_key);
                 let mut val_st = Style::row();
                 val_st.justify = Some(JUSTIFY_CENTER);
-                val_st.width = Some(Length::Px(44.0));
-                val_st.min_width = Some(Length::Px(44.0));
+                val_st.align = Some(ALIGN_CENTER);
+                val_st.width = Some(Length::Px(46.0));
+                val_st.min_width = Some(Length::Px(46.0));
+                val_st.height = Some(Length::Px(22.0));
+                val_st.radius = Some(6.0);
+                if is_dragging {
+                    val_st.background = Some(p.bg_accent);
+                }
                 let val_box = b.div_box(
                     Some(false),
                     Some(&val_st),
@@ -3709,7 +3785,7 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
                         b,
                         val_txt,
                         12.0,
-                        p.text_primary,
+                        if is_dragging { p.text_on_accent } else { p.text_primary },
                         Some(WEIGHT_SEMIBOLD),
                     )],
                 );

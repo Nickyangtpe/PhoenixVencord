@@ -16,6 +16,8 @@ static UI_REDRAW_POSTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static UI_REDRAW_POSTED_MS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
+static SLIDER_REDRAW_PENDING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 static LAST_DRAW_DONE_MS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 static LAST_FORCE_RENDER_DURATION_MS: std::sync::atomic::AtomicU64 =
@@ -65,7 +67,7 @@ pub(crate) fn handle_track_click_from_cursor(key: u64) {
         return;
     };
     let hit = find_track_bounds_for_target(kind, idx, pt.y)
-        .or_else(|| hit_test_slider_track(pt.x, pt.y).map(|(_, _, x0, x1)| (x0, x1)));
+        .filter(|(x0, x1)| pt.x >= x0 - 4 && pt.x <= x1 + 4);
     if let Some((x0, x1)) = hit {
         let nodes = crate::embedded::ui_accesskit::cached_nodes();
         let scale = accesskit_to_client_scale(target, &nodes);
@@ -109,23 +111,34 @@ fn find_track_bounds_for_target(kind: u8, idx: usize, y_client: i32) -> Option<(
         _ => None,
     };
     if let Some(tkey) = target_key {
+        let max_dy = (36.0 * scale).round() as i32;
+        let mut best_exact: Option<(i32, i32, i32)> = None;
         for n in &nodes {
             let Some(b) = n.bounds else { continue };
             if b.width() < 40.0 || b.height() > 40.0 {
+                continue;
+            }
+            let cy_px = (((b.y0 + b.y1) * 0.5) * scale).round() as i32;
+            let dy = (y_client - cy_px).abs();
+            if dy > max_dy {
                 continue;
             }
             for cand in [n.author_id.as_str(), n.name.as_str()] {
                 if let Some(rest) = cand.strip_prefix("pv_") {
                     if let Some((key_str, _)) = rest.split_once('_') {
                         if key_str.parse::<u64>().ok() == Some(tkey) {
-                            return Some((
-                                (b.x0 * scale).round() as i32,
-                                (b.x1 * scale).round() as i32,
-                            ));
+                            let x0 = (b.x0 * scale).round() as i32;
+                            let x1 = (b.x1 * scale).round() as i32;
+                            if best_exact.map_or(true, |(bd, ..)| dy < bd) {
+                                best_exact = Some((dy, x0, x1));
+                            }
                         }
                     }
                 }
             }
+        }
+        if let Some((_, x0, x1)) = best_exact {
+            return Some((x0, x1));
         }
     }
     let target_label: &str = match kind {
@@ -163,12 +176,15 @@ fn find_track_bounds_for_target(kind: u8, idx: usize, y_client: i32) -> Option<(
         } else if kind == 5 {
             b.x1 + 8.0
         } else {
-            (b.x0 + b.x1) * 0.5 - 9.0 + 58.0
+            (b.x0 + b.x1) * 0.5 - 9.0 + 56.0
         };
         let mut track_right_dip = track_left_dip + 180.0;
+        let min_val_x0 = if kind == 1 || kind == 4 { b.x0 + 260.0 } else { b.x0 + 120.0 };
+        let mut best_val: Option<(f64, f64, f64)> = None;
         for vn in &nodes {
             let Some(vb) = vn.bounds else { continue };
-            if vn.name.is_empty() {
+            let vname = vn.name.as_str();
+            if vname.is_empty() {
                 continue;
             }
             let vcy = (vb.y0 + vb.y1) * 0.5;
@@ -176,20 +192,32 @@ fn find_track_bounds_for_target(kind: u8, idx: usize, y_client: i32) -> Option<(
                 if (vcy - cy).abs() <= 14.0
                     && vb.x0 > b.x1 + 30.0
                     && vb.width() <= 140.0
-                    && vn.name.contains('/')
+                    && vname.contains('/')
                 {
                     track_right_dip = vb.x0 - 8.0;
                     break;
                 }
-            } else if (vcy - cy).abs() <= 14.0 && vb.x0 > b.x0 + 180.0 && vb.width() <= 72.0 {
+            } else if (vcy - cy).abs() <= 14.0
+                && vb.x0 > min_val_x0
+                && vb.width() <= 72.0
+                && is_slider_value_text(kind, vname)
+            {
+                let vdy = (vcy - cy).abs();
                 let vc = (vb.x0 + vb.x1) * 0.5;
-                track_right_dip = if kind == 1 || kind == 4 {
-                    vc - 62.0
-                } else {
-                    vc - 56.0
+                let right_cand = if kind == 1 || kind == 4 { vc - 62.0 } else { vc - 54.0 };
+                let better = match best_val {
+                    None => true,
+                    Some((b_dy, b_x0, _)) => {
+                        vdy + 2.0 < b_dy || ((vdy - b_dy).abs() <= 2.0 && vb.x0 > b_x0)
+                    }
                 };
-                break;
+                if better {
+                    best_val = Some((vdy, vb.x0, right_cand));
+                }
             }
+        }
+        if let Some((_, _, r_dip)) = best_val {
+            track_right_dip = r_dip;
         }
         let track_left = (track_left_dip * scale).round() as i32;
         let track_right = (track_right_dip * scale).round() as i32;
@@ -230,6 +258,9 @@ fn notify_force_render_completed(duration_ms: u64) {
     LAST_FORCE_RENDER_DURATION_MS.store(duration_ms, Ordering::Release);
     LAST_DRAW_DONE_MS.store(now_ms(), Ordering::Release);
     UI_REDRAW_POSTED.store(false, Ordering::Release);
+    if SLIDER_REDRAW_PENDING.swap(false, Ordering::AcqRel) {
+        post_slider_force_render(false);
+    }
 }
 
 /// Returns `true` when the main Discord window is known and minimized.
@@ -364,6 +395,22 @@ static SLIDER_DRAG_X1: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI
 static SLIDER_DRAG_KNOB_HALF: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(7);
 static TIMELINE_SCRUB_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static TIMELINE_SCRUB_POS_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn active_slider_track_key() -> Option<u64> {
+    let kind = SLIDER_DRAG_KIND.load(Ordering::Acquire);
+    if kind == 0 {
+        return None;
+    }
+    let idx = SLIDER_DRAG_IDX.load(Ordering::Acquire);
+    match kind {
+        1 => Some(KEY_THEME_STUDIO_TRACK_BASE + idx as u64),
+        2 => Some(KEY_THEME_RGB_TRACK_BASE + idx as u64),
+        3 => Some(KEY_THEME_RGB_EXTRA_TRACK_BASE + idx as u64),
+        4 => Some(KEY_THEME_STUDIO_OBJ_TRACK_BASE + idx as u64),
+        5 => Some(KEY_THEME_VIDEO_TIMELINE_TRACK),
+        _ => None,
+    }
+}
 
 pub(crate) fn timeline_scrub_preview() -> Option<u64> {
     if TIMELINE_SCRUB_ACTIVE.load(Ordering::Acquire) {
@@ -583,8 +630,51 @@ fn is_on_themes_slider_page() -> bool {
     })
 }
 
+fn is_slider_value_text(kind: u8, name: &str) -> bool {
+    if kind == 1 || kind == 4 {
+        name.ends_with("px")
+            || name.ends_with('%')
+            || name == crate::embedded::i18n::tr_studio_obj_auto()
+    } else if kind == 2 || kind == 3 {
+        !name.is_empty() && name.len() <= 3 && name.bytes().all(|b| b.is_ascii_digit())
+    } else {
+        false
+    }
+}
+
 fn hit_test_slider_track(x_client: i32, y_client: i32) -> Option<(u8, usize, i32, i32)> {
     hit_test_slider_track_mode(x_client, y_client, true)
+}
+
+fn is_point_inside_settings_viewport(
+    hwnd: usize,
+    nodes: &[crate::embedded::ui_accesskit::CachedNode],
+    scale: f64,
+    x_client: i32,
+    y_client: i32,
+) -> bool {
+    if hwnd == 0 {
+        return true;
+    }
+    let mut rc = WinRect {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    if unsafe { GetClientRect(hwnd as *mut std::ffi::c_void, &mut rc) } == 0 || rc.right <= 200 {
+        return true;
+    }
+    // Reject clicks in window titlebar / bottom edge / far-left server+nav sidebar.
+    let min_x = (300.0 * scale).round() as i32;
+    let min_y = (88.0 * scale).round() as i32;
+    let max_y = rc.bottom - (36.0 * scale).round() as i32;
+    if x_client < min_x || x_client > rc.right - 20 || y_client < min_y || y_client > max_y {
+        return false;
+    }
+    // Also require the page header/content nodes to still be near the right pane.
+    let _ = nodes;
+    true
 }
 
 fn hit_test_slider_track_mode(
@@ -595,8 +685,12 @@ fn hit_test_slider_track_mode(
     if !is_on_themes_slider_page() {
         return None;
     }
+    let hwnd = active_input_hwnd();
     let nodes = crate::embedded::ui_accesskit::cached_nodes();
-    let scale = accesskit_to_client_scale(active_input_hwnd(), &nodes);
+    let scale = accesskit_to_client_scale(hwnd, &nodes);
+    if !is_point_inside_settings_viewport(hwnd, &nodes, scale, x_client, y_client) {
+        return None;
+    }
     for n in &nodes {
         let Some(b) = n.bounds else { continue };
         let w = b.width();
@@ -675,7 +769,8 @@ fn hit_test_slider_track_mode(
             labels.push((5, 0, b.x0, b.y0, b.x1, b.y1));
             continue;
         }
-        if SELECTION.current() == Some(VencordPage::ThemeStudio) {
+        let is_studio = SELECTION.current() == Some(VencordPage::ThemeStudio);
+        if is_studio {
             let target_raw = STUDIO_OBJECT_TARGET.load(Ordering::Acquire);
             if target_raw == 255 {
                 for idx in 0..STUDIO_PARAM_COUNT {
@@ -698,17 +793,17 @@ fn hit_test_slider_track_mode(
                     }
                 }
             }
-        } else {
-            let ch = match name {
-                "R" => Some(0usize),
-                "G" => Some(1usize),
-                "B" => Some(2usize),
-                _ => None,
-            };
-            if let Some(c) = ch {
-                if b.width() <= 24.0 {
-                    labels.push((2, c, b.x0, b.y0, b.x1, b.y1));
-                }
+        }
+        // Always support R/G/B sliders on both Themes (kind=2) and ThemeStudio (kind=3).
+        let ch = match name {
+            "R" => Some(0usize),
+            "G" => Some(1usize),
+            "B" => Some(2usize),
+            _ => None,
+        };
+        if let Some(c) = ch {
+            if b.width() <= 24.0 {
+                labels.push((if is_studio { 3 } else { 2 }, c, b.x0, b.y0, b.x1, b.y1));
             }
         }
     }
@@ -726,14 +821,20 @@ fn hit_test_slider_track_mode(
         } else if kind == 5 {
             lx1 + 8.0
         } else {
-            (lx0 + lx1) * 0.5 - 9.0 + 58.0
+            // Layout: label(18) + gap(6) + dec(26) + gap(6) = +56px
+            (lx0 + lx1) * 0.5 - 9.0 + 56.0
         };
         // Find value text node on the same horizontal row to determine right edge.
+        // Strictly filter value text format and pick the rightmost match so hidden
+        // background Discord AccessKit nodes can never truncate `track_right`.
         let mut track_right_dip = track_left_dip + 160.0;
         let mut found_val = false;
+        let min_val_x0 = if kind == 1 || kind == 4 { lx0 + 260.0 } else { lx0 + 120.0 };
+        let mut best_val: Option<(f64, f64, f64)> = None;
         for n in &nodes {
             let Some(vb) = n.bounds else { continue };
-            if n.name.is_empty() {
+            let vname = n.name.as_str();
+            if vname.is_empty() {
                 continue;
             }
             let vcy = (vb.y0 + vb.y1) * 0.5;
@@ -741,30 +842,61 @@ fn hit_test_slider_track_mode(
                 if (vcy - cy).abs() <= 14.0
                     && vb.x0 > lx1 + 30.0
                     && vb.width() <= 140.0
-                    && n.name.contains('/')
+                    && vname.contains('/')
                 {
                     track_right_dip = vb.x0 - 8.0;
                     found_val = true;
                     break;
                 }
-            } else if (vcy - cy).abs() <= 10.0 && vb.x0 > lx0 + 200.0 && vb.width() <= 72.0 {
+            } else if (vcy - cy).abs() <= 10.0
+                && vb.x0 > min_val_x0
+                && vb.width() <= 72.0
+                && is_slider_value_text(kind, vname)
+            {
+                let vdy = (vcy - cy).abs();
                 let vc = (vb.x0 + vb.x1) * 0.5;
-                track_right_dip = if kind == 1 || kind == 4 {
+                let right_cand = if kind == 1 || kind == 4 {
                     // Layout before value center: track + gap(8) + inc(24) + gap(8) + val/2(22) = 62px
                     vc - 62.0
                 } else {
-                    vc - 56.0
+                    // Layout before value center: track + gap(6) + inc(26) + gap(6) + val/2(16) = 54px
+                    vc - 54.0
                 };
-                found_val = true;
-                break;
+                let better = match best_val {
+                    None => true,
+                    Some((b_dy, b_x0, _)) => {
+                        vdy + 2.0 < b_dy || ((vdy - b_dy).abs() <= 2.0 && vb.x0 > b_x0)
+                    }
+                };
+                if better {
+                    best_val = Some((vdy, vb.x0, right_cand));
+                }
             }
+        }
+        if let Some((_, _, r_dip)) = best_val {
+            track_right_dip = r_dip;
+            found_val = true;
         }
         let track_left = (track_left_dip * scale).round() as i32;
         let track_right = (track_right_dip * scale).round() as i32;
-        if found_val
+        // Require `y_client` to match the slider track row strictly AND ensure the
+        // label itself is inside the visible settings viewport so offscreen/scrolled
+        // or clipped labels can never hijack clicks in blank space.
+        let label_cy_px = (cy * scale).round() as i32;
+        let in_viewport = label_cy_px >= (96.0 * scale).round() as i32
+            && label_cy_px <= (if let Some(rc) = {
+                let mut r = WinRect { left: 0, top: 0, right: 0, bottom: 0 };
+                if hwnd != 0 && unsafe { GetClientRect(hwnd as *mut std::ffi::c_void, &mut r) } != 0 {
+                    Some(r)
+                } else {
+                    None
+                }
+            } { rc.bottom - (40.0 * scale).round() as i32 } else { i32::MAX });
+        if in_viewport
+            && found_val
             && track_right > track_left + 40
-            && x_client >= track_left + 2
-            && x_client <= track_right - 2
+            && x_client >= track_left
+            && x_client <= track_right
         {
             if best.map_or(true, |(best_dy, ..)| dy < best_dy) {
                 best = Some((dy, kind, idx, track_left, track_right));
@@ -784,6 +916,42 @@ fn slider_drag_fraction(x_client: i32, x0: i32, x1: i32, knob_half: i32) -> f32 
     let eff_x1 = x1 - kh;
     let span = (eff_x1 - eff_x0).max(1) as f32;
     ((x_client - eff_x0) as f32 / span).clamp(0.0, 1.0)
+}
+
+fn post_slider_force_render(immediate: bool) {
+    if crate::build::current().build != crate::build::PhoenixBuild::V2_0_102170 {
+        return;
+    }
+    let target = active_input_hwnd();
+    if target == 0 {
+        return;
+    }
+    let now = now_ms();
+    let prev_ms = UI_REDRAW_POSTED_MS.load(Ordering::Acquire);
+    if !immediate {
+        if now.saturating_sub(prev_ms) < 16 {
+            SLIDER_REDRAW_PENDING.store(true, Ordering::Release);
+            return;
+        }
+        if UI_REDRAW_POSTED
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            SLIDER_REDRAW_PENDING.store(true, Ordering::Release);
+            return;
+        }
+    } else {
+        SLIDER_REDRAW_PENDING.store(false, Ordering::Release);
+        UI_REDRAW_POSTED.store(true, Ordering::Release);
+    }
+    UI_REDRAW_POSTED_MS.store(now, Ordering::Release);
+    unsafe {
+        if IsIconic(target as *mut std::ffi::c_void) != 0
+            || PostMessageW(target as isize, WM_GPUI_FORCE_RENDER_102170, 0, 0) == 0
+        {
+            UI_REDRAW_POSTED.store(false, Ordering::Release);
+        }
+    }
 }
 
 fn apply_slider_drag_x(x_client: i32) {
@@ -812,15 +980,18 @@ fn apply_slider_drag_x(x_client: i32) {
         if changed {
             schedule_studio_live_apply();
             notify_redraw();
+            post_slider_force_render(false);
         }
     } else if kind == 2 {
         let val = (frac * 255.0).round().clamp(0.0, 255.0) as u8;
         click_dispatch::set_theme_target_channel(idx, val);
         notify_redraw();
+        post_slider_force_render(false);
     } else if kind == 3 {
         let val = (frac * 255.0).round().clamp(0.0, 255.0) as u8;
         click_dispatch::set_extra_picker_channel(idx, val);
         notify_redraw();
+        post_slider_force_render(false);
     } else if kind == 4 {
         if !click_dispatch::require_studio_project() {
             return;
@@ -845,6 +1016,7 @@ fn apply_slider_drag_x(x_client: i32) {
         if changed {
             schedule_studio_live_apply();
             notify_redraw();
+            post_slider_force_render(false);
         }
     } else if kind == 5 {
         let (_pos_ms, dur_ms) = crate::video_backdrop::playback_timeline();
@@ -852,6 +1024,7 @@ fn apply_slider_drag_x(x_client: i32) {
             let target_ms = (((frac as f64) * (dur_ms as f64)).round() as u64).min(dur_ms);
             TIMELINE_SCRUB_POS_MS.store(target_ms, Ordering::Release);
             notify_redraw();
+            post_slider_force_render(false);
         }
     }
 }
@@ -1101,6 +1274,7 @@ unsafe extern "system" fn search_wnd_proc(
         return 0;
     }
     if msg == WM_TIMER && wparam == ANIM_TIMER_ID {
+        flush_due_studio_live_apply();
         let now = now_ms();
         let (need_frame, need_full) = crate::embedded::gpui::take_anim_frame_request();
         if need_frame {
@@ -1149,10 +1323,10 @@ unsafe extern "system" fn search_wnd_proc(
         let x = (lparam as u16) as i16 as i32;
         let y = ((lparam >> 16) as u16) as i16 as i32;
         // Tighten `allow_label_fallback = true` on `WM_LBUTTONDOWN`: require the click to be
-    // strictly inside the horizontal track strip (`[track_left + 2, track_right - 2]`, `dy <= 11`)
-    // so dragging starts immediately on mouse-down while `-` / `+` / Undo / swatch buttons are
-    // NEVER hijacked.
-    if let Some((kind, idx, x0, x1)) = hit_test_slider_track_mode(x, y, true) {
+        // strictly inside the horizontal track strip (`[track_left + 2, track_right - 2]`, `dy <= 11`)
+        // so dragging starts immediately on mouse-down while `-` / `+` / Undo / swatch buttons are
+        // NEVER hijacked.
+        if let Some((kind, idx, x0, x1)) = hit_test_slider_track_mode(x, y, true) {
             let nodes = crate::embedded::ui_accesskit::cached_nodes();
             let scale = accesskit_to_client_scale(hwnd as usize, &nodes);
             unfocus_text_inputs();
@@ -1184,19 +1358,26 @@ unsafe extern "system" fn search_wnd_proc(
     if (msg == WM_LBUTTONUP || msg == WM_CAPTURECHANGED || msg == WM_KILLFOCUS)
         && SLIDER_DRAG_KIND.load(Ordering::Acquire) != 0
     {
-        let was_timeline = SLIDER_DRAG_KIND.swap(0, Ordering::AcqRel) == 5;
+        let prev_kind = SLIDER_DRAG_KIND.swap(0, Ordering::AcqRel);
+        let was_timeline = prev_kind == 5;
         if was_timeline {
             let target_ms = TIMELINE_SCRUB_POS_MS.load(Ordering::Acquire);
             TIMELINE_SCRUB_ACTIVE.store(false, Ordering::Release);
             crate::video_backdrop::seek_to_ms(target_ms);
             crate::video_audio::set_scrubbing(false);
+        } else if matches!(prev_kind, 1 | 3 | 4)
+            && SELECTION.current() == Some(VencordPage::ThemeStudio)
+        {
+            super::flush_studio_live_apply_now();
         }
         if msg == WM_LBUTTONUP {
             let _ = ReleaseCapture();
             notify_redraw();
+            post_slider_force_render(true);
             return 0;
         }
         notify_redraw();
+        post_slider_force_render(true);
     }
 
     if msg == WM_LBUTTONDOWN

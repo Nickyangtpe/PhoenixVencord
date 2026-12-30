@@ -1342,17 +1342,22 @@ fn apply_tint_surfaces(t: &TintSurfaceConfig, out: &mut BTreeMap<String, u32>) {
     out.insert("interactive-background-hover".to_string(), 0xffff_ff00 | hov_a);
     out.insert("interactive-background-active".to_string(), 0xffff_ff00 | ((hov_a * 3 / 2).min(180)));
     out.insert("interactive-background-selected".to_string(), 0xffff_ff00 | ((hov_a * 5 / 4).min(160)));
+    let msg_hov_a = (t.message_opacity.clamp(0.0, 0.80) * 255.0).round() as u32;
+    out.insert("message-background-hover".to_string(), (t.tint_colour & 0xffff_ff00) | msg_hov_a);
 
-    // Bottom-left user panel: follow `--pv-user-panel-bg` (or tinted deep surface) and stay opaque by default.
+    // Bottom-left user panel: follow `--pv-user-panel-bg` (or tinted deep surface) and `--pv-user-panel-opacity`.
     let up_a = (t.user_panel_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
     let user_panel_bg = match t.user_panel_bg {
         Some(c) => (c & 0xffff_ff00) | (up_a as u32),
         None => blend_tint_rgba(0x1b12_1a, t.tint_colour, (amt * 1.45).clamp(0.18, 0.48), up_a),
     };
+    let hdr_a = (t.header_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let header_bg = blend_tint_rgba(0x1110_14, t.tint_colour, amt * 1.05, hdr_a);
 
-    for tok in ["app-frame-background", "bg-base-tertiary", "background-tertiary", "tab-bar-background", "header-background", "navigator-header-tint"] {
+    for tok in ["app-frame-background", "bg-base-tertiary", "background-tertiary", "tab-bar-background", "navigator-header-tint"] {
         out.insert(tok.to_string(), base_deep);
     }
+    out.insert("header-background".to_string(), header_bg);
     out.insert("background-base-lowest".to_string(), base_srv);
     out.insert("background-base-lower".to_string(), base_left);
     for tok in [
@@ -1527,17 +1532,16 @@ fn apply_frosted_glass_surfaces(
     out.insert("background-base-lowest".to_string(), srv);
     out.insert("background-base-lower".to_string(), left);
 
-    // Bottom-left user panel floats over both the server rail and channel list in
-    // Discord Phoenix 2.0.102170; keep it opaque by default so the rail/divider
-    // never bleeds through behind the user avatar/status. Users can still override
-    // it explicitly via Studio Object 4 (`panel_overrides[4]`).
+    // Bottom-left user panel: respect `--pv-user-panel-opacity` (defaults to 1.0 opaque)
+    // and `--pv-user-panel-bg` when set.
+    let up_a = (b.user_panel_opacity.clamp(0.0, 1.0) * 255.0).round() as u32;
     let user_panel_bg = if let Some(t) = tint {
         match t.user_panel_bg {
-            Some(c) => (c & 0xffff_ff00) | 0xff,
-            None => 0x1b1c_22ff,
+            Some(c) => (c & 0xffff_ff00) | up_a,
+            None => 0x1b1c_2200 | up_a,
         }
     } else {
-        0x1b1c_22ff
+        0x1b1c_2200 | up_a
     };
     for tok in ["panel-bg", "background-secondary-alt"] {
         out.insert(tok.to_string(), user_panel_bg);
@@ -1598,8 +1602,9 @@ fn apply_frosted_glass_surfaces(
     out.insert("interactive-background-hover".to_string(), 0xffff_ff00 | hov_a);
     out.insert("interactive-background-active".to_string(), 0xffff_ff00 | act_a);
     out.insert("interactive-background-selected".to_string(), 0xffff_ff00 | sel_a);
+    let msg_hov_a = (b.msg_opacity.clamp(0.0, 0.80) * 255.0).round() as u32;
     out.entry("message-background-hover".to_string())
-        .or_insert(0x0000_0028);
+        .or_insert(0x0000_0000 | msg_hov_a);
     out.entry("background-mod-subtle".to_string())
         .or_insert(0xffff_ff0d);
     out.entry("background-mod-muted".to_string())
