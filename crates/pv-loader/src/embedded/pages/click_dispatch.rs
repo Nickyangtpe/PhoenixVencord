@@ -219,6 +219,12 @@ pub(super) fn handle_click(key: u64) {
             set_status(crate::embedded::i18n::tr_opened_github());
             notify_redraw();
         }
+        KEY_CLEAR_UNUSED_CACHE => {
+            let (files, bytes) = crate::backdrop::clear_unused_cache();
+            let mb = format!("{:.2}", bytes as f64 / (1024.0 * 1024.0));
+            set_status(crate::embedded::i18n::tr_cleared_unused_cache(files, &mb));
+            notify_redraw();
+        }
         KEY_NOTIF_SETTINGS => {
             VENCORD_SUBVIEW.store(1, Ordering::Release);
             crate::embedded::sidebar::expand_vencord_extra();

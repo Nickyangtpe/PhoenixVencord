@@ -44,6 +44,7 @@ pub const KEY_SIDEBAR_CAT_BASE: u64 = 231; // + 0..=1 (Appearance, Other)
 pub const KEY_RELOAD_QUICKCSS: u64 = 232;
 pub const KEY_FILTER_TAGS_TOGGLE: u64 = 233;
 pub const KEY_FILTER_TAG_BASE: u64 = 234; // + 0..=4 (All, HasSettings, Required, Optional, Modified)
+pub const KEY_CLEAR_UNUSED_CACHE: u64 = 239;
 
 // ---------------------------------------------------------------------------
 // MCP single controls (240..=299)

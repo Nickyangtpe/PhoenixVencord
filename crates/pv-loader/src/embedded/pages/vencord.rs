@@ -115,6 +115,14 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
                     "pv_qa_source",
                     bg_pill(),
                 ),
+                build_icon_button(
+                    b,
+                    "icons/Trash.svg",
+                    crate::embedded::i18n::tr_clear_unused_cache(),
+                    KEY_CLEAR_UNUSED_CACHE,
+                    "pv_qa_clear_cache",
+                    bg_pill(),
+                ),
             ],
         );
 

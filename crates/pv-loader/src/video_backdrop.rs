@@ -753,7 +753,7 @@ extern "system" {
     fn SetProcessWorkingSetSize(hProcess: *mut c_void, min_size: usize, max_size: usize) -> i32;
 }
 
-fn trim_process_working_set() {
+pub(crate) fn trim_process_working_set() {
     unsafe {
         let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }

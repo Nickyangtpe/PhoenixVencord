@@ -153,6 +153,220 @@ pub(crate) fn cache_dir() -> PathBuf {
     std::env::temp_dir().join("pv_backdrop_cache")
 }
 
+fn dir_entry_size(path: &Path) -> u64 {
+    if path.is_file() {
+        return std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    }
+    if path.is_dir() {
+        let mut total = 0u64;
+        if let Ok(rd) = std::fs::read_dir(path) {
+            for ent in rd.flatten() {
+                total = total.saturating_add(dir_entry_size(&ent.path()));
+            }
+        }
+        return total;
+    }
+    0
+}
+
+fn remove_file_counted(path: &Path, files: &mut usize, bytes: &mut u64) {
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.is_file() && std::fs::remove_file(path).is_ok() {
+            *files += 1;
+            *bytes = bytes.saturating_add(meta.len());
+        }
+    }
+}
+
+fn remove_dir_counted(path: &Path, files: &mut usize, bytes: &mut u64) {
+    if !path.is_dir() {
+        return;
+    }
+    let size = dir_entry_size(path);
+    let count = count_files_in_dir(path).max(1);
+    if std::fs::remove_dir_all(path).is_ok() {
+        *files += count;
+        *bytes = bytes.saturating_add(size);
+    }
+}
+
+fn count_files_in_dir(dir: &Path) -> usize {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut n = 0usize;
+    for ent in rd.flatten() {
+        let p = ent.path();
+        if p.is_dir() {
+            n += count_files_in_dir(&p);
+        } else if p.is_file() {
+            n += 1;
+        }
+    }
+    n
+}
+
+fn poster_hash_for_path(p: &Path) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in p.to_string_lossy().as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// Removes unused disk caches under `cache_dir()` (inactive backdrop images,
+/// stale video frame BMPs, orphaned video posters, inactive themepack extracts,
+/// and orphaned preset `.unpacked/` folders) without touching currently active
+/// assets. Returns `(removed_file_count, freed_bytes)`.
+pub(crate) fn clear_unused_cache_in(
+    cache_root: &Path,
+    media_lib_dir: &Path,
+    active_backdrop_file: Option<&Path>,
+    active_video_frame: Option<&Path>,
+    active_poster_hashes: &[u64],
+    active_themepack_dir_name: Option<&str>,
+) -> (usize, u64) {
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+
+    // 1. Top-level backdrop_* / src_* files in `cache_root`.
+    if let Ok(rd) = std::fs::read_dir(cache_root) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if !p.is_file() {
+                continue;
+            }
+            if active_backdrop_file.is_some_and(|act| act == p) {
+                continue;
+            }
+            let name = ent.file_name().to_string_lossy().to_string();
+            if name.starts_with("backdrop_") || name.starts_with("src_") {
+                remove_file_counted(&p, &mut files, &mut bytes);
+            }
+        }
+    }
+
+    // 2. Stale video_frames/*.bmp (keep only active_video_frame).
+    let vf_dir = cache_root.join("video_frames");
+    if let Ok(rd) = std::fs::read_dir(&vf_dir) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.is_file() && !active_video_frame.is_some_and(|act| act == p) {
+                remove_file_counted(&p, &mut files, &mut bytes);
+            }
+        }
+    }
+
+    // 3. Unused video posters (vposter_<16hex>_*).
+    let posters_dir = cache_root.join("posters");
+    if let Ok(rd) = std::fs::read_dir(&posters_dir) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if !p.is_file() {
+                continue;
+            }
+            let name = ent.file_name().to_string_lossy().to_string();
+            let keep = name
+                .strip_prefix("vposter_")
+                .and_then(|rest| rest.get(..16))
+                .and_then(|hex| u64::from_str_radix(hex, 16).ok())
+                .is_some_and(|h| active_poster_hashes.contains(&h));
+            if !keep {
+                remove_file_counted(&p, &mut files, &mut bytes);
+            }
+        }
+    }
+
+    // 4. Inactive unpacked themepacks in `cache/themepacks/`.
+    let tp_dir = cache_root.join("themepacks");
+    if let Ok(rd) = std::fs::read_dir(&tp_dir) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            let name = ent.file_name().to_string_lossy().to_string();
+            if active_themepack_dir_name.is_some_and(|act| act == name) {
+                continue;
+            }
+            if p.is_dir() {
+                remove_dir_counted(&p, &mut files, &mut bytes);
+            } else if p.is_file() {
+                remove_file_counted(&p, &mut files, &mut bytes);
+            }
+        }
+    }
+
+    // 5. Orphaned preset `.unpacked/<stem>/` folders whose `.zip` no longer exists.
+    let presets_dir = media_lib_dir.join("presets");
+    let unpacked_dir = presets_dir.join(".unpacked");
+    if let Ok(rd) = std::fs::read_dir(&unpacked_dir) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let zip_exists = ent
+                .file_name()
+                .to_str()
+                .is_some_and(|stem| presets_dir.join(format!("{stem}.zip")).is_file());
+            if !zip_exists {
+                remove_dir_counted(&p, &mut files, &mut bytes);
+            }
+        }
+    }
+
+    (files, bytes)
+}
+
+pub(crate) fn clear_unused_cache() -> (usize, u64) {
+    let cache_root = cache_dir();
+    let media_lib_dir = crate::media_library_dir();
+    let active_bg = state_lock()
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().and_then(|s| s.cached_path.clone()))
+        .map(PathBuf::from);
+    let active_vf = crate::video_backdrop::current_frame_path().map(PathBuf::from);
+
+    let mut poster_hashes: Vec<u64> = pv_core::media_library::list_media_library(&media_lib_dir)
+        .into_iter()
+        .filter(|it| it.is_video)
+        .map(|it| poster_hash_for_path(&media_lib_dir.join(&it.rel_path)))
+        .collect();
+    if let Some(cfg) = active_config() {
+        let local = strip_file_uri(&cfg.image_url);
+        poster_hashes.push(poster_hash_for_path(&local));
+    }
+
+    let active_tp_dir = crate::host_state()
+        .lock()
+        .ok()
+        .and_then(|h| h.config.theme.css_file.clone())
+        .and_then(|css_path| {
+            let p = Path::new(&css_path);
+            if !pv_core::is_theme_pack_path(p) {
+                return None;
+            }
+            let raw = std::fs::read(p).ok()?;
+            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+            for b in raw {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+            Some(format!("pack_{h:016x}"))
+        });
+
+    let res = clear_unused_cache_in(
+        &cache_root,
+        &media_lib_dir,
+        active_bg.as_deref(),
+        active_vf.as_deref(),
+        &poster_hashes,
+        active_tp_dir.as_deref(),
+    );
+    crate::video_backdrop::trim_process_working_set();
+    res
+}
+
 fn path_to_file_uri(path: &Path) -> String {
     let raw = path.to_string_lossy().replace('\\', "/");
     let raw = raw
@@ -890,4 +1104,72 @@ pub(crate) fn write_bmp_bgra(path: &Path, w: usize, h: usize, bgra: &[u8]) -> Re
     out.extend_from_slice(&[0u8; 16]);
     out.extend_from_slice(bgra);
     std::fs::write(path, out).map_err(|e| format!("write bmp: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_unused_cache_in_preserves_active_and_removes_stale() {
+        let root = std::env::temp_dir().join(format!(
+            "pv_clear_cache_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = root.join("cache");
+        let media = root.join("media-library");
+        let _ = std::fs::create_dir_all(cache.join("video_frames"));
+        let _ = std::fs::create_dir_all(cache.join("posters"));
+        let _ = std::fs::create_dir_all(cache.join("themepacks").join("pack_active"));
+        let _ = std::fs::create_dir_all(cache.join("themepacks").join("pack_stale"));
+        let _ = std::fs::create_dir_all(media.join("presets").join(".unpacked").join("keep_pack"));
+        let _ = std::fs::create_dir_all(media.join("presets").join(".unpacked").join("orphan_pack"));
+
+        let active_bg = cache.join("backdrop_1111111111111111.png");
+        let stale_bg = cache.join("backdrop_2222222222222222.png");
+        let stale_src = cache.join("src_2222222222222222.img");
+        let active_vf = cache.join("video_frames").join("vf_1.bmp");
+        let stale_vf = cache.join("video_frames").join("vf_0.bmp");
+        let active_poster = cache.join("posters").join("vposter_00000000000000aa_f0.bmp");
+        let stale_poster = cache.join("posters").join("vposter_00000000000000bb_f0.bmp");
+
+        std::fs::write(&active_bg, b"bg1").unwrap();
+        std::fs::write(&stale_bg, b"bg2").unwrap();
+        std::fs::write(&stale_src, b"src2").unwrap();
+        std::fs::write(&active_vf, b"vf1").unwrap();
+        std::fs::write(&stale_vf, b"vf0").unwrap();
+        std::fs::write(&active_poster, b"p1").unwrap();
+        std::fs::write(&stale_poster, b"p2").unwrap();
+        std::fs::write(cache.join("themepacks").join("pack_active").join("theme.css"), b"a").unwrap();
+        std::fs::write(cache.join("themepacks").join("pack_stale").join("theme.css"), b"bb").unwrap();
+        std::fs::write(media.join("presets").join("keep_pack.zip"), b"zip").unwrap();
+        std::fs::write(media.join("presets").join(".unpacked").join("keep_pack").join("a.png"), b"k").unwrap();
+        std::fs::write(media.join("presets").join(".unpacked").join("orphan_pack").join("b.png"), b"o").unwrap();
+
+        let (files, bytes) = clear_unused_cache_in(
+            &cache,
+            &media,
+            Some(&active_bg),
+            Some(&active_vf),
+            &[0xaa],
+            Some("pack_active"),
+        );
+
+        assert_eq!(files, 6);
+        assert_eq!(bytes, 3 + 4 + 3 + 2 + 2 + 1);
+        assert!(active_bg.is_file());
+        assert!(!stale_bg.exists());
+        assert!(!stale_src.exists());
+        assert!(active_vf.is_file());
+        assert!(!stale_vf.exists());
+        assert!(active_poster.is_file());
+        assert!(!stale_poster.exists());
+        assert!(cache.join("themepacks").join("pack_active").is_dir());
+        assert!(!cache.join("themepacks").join("pack_stale").exists());
+        assert!(media.join("presets").join(".unpacked").join("keep_pack").is_dir());
+        assert!(!media.join("presets").join(".unpacked").join("orphan_pack").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -1200,6 +1200,38 @@ pub fn tr_notif_log_cleared() -> &'static str {
     )
 }
 
+pub fn tr_clear_unused_cache() -> &'static str {
+    tr_lang!(
+        en: "Clear Unused Cache",
+        zh_tw: "清除閒置快取",
+        zh_cn: "清除闲置缓存",
+        ja: "未使用キャッシュを削除",
+        ko: "미사용 캐시 정리",
+        de: "Ungenutzten Cache leeren",
+        fr: "Vider le cache inutilisé",
+        es: "Limpiar caché sin uso",
+        pt_br: "Limpar cache não utilizado",
+        ru: "Очистить неиспользуемый кэш",
+    )
+}
+
+pub fn tr_cleared_unused_cache(files: usize, mb: &str) -> String {
+    tr_fmt!(
+        en: "Cleared {files} unused cache files ({mb} MB freed).",
+        zh_tw: "已清除 {files} 個閒置快取檔案（釋放 {mb} MB）。",
+        zh_cn: "已清除 {files} 个闲置缓存文件（释放 {mb} MB）。",
+        ja: "未使用のキャッシュ {files} 件を削除しました（{mb} MB 解放）。",
+        ko: "미사용 캐시 파일 {files}개를 정리했습니다({mb} MB 확보).",
+        de: "{files} ungenutzte Cache-Dateien gelöscht ({mb} MB freigegeben).",
+        fr: "{files} fichiers de cache inutilisés supprimés ({mb} Mo libérés).",
+        es: "Se eliminaron {files} archivos de caché sin uso ({mb} MB liberados).",
+        pt_br: "{files} arquivos de cache não utilizados removidos ({mb} MB liberados).",
+        ru: "Удалено неиспользуемых файлов кэша: {files} (освобождено {mb} МБ).",
+        files = files,
+        mb = mb,
+    )
+}
+
 pub fn tr_notif_entries(count: usize) -> String {
     tr_fmt!(
             en: "{count} entries",
