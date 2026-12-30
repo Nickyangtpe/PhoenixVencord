@@ -499,13 +499,13 @@ extern "C" fn renderer_draw_observer(rcx: usize, _rdx: usize, _r8: usize, _r9: u
             let s = *((rcx + 2742) as *const u8);
             let k = *((rcx + 2744) as *const u8);
             if (100..=16384).contains(&vw) && (100..=16384).contains(&vh) {
-                // Always drop stale Present1 dirty rects (`+2742 = 1`). When a tile
-                // has just been (re)bound (e.g. after entering a Guild), also pulse
-                // Discord's full-redraw flag (`+2024 = 1`) ONCE so the damage tracker
-                // resets cleanly without paying that reset cost on every video frame.
-                if NEED_FULL_DAMAGE_RESET.swap(false, Ordering::AcqRel) {
-                    *((rcx + 2024) as *mut u8) = 1;
-                }
+                // Set `*(rcx + 2024) = 1` so `DirectXRenderer::draw` resets its
+                // damage tracker (`sub_14B92A510` — just clears the vec) and sets
+                // `*(rcx + 2742) = 1` (`skip_dirty_rects`). Without `+2024 = 1`,
+                // idle Guild views compute `v87 == -2` (no damage) and return early
+                // before `sub_151A00BA0` ever composites or presents the new frame!
+                NEED_FULL_DAMAGE_RESET.store(false, Ordering::Release);
+                *((rcx + 2024) as *mut u8) = 1;
                 *((rcx + 2742) as *mut u8) = 1;
                 forced_full = true;
             }
