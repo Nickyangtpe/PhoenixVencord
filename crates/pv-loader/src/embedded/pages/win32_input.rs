@@ -881,6 +881,7 @@ unsafe extern "system" fn search_wnd_proc(
 ) -> isize {
     let orig = SEARCH_ORIG_WNDPROC.load(Ordering::Acquire);
     if msg == WM_GPUI_FORCE_RENDER_102170 {
+        flush_due_studio_live_apply();
         let t0 = std::time::Instant::now();
         let ret = if orig != 0 {
             CallWindowProcW(orig, hwnd, msg, wparam, lparam)

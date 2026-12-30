@@ -184,7 +184,10 @@ unsafe extern "C" fn layer_host_render_detour(
         if let Ok(mut hs) = crate::host_state().try_lock() {
             super::message_logger_ui::drain_host_ui_signals(&mut hs);
         }
-        super::pages::flush_due_studio_live_apply();
+        // NOTE: Do NOT call `flush_due_studio_live_apply()` inside `layer_host_render_detour`
+        // because GPUI's `App` / `ManaTheme` globals are already borrowed during `Root::render`,
+        // and mutating them via `apply_theme_now()` panics with `exit_code=0x00000065`.
+        // It is flushed safely from top-level Win32 message dispatch in `win32_input.rs`.
 
         // Only wrap when a modal, raw viewer, or toast is present so idle frames have zero overhead.
         // NOTE: `layer_host_render` (`0x0894_7000`) returns an empty overlay host layered *above* the

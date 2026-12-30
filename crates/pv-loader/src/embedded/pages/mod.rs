@@ -1319,7 +1319,10 @@ pub(super) fn schedule_studio_live_apply() {
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_millis(85));
             STUDIO_APPLY_TIMER_PENDING.store(false, Ordering::Release);
-            super::gpui::notify_redraw();
+            // NEVER call `gpui::notify_redraw()` from a background thread: GPUI `App`
+            // is not thread-safe and `RefCell` borrow collisions panic with 0x65.
+            // Wake the UI thread via `request_redraw_from_worker()` instead.
+            super::gpui::request_redraw_from_worker();
         });
     }
 }
