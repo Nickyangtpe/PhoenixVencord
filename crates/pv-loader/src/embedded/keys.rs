@@ -239,6 +239,9 @@ pub const KEY_VIDEO_OTHER_APP_BASE: u64 = 7133;   // + 0..=2 (Keep, Mute, Pause)
 pub const KEY_VIDEO_AUTOPAUSE_BASE: u64 = 7136;   // + 0..=2 (Never, Minimized, Unfocused)
 pub const KEY_VIDEO_UNFOCUSED_LOW_FPS: u64 = 7139;
 pub const KEY_VIDEO_BG_FIT_BASE: u64 = 7140;      // + 0..=3 (Fill, Contain, Cover, ScaleDown)
+pub const KEY_THEME_VIDEO_SEEK_BACK_10S: u64 = 7144;
+pub const KEY_THEME_VIDEO_SEEK_FWD_10S: u64 = 7145;
+pub const KEY_THEME_VIDEO_TIMELINE_TRACK: u64 = 7146;
 // Forced Nitro base themes & custom Nitro gradient (7150..=7249)
 pub const KEY_THEME_NITRO_PRESET_BASE: u64 = 7150; // + 0..=23 (24 Discord Nitro presets)
 pub const KEY_THEME_NITRO_CUSTOM_APPLY: u64 = 7180;

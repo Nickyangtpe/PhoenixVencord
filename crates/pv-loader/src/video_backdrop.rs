@@ -93,9 +93,40 @@ static LAST_LOOP_MODE: AtomicU8 = AtomicU8::new(0);
 /// GPUI `ImageCache` bloat, flicker, and OOM crashes.
 static LIVE_TEXTURE_SINK: AtomicBool = AtomicBool::new(false);
 static UNFOCUSED_LOW_FPS: AtomicBool = AtomicBool::new(false);
+static VIDEO_DURATION_100NS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+static VIDEO_POSITION_100NS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+static VIDEO_SEEK_REQ_100NS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(-1);
 
 pub fn set_unfocused_low_fps(enabled: bool) {
     UNFOCUSED_LOW_FPS.store(enabled, Ordering::Release);
+}
+
+/// Returns `(position_ms, duration_ms)` for the currently playing background video.
+pub fn playback_timeline() -> (u64, u64) {
+    let dur = VIDEO_DURATION_100NS.load(Ordering::Acquire).max(0) as u64 / 10_000;
+    let pos = VIDEO_POSITION_100NS.load(Ordering::Acquire).max(0) as u64 / 10_000;
+    (if dur > 0 { pos.min(dur) } else { pos }, dur)
+}
+
+/// Requests seeking the active background video to `pos_ms` milliseconds.
+pub fn seek_to_ms(pos_ms: u64) {
+    let dur = VIDEO_DURATION_100NS.load(Ordering::Acquire).max(0);
+    let target_100ns = (pos_ms as i64).saturating_mul(10_000);
+    let clamped = if dur > 0 {
+        target_100ns.clamp(0, dur.saturating_sub(100_000).max(0))
+    } else {
+        target_100ns.max(0)
+    };
+    VIDEO_POSITION_100NS.store(clamped, Ordering::Release);
+    VIDEO_SEEK_REQ_100NS.store(clamped, Ordering::Release);
+}
+
+/// Seeks relative to the current playback position by `delta_ms` (e.g. `-10_000` / `+10_000`).
+pub fn seek_relative_ms(delta_ms: i64) {
+    let (pos_ms, dur_ms) = playback_timeline();
+    let next = (pos_ms as i64).saturating_add(delta_ms).max(0) as u64;
+    let clamped = if dur_ms > 0 { next.min(dur_ms) } else { next };
+    seek_to_ms(clamped);
 }
 
 pub fn set_live_texture_sink(enabled: bool) {
@@ -571,6 +602,9 @@ pub fn stop() {
     if let Ok(mut si) = source_info_lock().lock() {
         *si = None;
     }
+    VIDEO_DURATION_100NS.store(0, Ordering::Release);
+    VIDEO_POSITION_100NS.store(0, Ordering::Release);
+    VIDEO_SEEK_REQ_100NS.store(-1, Ordering::Release);
     crate::video_atlas_sink::clear();
     cleanup_video_frames(&frames_dir(), None);
 }
@@ -703,6 +737,14 @@ const MF_MT_FRAME_RATE: Guid = Guid {
     d3: 0x4E44,
     d4: [0xB1, 0x32, 0xFE, 0xE5, 0x15, 0x6C, 0x7B, 0xB0],
 };
+// MF_PD_DURATION = {6C990D33-BB8E-477A-8598-0D5D96FCD88A}
+const MF_PD_DURATION: Guid = Guid {
+    d1: 0x6C99_0D33,
+    d2: 0xBB8E,
+    d3: 0x477A,
+    d4: [0x85, 0x98, 0x0D, 0x5D, 0x96, 0xFC, 0xD8, 0x8A],
+};
+const MF_SOURCE_READER_MEDIASOURCE: u32 = 0xFFFF_FFFF;
 // MF_LOW_LATENCY = {9C27891A-ED7A-40E1-88E8-B22727A024EE}
 const MF_LOW_LATENCY: Guid = Guid {
     d1: 0x9C27_891A,
@@ -1297,6 +1339,30 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
             });
         }
 
+        // Query total media duration via IMFSourceReader::GetPresentationAttribute (slot 12).
+        let mut dur_pv = PropVariant {
+            vt: 0,
+            w1: 0,
+            w2: 0,
+            w3: 0,
+            val: 0,
+            pad: 0,
+        };
+        let get_pres_attr: unsafe extern "system" fn(
+            *mut c_void,
+            u32,
+            *const Guid,
+            *mut PropVariant,
+        ) -> i32 = std::mem::transmute(*com_vtbl(reader).add(12));
+        if get_pres_attr(reader, MF_SOURCE_READER_MEDIASOURCE, &MF_PD_DURATION, &mut dur_pv) >= 0
+            && (dur_pv.vt == 21 || dur_pv.vt == 20)
+        {
+            VIDEO_DURATION_100NS.store(dur_pv.val.max(0), Ordering::Release);
+        } else {
+            VIDEO_DURATION_100NS.store(0, Ordering::Release);
+        }
+        VIDEO_POSITION_100NS.store(0, Ordering::Release);
+
         // IMFSourceReader::SetCurrentPosition (slot 8) & ReadSample (slot 9)
         let set_pos: unsafe extern "system" fn(*mut c_void, *const Guid, *const PropVariant) -> i32 =
             std::mem::transmute(*com_vtbl(reader).add(8));
@@ -1353,6 +1419,25 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
         ));
 
         while GENERATION.load(Ordering::Acquire) == gen_id {
+            let seek_req = VIDEO_SEEK_REQ_100NS.swap(-1, Ordering::AcqRel);
+            if seek_req >= 0 {
+                let pv = PropVariant {
+                    vt: VT_I8,
+                    w1: 0,
+                    w2: 0,
+                    w3: 0,
+                    val: seek_req,
+                    pad: 0,
+                };
+                if set_pos(reader, &GUID_NULL, &pv) >= 0 {
+                    VIDEO_POSITION_100NS.store(seek_req, Ordering::Release);
+                    sync_origin = None;
+                    finished_once = false;
+                    pingpong_buf.clear();
+                    pingpong_rev = false;
+                    crate::video_audio::notify_video_seeked(seek_req);
+                }
+            }
             let pb = playback_state();
             if pb.speed_pct != last_speed_pct {
                 last_speed_pct = pb.speed_pct;
@@ -1524,6 +1609,7 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                     }
                 } else if !sample.is_null() {
                     consecutive_errors = 0;
+                    VIDEO_POSITION_100NS.store(ts.max(0), Ordering::Release);
                     crate::video_audio::update_video_pts(ts);
                     let mut media_buf: *mut c_void = std::ptr::null_mut();
                     // Fast zero-copy path: if the sample has a single buffer, grab it

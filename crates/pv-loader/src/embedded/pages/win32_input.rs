@@ -38,6 +38,9 @@ fn slider_target_from_key(key: u64) -> Option<(u8, usize)> {
     if (KEY_THEME_STUDIO_OBJ_TRACK_BASE..KEY_THEME_STUDIO_OBJ_TRACK_BASE + 4).contains(&key) {
         return Some((4, (key - KEY_THEME_STUDIO_OBJ_TRACK_BASE) as usize));
     }
+    if key == KEY_THEME_VIDEO_TIMELINE_TRACK {
+        return Some((5, 0));
+    }
     None
 }
 
@@ -82,6 +85,31 @@ pub(crate) fn handle_track_click_from_cursor(key: u64) {
 
 fn find_track_bounds_for_target(kind: u8, idx: usize, y_client: i32) -> Option<(i32, i32)> {
     let nodes = crate::embedded::ui_accesskit::cached_nodes();
+    let target_key: Option<u64> = match kind {
+        1 => Some(KEY_THEME_STUDIO_TRACK_BASE + idx as u64),
+        2 => Some(KEY_THEME_RGB_TRACK_BASE + idx as u64),
+        3 => Some(KEY_THEME_RGB_EXTRA_TRACK_BASE + idx as u64),
+        4 => Some(KEY_THEME_STUDIO_OBJ_TRACK_BASE + idx as u64),
+        5 => Some(KEY_THEME_VIDEO_TIMELINE_TRACK),
+        _ => None,
+    };
+    if let Some(tkey) = target_key {
+        for n in &nodes {
+            let Some(b) = n.bounds else { continue };
+            if b.width() < 40.0 || b.height() > 40.0 {
+                continue;
+            }
+            for cand in [n.author_id.as_str(), n.name.as_str()] {
+                if let Some(rest) = cand.strip_prefix("pv_") {
+                    if let Some((key_str, _)) = rest.split_once('_') {
+                        if key_str.parse::<u64>().ok() == Some(tkey) {
+                            return Some((b.x0.round() as i32, b.x1.round() as i32));
+                        }
+                    }
+                }
+            }
+        }
+    }
     let target_label: &str = match kind {
         1 => crate::embedded::i18n::tr_studio_param(idx),
         2 | 3 => match idx {
@@ -517,6 +545,11 @@ fn hit_test_slider_track_mode(
                                 x1,
                             ));
                         }
+                        if prefix == "pv_video_timeline_track"
+                            && key == KEY_THEME_VIDEO_TIMELINE_TRACK
+                        {
+                            return Some((5, 0, x0, x1));
+                        }
                     }
                 }
             }
@@ -614,13 +647,22 @@ fn hit_test_slider_track_mode(
     best.map(|(_, kind, idx, x0, x1)| (kind, idx, x0, x1))
 }
 
+fn slider_drag_fraction(x_client: i32, x0: i32, x1: i32) -> f32 {
+    // `studio_slider_track` places a 14px non-shrinking knob between `left` and `right` flex segments,
+    // so the knob center spans `[x0 + 7, x1 - 7]`.
+    let knob_half = if x1 - x0 > 20 { 7 } else { 0 };
+    let eff_x0 = x0 + knob_half;
+    let eff_x1 = x1 - knob_half;
+    let span = (eff_x1 - eff_x0).max(1) as f32;
+    ((x_client - eff_x0) as f32 / span).clamp(0.0, 1.0)
+}
+
 fn apply_slider_drag_x(x_client: i32) {
     let kind = SLIDER_DRAG_KIND.load(Ordering::Acquire);
     let idx = SLIDER_DRAG_IDX.load(Ordering::Acquire);
     let x0 = SLIDER_DRAG_X0.load(Ordering::Acquire);
     let x1 = SLIDER_DRAG_X1.load(Ordering::Acquire);
-    let span = (x1 - x0).max(1) as f32;
-    let frac = ((x_client - x0) as f32 / span).clamp(0.0, 1.0);
+    let frac = slider_drag_fraction(x_client, x0, x1);
     if kind == 1 {
         let min_v = StudioDraft::min_for(idx) as f32;
         let max_v = StudioDraft::max_for(idx) as f32;
@@ -672,6 +714,13 @@ fn apply_slider_drag_x(x_client: i32) {
         }
         if changed {
             schedule_studio_live_apply();
+            notify_redraw();
+        }
+    } else if kind == 5 {
+        let (_pos_ms, dur_ms) = crate::video_backdrop::playback_timeline();
+        if dur_ms > 0 {
+            let target_ms = ((frac as f64) * (dur_ms as f64)).round() as u64;
+            crate::video_backdrop::seek_to_ms(target_ms.min(dur_ms));
             notify_redraw();
         }
     }

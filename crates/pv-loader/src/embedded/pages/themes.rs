@@ -3718,6 +3718,13 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
             vec![
                 build_styled_button(
                     b,
+                    crate::embedded::i18n::tr_studio_video_seek_back_10s(),
+                    KEY_THEME_VIDEO_SEEK_BACK_10S,
+                    "pv_video_seek_back_10s",
+                    p.bg_pill,
+                ),
+                build_styled_button(
+                    b,
                     if draft.video_paused {
                         crate::embedded::i18n::tr_studio_video_play()
                     } else {
@@ -3726,6 +3733,13 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
                     KEY_THEME_VIDEO_PLAY_PAUSE,
                     "pv_video_play_pause",
                     if draft.video_paused { p.bg_pill } else { p.bg_accent },
+                ),
+                build_styled_button(
+                    b,
+                    crate::embedded::i18n::tr_studio_video_seek_fwd_10s(),
+                    KEY_THEME_VIDEO_SEEK_FWD_10S,
+                    "pv_video_seek_fwd_10s",
+                    p.bg_pill,
                 ),
                 loop_btn(0),
                 loop_btn(1),
@@ -4077,6 +4091,70 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
             ));
         }
         vfx_rows.push(vfx_playback_row);
+        if !is_image_media {
+            let (pos_ms, dur_ms) = crate::video_backdrop::playback_timeline();
+            let tl_frac = if dur_ms > 0 {
+                (pos_ms as f32 / dur_ms as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let fmt_time = |ms: u64| -> String {
+                let total_s = ms / 1000;
+                let h = total_s / 3600;
+                let m = (total_s % 3600) / 60;
+                let s = total_s % 60;
+                if h > 0 {
+                    format!("{h}:{m:02}:{s:02}")
+                } else {
+                    format!("{m:02}:{s:02}")
+                }
+            };
+            let time_label = if dur_ms > 0 {
+                format!("{} / {}", fmt_time(pos_ms), fmt_time(dur_ms))
+            } else {
+                format!("{} / --:--", fmt_time(pos_ms))
+            };
+            let mut tl_row_st = Style::row();
+            tl_row_st.align = Some(ALIGN_CENTER);
+            tl_row_st.gap = Some(8.0);
+            tl_row_st.grow = Some(1.0);
+            let mut tl_val_st = Style::default();
+            tl_val_st.min_width = Some(Length::Px(82.0));
+            let tl_val_box = b.div_box(
+                Some(false),
+                Some(&tl_val_st),
+                None,
+                vec![styled_text(
+                    b,
+                    SharedString::from_owned(time_label),
+                    11.5,
+                    p.text_muted,
+                )],
+            );
+            let vfx_timeline_row = b.div_box(
+                Some(false),
+                Some(&tl_row_st),
+                None,
+                vec![
+                    styled_text(
+                        b,
+                        SharedString::of(crate::embedded::i18n::tr_studio_video_timeline()),
+                        12.0,
+                        p.text_muted,
+                    ),
+                    studio_slider_track(
+                        b,
+                        p,
+                        tl_frac,
+                        dur_ms > 0,
+                        KEY_THEME_VIDEO_TIMELINE_TRACK,
+                        "pv_video_timeline_track",
+                    ),
+                    tl_val_box,
+                ],
+            );
+            vfx_rows.push(vfx_timeline_row);
+        }
         vfx_rows.push(vfx_filter_row);
         vfx_rows.push(soft_divider(b, p));
         vfx_rows.push(vfx_audio_row);

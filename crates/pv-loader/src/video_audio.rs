@@ -75,6 +75,11 @@ pub fn notify_video_looped() {
     VIDEO_SYNC_SEQ.fetch_add(1, Ordering::AcqRel);
 }
 
+pub fn notify_video_seeked(pts_100ns: i64) {
+    VIDEO_PTS_100NS.store(pts_100ns.max(0), Ordering::Release);
+    VIDEO_SYNC_SEQ.fetch_add(1, Ordering::AcqRel);
+}
+
 pub fn sync_from_config(cfg: &pv_core::VideoBehaviorConfig) {
     set_behavior_state(|s| {
         s.audio_enabled = cfg.audio_enabled;

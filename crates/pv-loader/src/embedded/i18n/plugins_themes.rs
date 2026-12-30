@@ -2530,6 +2530,51 @@ pub fn tr_studio_video_loop(mode: u8) -> &'static str {
     }
 }
 
+pub fn tr_studio_video_seek_back_10s() -> &'static str {
+    tr_lang!(
+        en: "-10s",
+        zh_tw: "-10秒",
+        zh_cn: "-10秒",
+        ja: "-10秒",
+        ko: "-10초",
+        de: "-10s",
+        fr: "-10s",
+        es: "-10s",
+        pt_br: "-10s",
+        ru: "-10с",
+    )
+}
+
+pub fn tr_studio_video_seek_fwd_10s() -> &'static str {
+    tr_lang!(
+        en: "+10s",
+        zh_tw: "+10秒",
+        zh_cn: "+10秒",
+        ja: "+10秒",
+        ko: "+10초",
+        de: "+10s",
+        fr: "+10s",
+        es: "+10s",
+        pt_br: "+10s",
+        ru: "+10с",
+    )
+}
+
+pub fn tr_studio_video_timeline() -> &'static str {
+    tr_lang!(
+        en: "Timeline",
+        zh_tw: "時間軸",
+        zh_cn: "时间轴",
+        ja: "タイムライン",
+        ko: "타임라인",
+        de: "Zeitleiste",
+        fr: "Chronologie",
+        es: "Línea de tiempo",
+        pt_br: "Linha do tempo",
+        ru: "Шкала времени",
+    )
+}
+
 pub fn tr_studio_video_speed() -> &'static str {
     tr_lang!(
         en: "Speed",

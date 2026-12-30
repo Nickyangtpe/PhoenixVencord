@@ -1069,7 +1069,8 @@ pub(super) fn handle_click(key: u64) {
         }
         k if (KEY_THEME_STUDIO_TRACK_BASE..KEY_THEME_STUDIO_TRACK_BASE + 32).contains(&k)
             || (KEY_THEME_RGB_TRACK_BASE..KEY_THEME_RGB_TRACK_BASE + 6).contains(&k)
-            || (KEY_THEME_STUDIO_OBJ_TRACK_BASE..KEY_THEME_STUDIO_OBJ_TRACK_BASE + 4).contains(&k) =>
+            || (KEY_THEME_STUDIO_OBJ_TRACK_BASE..KEY_THEME_STUDIO_OBJ_TRACK_BASE + 4).contains(&k)
+            || k == KEY_THEME_VIDEO_TIMELINE_TRACK =>
         {
             crate::embedded::pages::win32_input::handle_track_click_from_cursor(k);
         }
@@ -1502,6 +1503,18 @@ pub(super) fn handle_click(key: u64) {
             studio_project_save_draft();
             crate::backdrop::update_config(None);
             apply_studio_draft_live();
+            notify_redraw();
+        }
+        KEY_THEME_VIDEO_SEEK_BACK_10S | KEY_THEME_VIDEO_SEEK_FWD_10S => {
+            if !require_studio_project() {
+                return;
+            }
+            let delta_ms = if key == KEY_THEME_VIDEO_SEEK_FWD_10S {
+                10_000
+            } else {
+                -10_000
+            };
+            crate::video_backdrop::seek_relative_ms(delta_ms);
             notify_redraw();
         }
         KEY_THEME_VIDEO_PLAY_PAUSE => {
