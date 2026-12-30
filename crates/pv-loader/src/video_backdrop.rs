@@ -1630,9 +1630,9 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                     // `WM_PV_VIDEO_REDRAW` refreshes the UI thread safely.
                     if crate::video_atlas_sink::submit_frame_swap(gen_id, dw, dh, out_buf) {
                         crate::embedded::gpui::request_redraw_from_worker();
-                    } else if seq % 8 == 0 {
+                    } else if seq % 2 == 0 {
                         // Tile temporarily unbound (e.g. after switching to a Guild);
-                        // poke UI redraw periodically so GPUI re-uploads the poster tile.
+                        // poke UI redraw quickly so GPUI re-uploads the poster tile.
                         crate::embedded::gpui::request_redraw_from_worker();
                     }
                 }

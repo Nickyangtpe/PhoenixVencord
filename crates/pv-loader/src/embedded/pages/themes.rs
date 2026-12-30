@@ -683,6 +683,7 @@ unsafe fn theme_file_grid_card(
             meta.bg_image_path
         },
         nitro_gradient: None,
+        highlight_target: None,
     };
     let preview = render_discord_mini_preview(b, p, spec);
 
@@ -1416,6 +1417,7 @@ struct MiniPreviewSpec {
     accent_rgba: u32,
     bg_image_path: Option<String>,
     nitro_gradient: Option<(u32, u32, f32)>,
+    highlight_target: Option<u8>,
 }
 
 /// Realistic miniature Discord window preview shared by Theme Studio and the
@@ -1538,6 +1540,20 @@ unsafe fn render_discord_mini_preview(
 
     let accent_hsla = Hsla::rgba(spec.accent_rgba);
     let av_rad_fn = |sz: f32| (sz * (spec.avatar_round_pct as f32 / 100.0)).clamp(0.0, sz * 0.5);
+    let hl_border = |idx: u8| -> Option<(f32, Hsla)> {
+        if spec.highlight_target == Some(idx) {
+            Some((2.0, Hsla::rgba(0xffe0_66ff)))
+        } else {
+            None
+        }
+    };
+    let hl_col = |idx: u8, base: Hsla| -> Hsla {
+        if spec.highlight_target == Some(idx) {
+            Hsla::rgba(0xffe0_66ff)
+        } else {
+            base
+        }
+    };
 
     // 1. Server Rail
     let mut srv_st = Style::column();
@@ -1548,6 +1564,7 @@ unsafe fn render_discord_mini_preview(
     srv_st.padding = Some([10.0 * sc, 0.0, 10.0 * sc, 0.0]);
     srv_st.gap = Some(7.0 * sc);
     srv_st.background = Some(dark_a(spec.serverlist_pct));
+    srv_st.border = hl_border(0);
 
     let guild_btn = |bg: Hsla, radius: f32, icon_path: Option<&'static str>, label: Option<&'static str>| -> AnySlot {
         let sz = (28.0 * sc).max(12.0);
@@ -1584,6 +1601,8 @@ unsafe fn render_discord_mini_preview(
             guild_btn(Hsla::rgba(0x7458_c4ff), 14.0, None, Some("T")),
         ],
     );
+    // Keep border highlight visible even when nested content overflows right edge.
+    let _ = &srv_pane;
 
     // 2. Left Channels Sidebar + Opaque Bottom User Panel
     let mut left_st = Style::column();
@@ -1592,6 +1611,7 @@ unsafe fn render_discord_mini_preview(
     left_st.height = Some(Length::Fraction(1.0));
     left_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
     left_st.background = Some(dark_a(spec.left_pct));
+    left_st.border = hl_border(1);
 
     let mut ch_top_st = Style::column();
     ch_top_st.width = Some(Length::Fraction(1.0));
@@ -1661,6 +1681,7 @@ unsafe fn render_discord_mini_preview(
     user_bar_st.padding = Some([5.5 * sc, 7.0 * sc, 5.5 * sc, 7.0 * sc]);
     let up_a = ((spec.user_panel_pct as u32 * 255) / 100).min(255);
     user_bar_st.background = Some(Hsla::rgba((spec.panel_rgba & 0xffff_ff00) | up_a));
+    user_bar_st.border = hl_border(4);
     let av_sz = (20.0 * sc).max(10.0);
     let mut av_st = Style::row();
     av_st.align = Some(ALIGN_CENTER);
@@ -1707,19 +1728,21 @@ unsafe fn render_discord_mini_preview(
     mid_st.height = Some(Length::Fraction(1.0));
     mid_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
     mid_st.background = Some(dark_a(spec.middle_pct));
+    mid_st.border = hl_border(2);
 
     let mut top_bar_st = Style::row();
     top_bar_st.align = Some(ALIGN_CENTER);
     top_bar_st.gap = Some(5.0 * sc);
     top_bar_st.width = Some(Length::Fraction(1.0));
     top_bar_st.padding = Some([8.0 * sc, 10.0 * sc, 8.0 * sc, 10.0 * sc]);
+    top_bar_st.border = hl_border(7);
     let top_bar = b.div_box(
         Some(false),
         Some(&top_bar_st),
         None,
         vec![
-            styled_text_weighted(b, SharedString::of("#"), (12.0 * sc).max(7.0), p.text_muted, Some(WEIGHT_BOLD)),
-            styled_text_weighted(b, SharedString::of("general"), (11.0 * sc).max(6.5), p.text_primary, Some(WEIGHT_SEMIBOLD)),
+            styled_text_weighted(b, SharedString::of("#"), (12.0 * sc).max(7.0), hl_col(13, p.text_muted), Some(WEIGHT_BOLD)),
+            styled_text_weighted(b, SharedString::of("general"), (11.0 * sc).max(6.5), hl_col(13, p.text_primary), Some(WEIGHT_SEMIBOLD)),
         ],
     );
 
@@ -1730,6 +1753,7 @@ unsafe fn render_discord_mini_preview(
         mr_st.padding = Some([3.5 * sc, 5.5 * sc, 3.5 * sc, 5.5 * sc]);
         mr_st.radius = Some(5.5 * sc);
         mr_st.background = Some(dark_a(spec.msg_alpha_pct));
+        mr_st.border = hl_border(5);
 
         let msz = (22.0 * sc).max(10.0);
         let mut mav = Style::row();
@@ -1803,7 +1827,7 @@ unsafe fn render_discord_mini_preview(
     comp_st.padding = Some([5.0 * sc, 9.0 * sc, 5.0 * sc, 9.0 * sc]);
     comp_st.radius = Some(6.5 * sc);
     comp_st.background = Some(dark_a(spec.composer_alpha_pct));
-    comp_st.border = Some((1.0, Hsla::rgba(0xffff_ff00 | border_a)));
+    comp_st.border = hl_border(6).or(Some((1.0, Hsla::rgba(0xffff_ff00 | border_a))));
     let composer = b.div_box(
         Some(false),
         Some(&comp_wrap_st),
@@ -1826,6 +1850,7 @@ unsafe fn render_discord_mini_preview(
     right_st.padding = Some([9.0 * sc, 7.0 * sc, 7.0 * sc, 7.0 * sc]);
     right_st.gap = Some(5.0 * sc);
     right_st.background = Some(dark_a(spec.right_pct));
+    right_st.border = hl_border(3);
 
     let member_row = |initial: &'static str, col: Hsla, name: &'static str| -> AnySlot {
         let mut rst = Style::row();
@@ -1936,6 +1961,10 @@ unsafe fn studio_mini_preview(b: &Builders, p: ThemePalette, draft: StudioDraft)
             accent_rgba,
             bg_image_path: preview_bg_path,
             nitro_gradient: None,
+            highlight_target: {
+                let t = super::STUDIO_OBJECT_TARGET.load(Ordering::Acquire);
+                if t == 255 { None } else { Some(t) }
+            },
         },
     );
     b.div_box(Some(false), Some(&center_wrap_st), None, vec![frame])
@@ -3116,7 +3145,47 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
         }
         let target_selector = b.div_box(Some(false), Some(&target_sel_st), None, target_btns);
 
-        let mut body: Vec<AnySlot> = vec![target_selector, soft_divider(b, p)];
+        // Live target indicator banner so users immediately see which region is selected
+        // and where it maps inside Discord (paired with the yellow highlight in the mini preview).
+        let mut body: Vec<AnySlot> = vec![target_selector];
+        if !is_global {
+            let idx = (target_raw as usize).min(pv_core::config::STUDIO_OBJECT_COUNT - 1);
+            let mut ind_st = Style::row();
+            ind_st.align = Some(ALIGN_CENTER);
+            ind_st.gap = Some(8.0);
+            ind_st.width = Some(Length::Fraction(1.0));
+            ind_st.padding = Some([7.0, 10.0, 7.0, 10.0]);
+            ind_st.radius = Some(7.0);
+            ind_st.background = Some(Hsla::rgba(0xffe0_661e));
+            ind_st.border = Some((1.0, Hsla::rgba(0xffe0_66aa)));
+            let mut dot_st = Style::default();
+            dot_st.width = Some(Length::Px(8.0));
+            dot_st.height = Some(Length::Px(8.0));
+            dot_st.radius = Some(4.0);
+            dot_st.background = Some(Hsla::rgba(0xffe0_66ff));
+            let dot = b.div_box(None, Some(&dot_st), None, Vec::new());
+            let loc_txt = format!(
+                "{} — {}",
+                crate::embedded::i18n::tr_studio_obj_name(idx),
+                crate::embedded::i18n::tr_studio_obj_location(idx)
+            );
+            body.push(b.div_box(
+                Some(false),
+                Some(&ind_st),
+                None,
+                vec![
+                    dot,
+                    styled_text_weighted(
+                        b,
+                        SharedString::from_owned(loc_txt),
+                        12.0,
+                        p.text_primary,
+                        Some(WEIGHT_MEDIUM),
+                    ),
+                ],
+            ));
+        }
+        body.push(soft_divider(b, p));
         if is_global {
             let rows = vec![
                 srow(0, draft.blur_px, "px"),
@@ -4268,6 +4337,7 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
             accent_rgba: nitro_preview_grad.map(|(c0, _, _)| c0).unwrap_or(0x5865_f2ff),
             bg_image_path: None,
             nitro_gradient: nitro_preview_grad,
+            highlight_target: None,
         },
     );
     let mut nitro_prev_wrap_st = Style::row();

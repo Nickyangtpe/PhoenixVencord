@@ -13,8 +13,7 @@
 use super::composer_buttons_ui::notify_app_entities;
 use super::gpui::{self, notify_redraw, AnySlot, Builders};
 use super::keys::KEY_USER_PANEL_GAME_ACTIVITY_TOGGLE;
-use super::memory::is_writable;
-use super::style::{self, Hsla, Length, Style, ALIGN_CENTER, JUSTIFY_CENTER};
+use super::style::{Hsla, Length, Style, ALIGN_CENTER, JUSTIFY_CENTER};
 use super::widgets::tokens::{bg_danger, text_muted};
 use crate::{build, detour};
 use pv_core::{pv_log, LogCategory, LogLevel};

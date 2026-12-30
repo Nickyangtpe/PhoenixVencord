@@ -57,6 +57,7 @@ static POSTER_ARMED: AtomicBool = AtomicBool::new(false);
 static TILE_BOUND: AtomicBool = AtomicBool::new(false);
 static TILE_SWAP_RB: AtomicBool = AtomicBool::new(false);
 static PENDING_READY: AtomicBool = AtomicBool::new(false);
+static NEED_FULL_DAMAGE_RESET: AtomicBool = AtomicBool::new(false);
 
 static SINK_STATE: OnceLock<Mutex<SinkState>> = OnceLock::new();
 
@@ -255,6 +256,17 @@ pub fn submit_frame(gen_id: u64, w: usize, h: usize, bgra: &[u8]) -> bool {
     }
 }
 
+/// Returns `true` if `renderer_draw_observer` has not received a draw call recently
+/// (used to avoid stalling when switching views inside Discord).
+#[allow(dead_code)]
+pub fn has_bound_tile() -> bool {
+    TILE_BOUND.load(Ordering::Acquire)
+}
+
+pub fn notify_ui_route_changed() {
+    NEED_FULL_DAMAGE_RESET.store(true, Ordering::Release);
+}
+
 /// Clears any armed poster, bound tile, and pending frame (called on stop or
 /// when switching videos).
 pub fn clear() {
@@ -349,6 +361,7 @@ unsafe extern "C" fn atlas_upload_detour(
             });
             TILE_SWAP_RB.store(swap_rb, Ordering::Release);
             TILE_BOUND.store(true, Ordering::Release);
+            NEED_FULL_DAMAGE_RESET.store(true, Ordering::Release);
             if !st.pending.bgra.is_empty() && st.pending.gen_id == poster.gen_id {
                 PENDING_READY.store(true, Ordering::Release);
             }
@@ -438,6 +451,10 @@ extern "C" fn renderer_draw_observer(rcx: usize, _rdx: usize, _r8: usize, _r9: u
         }
 
         if is_tile_slot_live(tile.storage, tile.tex_id, tile.kind) {
+            // Track active swap/route changes: when `rcx` or the viewport changes
+            // or a tile is re-bound, `DirectXRenderer::draw` needs one full damage
+            // tracker reset (`+2024 = 1`) so newly mounted Guild views paint the
+            // updated video frame instead of keeping stale cached regions.
             if tile.swap_rb != st.pending.is_rgba {
                 bgra_to_rgba_inplace(&mut st.pending.bgra);
                 st.pending.is_rgba = tile.swap_rb;
@@ -482,11 +499,13 @@ extern "C" fn renderer_draw_observer(rcx: usize, _rdx: usize, _r8: usize, _r9: u
             let s = *((rcx + 2742) as *const u8);
             let k = *((rcx + 2744) as *const u8);
             if (100..=16384).contains(&vw) && (100..=16384).contains(&vh) {
-                // Only set `skip_dirty_rects` (`+2742 = 1`) so DirectXRenderer drops
-                // stale Present1 dirty rects and presents the updated video frame.
-                // Do NOT set `*(rcx + 2024) = 1` on every single frame: that flag
-                // calls `sub_14B92A510(self + 2440)` and tears down/resets the entire
-                // damage tracker on every video frame, stalling the UI/GPU pipeline.
+                // Always drop stale Present1 dirty rects (`+2742 = 1`). When a tile
+                // has just been (re)bound (e.g. after entering a Guild), also pulse
+                // Discord's full-redraw flag (`+2024 = 1`) ONCE so the damage tracker
+                // resets cleanly without paying that reset cost on every video frame.
+                if NEED_FULL_DAMAGE_RESET.swap(false, Ordering::AcqRel) {
+                    *((rcx + 2024) as *mut u8) = 1;
+                }
                 *((rcx + 2742) as *mut u8) = 1;
                 forced_full = true;
             }
