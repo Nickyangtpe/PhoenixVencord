@@ -75,6 +75,7 @@ pub(crate) fn handle_track_click_from_cursor(key: u64) {
         SLIDER_DRAG_X1.store(x1, Ordering::Release);
         SLIDER_DRAG_KNOB_HALF.store(slider_knob_half_for_kind(kind, scale), Ordering::Release);
         if kind == 5 {
+            TIMELINE_SCRUB_ACTIVE.store(true, Ordering::Release);
             crate::video_audio::set_scrubbing(true);
         }
         apply_slider_drag_x(pt.x);
@@ -86,9 +87,11 @@ pub(crate) fn handle_track_click_from_cursor(key: u64) {
         } else {
             SLIDER_DRAG_KIND.store(0, Ordering::Release);
             if kind == 5 {
+                let target_ms = TIMELINE_SCRUB_POS_MS.load(Ordering::Acquire);
+                TIMELINE_SCRUB_ACTIVE.store(false, Ordering::Release);
+                crate::video_backdrop::seek_to_ms(target_ms);
                 crate::video_audio::set_scrubbing(false);
-                let pos_ms = crate::video_backdrop::playback_timeline().0;
-                crate::video_audio::notify_video_seeked((pos_ms as i64) * 10_000);
+                notify_redraw();
             }
         }
     }
@@ -165,9 +168,16 @@ fn find_track_bounds_for_target(kind: u8, idx: usize, y_client: i32) -> Option<(
         let mut track_right_dip = track_left_dip + 180.0;
         for vn in &nodes {
             let Some(vb) = vn.bounds else { continue };
+            if vn.name.is_empty() {
+                continue;
+            }
             let vcy = (vb.y0 + vb.y1) * 0.5;
             if kind == 5 {
-                if (vcy - cy).abs() <= 14.0 && vb.x0 > b.x1 + 30.0 && vb.width() <= 120.0 {
+                if (vcy - cy).abs() <= 14.0
+                    && vb.x0 > b.x1 + 30.0
+                    && vb.width() <= 140.0
+                    && vn.name.contains('/')
+                {
                     track_right_dip = vb.x0 - 8.0;
                     break;
                 }
@@ -193,9 +203,11 @@ fn find_track_bounds_for_target(kind: u8, idx: usize, y_client: i32) -> Option<(
 pub(crate) fn clear_active_drag_state() {
     let was_timeline = SLIDER_DRAG_KIND.swap(0, Ordering::AcqRel) == 5;
     if was_timeline {
+        let target_ms = TIMELINE_SCRUB_POS_MS.load(Ordering::Acquire);
+        TIMELINE_SCRUB_ACTIVE.store(false, Ordering::Release);
+        crate::video_backdrop::seek_to_ms(target_ms);
         crate::video_audio::set_scrubbing(false);
-        let pos_ms = crate::video_backdrop::playback_timeline().0;
-        crate::video_audio::notify_video_seeked((pos_ms as i64) * 10_000);
+        notify_redraw();
     }
     PLUGINS_SB_DRAGGING.store(false, Ordering::Release);
     unsafe {
@@ -350,6 +362,16 @@ static SLIDER_DRAG_IDX: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 static SLIDER_DRAG_X0: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 static SLIDER_DRAG_X1: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(100);
 static SLIDER_DRAG_KNOB_HALF: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(7);
+static TIMELINE_SCRUB_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TIMELINE_SCRUB_POS_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn timeline_scrub_preview() -> Option<u64> {
+    if TIMELINE_SCRUB_ACTIVE.load(Ordering::Acquire) {
+        Some(TIMELINE_SCRUB_POS_MS.load(Ordering::Acquire))
+    } else {
+        None
+    }
+}
 
 fn active_input_hwnd() -> usize {
     let hwnd = SEARCH_SUBCLASS_HWND.load(Ordering::Acquire);
@@ -711,9 +733,16 @@ fn hit_test_slider_track_mode(
         let mut found_val = false;
         for n in &nodes {
             let Some(vb) = n.bounds else { continue };
+            if n.name.is_empty() {
+                continue;
+            }
             let vcy = (vb.y0 + vb.y1) * 0.5;
             if kind == 5 {
-                if (vcy - cy).abs() <= 14.0 && vb.x0 > lx1 + 30.0 && vb.width() <= 120.0 {
+                if (vcy - cy).abs() <= 14.0
+                    && vb.x0 > lx1 + 30.0
+                    && vb.width() <= 140.0
+                    && n.name.contains('/')
+                {
                     track_right_dip = vb.x0 - 8.0;
                     found_val = true;
                     break;
@@ -820,8 +849,8 @@ fn apply_slider_drag_x(x_client: i32) {
     } else if kind == 5 {
         let (_pos_ms, dur_ms) = crate::video_backdrop::playback_timeline();
         if dur_ms > 0 {
-            let target_ms = ((frac as f64) * (dur_ms as f64)).round() as u64;
-            crate::video_backdrop::seek_to_ms(target_ms.min(dur_ms));
+            let target_ms = (((frac as f64) * (dur_ms as f64)).round() as u64).min(dur_ms);
+            TIMELINE_SCRUB_POS_MS.store(target_ms, Ordering::Release);
             notify_redraw();
         }
     }
@@ -1133,6 +1162,7 @@ unsafe extern "system" fn search_wnd_proc(
             SLIDER_DRAG_X1.store(x1, Ordering::Release);
             SLIDER_DRAG_KNOB_HALF.store(slider_knob_half_for_kind(kind, scale), Ordering::Release);
             if kind == 5 {
+                TIMELINE_SCRUB_ACTIVE.store(true, Ordering::Release);
                 crate::video_audio::set_scrubbing(true);
             }
             let _ = SetCapture(hwnd);
@@ -1156,9 +1186,10 @@ unsafe extern "system" fn search_wnd_proc(
     {
         let was_timeline = SLIDER_DRAG_KIND.swap(0, Ordering::AcqRel) == 5;
         if was_timeline {
+            let target_ms = TIMELINE_SCRUB_POS_MS.load(Ordering::Acquire);
+            TIMELINE_SCRUB_ACTIVE.store(false, Ordering::Release);
+            crate::video_backdrop::seek_to_ms(target_ms);
             crate::video_audio::set_scrubbing(false);
-            let pos_ms = crate::video_backdrop::playback_timeline().0;
-            crate::video_audio::notify_video_seeked((pos_ms as i64) * 10_000);
         }
         if msg == WM_LBUTTONUP {
             let _ = ReleaseCapture();

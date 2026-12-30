@@ -4083,7 +4083,10 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
         let vfx_autopause_row = b.div_box(Some(false), Some(&vfx_row_st), None, autopause_items);
 
         let vfx_timeline_row = if !is_image_media {
-            let (pos_ms, dur_ms) = crate::video_backdrop::playback_timeline();
+            let (live_pos_ms, dur_ms) = crate::video_backdrop::playback_timeline();
+            let pos_ms = super::win32_input::timeline_scrub_preview()
+                .unwrap_or(live_pos_ms)
+                .min(if dur_ms > 0 { dur_ms } else { u64::MAX });
             let tl_frac = if dur_ms > 0 {
                 (pos_ms as f32 / dur_ms as f32).clamp(0.0, 1.0)
             } else {
