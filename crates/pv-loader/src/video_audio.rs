@@ -39,6 +39,7 @@ static OTHER_AUDIO_LAST_CHECK_MS: AtomicU64 = AtomicU64::new(0);
 static OTHER_AUDIO_PROBE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static AUDIO_SPEED_PCT: AtomicU8 = AtomicU8::new(100);
 static AUDIO_PAUSED: AtomicBool = AtomicBool::new(false);
+static AUDIO_SCRUBBING: AtomicBool = AtomicBool::new(false);
 static AUDIO_VOLUME_PCT: AtomicU32 = AtomicU32::new(50);
 static VIDEO_PTS_100NS: AtomicI64 = AtomicI64::new(0);
 static VIDEO_SYNC_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -64,6 +65,10 @@ pub fn set_behavior_state(f: impl FnOnce(&mut VideoBehaviorState)) {
 pub fn set_playback_sync(paused: bool, speed_pct: u8) {
     AUDIO_PAUSED.store(paused, Ordering::Release);
     AUDIO_SPEED_PCT.store(speed_pct, Ordering::Release);
+}
+
+pub fn set_scrubbing(scrubbing: bool) {
+    AUDIO_SCRUBBING.store(scrubbing, Ordering::Release);
 }
 
 pub fn update_video_pts(pts_100ns: i64) {
@@ -148,6 +153,8 @@ pub fn evaluate_suspension(
 
     let mute_audio = pause_video
         || !b.audio_enabled
+        || b.audio_volume == 0
+        || AUDIO_SCRUBBING.load(Ordering::Acquire)
         || (in_vc && b.vc_behavior == 1)
         || (other_audio && b.other_audio_behavior == 1);
 
@@ -515,7 +522,7 @@ fn audio_worker(gen_id: u64, src_path: PathBuf) {
             std::mem::transmute(GetProcAddress(winmm, b"waveOutWrite\0".as_ptr()));
         let wave_out_reset: unsafe extern "system" fn(usize) -> u32 =
             std::mem::transmute(GetProcAddress(winmm, b"waveOutReset\0".as_ptr()));
-        let wave_out_pause: unsafe extern "system" fn(usize) -> u32 =
+        let _wave_out_pause: unsafe extern "system" fn(usize) -> u32 =
             std::mem::transmute(GetProcAddress(winmm, b"waveOutPause\0".as_ptr()));
         let wave_out_restart: unsafe extern "system" fn(usize) -> u32 =
             std::mem::transmute(GetProcAddress(winmm, b"waveOutRestart\0".as_ptr()));
@@ -666,9 +673,10 @@ fn audio_worker(gen_id: u64, src_path: PathBuf) {
                 if !was_muted {
                     was_muted = true;
                     need_fade_in = true;
-                    if wave_opened && !wave_paused {
-                        let _ = wave_out_pause(h_wave_out);
-                        wave_paused = true;
+                    pending_pcm.clear();
+                    if wave_opened {
+                        let _ = wave_out_reset(h_wave_out);
+                        wave_paused = false;
                     }
                 }
                 std::thread::sleep(Duration::from_millis(60));

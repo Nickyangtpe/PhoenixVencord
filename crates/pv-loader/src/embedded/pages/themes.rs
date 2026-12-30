@@ -1327,7 +1327,8 @@ unsafe fn studio_stepper_row(
 
     let mut lbl_st = Style::row();
     lbl_st.width = Some(Length::Px(165.0));
-    lbl_st.min_width = Some(Length::Px(145.0));
+    lbl_st.min_width = Some(Length::Px(165.0));
+    lbl_st.shrink = Some(0.0);
     let lbl = b.div_box(
         Some(false),
         Some(&lbl_st),
@@ -4081,17 +4082,7 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
         ));
         let vfx_autopause_row = b.div_box(Some(false), Some(&vfx_row_st), None, autopause_items);
 
-        let mut vfx_rows: Vec<AnySlot> = Vec::new();
-        if is_image_media {
-            vfx_rows.push(styled_text(
-                b,
-                SharedString::of(crate::embedded::i18n::tr_studio_media_image_hint()),
-                11.5,
-                p.text_muted,
-            ));
-        }
-        vfx_rows.push(vfx_playback_row);
-        if !is_image_media {
+        let vfx_timeline_row = if !is_image_media {
             let (pos_ms, dur_ms) = crate::video_backdrop::playback_timeline();
             let tl_frac = if dur_ms > 0 {
                 (pos_ms as f32 / dur_ms as f32).clamp(0.0, 1.0)
@@ -4117,9 +4108,10 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
             let mut tl_row_st = Style::row();
             tl_row_st.align = Some(ALIGN_CENTER);
             tl_row_st.gap = Some(8.0);
-            tl_row_st.grow = Some(1.0);
+            tl_row_st.width = Some(Length::Fraction(1.0));
             let mut tl_val_st = Style::default();
             tl_val_st.min_width = Some(Length::Px(82.0));
+            tl_val_st.shrink = Some(0.0);
             let tl_val_box = b.div_box(
                 Some(false),
                 Some(&tl_val_st),
@@ -4131,7 +4123,7 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
                     p.text_muted,
                 )],
             );
-            let vfx_timeline_row = b.div_box(
+            Some(b.div_box(
                 Some(false),
                 Some(&tl_row_st),
                 None,
@@ -4152,8 +4144,19 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
                     ),
                     tl_val_box,
                 ],
-            );
-            vfx_rows.push(vfx_timeline_row);
+            ))
+        } else {
+            None
+        };
+
+        let mut vfx_rows: Vec<AnySlot> = Vec::new();
+        if is_image_media {
+            vfx_rows.push(styled_text(
+                b,
+                SharedString::of(crate::embedded::i18n::tr_studio_media_image_hint()),
+                11.5,
+                p.text_muted,
+            ));
         }
         vfx_rows.push(vfx_filter_row);
         vfx_rows.push(soft_divider(b, p));
@@ -4170,8 +4173,12 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
             vfx_fps_row,
             vfx_quality_row,
             vfx_fit_row,
-            vfx_toggle_hdr,
+            vfx_playback_row,
         ];
+        if let Some(tl_row) = vfx_timeline_row {
+            media_children.push(tl_row);
+        }
+        media_children.push(vfx_toggle_hdr);
         media_children.extend(vfx_rows.into_iter().take(shown_vfx));
 
         let media_card = theme_card(
