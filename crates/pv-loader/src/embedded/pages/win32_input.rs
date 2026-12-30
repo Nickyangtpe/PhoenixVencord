@@ -385,6 +385,14 @@ fn is_on_themes_slider_page() -> bool {
 }
 
 fn hit_test_slider_track(x_client: i32, y_client: i32) -> Option<(u8, usize, i32, i32)> {
+    hit_test_slider_track_mode(x_client, y_client, true)
+}
+
+fn hit_test_slider_track_mode(
+    x_client: i32,
+    y_client: i32,
+    allow_label_fallback: bool,
+) -> Option<(u8, usize, i32, i32)> {
     if !is_on_themes_slider_page() {
         return None;
     }
@@ -446,6 +454,9 @@ fn hit_test_slider_track(x_client: i32, y_client: i32) -> Option<(u8, usize, i32
                 }
             }
         }
+    }
+    if !allow_label_fallback {
+        return None;
     }
     // Fallback: locate Studio/RGB slider tracks from their AccessKit label & value text bounds.
     let mut labels: Vec<(u8, usize, f64, f64, f64, f64)> = Vec::new();
@@ -887,7 +898,9 @@ unsafe extern "system" fn search_wnd_proc(
     if msg == WM_LBUTTONDOWN && is_on_themes_slider_page() && !is_any_modal_open() {
         let x = (lparam as u16) as i16 as i32;
         let y = ((lparam >> 16) as u16) as i16 as i32;
-        if let Some((kind, idx, x0, x1)) = hit_test_slider_track(x, y) {
+        // On `WM_LBUTTONDOWN`, ONLY accept exact AccessKit track IDs (`allow_label_fallback = false`)
+    // so clicks on Reset buttons, `+`/`-` steppers, swatches, or nearby rows are NEVER swallowed!
+    if let Some((kind, idx, x0, x1)) = hit_test_slider_track_mode(x, y, false) {
             unfocus_text_inputs();
             SLIDER_DRAG_KIND.store(kind, Ordering::Release);
             SLIDER_DRAG_IDX.store(idx, Ordering::Release);

@@ -1649,18 +1649,33 @@ unsafe fn render_discord_mini_preview(
     sep_st.height = Some(Length::Px(1.0));
     sep_st.background = Some(Hsla::rgba(0xffff_ff28));
 
-    let srv_pane = b.div_box(
-        Some(true),
-        Some(&srv_st),
-        click_for(0),
-        vec![
-            guild_btn(resolve_accent(9, accent_hsla), 9.0, Some("icons/Clyde.svg"), None),
-            b.div_box(None, Some(&sep_st), None, Vec::new()),
-            guild_btn(Hsla::rgba(0x4f54_5cff), 14.0, None, Some("PV")),
-            guild_btn(Hsla::rgba(0x2d7d_46ff), 14.0, None, Some("D")),
-            guild_btn(Hsla::rgba(0x7458_c4ff), 14.0, None, Some("T")),
-        ],
-    );
+    let srv_pane = if spec.interactive {
+        b.div_box_occlude(
+            Some(true),
+            Some(&srv_st),
+            click_for(0),
+            vec![
+                guild_btn(resolve_accent(9, accent_hsla), 9.0, Some("icons/Clyde.svg"), None),
+                b.div_box(None, Some(&sep_st), None, Vec::new()),
+                guild_btn(Hsla::rgba(0x4f54_5cff), 14.0, None, Some("PV")),
+                guild_btn(Hsla::rgba(0x2d7d_46ff), 14.0, None, Some("D")),
+                guild_btn(Hsla::rgba(0x7458_c4ff), 14.0, None, Some("T")),
+            ],
+        )
+    } else {
+        b.div_box(
+            Some(true),
+            Some(&srv_st),
+            None,
+            vec![
+                guild_btn(resolve_accent(9, accent_hsla), 9.0, Some("icons/Clyde.svg"), None),
+                b.div_box(None, Some(&sep_st), None, Vec::new()),
+                guild_btn(Hsla::rgba(0x4f54_5cff), 14.0, None, Some("PV")),
+                guild_btn(Hsla::rgba(0x2d7d_46ff), 14.0, None, Some("D")),
+                guild_btn(Hsla::rgba(0x7458_c4ff), 14.0, None, Some("T")),
+            ],
+        )
+    };
 
     // 2. Left Channels Sidebar + Opaque Bottom User Panel
     let mut left_st = Style::column();
@@ -1719,24 +1734,45 @@ unsafe fn render_discord_mini_preview(
             ],
         )
     };
-    let ch_list = b.div_box(
-        Some(true),
-        Some(&ch_top_st),
-        None,
-        vec![
-            ch_hdr,
-            styled_text_weighted(
-                b,
-                SharedString::of("CHANNELS"),
-                (8.5 * sc).max(5.5),
-                p.text_muted,
-                Some(WEIGHT_SEMIBOLD),
-            ),
-            ch_row("general", true),
-            ch_row("themes", false),
-            ch_row("showcase", false),
-        ],
-    );
+    let ch_list = if spec.interactive {
+        b.div_box_occlude(
+            Some(true),
+            Some(&ch_top_st),
+            click_for(1),
+            vec![
+                ch_hdr,
+                styled_text_weighted(
+                    b,
+                    SharedString::of("CHANNELS"),
+                    (8.5 * sc).max(5.5),
+                    p.text_muted,
+                    Some(WEIGHT_SEMIBOLD),
+                ),
+                ch_row("general", true),
+                ch_row("themes", false),
+                ch_row("showcase", false),
+            ],
+        )
+    } else {
+        b.div_box(
+            Some(true),
+            Some(&ch_top_st),
+            None,
+            vec![
+                ch_hdr,
+                styled_text_weighted(
+                    b,
+                    SharedString::of("CHANNELS"),
+                    (8.5 * sc).max(5.5),
+                    p.text_muted,
+                    Some(WEIGHT_SEMIBOLD),
+                ),
+                ch_row("general", true),
+                ch_row("themes", false),
+                ch_row("showcase", false),
+            ],
+        )
+    };
 
     let mut user_bar_st = Style::row();
     user_bar_st.align = Some(ALIGN_CENTER);
@@ -1771,18 +1807,34 @@ unsafe fn render_discord_mini_preview(
             styled_text_weighted(b, SharedString::of("User"), (9.5 * sc).max(6.0), p.text_primary, Some(WEIGHT_SEMIBOLD)),
         ],
     );
-    let user_bar = b.div_box(
-        Some(false),
-        Some(&user_bar_st),
-        click_for(4),
-        vec![
-            user_left,
-            b.icon("icons/Settings.svg", (11.5 * sc).max(7.0), p.text_muted).unwrap_or_else(|| {
-                styled_text(b, SharedString::of(""), 1.0, p.text_muted)
-            }),
-        ],
-    );
-    let left_pane = b.div_box(Some(true), Some(&left_st), click_for(1), vec![ch_list, user_bar]);
+    let user_bar = if spec.interactive {
+        b.div_box_occlude(
+            Some(false),
+            Some(&user_bar_st),
+            click_for(4),
+            vec![
+                user_left,
+                b.icon("icons/Settings.svg", (11.5 * sc).max(7.0), p.text_muted).unwrap_or_else(|| {
+                    styled_text(b, SharedString::of(""), 1.0, p.text_muted)
+                }),
+            ],
+        )
+    } else {
+        b.div_box(
+            Some(false),
+            Some(&user_bar_st),
+            None,
+            vec![
+                user_left,
+                b.icon("icons/Settings.svg", (11.5 * sc).max(7.0), p.text_muted).unwrap_or_else(|| {
+                    styled_text(b, SharedString::of(""), 1.0, p.text_muted)
+                }),
+            ],
+        )
+    };
+    // Keep `click_for(1)` on `ch_list` (sibling of `user_bar`) so clicking the user bar
+    // never bubbles up into a Channel Sidebar click.
+    let left_pane = b.div_box(Some(true), Some(&left_st), None, vec![ch_list, user_bar]);
 
     // 3. Middle Chat Area (header + sample messages + composer)
     let mut mid_st = Style::column();
@@ -1803,15 +1855,27 @@ unsafe fn render_discord_mini_preview(
     top_bar_st.background = Some(resolve_bg(7, 0x1418_2200, spec.header_alpha_pct.unwrap_or(28)));
     top_bar_st.border = resolve_border(7, border_a);
     top_bar_st.pointer = spec.interactive;
-    let top_bar = b.div_box(
-        Some(false),
-        Some(&top_bar_st),
-        click_for(7),
-        vec![
-            styled_text_weighted(b, SharedString::of("#"), (12.0 * sc).max(7.0), hl_col(13, p.text_muted), Some(WEIGHT_BOLD)),
-            styled_text_weighted(b, SharedString::of("general"), (11.0 * sc).max(6.5), hl_col(13, p.text_primary), Some(WEIGHT_SEMIBOLD)),
-        ],
-    );
+    let top_bar = if spec.interactive {
+        b.div_box_occlude(
+            Some(false),
+            Some(&top_bar_st),
+            click_for(7),
+            vec![
+                styled_text_weighted(b, SharedString::of("#"), (12.0 * sc).max(7.0), hl_col(13, p.text_muted), Some(WEIGHT_BOLD)),
+                styled_text_weighted(b, SharedString::of("general"), (11.0 * sc).max(6.5), hl_col(13, p.text_primary), Some(WEIGHT_SEMIBOLD)),
+            ],
+        )
+    } else {
+        b.div_box(
+            Some(false),
+            Some(&top_bar_st),
+            None,
+            vec![
+                styled_text_weighted(b, SharedString::of("#"), (12.0 * sc).max(7.0), hl_col(13, p.text_muted), Some(WEIGHT_BOLD)),
+                styled_text_weighted(b, SharedString::of("general"), (11.0 * sc).max(6.5), hl_col(13, p.text_primary), Some(WEIGHT_SEMIBOLD)),
+            ],
+        )
+    };
 
     let msg_row = |initial: &'static str, av_col: Hsla, name: &'static str, time: &'static str, body: &'static str| -> AnySlot {
         let mut mr_st = Style::row();
@@ -1902,15 +1966,26 @@ unsafe fn render_discord_mini_preview(
         Some(false),
         Some(&comp_wrap_st),
         None,
-        vec![b.div_box(
-            Some(false),
-            Some(&comp_st),
-            click_for(6),
-            vec![styled_text(b, SharedString::of("Message #general"), (9.5 * sc).max(5.5), resolve_text(6, p.text_muted))],
-        )],
+        vec![if spec.interactive {
+            b.div_box_occlude(
+                Some(false),
+                Some(&comp_st),
+                click_for(6),
+                vec![styled_text(b, SharedString::of("Message #general"), (9.5 * sc).max(5.5), resolve_text(6, p.text_muted))],
+            )
+        } else {
+            b.div_box(
+                Some(false),
+                Some(&comp_st),
+                None,
+                vec![styled_text(b, SharedString::of("Message #general"), (9.5 * sc).max(5.5), resolve_text(6, p.text_muted))],
+            )
+        }],
     );
 
-    let mid_pane = b.div_box(Some(true), Some(&mid_st), click_for(2), vec![top_bar, msgs_area, composer]);
+    // Keep `click_for(2)` on the inner chat pane without wrapping `top_bar`/`composer`
+    // in a competing parent click listener that would steal clicks from children.
+    let mid_pane = b.div_box(Some(true), Some(&mid_st), None, vec![top_bar, msgs_area, composer]);
 
     // 4. Right Members List
     let mut right_st = Style::column();
