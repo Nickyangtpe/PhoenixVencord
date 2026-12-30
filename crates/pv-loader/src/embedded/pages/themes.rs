@@ -26,7 +26,7 @@ pub(super) fn resolve_active_media_name() -> Option<String> {
     if let Some(name) = super::THEME_STUDIO_MEDIA.lock().ok().and_then(|g| g.clone()) {
         return Some(name);
     }
-    let assets = themes_dir().join("custom-workspace").join("assets");
+    let assets = super::studio_workspace_dir().join("assets");
     let found = std::fs::read_dir(assets).ok().and_then(|rd| {
         rd.flatten().find_map(|e| {
             let name = e.file_name().to_string_lossy().to_string();
@@ -56,7 +56,7 @@ pub(super) fn resolve_active_media_name() -> Option<String> {
 }
 
 pub(super) fn resolve_active_media_display_name() -> Option<String> {
-    let manifest_path = themes_dir().join("custom-workspace").join("manifest.json");
+    let manifest_path = super::studio_workspace_dir().join("manifest.json");
     if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
         if let Ok(manifest) = serde_json::from_str::<pv_core::ThemePackManifest>(&raw) {
             if let Some(disp) = manifest.background_display_name.filter(|s| !s.trim().is_empty()) {
@@ -64,14 +64,26 @@ pub(super) fn resolve_active_media_display_name() -> Option<String> {
             }
         }
     }
-    resolve_active_media_name()
-        .map(|s| {
-            Path::new(&s)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(&s)
-                .to_string()
-        })
+    resolve_active_media_name().map(|s| {
+        let fname = Path::new(&s)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&s)
+            .to_string();
+        // If manifest.json lacked `background_display_name`, look up the human-friendly
+        // display_name from the shared Media Library by matching the workspace asset prefix
+        // (`<id>_<hash8>.<ext>`).
+        let items = pv_core::media_library::list_media_library(&crate::media_library_dir());
+        for it in items {
+            let short_hash = &it.hash[..it.hash.len().min(8)];
+            if fname.starts_with(&format!("{}_{}.", it.id, short_hash))
+                || fname == it.file_name
+            {
+                return it.display_name;
+            }
+        }
+        fname
+    })
 }
 
 use super::{
@@ -2053,7 +2065,7 @@ unsafe fn render_discord_mini_preview(
 /// (actual background image or live video frame if present in `custom-workspace/assets/` or backdrop cache).
 unsafe fn studio_mini_preview(b: &Builders, p: ThemePalette, draft: StudioDraft) -> AnySlot {
     let preview_bg_path: Option<String> = crate::backdrop::cached_path().or_else(|| {
-        let assets = themes_dir().join("custom-workspace").join("assets");
+        let assets = super::studio_workspace_dir().join("assets");
         std::fs::read_dir(assets).ok().and_then(|rd| {
             rd.flatten().find_map(|e| {
                 let path = e.path();

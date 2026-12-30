@@ -1162,6 +1162,7 @@ fn apply_panel_object_overrides(
             "chat-background",
             "chat-background-default",
             "channel-background-default",
+            "channel-content-background",
             "standalone-channel-content-background",
         ],
         // 3: members
