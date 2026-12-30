@@ -1064,7 +1064,9 @@ pub(super) fn handle_click(key: u64) {
         k if (KEY_THEME_STUDIO_TRACK_BASE..KEY_THEME_STUDIO_TRACK_BASE + 32).contains(&k)
             || (KEY_THEME_RGB_TRACK_BASE..KEY_THEME_RGB_TRACK_BASE + 6).contains(&k)
             || (KEY_THEME_STUDIO_OBJ_TRACK_BASE..KEY_THEME_STUDIO_OBJ_TRACK_BASE + 4).contains(&k) =>
-        {}
+        {
+            crate::embedded::pages::win32_input::handle_track_click_from_cursor(k);
+        }
         KEY_THEME_NITRO_CLEAR => {
             if let Ok(mut host) = host_state().lock() {
                 host.config.theme.nitro_preset = None;

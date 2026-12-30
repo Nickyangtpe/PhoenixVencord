@@ -23,6 +23,35 @@ static LAST_FORCE_RENDER_DURATION_MS: std::sync::atomic::AtomicU64 =
 static LAST_USER_INPUT_MS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
+pub(crate) fn handle_track_click_from_cursor(key: u64) {
+    let hwnd = SEARCH_SUBCLASS_HWND.load(Ordering::Acquire);
+    let target = if hwnd != 0 {
+        hwnd
+    } else {
+        crate::embedded::ui_accesskit::last_hwnd()
+    };
+    if target == 0 {
+        return;
+    }
+    let mut pt = WinPoint { x: 0, y: 0 };
+    unsafe {
+        if GetCursorPos(&mut pt) == 0 || ScreenToClient(target as isize, &mut pt) == 0 {
+            return;
+        }
+    }
+    if let Some((kind, idx, x0, x1)) = hit_test_slider_track(pt.x, pt.y) {
+        SLIDER_DRAG_KIND.store(kind, Ordering::Release);
+        SLIDER_DRAG_IDX.store(idx, Ordering::Release);
+        SLIDER_DRAG_X0.store(x0, Ordering::Release);
+        SLIDER_DRAG_X1.store(x1, Ordering::Release);
+        apply_slider_drag_x(pt.x);
+        SLIDER_DRAG_KIND.store(0, Ordering::Release);
+    } else {
+        // Direct fallback: compute fraction across track nodes if available
+        let _ = key;
+    }
+}
+
 pub(crate) fn clear_active_drag_state() {
     SLIDER_DRAG_KIND.store(0, Ordering::Release);
     PLUGINS_SB_DRAGGING.store(false, Ordering::Release);
@@ -153,7 +182,8 @@ extern "system" {
     fn IsIconic(hwnd: *mut std::ffi::c_void) -> i32;
     fn GetForegroundWindow() -> *mut std::ffi::c_void;
     fn SetCapture(hwnd: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
-    fn ReleaseCapture() -> i32;
+    fn ReleaseCapture() -> i32;
+    fn GetCursorPos(lp_point: *mut WinPoint) -> i32;
 }
 
 #[repr(C)]
@@ -382,10 +412,26 @@ fn hit_test_slider_track(x_client: i32, y_client: i32) -> Option<(u8, usize, i32
             continue;
         }
         if SELECTION.current() == Some(VencordPage::ThemeStudio) {
-            for idx in 0..STUDIO_PARAM_COUNT {
-                if name == crate::embedded::i18n::tr_studio_param(idx) {
-                    labels.push((1, idx, b.x0, b.y0, b.x1, b.y1));
-                    break;
+            let target_raw = STUDIO_OBJECT_TARGET.load(Ordering::Acquire);
+            if target_raw == 255 {
+                for idx in 0..STUDIO_PARAM_COUNT {
+                    if name == crate::embedded::i18n::tr_studio_param(idx) {
+                        labels.push((1, idx, b.x0, b.y0, b.x1, b.y1));
+                        break;
+                    }
+                }
+            } else {
+                let obj_labels = [
+                    (0usize, crate::embedded::i18n::tr_studio_obj_opacity()),
+                    (1, crate::embedded::i18n::tr_studio_obj_border_opacity()),
+                    (2, crate::embedded::i18n::tr_studio_obj_accent_opacity()),
+                    (3, crate::embedded::i18n::tr_studio_obj_text_opacity()),
+                ];
+                for (oi, lbl) in obj_labels {
+                    if name == lbl {
+                        labels.push((4, oi, b.x0, b.y0, b.x1, b.y1));
+                        break;
+                    }
                 }
             }
         } else {
@@ -404,23 +450,25 @@ fn hit_test_slider_track(x_client: i32, y_client: i32) -> Option<(u8, usize, i32
     }
     for (kind, idx, lx0, ly0, lx1, ly1) in labels {
         let cy = (ly0 + ly1) * 0.5;
-        let track_left = if kind == 1 {
-            (lx0 + 216.0).round() as i32
+        let track_left = if kind == 1 || kind == 4 {
+            // Layout: label(165) + gap(8) + dec(24) + gap(8) = +205px
+            (lx0 + 205.0).round() as i32
         } else {
             ((lx0 + lx1) * 0.5 - 9.0 + 58.0).round() as i32
         };
-        if y_client < (cy - 16.0).round() as i32 || y_client > (cy + 16.0).round() as i32 {
+        if y_client < (cy - 18.0).round() as i32 || y_client > (cy + 18.0).round() as i32 {
             continue;
         }
         // Find value text node on the same horizontal row to determine right edge.
-        let mut track_right = track_left + 160;
+        let mut track_right = track_left + 180;
         for n in &nodes {
             let Some(vb) = n.bounds else { continue };
             let vcy = (vb.y0 + vb.y1) * 0.5;
-            if (vcy - cy).abs() <= 12.0 && vb.x0 > lx0 + 120.0 && vb.width() <= 60.0 {
+            if (vcy - cy).abs() <= 14.0 && vb.x0 > lx0 + 180.0 && vb.width() <= 72.0 {
                 let vc = (vb.x0 + vb.x1) * 0.5;
-                track_right = if kind == 1 {
-                    (vc - 69.0).round() as i32
+                track_right = if kind == 1 || kind == 4 {
+                    // Layout before value center: track + gap(8) + inc(24) + gap(8) + val/2(22) = 62px
+                    (vc - 62.0).round() as i32
                 } else {
                     (vc - 56.0).round() as i32
                 };
@@ -428,8 +476,8 @@ fn hit_test_slider_track(x_client: i32, y_client: i32) -> Option<(u8, usize, i32
             }
         }
         if track_right > track_left + 30
-            && x_client >= track_left - 4
-            && x_client <= track_right + 4
+            && x_client >= track_left - 8
+            && x_client <= track_right + 8
         {
             return Some((kind, idx, track_left, track_right));
         }

@@ -684,6 +684,11 @@ unsafe fn theme_file_grid_card(
         },
         nitro_gradient: None,
         highlight_target: None,
+        panel_overrides: None,
+        card_alpha_pct: None,
+        header_alpha_pct: None,
+        hover_alpha_pct: None,
+        interactive: false,
     };
     let preview = render_discord_mini_preview(b, p, spec);
 
@@ -1418,6 +1423,11 @@ struct MiniPreviewSpec {
     bg_image_path: Option<String>,
     nitro_gradient: Option<(u32, u32, f32)>,
     highlight_target: Option<u8>,
+    panel_overrides: Option<[pv_core::config::PanelObjectOverride; pv_core::config::STUDIO_OBJECT_COUNT]>,
+    card_alpha_pct: Option<u8>,
+    header_alpha_pct: Option<u8>,
+    hover_alpha_pct: Option<u8>,
+    interactive: bool,
 }
 
 /// Realistic miniature Discord window preview shared by Theme Studio and the
@@ -1540,18 +1550,67 @@ unsafe fn render_discord_mini_preview(
 
     let accent_hsla = Hsla::rgba(spec.accent_rgba);
     let av_rad_fn = |sz: f32| (sz * (spec.avatar_round_pct as f32 / 100.0)).clamp(0.0, sz * 0.5);
-    let hl_border = |idx: u8| -> Option<(f32, Hsla)> {
-        if spec.highlight_target == Some(idx) {
-            Some((2.0, Hsla::rgba(0xffe0_66ff)))
+    let ov_at = |idx: usize| -> pv_core::config::PanelObjectOverride {
+        spec.panel_overrides
+            .as_ref()
+            .and_then(|arr| arr.get(idx))
+            .copied()
+            .unwrap_or_default()
+    };
+    let resolve_bg = |idx: usize, fallback_rgb: u32, fallback_pct: u8| -> Hsla {
+        let ov = ov_at(idx);
+        let pct = ov.opacity_pct.unwrap_or(fallback_pct);
+        let a = ((pct as u32 * 255) / 100).min(255);
+        let rgb = ov.bg_rgba.map(|c| c & 0xffff_ff00).unwrap_or(fallback_rgb & 0xffff_ff00);
+        Hsla::rgba(rgb | a)
+    };
+    let resolve_border = |idx: usize, fallback_a: u32| -> Option<(f32, Hsla)> {
+        if spec.highlight_target == Some(idx as u8) {
+            return Some((2.0, Hsla::rgba(0xffe0_66ff)));
+        }
+        let ov = ov_at(idx);
+        if ov.border_rgba.is_some() || ov.border_alpha_pct.is_some() {
+            let a = ((ov.border_alpha_pct.unwrap_or(45) as u32 * 255) / 100).min(255);
+            let rgb = ov.border_rgba.map(|c| c & 0xffff_ff00).unwrap_or(0xffff_ff00);
+            Some((1.0, Hsla::rgba(rgb | a)))
+        } else if fallback_a > 0 {
+            Some((1.0, Hsla::rgba(0xffff_ff00 | fallback_a)))
         } else {
             None
         }
     };
-    let hl_col = |idx: u8, base: Hsla| -> Hsla {
-        if spec.highlight_target == Some(idx) {
-            Hsla::rgba(0xffe0_66ff)
+    let resolve_text = |idx: usize, fallback: Hsla| -> Hsla {
+        if spec.highlight_target == Some(idx as u8) {
+            return Hsla::rgba(0xffe0_66ff);
+        }
+        let ov = ov_at(idx);
+        if let Some(c) = ov.text_rgba {
+            let a = ((ov.text_alpha_pct.unwrap_or(100) as u32 * 255) / 100).min(255);
+            Hsla::rgba((c & 0xffff_ff00) | a)
+        } else if let Some(a_pct) = ov.text_alpha_pct {
+            fallback.with_alpha((a_pct as f32 / 100.0).clamp(0.0, 1.0))
         } else {
-            base
+            fallback
+        }
+    };
+    let click_for = |idx: usize| -> Option<(u64, &'static str)> {
+        if spec.interactive {
+            Some((KEY_STUDIO_OBJ_SELECT_BASE + idx as u64, "pv_preview_obj"))
+        } else {
+            None
+        }
+    };
+    let border_a = ((spec.border_alpha_pct as u32 * 255) / 100).min(255);
+    let hl_col = |idx: u8, base: Hsla| -> Hsla { resolve_text(idx as usize, base) };
+    let resolve_accent = |idx: usize, fallback: Hsla| -> Hsla {
+        let ov = ov_at(idx);
+        if let Some(c) = ov.accent_rgba {
+            let a = ((ov.accent_alpha_pct.unwrap_or(100) as u32 * 255) / 100).min(255);
+            Hsla::rgba((c & 0xffff_ff00) | a)
+        } else if let Some(a_pct) = ov.accent_alpha_pct {
+            fallback.with_alpha((a_pct as f32 / 100.0).clamp(0.0, 1.0))
+        } else {
+            fallback
         }
     };
 
@@ -1563,8 +1622,9 @@ unsafe fn render_discord_mini_preview(
     srv_st.align = Some(ALIGN_CENTER);
     srv_st.padding = Some([10.0 * sc, 0.0, 10.0 * sc, 0.0]);
     srv_st.gap = Some(7.0 * sc);
-    srv_st.background = Some(dark_a(spec.serverlist_pct));
-    srv_st.border = hl_border(0);
+    srv_st.background = Some(resolve_bg(0, 0x1215_1c00, spec.serverlist_pct));
+    srv_st.border = resolve_border(0, 0);
+    srv_st.pointer = spec.interactive;
 
     let guild_btn = |bg: Hsla, radius: f32, icon_path: Option<&'static str>, label: Option<&'static str>| -> AnySlot {
         let sz = (28.0 * sc).max(12.0);
@@ -1592,17 +1652,15 @@ unsafe fn render_discord_mini_preview(
     let srv_pane = b.div_box(
         Some(true),
         Some(&srv_st),
-        None,
+        click_for(0),
         vec![
-            guild_btn(accent_hsla, 9.0, Some("icons/Clyde.svg"), None),
+            guild_btn(resolve_accent(9, accent_hsla), 9.0, Some("icons/Clyde.svg"), None),
             b.div_box(None, Some(&sep_st), None, Vec::new()),
             guild_btn(Hsla::rgba(0x4f54_5cff), 14.0, None, Some("PV")),
             guild_btn(Hsla::rgba(0x2d7d_46ff), 14.0, None, Some("D")),
             guild_btn(Hsla::rgba(0x7458_c4ff), 14.0, None, Some("T")),
         ],
     );
-    // Keep border highlight visible even when nested content overflows right edge.
-    let _ = &srv_pane;
 
     // 2. Left Channels Sidebar + Opaque Bottom User Panel
     let mut left_st = Style::column();
@@ -1610,8 +1668,9 @@ unsafe fn render_discord_mini_preview(
     left_st.min_width = Some(Length::Px((60.0 * sc).round()));
     left_st.height = Some(Length::Fraction(1.0));
     left_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
-    left_st.background = Some(dark_a(spec.left_pct));
-    left_st.border = hl_border(1);
+    left_st.background = Some(resolve_bg(1, 0x161a_2400, spec.left_pct));
+    left_st.border = resolve_border(1, 0);
+    left_st.pointer = spec.interactive;
 
     let mut ch_top_st = Style::column();
     ch_top_st.width = Some(Length::Fraction(1.0));
@@ -1642,9 +1701,14 @@ unsafe fn render_discord_mini_preview(
         rst.padding = Some([3.0 * sc, 5.0 * sc, 3.0 * sc, 5.0 * sc]);
         rst.radius = Some(4.0 * sc);
         if active {
-            rst.background = Some(Hsla::rgba(0xffff_ff20));
+            let hov_a = spec.hover_alpha_pct.unwrap_or(18);
+            rst.background = Some(resolve_accent(1, Hsla::rgba(0xffff_ff00 | ((hov_a as u32 * 255) / 100).min(255))));
         }
-        let col = if active { p.text_primary } else { p.text_muted };
+        let col = if active {
+            resolve_text(13, resolve_text(1, p.text_primary))
+        } else {
+            resolve_text(1, p.text_muted)
+        };
         b.div_box(
             Some(false),
             Some(&rst),
@@ -1679,9 +1743,9 @@ unsafe fn render_discord_mini_preview(
     user_bar_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
     user_bar_st.width = Some(Length::Fraction(1.0));
     user_bar_st.padding = Some([5.5 * sc, 7.0 * sc, 5.5 * sc, 7.0 * sc]);
-    let up_a = ((spec.user_panel_pct as u32 * 255) / 100).min(255);
-    user_bar_st.background = Some(Hsla::rgba((spec.panel_rgba & 0xffff_ff00) | up_a));
-    user_bar_st.border = hl_border(4);
+    user_bar_st.background = Some(resolve_bg(4, spec.panel_rgba, spec.user_panel_pct));
+    user_bar_st.border = resolve_border(4, 0);
+    user_bar_st.pointer = spec.interactive;
     let av_sz = (20.0 * sc).max(10.0);
     let mut av_st = Style::row();
     av_st.align = Some(ALIGN_CENTER);
@@ -1710,7 +1774,7 @@ unsafe fn render_discord_mini_preview(
     let user_bar = b.div_box(
         Some(false),
         Some(&user_bar_st),
-        None,
+        click_for(4),
         vec![
             user_left,
             b.icon("icons/Settings.svg", (11.5 * sc).max(7.0), p.text_muted).unwrap_or_else(|| {
@@ -1718,7 +1782,7 @@ unsafe fn render_discord_mini_preview(
             }),
         ],
     );
-    let left_pane = b.div_box(Some(true), Some(&left_st), None, vec![ch_list, user_bar]);
+    let left_pane = b.div_box(Some(true), Some(&left_st), click_for(1), vec![ch_list, user_bar]);
 
     // 3. Middle Chat Area (header + sample messages + composer)
     let mut mid_st = Style::column();
@@ -1727,19 +1791,22 @@ unsafe fn render_discord_mini_preview(
     mid_st.min_width = Some(Length::Px(0.0));
     mid_st.height = Some(Length::Fraction(1.0));
     mid_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
-    mid_st.background = Some(dark_a(spec.middle_pct));
-    mid_st.border = hl_border(2);
+    mid_st.background = Some(resolve_bg(2, 0x1418_2000, spec.middle_pct));
+    mid_st.border = resolve_border(2, 0);
+    mid_st.pointer = spec.interactive;
 
     let mut top_bar_st = Style::row();
     top_bar_st.align = Some(ALIGN_CENTER);
     top_bar_st.gap = Some(5.0 * sc);
     top_bar_st.width = Some(Length::Fraction(1.0));
     top_bar_st.padding = Some([8.0 * sc, 10.0 * sc, 8.0 * sc, 10.0 * sc]);
-    top_bar_st.border = hl_border(7);
+    top_bar_st.background = Some(resolve_bg(7, 0x1418_2200, spec.header_alpha_pct.unwrap_or(28)));
+    top_bar_st.border = resolve_border(7, border_a);
+    top_bar_st.pointer = spec.interactive;
     let top_bar = b.div_box(
         Some(false),
         Some(&top_bar_st),
-        None,
+        click_for(7),
         vec![
             styled_text_weighted(b, SharedString::of("#"), (12.0 * sc).max(7.0), hl_col(13, p.text_muted), Some(WEIGHT_BOLD)),
             styled_text_weighted(b, SharedString::of("general"), (11.0 * sc).max(6.5), hl_col(13, p.text_primary), Some(WEIGHT_SEMIBOLD)),
@@ -1752,8 +1819,10 @@ unsafe fn render_discord_mini_preview(
         mr_st.width = Some(Length::Fraction(1.0));
         mr_st.padding = Some([3.5 * sc, 5.5 * sc, 3.5 * sc, 5.5 * sc]);
         mr_st.radius = Some(5.5 * sc);
-        mr_st.background = Some(dark_a(spec.msg_alpha_pct));
-        mr_st.border = hl_border(5);
+        let msg_fallback = spec.card_alpha_pct.unwrap_or(spec.msg_alpha_pct);
+        mr_st.background = Some(resolve_bg(5, 0x1e24_3000, msg_fallback));
+        mr_st.border = resolve_border(5, 0);
+        mr_st.pointer = spec.interactive;
 
         let msz = (22.0 * sc).max(10.0);
         let mut mav = Style::row();
@@ -1775,7 +1844,7 @@ unsafe fn render_discord_mini_preview(
         b.div_box(
             Some(false),
             Some(&mr_st),
-            None,
+            click_for(5),
             vec![
                 b.div_box(
                     Some(false),
@@ -1826,8 +1895,9 @@ unsafe fn render_discord_mini_preview(
     comp_st.width = Some(Length::Fraction(1.0));
     comp_st.padding = Some([5.0 * sc, 9.0 * sc, 5.0 * sc, 9.0 * sc]);
     comp_st.radius = Some(6.5 * sc);
-    comp_st.background = Some(dark_a(spec.composer_alpha_pct));
-    comp_st.border = hl_border(6).or(Some((1.0, Hsla::rgba(0xffff_ff00 | border_a))));
+    comp_st.background = Some(resolve_bg(6, 0x1216_1f00, spec.composer_alpha_pct));
+    comp_st.border = resolve_border(6, border_a);
+    comp_st.pointer = spec.interactive;
     let composer = b.div_box(
         Some(false),
         Some(&comp_wrap_st),
@@ -1835,12 +1905,12 @@ unsafe fn render_discord_mini_preview(
         vec![b.div_box(
             Some(false),
             Some(&comp_st),
-            None,
-            vec![styled_text(b, SharedString::of("Message #general"), (9.5 * sc).max(5.5), p.text_muted)],
+            click_for(6),
+            vec![styled_text(b, SharedString::of("Message #general"), (9.5 * sc).max(5.5), resolve_text(6, p.text_muted))],
         )],
     );
 
-    let mid_pane = b.div_box(Some(true), Some(&mid_st), None, vec![top_bar, msgs_area, composer]);
+    let mid_pane = b.div_box(Some(true), Some(&mid_st), click_for(2), vec![top_bar, msgs_area, composer]);
 
     // 4. Right Members List
     let mut right_st = Style::column();
@@ -1849,8 +1919,9 @@ unsafe fn render_discord_mini_preview(
     right_st.height = Some(Length::Fraction(1.0));
     right_st.padding = Some([9.0 * sc, 7.0 * sc, 7.0 * sc, 7.0 * sc]);
     right_st.gap = Some(5.0 * sc);
-    right_st.background = Some(dark_a(spec.right_pct));
-    right_st.border = hl_border(3);
+    right_st.background = Some(resolve_bg(3, 0x1519_2200, spec.right_pct));
+    right_st.border = resolve_border(3, 0);
+    right_st.pointer = spec.interactive;
 
     let member_row = |initial: &'static str, col: Hsla, name: &'static str| -> AnySlot {
         let mut rst = Style::row();
@@ -1885,9 +1956,9 @@ unsafe fn render_discord_mini_preview(
     let right_pane = b.div_box(
         Some(true),
         Some(&right_st),
-        None,
+        click_for(3),
         vec![
-            styled_text_weighted(b, SharedString::of("ONLINE"), (8.5 * sc).max(5.0), p.text_muted, Some(WEIGHT_SEMIBOLD)),
+            styled_text_weighted(b, SharedString::of("ONLINE"), (8.5 * sc).max(5.0), resolve_text(3, p.text_muted), Some(WEIGHT_SEMIBOLD)),
             member_row("N", p.bg_accent, "Nicky"),
             member_row("P", Hsla::rgba(0x3ba5_5dff), "Phoenix"),
         ],
@@ -1965,6 +2036,11 @@ unsafe fn studio_mini_preview(b: &Builders, p: ThemePalette, draft: StudioDraft)
                 let t = super::STUDIO_OBJECT_TARGET.load(Ordering::Acquire);
                 if t == 255 { None } else { Some(t) }
             },
+            panel_overrides: Some(draft.panel_overrides),
+            card_alpha_pct: Some(draft.card_alpha_pct),
+            header_alpha_pct: Some(draft.header_alpha_pct),
+            hover_alpha_pct: Some(draft.hover_alpha_pct),
+            interactive: true,
         },
     );
     b.div_box(Some(false), Some(&center_wrap_st), None, vec![frame])
@@ -3185,6 +3261,71 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
                 ],
             ));
         }
+        // Embedded compact interactive quick-preview right inside the Visual Layout &
+        // Appearance Editor so users can see the exact position & click regions directly.
+        let mut quick_preview_bg: Option<String> = crate::backdrop::cached_path();
+        if quick_preview_bg.is_none() {
+            let assets = themes_dir().join("custom-workspace").join("assets");
+            quick_preview_bg = std::fs::read_dir(assets).ok().and_then(|rd| {
+                rd.flatten().find_map(|e| {
+                    let path = e.path();
+                    let s = path.to_string_lossy().to_string();
+                    let l = s.to_ascii_lowercase();
+                    if crate::video_backdrop::is_video_extension(&s) {
+                        crate::video_backdrop::ensure_video_poster_preview(&s)
+                    } else if l.ends_with(".png")
+                        || l.ends_with(".jpg")
+                        || l.ends_with(".jpeg")
+                        || l.ends_with(".webp")
+                        || l.ends_with(".bmp")
+                    {
+                        Some(s)
+                    } else {
+                        None
+                    }
+                })
+            });
+        }
+        let mut qp_wrap_st = Style::row();
+        qp_wrap_st.width = Some(Length::Fraction(1.0));
+        qp_wrap_st.justify = Some(JUSTIFY_CENTER);
+        qp_wrap_st.align = Some(ALIGN_CENTER);
+        qp_wrap_st.padding = Some([4.0, 0.0, 4.0, 0.0]);
+        let quick_preview_frame = render_discord_mini_preview(
+            b,
+            p,
+            MiniPreviewSpec {
+                width: 480.0,
+                height: 224.0,
+                scale: 0.78,
+                padding_px: draft.padding_px,
+                roundness_px: draft.roundness_px,
+                border_alpha_pct: draft.border_alpha_pct,
+                serverlist_pct: draft.serverlist_pct,
+                left_pct: draft.left_pct,
+                middle_pct: draft.middle_pct,
+                right_pct: draft.right_pct,
+                overlay_pct: draft.overlay_pct,
+                msg_alpha_pct: draft.msg_alpha_pct,
+                composer_alpha_pct: draft.composer_alpha_pct,
+                user_panel_pct: draft.user_panel_pct,
+                msg_spacing_px: draft.msg_spacing_px,
+                avatar_round_pct: draft.avatar_round_pct,
+                tint_rgba: draft.tint_rgb(),
+                tint_alpha_pct: draft.tint_alpha_pct,
+                panel_rgba: draft.panel_rgb(),
+                accent_rgba: draft.accent_rgba,
+                bg_image_path: quick_preview_bg,
+                nitro_gradient: None,
+                highlight_target: if is_global { None } else { Some(target_raw) },
+                panel_overrides: Some(draft.panel_overrides),
+                card_alpha_pct: Some(draft.card_alpha_pct),
+                header_alpha_pct: Some(draft.header_alpha_pct),
+                hover_alpha_pct: Some(draft.hover_alpha_pct),
+                interactive: true,
+            },
+        );
+        body.push(b.div_box(Some(false), Some(&qp_wrap_st), None, vec![quick_preview_frame]));
         body.push(soft_divider(b, p));
         if is_global {
             let rows = vec![
@@ -4338,6 +4479,11 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
             bg_image_path: None,
             nitro_gradient: nitro_preview_grad,
             highlight_target: None,
+            panel_overrides: None,
+            card_alpha_pct: None,
+            header_alpha_pct: None,
+            hover_alpha_pct: None,
+            interactive: false,
         },
     );
     let mut nitro_prev_wrap_st = Style::row();
