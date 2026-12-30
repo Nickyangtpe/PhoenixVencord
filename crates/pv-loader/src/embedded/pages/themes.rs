@@ -645,12 +645,10 @@ unsafe fn theme_file_grid_card(
     p: ThemePalette,
     path: &Path,
     active: bool,
-    quickcss_on: bool,
     key: u64,
 ) -> AnySlot {
     let meta = cached_theme_preview_meta(path, p);
     let is_pack = pv_core::is_theme_pack_path(path);
-    let clickable = active || is_pack || quickcss_on;
     let mut card_st = Style::column();
     card_st.width = Some(Length::Px(292.0));
     card_st.min_width = Some(Length::Px(250.0));
@@ -663,7 +661,7 @@ unsafe fn theme_file_grid_card(
         if active { 2.0 } else { 1.0 },
         if active { p.bg_accent } else { p.border_subtle },
     ));
-    card_st.pointer = clickable;
+    card_st.pointer = true;
 
     let spec = MiniPreviewSpec {
         width: 266.0,
@@ -809,10 +807,8 @@ unsafe fn theme_file_grid_card(
         11.0,
         if active {
             p.text_on_accent
-        } else if clickable {
-            p.text_primary
         } else {
-            p.text_muted
+            p.text_primary
         },
         Some(WEIGHT_SEMIBOLD),
     ));
@@ -2487,7 +2483,7 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
     col_st.gap = Some(16.0);
     col_st.width = Some(Length::Fraction(1.0));
 
-    let (css_file, base_theme, accent_hex, quickcss_on, quickcss_bytes, custom_colors, nitro_preset, nitro_custom, video_cfg) =
+    let (css_file, base_theme, accent_hex, quickcss_on, cached_quickcss_bytes, custom_colors, nitro_preset, nitro_custom, video_cfg) =
         host_state()
             .lock()
             .map(|h| {
@@ -2504,6 +2500,13 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
                 )
             })
             .unwrap_or_default();
+    let quickcss_bytes = if quickcss_on {
+        crate::load_quickcss_text()
+            .map(|s| s.len())
+            .unwrap_or(cached_quickcss_bytes)
+    } else {
+        0
+    };
     let is_active_pvtheme = css_file
         .as_deref()
         .is_some_and(|s| pv_core::is_theme_pack_path(Path::new(s)));
@@ -2577,39 +2580,13 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
         ));
         let quickcss_path_pill = b.div_box(Some(false), Some(&path_pill_st), None, path_items);
 
-        let mut quickcss_actions_st = Style::row();
-        quickcss_actions_st.wrap = true;
-        quickcss_actions_st.align = Some(ALIGN_CENTER);
-        quickcss_actions_st.gap = Some(8.0);
-        let quickcss_actions = b.div_box(
-            Some(false),
-            Some(&quickcss_actions_st),
-            None,
-            vec![
-                build_styled_button(
-                    b,
-                    crate::embedded::i18n::tr_edit_quickcss(),
-                    KEY_EDIT_QUICKCSS,
-                    "pv_themes_quickcss",
-                    p.bg_accent,
-                ),
-                build_styled_button(
-                    b,
-                    crate::embedded::i18n::tr_reload_quickcss(),
-                    KEY_RELOAD_QUICKCSS,
-                    "pv_reload_quickcss",
-                    p.bg_pill,
-                ),
-            ],
-        );
-
         let quickcss_card = theme_card(
             b,
             p,
             crate::embedded::i18n::tr_themes_quickcss_title(),
             Some(SharedString::of(crate::embedded::i18n::tr_themes_quickcss_desc())),
             Some(quickcss_switch),
-            vec![quickcss_path_pill, soft_divider(b, p), quickcss_actions],
+            vec![quickcss_path_pill],
         );
 
         // Installed `.theme.css` / `.pvtheme` files (moved here from Themes tab).
@@ -2678,7 +2655,6 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
                     p,
                     path,
                     is_active,
-                    quickcss_on,
                     KEY_THEME_FILE_BASE + idx as u64,
                 ));
             }
@@ -2837,28 +2813,34 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
             actions_st.wrap = true;
             actions_st.align = Some(ALIGN_CENTER);
             actions_st.gap = Some(8.0);
-            let actions = b.div_box(
-                Some(false),
-                Some(&actions_st),
-                None,
-                vec![
-                    build_styled_button(
-                        b,
-                        crate::embedded::i18n::tr_studio_project_back(),
-                        KEY_STUDIO_PROJECT_NON_EDITABLE_BACK,
-                        "pv_studio_noneditable_back",
-                        p.bg_accent,
-                    ),
-                    build_icon_button(
-                        b,
-                        "icons/Trash.svg",
-                        crate::embedded::i18n::tr_studio_project_delete_btn(),
-                        KEY_STUDIO_PROJECT_NON_EDITABLE_DELETE,
-                        "pv_studio_noneditable_delete",
-                        p.bg_danger,
-                    ),
-                ],
-            );
+            let mut action_items: Vec<AnySlot> = Vec::new();
+            if view.unpack_pack.is_some() {
+                action_items.push(build_styled_button(
+                    b,
+                    crate::embedded::i18n::tr_pack_unpack_btn(),
+                    KEY_STUDIO_PROJECT_NON_EDITABLE_UNPACK,
+                    "pv_studio_noneditable_unpack",
+                    p.bg_accent,
+                ));
+            }
+            action_items.push(build_styled_button(
+                b,
+                crate::embedded::i18n::tr_studio_project_back(),
+                KEY_STUDIO_PROJECT_NON_EDITABLE_BACK,
+                "pv_studio_noneditable_back",
+                if view.unpack_pack.is_some() { p.bg_pill } else { p.bg_accent },
+            ));
+            if view.deletable {
+                action_items.push(build_icon_button(
+                    b,
+                    "icons/Trash.svg",
+                    crate::embedded::i18n::tr_studio_project_delete_btn(),
+                    KEY_STUDIO_PROJECT_NON_EDITABLE_DELETE,
+                    "pv_studio_noneditable_delete",
+                    p.bg_danger,
+                ));
+            }
+            let actions = b.div_box(Some(false), Some(&actions_st), None, action_items);
             let non_editable_card = theme_card(
                 b,
                 p,

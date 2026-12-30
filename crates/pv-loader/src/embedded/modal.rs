@@ -42,7 +42,6 @@ pub enum PerfWarnKind {
     OpenMediaLibrary,
     ActivateThemeFile(usize),
     QuickCssEnable,
-    QuickCssReload,
 }
 
 static PERF_WARN_MODAL: Mutex<Option<(PerfWarnKind, bool)>> = Mutex::new(None);
@@ -600,7 +599,7 @@ unsafe fn render_perf_warn_modal(
         p.text_primary,
     );
     let body_str = match kind {
-        PerfWarnKind::QuickCssEnable | PerfWarnKind::QuickCssReload => {
+        PerfWarnKind::QuickCssEnable => {
             crate::embedded::i18n::tr_perf_warn_quickcss_body()
         }
         PerfWarnKind::OpenMediaLibrary | PerfWarnKind::ActivateThemeFile(_) => {

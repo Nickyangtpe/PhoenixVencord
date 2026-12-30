@@ -557,7 +557,23 @@ pub(super) fn handle_click(key: u64) {
             .contains(&k) =>
         {
             let idx = (k - KEY_THEME_STUDIO_PROJECT_INSTALLED_BASE) as usize;
-            create_studio_project(StudioProjectSource::Installed, Some(idx));
+            let themes = list_local_themes();
+            if let Some(path) = themes.get(idx) {
+                if pv_core::is_theme_pack_path(path) {
+                    let pack = path.clone();
+                    if apply_packaged_theme_readonly(&pack) {
+                        let name = pack
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("theme.pvtheme");
+                        set_status(crate::embedded::i18n::tr_studio_project_non_editable_status(
+                            name,
+                        ));
+                    }
+                } else {
+                    create_studio_project(StudioProjectSource::Installed, Some(idx));
+                }
+            }
             notify_redraw();
         }
         k if (KEY_THEME_STUDIO_DEC_BASE..KEY_THEME_STUDIO_DEC_BASE + STUDIO_PARAM_COUNT as u64)
@@ -1004,10 +1020,20 @@ pub(super) fn handle_click(key: u64) {
         }
         KEY_STUDIO_PROJECT_NON_EDITABLE_DELETE => {
             if let Some(view) = studio_non_editable_project() {
-                studio_project_delete(&view.meta.id);
-                set_status(crate::embedded::i18n::tr_studio_project_deleted());
-                notify_redraw();
+                if view.deletable {
+                    studio_project_delete(&view.meta.id);
+                    set_status(crate::embedded::i18n::tr_studio_project_deleted());
+                    notify_redraw();
+                }
             }
+        }
+        KEY_STUDIO_PROJECT_NON_EDITABLE_UNPACK => {
+            if let Some(view) = studio_non_editable_project() {
+                if let Some(pack) = view.unpack_pack {
+                    unpack_pack_into_new_project(&pack);
+                }
+            }
+            notify_redraw();
         }
         KEY_STUDIO_PROJECT_RENAME_FOCUS => {
             if !STUDIO_RENAME_FOCUSED.load(Ordering::Acquire) {
@@ -1398,8 +1424,7 @@ pub(super) fn handle_click(key: u64) {
                 if dont_show {
                     if let Ok(mut host) = host_state().lock() {
                         match kind {
-                            crate::embedded::modal::PerfWarnKind::QuickCssEnable
-                            | crate::embedded::modal::PerfWarnKind::QuickCssReload => {
+                            crate::embedded::modal::PerfWarnKind::QuickCssEnable => {
                                 host.config.video.perf_warn_quickcss_dismissed = true;
                             }
                             crate::embedded::modal::PerfWarnKind::OpenMediaLibrary
@@ -1415,12 +1440,6 @@ pub(super) fn handle_click(key: u64) {
                         studio_close_on_external_css();
                         let _ = set_quickcss_enabled(true);
                         set_status(crate::embedded::i18n::tr_quickcss_toggled_status(true));
-                        notify_redraw();
-                    }
-                    crate::embedded::modal::PerfWarnKind::QuickCssReload => {
-                        studio_close_on_external_css();
-                        let css_len = reload_quickcss();
-                        set_status(crate::embedded::i18n::tr_reloaded_quickcss(css_len));
                         notify_redraw();
                     }
                     crate::embedded::modal::PerfWarnKind::OpenMediaLibrary => {
@@ -1762,14 +1781,6 @@ pub(super) fn handle_click(key: u64) {
             ));
             notify_redraw();
         }
-        KEY_EDIT_QUICKCSS => {
-            let p = ensure_quickcss_file();
-            open_path_in_shell(&p);
-            set_status(crate::embedded::i18n::tr_opened_quickcss(
-                &p.display().to_string(),
-            ));
-            notify_redraw();
-        }
         KEY_RELOAD_THEMES => {
             let css_len = reload_quickcss();
             let count = list_local_themes().len();
@@ -1798,22 +1809,6 @@ pub(super) fn handle_click(key: u64) {
             }
             let _ = set_quickcss_enabled(next_on);
             set_status(crate::embedded::i18n::tr_quickcss_toggled_status(next_on));
-            notify_redraw();
-        }
-        KEY_RELOAD_QUICKCSS => {
-            let dismissed = host_state()
-                .lock()
-                .map(|h| h.config.video.perf_warn_quickcss_dismissed)
-                .unwrap_or(false);
-            if !dismissed {
-                crate::embedded::modal::open_perf_warn_modal(
-                    crate::embedded::modal::PerfWarnKind::QuickCssReload,
-                );
-                return;
-            }
-            studio_close_on_external_css();
-            let css_len = reload_quickcss();
-            set_status(crate::embedded::i18n::tr_reloaded_quickcss(css_len));
             notify_redraw();
         }
         KEY_BACKUP_EXPORT => {
@@ -2081,43 +2076,23 @@ pub(super) fn handle_click(key: u64) {
             notify_redraw();
         }
         KEY_THEME_PACK_UNPACK => {
-            let active_pack = host_state()
-                .lock()
-                .ok()
-                .and_then(|h| h.config.theme.css_file.clone())
-                .filter(|s| pv_core::is_theme_pack_path(std::path::Path::new(s)))
-                .map(std::path::PathBuf::from)
+            let active_pack = studio_non_editable_project()
+                .and_then(|view| view.unpack_pack)
+                .or_else(|| {
+                    host_state()
+                        .lock()
+                        .ok()
+                        .and_then(|h| h.config.theme.css_file.clone())
+                        .filter(|s| pv_core::is_theme_pack_path(std::path::Path::new(s)))
+                        .map(std::path::PathBuf::from)
+                })
                 .or_else(|| {
                     list_local_themes()
                         .into_iter()
                         .find(|p| pv_core::is_theme_pack_path(p))
                 });
             if let Some(pack_path) = active_pack {
-                let ws = themes_dir().join("custom-workspace");
-                match pv_core::unpack_theme_pack(&pack_path, &ws) {
-                    Ok(_) => {
-                        if let Ok(mut host) = host_state().lock() {
-                            let _ = clear_conflicting_theme_modes(
-                                &mut host.config.theme,
-                                ThemeOverrideMode::Studio,
-                            );
-                            host.config.theme.css_file = Some(ws.to_string_lossy().to_string());
-                        }
-                        let _ = studio_project_set_source(StudioProjectSource::Installed);
-                        if let Ok(mut m) = THEME_STUDIO_MEDIA.lock() {
-                            *m = None;
-                        }
-                        save_config_to_env();
-                        refresh_theme_overlay_from_host();
-                        mark_theme_dirty();
-                        let _ = apply_theme_now();
-                        SELECTION.select(Some(VencordPage::ThemeStudio));
-                        set_status(crate::embedded::i18n::tr_theme_pack_workspace_ready(
-                            &ws.display().to_string(),
-                        ));
-                    }
-                    Err(e) => set_status(format!("Unpack failed: {e}")),
-                }
+                unpack_pack_into_new_project(&pack_path);
             } else {
                 set_status(crate::embedded::i18n::tr_theme_pack_none_found().to_string());
             }
@@ -2128,7 +2103,7 @@ pub(super) fn handle_click(key: u64) {
                 .lock()
                 .map(|h| {
                     (
-                        h.config.theme.css.clone().unwrap_or_default(),
+                        crate::quickcss_css_text(&h.config.theme.css).unwrap_or_default(),
                         h.config.theme.base_theme.clone(),
                         h.config.theme.accent_hex.clone(),
                         h.config.theme.colors.clone(),
@@ -2199,29 +2174,17 @@ pub(super) fn handle_click(key: u64) {
             let themes = list_local_themes();
             let pack = themes
                 .iter()
-                .find(|p| pv_core::is_theme_pack_path(p));
+                .find(|p| pv_core::is_theme_pack_path(p))
+                .cloned();
             if let Some(path) = pack {
-                let path_str = path.to_string_lossy().to_string();
                 let name = path
                     .file_name()
                     .and_then(|n| n.to_str())
-                    .unwrap_or("theme.pvtheme");
-                let (disabled, _) = if let Ok(mut host) = host_state().lock() {
-                    let res = clear_conflicting_theme_modes(
-                        &mut host.config.theme,
-                        ThemeOverrideMode::LocalFile,
-                    );
-                    host.config.theme.css_file = Some(path_str);
-                    res
-                } else {
-                    (Vec::new(), false)
-                };
-                save_config_to_env();
-                refresh_theme_overlay_from_host();
-                mark_theme_dirty();
-                let _ = apply_theme_now();
-                notify_disabled_conflicts(disabled, ThemeOverrideMode::LocalFile);
-                set_status(crate::embedded::i18n::tr_theme_pack_imported(name));
+                    .unwrap_or("theme.pvtheme")
+                    .to_string();
+                if apply_packaged_theme_readonly(&path) {
+                    set_status(crate::embedded::i18n::tr_theme_pack_imported(&name));
+                }
             } else {
                 set_status(crate::embedded::i18n::tr_theme_pack_none_found().to_string());
             }
@@ -2232,20 +2195,15 @@ pub(super) fn handle_click(key: u64) {
             let themes = list_local_themes();
             if let Some(path) = themes.get(idx) {
                 let path_str = path.to_string_lossy().to_string();
-                let is_pack = pv_core::is_theme_pack_path(path);
-                let (is_currently_active, quickcss_on, video_dismissed) = host_state()
+                let (is_currently_active, video_dismissed) = host_state()
                     .lock()
                     .map(|h| {
                         (
                             h.config.theme.css_file.as_deref() == Some(path_str.as_str()),
-                            h.config.theme.css.is_some(),
                             h.config.video.perf_warn_video_dismissed,
                         )
                     })
-                    .unwrap_or((false, false, false));
-                if !is_currently_active && !is_pack && !quickcss_on {
-                    return;
-                }
+                    .unwrap_or((false, false));
                 if !is_currently_active && !video_dismissed && theme_file_has_video_backdrop(path) {
                     crate::embedded::modal::open_perf_warn_modal(
                         crate::embedded::modal::PerfWarnKind::ActivateThemeFile(idx),
@@ -2510,6 +2468,7 @@ fn activate_local_theme_by_idx(idx: usize) {
         return;
     };
     let path_str = path.to_string_lossy().to_string();
+    let is_pack = pv_core::is_theme_pack_path(path);
     let mut active_now = false;
     let incoming = if is_studio_css_file(&path_str) {
         ThemeOverrideMode::Studio
@@ -2541,7 +2500,19 @@ fn activate_local_theme_by_idx(idx: usize) {
         if incoming == ThemeOverrideMode::LocalFile {
             studio_close_on_external_css();
         }
+        if is_pack {
+            studio_show_non_editable_pack(path);
+        } else {
+            studio_clear_non_editable_project();
+        }
         notify_disabled_conflicts(disabled, incoming);
+    } else if is_pack {
+        let same_pack = studio_non_editable_project()
+            .and_then(|view| view.unpack_pack)
+            .is_some_and(|p| p.as_path() == path.as_path());
+        if same_pack {
+            studio_clear_non_editable_project();
+        }
     }
     let name = path
         .file_name()
@@ -2604,15 +2575,104 @@ fn ensure_neutral_workspace(ws: &std::path::Path) {
     }
 }
 
-fn create_studio_project(source: StudioProjectSource, installed_idx: Option<usize>) {
+/// Applies a packaged `.pvtheme` as the active local theme without unpacking it,
+/// closes any editable Studio project, and shows the read-only packaged view.
+fn apply_packaged_theme_readonly(path: &std::path::Path) -> bool {
+    if !pv_core::is_theme_pack_path(path) {
+        return false;
+    }
+    if studio_project_source().is_some() {
+        studio_project_save_draft();
+    }
+    studio_project_clear_source();
+    let path_str = path.to_string_lossy().to_string();
+    let (disabled, clear_bg) = if let Ok(mut host) = host_state().lock() {
+        let res = clear_conflicting_theme_modes(
+            &mut host.config.theme,
+            ThemeOverrideMode::LocalFile,
+        );
+        host.config.theme.css_file = Some(path_str);
+        res
+    } else {
+        (Vec::new(), false)
+    };
+    if clear_bg {
+        crate::backdrop::update_config(None);
+    }
+    save_config_to_env();
+    refresh_theme_overlay_from_host();
+    mark_theme_dirty();
+    let _ = apply_theme_now();
+    notify_disabled_conflicts(disabled, ThemeOverrideMode::LocalFile);
+    studio_show_non_editable_pack(path);
+    SELECTION.select(Some(VencordPage::ThemeStudio));
+    true
+}
+
+/// Creates a fresh editable Studio project and unpacks `pack_path` into its
+/// workspace (project directory is created *before* unpacking).
+fn unpack_pack_into_new_project(pack_path: &std::path::Path) -> bool {
+    if !pv_core::is_theme_pack_path(pack_path) || !pack_path.is_file() {
+        set_status(crate::embedded::i18n::tr_theme_pack_none_found().to_string());
+        return false;
+    }
+    if let Err(e) = studio_project_set_source(StudioProjectSource::Installed) {
+        set_status(format!("Project error: {e}"));
+        return false;
+    }
     let ws = studio_workspace_dir();
-    let _ = std::fs::create_dir_all(ws.join("assets"));
-    // Wipe previous workspace assets so a new project starts clean.
-    if let Ok(rd) = std::fs::read_dir(ws.join("assets")) {
-        for ent in rd.flatten() {
-            let _ = std::fs::remove_file(ent.path());
+    match pv_core::unpack_theme_pack(pack_path, &ws) {
+        Ok(_) => {
+            if let Ok(mut m) = THEME_STUDIO_MEDIA.lock() {
+                *m = None;
+            }
+            apply_studio_draft_live();
+            SELECTION.select(Some(VencordPage::ThemeStudio));
+            set_status(crate::embedded::i18n::tr_theme_pack_workspace_ready(
+                &ws.display().to_string(),
+            ));
+            true
+        }
+        Err(e) => {
+            if let Some(id) = studio_active_project_id() {
+                studio_project_delete(&id);
+            }
+            studio_project_clear_source();
+            set_status(format!("Unpack failed: {e}"));
+            false
         }
     }
+}
+
+fn create_studio_project(source: StudioProjectSource, installed_idx: Option<usize>) {
+    let installed_src = if source == StudioProjectSource::Installed {
+        let themes = list_local_themes();
+        let Some(src_path) = installed_idx.and_then(|i| themes.get(i)).cloned() else {
+            set_status(crate::embedded::i18n::tr_studio_project_installed_none());
+            return;
+        };
+        if pv_core::is_theme_pack_path(&src_path) {
+            if apply_packaged_theme_readonly(&src_path) {
+                let name = src_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("theme.pvtheme");
+                set_status(crate::embedded::i18n::tr_studio_project_non_editable_status(
+                    name,
+                ));
+            }
+            return;
+        }
+        Some(src_path)
+    } else {
+        None
+    };
+    if let Err(e) = studio_project_set_source(source) {
+        set_status(format!("Project error: {e}"));
+        return;
+    }
+    let ws = studio_workspace_dir();
+    let _ = std::fs::create_dir_all(ws.join("assets"));
     match source {
         StudioProjectSource::Original => {
             let _ = std::fs::write(ws.join("theme.css"), "");
@@ -2626,27 +2686,14 @@ fn create_studio_project(source: StudioProjectSource, installed_idx: Option<usiz
             open_path_in_shell(&ws.join("theme.css"));
         }
         StudioProjectSource::Installed => {
-            let themes = list_local_themes();
-            let Some(src_path) = installed_idx.and_then(|i| themes.get(i)) else {
-                set_status(crate::embedded::i18n::tr_studio_project_installed_none());
-                return;
-            };
-            if pv_core::is_theme_pack_path(src_path) {
-                if let Err(e) = pv_core::unpack_theme_pack(src_path, &ws) {
-                    set_status(format!("Unpack failed: {e}"));
-                    return;
-                }
-            } else {
-                let raw = std::fs::read_to_string(src_path).unwrap_or_default();
-                let _ = std::fs::write(ws.join("theme.css"), raw);
-                let _ = std::fs::remove_file(ws.join("manifest.json"));
-                ensure_neutral_workspace(&ws);
-            }
+            let raw = installed_src
+                .as_ref()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .unwrap_or_default();
+            let _ = std::fs::write(ws.join("theme.css"), raw);
+            let _ = std::fs::remove_file(ws.join("manifest.json"));
+            ensure_neutral_workspace(&ws);
         }
-    }
-    if let Err(e) = studio_project_set_source(source) {
-        set_status(format!("Project error: {e}"));
-        return;
     }
     apply_studio_draft_live();
     set_status(crate::embedded::i18n::tr_studio_project_created(source.label()));
@@ -2772,17 +2819,9 @@ fn theme_mode_label(mode: ThemeOverrideMode) -> &'static str {
 }
 
 fn is_studio_css_file(path: &str) -> bool {
-    let lower = path.replace('\\', "/").to_ascii_lowercase();
-    if lower.contains("/studio-projects/") {
-        return true;
-    }
-    std::path::Path::new(path)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| {
-            n.eq_ignore_ascii_case("my-custom-theme.pvtheme")
-                || n.eq_ignore_ascii_case("custom-workspace")
-        })
+    path.replace('\\', "/")
+        .to_ascii_lowercase()
+        .contains("/studio-projects/")
 }
 
 fn clear_conflicting_theme_modes(
@@ -2964,4 +3003,25 @@ fn adjust_theme_target_channel(ch: usize, delta: i16) {
     };
     let next = (cur as i16 + delta).clamp(0, 255) as u8;
     set_theme_target_channel(ch, next);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_studio_css_file;
+
+    #[test]
+    fn only_studio_projects_are_treated_as_studio_css() {
+        assert!(is_studio_css_file(
+            r"C:\Users\test\AppData\Local\PhoenixVencord\themes\studio-projects\proj-1\theme.css"
+        ));
+        assert!(!is_studio_css_file(
+            r"C:\Users\test\AppData\Local\PhoenixVencord\themes\my-custom-theme.pvtheme"
+        ));
+        assert!(!is_studio_css_file(
+            r"C:\Users\test\AppData\Local\PhoenixVencord\themes\custom-workspace\theme.css"
+        ));
+        assert!(!is_studio_css_file(
+            r"C:\Users\test\AppData\Local\PhoenixVencord\themes\BasicBackground.theme.css"
+        ));
+    }
 }

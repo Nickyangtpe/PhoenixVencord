@@ -48,6 +48,9 @@ pub(super) fn handle_switch(key: u64, on: bool) {
                 return;
             }
         }
+        if on {
+            studio_close_on_external_css();
+        }
         let _ = set_quickcss_enabled(on);
         set_status(crate::embedded::i18n::tr_quickcss_toggled_status(on));
         notify_redraw();

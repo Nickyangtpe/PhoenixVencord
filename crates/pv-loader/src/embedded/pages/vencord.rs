@@ -88,7 +88,7 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
         )
     };
 
-    // Quick Actions section: heading outside card, dark container with 5 action buttons.
+    // Quick Actions section: heading outside card, dark container with action buttons.
     let quick_actions_section = {
         let mut grid_st = Style::row();
         grid_st.wrap = true;
@@ -99,13 +99,6 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
             None,
             vec![
                 build_styled_button(b, crate::embedded::i18n::tr_notif_log(), KEY_QUICK_LOG, "pv_qa_log", bg_pill()),
-                build_styled_button(
-                    b,
-                    crate::embedded::i18n::tr_edit_quickcss(),
-                    KEY_EDIT_QUICKCSS,
-                    "pv_qa_quickcss",
-                    bg_pill(),
-                ),
                 build_styled_button(
                     b,
                     crate::embedded::i18n::tr_open_settings_folder(),

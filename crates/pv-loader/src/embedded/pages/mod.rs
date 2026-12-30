@@ -31,7 +31,7 @@ use super::gpui::{
 use super::selection::{VencordPage, SELECTION};
 use super::style::{Hsla, Length, Style};
 use crate::{
-    apply_theme_now, build, ensure_quickcss_file, export_settings_json, host_state,
+    apply_theme_now, build, export_settings_json, host_state,
     import_settings_json, list_local_themes, mark_theme_dirty, open_path_in_shell, plugin_chain,
     refresh_theme_overlay_from_host, reload_quickcss, save_config_to_env, set_quickcss_enabled,
     settings_dir, themes_dir,
@@ -956,7 +956,8 @@ pub(super) static THEME_STUDIO_MEDIA: Mutex<Option<String>> = Mutex::new(None);
 // or uploading media, choosing one of:
 //   - Original Discord (neutral baseline, CSS emits only edited properties)
 //   - Blank/raw CSS editing
-//   - Copy/unpack an installed `.theme.css` / `.pvtheme` to edit
+//   - Copy an installed `.theme.css` to edit; packaged `.pvtheme` files are
+//     read-only until explicitly unpacked into a project.
 // ---------------------------------------------------------------------------
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum StudioProjectSource {
@@ -1005,6 +1006,7 @@ pub(super) enum StudioProjectEditBlock {
     InvalidId,
     MissingFolder,
     UnsupportedSource,
+    PackagedTheme,
     Unavailable,
 }
 
@@ -1012,8 +1014,15 @@ impl StudioProjectEditBlock {
     pub fn message(self) -> &'static str {
         match self {
             Self::InvalidId => crate::embedded::i18n::tr_studio_project_non_editable_invalid_id(),
-            Self::MissingFolder => crate::embedded::i18n::tr_studio_project_non_editable_missing_folder(),
-            Self::UnsupportedSource => crate::embedded::i18n::tr_studio_project_non_editable_invalid_source(),
+            Self::MissingFolder => {
+                crate::embedded::i18n::tr_studio_project_non_editable_missing_folder()
+            }
+            Self::UnsupportedSource => {
+                crate::embedded::i18n::tr_studio_project_non_editable_invalid_source()
+            }
+            Self::PackagedTheme => {
+                crate::embedded::i18n::tr_studio_project_non_editable_packaged()
+            }
             Self::Unavailable => crate::embedded::i18n::tr_studio_project_non_editable_unavailable(),
         }
     }
@@ -1023,6 +1032,8 @@ impl StudioProjectEditBlock {
 pub(super) struct StudioNonEditableProject {
     pub meta: StudioProjectMeta,
     pub reason: StudioProjectEditBlock,
+    pub deletable: bool,
+    pub unpack_pack: Option<std::path::PathBuf>,
 }
 
 static STUDIO_PROJECT_SOURCE: Mutex<Option<StudioProjectSource>> = Mutex::new(None);
@@ -1151,19 +1162,46 @@ pub(super) fn studio_non_editable_project() -> Option<StudioNonEditableProject> 
         .and_then(|g| g.clone())
 }
 
-pub(super) fn studio_show_non_editable_project(
-    meta: &StudioProjectMeta,
-    reason: StudioProjectEditBlock,
-) {
+fn studio_present_non_editable(view: StudioNonEditableProject) {
     STUDIO_RENAME_FOCUSED.store(false, Ordering::Release);
     STUDIO_PROJECT_PICKER_OPEN.store(false, Ordering::Release);
     STUDIO_PROJECT_SWITCHER_OPEN.store(false, Ordering::Release);
     if let Ok(mut g) = STUDIO_NON_EDITABLE_PROJECT.lock() {
-        *g = Some(StudioNonEditableProject {
-            meta: meta.clone(),
-            reason,
-        });
+        *g = Some(view);
     }
+}
+
+pub(super) fn studio_show_non_editable_project(
+    meta: &StudioProjectMeta,
+    reason: StudioProjectEditBlock,
+) {
+    studio_present_non_editable(StudioNonEditableProject {
+        meta: meta.clone(),
+        reason,
+        deletable: true,
+        unpack_pack: None,
+    });
+}
+
+pub(super) fn studio_show_non_editable_pack(path: &std::path::Path) {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("theme.pvtheme")
+        .to_string();
+    let meta = StudioProjectMeta {
+        id: name.clone(),
+        name,
+        source: "pvtheme".to_string(),
+        updated_ms: 0,
+    };
+    studio_present_non_editable(StudioNonEditableProject {
+        meta,
+        reason: StudioProjectEditBlock::PackagedTheme,
+        deletable: false,
+        unpack_pack: Some(path.to_path_buf()),
+    });
 }
 
 pub(super) fn studio_clear_non_editable_project() {

@@ -812,22 +812,6 @@ pub fn tr_opened_themes_folder(path: &str) -> String {
     )
 }
 
-pub fn tr_opened_quickcss(path: &str) -> String {
-    tr_fmt!(
-            en: "Opened QuickCSS: {path}",
-            zh_tw: "已開啟 QuickCSS：{path}",
-            zh_cn: "已打开 QuickCSS：{path}",
-            ja: "QuickCSS を開きました：{path}",
-            ko: "QuickCSS를 열었습니다: {path}",
-            de: "QuickCSS geöffnet: {path}",
-            fr: "QuickCSS ouvert : {path}",
-            es: "QuickCSS abierto: {path}",
-            pt_br: "QuickCSS aberto: {path}",
-            ru: "Открыт QuickCSS: {path}",
-        path = path,
-    )
-}
-
 pub fn tr_opened_standalone_settings() -> &'static str {
     tr_lang!(
         en: "Opened standalone Vencord Settings window (Ctrl+Shift+V).",

@@ -26,7 +26,7 @@
 - `crates/pv-loader/src/theme_overlay.rs`：
   - 以 `ReentryGuard`（`IN_SET_BASE_THEME`）保護 `call_set_base_theme` / `call_mana_theme_sync` 避免重入遞迴。
   - `ManaTheme.colors_ref` 解碼：`tag 0` 為直指 `ManaThemeColors`、`tag 1` 為 `Arc`（資料於 `+0x70`）、`tag 2` 為 `Arc`（資料於 `+0x10`）。
-  - 覆寫優先序（由低至高）：`.theme.css` / `.pvtheme` → QuickCSS → `apply_frosted_glass_surfaces`（有 `--background-image` 時）或 `apply_tint_surfaces`（無背景圖但有 Studio/染色變數時）→ `config.theme.colors` → `config.theme.accent_hex`。
+  - 覆寫優先序（由低至高）：`.theme.css` / `.pvtheme` → QuickCSS（`quickCss.css` 即時讀取）→ `apply_frosted_glass_surfaces`（有 `--background-image` 時）或 `apply_tint_surfaces`（無背景圖但有 Studio/染色變數時）→ `config.theme.colors` → `config.theme.accent_hex`。
   - `KEY_CLEAR_THEME` 完整清除 `base_theme`、`accent_hex`、`colors`、`css_file`、`css`、`backdrop`、`THEME_HEX_INPUT` 與 `THEME_STUDIO_DRAFT`；`apply_theme_now` 與 `observe_mana_theme_sync` 在 `overlay.palette` 為空時透過 `restore_all_saved_tables()` 先還原所有已寫入的靜態／`Arc` `ManaThemeColors` 槽位再執行 `set_base_theme`，避免殘留先前主題的調色盤顏色。
 - `crates/pv-core/src/config.rs`：
   - `parse_css_color_value` / `parse_css_color_vars_for_theme` 支援 `#RGB`/`#RGBA`/`#RRGGBB`/`#RRGGBBAA`、`rgb()`/`rgba()`、`hsl()`/`hsla()`、CSS 命名色、BetterDiscord 裸 RGB 三元組、`var(--x, fallback)` 遞迴解析、`@media (prefers-color-scheme: ...)`、`:root`、`.theme-dark/.theme-light/.theme-darker/.theme-midnight`、`[data-theme="..."]` 與 `.visual-refresh`/`.app-mount`。
@@ -67,7 +67,7 @@
 - 外觀側欄（`SidebarCategory::Appearance`）目前收斂為 3 個獨立選項：
   1. `主題`（`VencordPage::Themes = 3`，已合併 Color Customizer）
   2. `自訂主題`（`VencordPage::ThemeStudio = 11`，16 項滑桿、4 組風格範本、3 組色盤、`580×340` 模擬預覽，左上角使用 `icons/Clyde.svg`）
-  3. `QuickCSS`（`VencordPage::ThemeQuickCss = 12`，已整合 QuickCSS 開關／路徑／編輯與本機 `.theme.css`／`.pvtheme` 檔案清單及線上主題說明）
+  3. `QuickCSS`（`VencordPage::ThemeQuickCss = 12`，僅保留 QuickCSS 開關、`quickCss.css` 路徑顯示與本機 `.theme.css`／`.pvtheme` 檔案清單及線上主題說明；編輯／重新載入按鈕已移除）
 
 ---
 
@@ -318,8 +318,24 @@
   - `embedded/keys.rs` 擴充 `theme_studio_v2` 鍵值範圍至 `7600..=7999`；`STUDIO_OBJECT_TARGET = 255` 代表「全域外框與背景」，`0..14` 對應各別物件，將原「各區塊與物件樣式」合併進統一的「視覺化版面與外觀編輯」卡片。
   - `embedded/pages/themes.rs` 重設計 `studio_slider_track`（可拖曳軌道 + 14px 圓形滑塊頭 `knob`）與 `studio_reset_icon_btn`（`icons/Undo.svg` 單項數值還原按鈕）；`win32_input.rs` 支援 4 組物件透明度滑桿拖曳。
 - **多專案生命週期與 QuickCSS 連動**：
-  - `embedded/pages/mod.rs`、`themes.rs`、`click_dispatch.rs`、`win32_input.rs`：專案存放於 `themes/studio-projects/<id>/`（含 `.pv-project.json` 與 `.active-project` 指標），預設命名為 `未命名的專案1`（依語系 i18n），支援新增、切換、行內重新命名（`WM_CHAR` / `Enter`）、刪除、匯出 `.pvtheme` 與關閉確認；於 QuickCSS 頁面啟用/重載或啟用非 `pvtheme` 本機主題時自動呼叫 `studio_close_on_external_css()` 儲存並關閉專案。
+  - `embedded/pages/mod.rs`、`themes.rs`、`click_dispatch.rs`、`win32_input.rs`：專案存放於 `themes/studio-projects/<id>/`（含 `.pv-project.json` 與 `.active-project` 指標），預設命名為 `未命名的專案1`（依語系 i18n），支援新增、切換、行內重新命名（`WM_CHAR` / `Enter`）、刪除、匯出 `.pvtheme` 與關閉確認；於 QuickCSS 頁面啟用或啟用非 `pvtheme` 本機主題時自動呼叫 `studio_close_on_external_css()` 儲存並關閉專案。
   - 不可編輯專案處理：`studio_project_editability()` 驗證安全專案 ID（不含 `/`、`\\`、`:`、`..`、前後空白）、目錄存在與 `source` 可解析；`studio_list_projects()` 亦納入 metadata 損壞的專案目錄並綁定實際目錄名稱。專案列表以警示樣式與 `icons/Warning.svg` 標示不可編輯專案；點擊時不改動目前作用中的可編輯專案，改設定 `STUDIO_NON_EDITABLE_PROJECT` 顯示唯讀卡片（名稱、原因、`source`、返回與刪除按鈕），同時 `require_studio_project()` 在唯讀檢視開啟期間阻擋編輯操作。啟動時若 `.active-project` 指向非可編輯專案，會移除失效指標並以唯讀不可編輯檢視呈現，不靜默切換至其他專案。相關鍵值為 `KEY_STUDIO_PROJECT_NON_EDITABLE_BACK=7872`、`KEY_STUDIO_PROJECT_NON_EDITABLE_DELETE=7873`。
 - **影片播放零畫質減損效能優化**：
   - `crates/pv-loader/src/video_atlas_sink.rs`：在解碼執行緒執行 64-bit 就地 `bgra_to_rgba_inplace()`（依 `TILE_SWAP_RB` 與 `is_rgba` 追蹤），消除 `swap_buf` 額外記憶體配置與 D3D11 render thread 像素轉換負荷。
   - `crates/pv-loader/src/video_backdrop.rs`：使用 64-bit opaque alpha pass，並在未啟用特效或非 PingPong 模式時立即釋放 `blur_tmp` / `bloom_tmp` / `pingpong_buf` 緩衝區。
+
+---
+
+## 15. 已打包 `.pvtheme` 唯讀檢視與 QuickCSS 精簡（2026-12-30）
+
+- **已打包 `.pvtheme` 不可直接編輯**：
+  - 根因：`click_dispatch.rs::is_studio_css_file()` 以檔名硬編碼 `my-custom-theme.pvtheme` / `custom-workspace` 判定 Studio 模式；Studio 起始頁「已安裝的主題」點擊 `.pvtheme` 直接呼叫 `create_studio_project(Installed)` 解包成可編輯專案。
+  - `embedded/pages/mod.rs`：新增 `StudioProjectEditBlock::PackagedTheme` 與 `studio_show_non_editable_pack()`（`source: "pvtheme"`、`deletable: false`、`unpack_pack: Some(path)`）；`StudioNonEditableProject` 新增 `deletable` 與 `unpack_pack`。
+  - `embedded/pages/click_dispatch.rs`：套用 `.pvtheme`（本機卡片、匯入、Studio 起始頁已安裝清單）一律走 `apply_packaged_theme_readonly()`：設定 `css_file`、關閉可編輯專案、套用後切到 `ThemeStudio` 顯示唯讀卡片；`create_studio_project(Installed)` 遇到 `.pvtheme` 僅提示並轉唯讀。`is_studio_css_file()` 只認路徑含 `/studio-projects/`。
+  - 解包：新增 `unpack_pack_into_new_project()`，先由 `studio_project_set_source()` 建立新專案目錄再 `unpack_theme_pack()` 至該目錄；失敗時清除專案來源。唯讀卡片顯示「解包 .pvtheme 至工作區編輯」按鈕（`KEY_STUDIO_PROJECT_NON_EDITABLE_UNPACK=7874`），不顯示刪除按鈕；`KEY_THEME_PACK_UNPACK` 共用此流程。
+- **QuickCSS 精簡與獨立**：
+  - `themes.rs` 移除 `quickcss_actions`（編輯 QuickCSS／重新載入 QuickCSS 按鈕），`quickcss_card` 只留開關與 `quickCss.css` 路徑顯示；`vencord.rs` Quick Actions 同步移除編輯 QuickCSS 按鈕；`click_dispatch.rs` 移除 `KEY_EDIT_QUICKCSS` / `KEY_RELOAD_QUICKCSS` handler；`modal.rs` 移除 `PerfWarnKind::QuickCssReload`。
+  - `lib.rs` 新增 `load_quickcss_text()` / `quickcss_css_text()`：QuickCSS 啟用（`config.theme.css.is_some()`）時 `theme_overlay.rs`（`extract_backdrop_config` / `extract_tint_surface_config` / `build_theme_overlay`）直接即時讀取 `quickCss.css`，檔案不可讀才退回設定快取；`host_state()` 初始化時也會同步更新快取。
+  - 本機 `.theme.css`／`.pvtheme` 卡片不再依賴 QuickCSS 開關即可點擊（移除 `theme_file_grid_card` 的 `quickcss_on` 參數與 `KEY_THEME_FILE_BASE` 的 `!quickcss_on` 阻擋）；`set_quickcss_enabled` 不改 `css_file`、`activate_local_theme_by_idx` 不改 `theme.css`，兩者獨立共存。
+  - `switch_dispatch.rs::KEY_ENABLE_CSS` 開啟 QuickCSS 時補呼叫 `studio_close_on_external_css()`，與 `click_dispatch.rs` 一致。
+  - 測試：`cargo test -p pv-core --lib` 28 passed；`cargo test -p pv-loader --lib -- --test-threads=1` 147 passed（含 `only_studio_projects_are_treated_as_studio_css` 與 `quickcss_css_text` 即時讀檔斷言）。

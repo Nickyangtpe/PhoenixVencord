@@ -34,14 +34,12 @@ pub const KEY_THEME_TAB_LOCAL: u64 = 221;
 pub const KEY_THEME_TAB_ONLINE: u64 = 222;
 pub const KEY_OPEN_SETTINGS_DIR: u64 = 223;
 pub const KEY_OPEN_THEMES_DIR: u64 = 224;
-pub const KEY_EDIT_QUICKCSS: u64 = 225;
 pub const KEY_RELOAD_THEMES: u64 = 226;
 pub const KEY_BACKUP_EXPORT: u64 = 227;
 pub const KEY_BACKUP_IMPORT: u64 = 228;
 pub const KEY_PLUGIN_SEARCH_FOCUS: u64 = 229;
 pub const KEY_PLUGIN_SEARCH_CLEAR: u64 = 230;
 pub const KEY_SIDEBAR_CAT_BASE: u64 = 231; // + 0..=1 (Appearance, Other)
-pub const KEY_RELOAD_QUICKCSS: u64 = 232;
 pub const KEY_FILTER_TAGS_TOGGLE: u64 = 233;
 pub const KEY_FILTER_TAG_BASE: u64 = 234; // + 0..=4 (All, HasSettings, Required, Optional, Modified)
 pub const KEY_CLEAR_UNUSED_CACHE: u64 = 239;
@@ -329,6 +327,7 @@ pub const KEY_STUDIO_PROJECT_NEW_CANCEL: u64 = 7870;
 pub const KEY_STUDIO_PROJECT_SWITCH_TOGGLE: u64 = 7871;
 pub const KEY_STUDIO_PROJECT_NON_EDITABLE_BACK: u64 = 7872;
 pub const KEY_STUDIO_PROJECT_NON_EDITABLE_DELETE: u64 = 7873;
+pub const KEY_STUDIO_PROJECT_NON_EDITABLE_UNPACK: u64 = 7874;
 // SendTimestamps modal picker controls (8000..=8029)
 pub const KEY_TIMESTAMP_MODAL_CLOSE: u64 = 8000;
 pub const KEY_TIMESTAMP_PRESET_BASE: u64 = 8001; // + 0..=6 (Now, +5m, +15m, +30m, +1h, +3h, +1d)

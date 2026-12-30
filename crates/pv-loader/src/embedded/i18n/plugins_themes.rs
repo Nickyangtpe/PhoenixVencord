@@ -394,21 +394,6 @@ pub fn tr_load_missing_themes() -> &'static str {
     )
 }
 
-pub fn tr_edit_quickcss() -> &'static str {
-    tr_lang!(
-        en: "Edit QuickCSS",
-        zh_tw: "\u{7de8}\u{8f2f} QuickCSS",
-        zh_cn: "\u{7f16}\u{8f91} QuickCSS",
-        ja: "QuickCSS \u{3092}\u{7de8}\u{96c6}",
-        ko: "QuickCSS \u{d3b8}\u{c9d1}",
-        de: "QuickCSS bearbeiten",
-        fr: "Modifier QuickCSS",
-        es: "Editar QuickCSS",
-        pt_br: "Editar QuickCSS",
-        ru: "\u{0418}\u{0437}\u{043c}\u{0435}\u{043d}\u{0438}\u{0442}\u{044c} QuickCSS",
-    )
-}
-
 pub fn tr_clear_theme_overrides() -> &'static str {
     tr_lang!(
         en: "Clear Theme Overrides",
@@ -758,21 +743,6 @@ pub fn tr_themes_quickcss_desc() -> &'static str {
     )
 }
 
-pub fn tr_reload_quickcss() -> &'static str {
-    tr_lang!(
-        en: "Reload QuickCSS",
-        zh_tw: "重新載入 QuickCSS",
-        zh_cn: "重新加载 QuickCSS",
-        ja: "QuickCSS を再読み込み",
-        ko: "QuickCSS 다시 불러오기",
-        de: "QuickCSS neu laden",
-        fr: "Recharger QuickCSS",
-        es: "Recargar QuickCSS",
-        pt_br: "Recarregar QuickCSS",
-        ru: "Перезагрузить QuickCSS",
-    )
-}
-
 pub fn tr_themes_reset_title() -> &'static str {
     tr_lang!(
         en: "Reset Theme Overrides",
@@ -893,22 +863,6 @@ pub fn tr_quickcss_toggled_status(on: bool) -> &'static str {
             ru: "QuickCSS отключён.",
         )
     }
-}
-
-pub fn tr_reloaded_quickcss(bytes: usize) -> String {
-    tr_fmt!(
-        en: "Reloaded QuickCSS ({bytes} bytes).",
-        zh_tw: "已重新載入 QuickCSS（{bytes} 位元組）。",
-        zh_cn: "已重新加载 QuickCSS（{bytes} 字节）。",
-        ja: "QuickCSS を再読み込みしました（{bytes} バイト）。",
-        ko: "QuickCSS를 다시 불러왔습니다 ({bytes}바이트).",
-        de: "QuickCSS neu geladen ({bytes} Bytes).",
-        fr: "QuickCSS rechargé ({bytes} octets).",
-        es: "QuickCSS recargado ({bytes} bytes).",
-        pt_br: "QuickCSS recarregado ({bytes} bytes).",
-        ru: "QuickCSS перезагружен ({bytes} байт).",
-        bytes = bytes,
-    )
 }
 
 pub fn tr_quickcss_value(enabled: bool, bytes: usize) -> String {
@@ -5013,6 +4967,21 @@ pub fn tr_studio_project_non_editable_unavailable() -> &'static str {
         es: "No se pudieron abrir los archivos del proyecto para editar.",
         pt_br: "Não foi possível abrir os arquivos do projeto para edição.",
         ru: "Не удалось открыть файлы проекта для редактирования.",
+    )
+}
+
+pub fn tr_studio_project_non_editable_packaged() -> &'static str {
+    tr_lang!(
+        en: "Packaged .pvtheme themes are read-only. Unpack the .pvtheme into a project to edit it.",
+        zh_tw: "已打包的 .pvtheme 為唯讀，需解包成專案後才能編輯。",
+        zh_cn: "已打包的 .pvtheme 为只读，需解包为项目后才能编辑。",
+        ja: "パッケージ済みの .pvtheme は読み取り専用です。編集するにはプロジェクトへ展開してください。",
+        ko: "패키지된 .pvtheme는 읽기 전용입니다. 편집하려면 프로젝트로 압축을 해제하세요.",
+        de: "Gepackte .pvtheme-Dateien sind schreibgeschützt. Entpacke sie zum Bearbeiten in ein Projekt.",
+        fr: "Les fichiers .pvtheme compressés sont en lecture seule. Décompressez-les dans un projet pour les modifier.",
+        es: "Los archivos .pvtheme empaquetados son de solo lectura. Desempaquétalos en un proyecto para editarlos.",
+        pt_br: "Arquivos .pvtheme empacotados são somente leitura. Extraia o .pvtheme em um projeto para editá-lo.",
+        ru: "Упакованные файлы .pvtheme доступны только для чтения. Распакуйте .pvtheme в проект, чтобы редактировать.",
     )
 }
 

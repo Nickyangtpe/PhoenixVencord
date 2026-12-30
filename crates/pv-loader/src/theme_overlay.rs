@@ -1103,8 +1103,8 @@ fn extract_backdrop_config(cfg: &Config) -> Option<BackdropConfig> {
             }
         }
     }
-    if let Some(ref css) = cfg.theme.css {
-        if let Some(b) = parse_css_backdrop_config(css, base_ref) {
+    if let Some(css) = crate::quickcss_css_text(&cfg.theme.css) {
+        if let Some(b) = parse_css_backdrop_config(&css, base_ref) {
             out = Some(b);
         }
     }
@@ -1121,8 +1121,8 @@ fn extract_tint_surface_config(cfg: &Config) -> Option<TintSurfaceConfig> {
             }
         }
     }
-    if let Some(ref css) = cfg.theme.css {
-        if let Some(t) = parse_css_tint_surface_config(css, base_ref) {
+    if let Some(css) = crate::quickcss_css_text(&cfg.theme.css) {
+        if let Some(t) = parse_css_tint_surface_config(&css, base_ref) {
             out = Some(t);
         }
     }
@@ -1685,9 +1685,9 @@ fn build_theme_overlay(cfg: &Config, backdrop: Option<&BackdropConfig>) -> Theme
             );
         }
     }
-    if let Some(ref css) = cfg.theme.css {
+    if let Some(css) = crate::quickcss_css_text(&cfg.theme.css) {
         has_css_accent |= insert_css_vars_with_aliases(
-            parse_css_color_vars_for_theme(css, base_ref),
+            parse_css_color_vars_for_theme(&css, base_ref),
             &mut overlay.palette,
             allow_translucent,
         );
