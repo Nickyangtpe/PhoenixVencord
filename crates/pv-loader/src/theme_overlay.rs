@@ -1526,15 +1526,17 @@ fn apply_frosted_glass_surfaces(
     out.insert("background-base-lowest".to_string(), srv);
     out.insert("background-base-lower".to_string(), left);
 
-    // Bottom-left user panel follows `user_panel_opacity` & tint
-    let up_a = (b.user_panel_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    // Bottom-left user panel floats over both the server rail and channel list in
+    // Discord Phoenix 2.0.102170; keep it opaque by default so the rail/divider
+    // never bleeds through behind the user avatar/status. Users can still override
+    // it explicitly via Studio Object 4 (`panel_overrides[4]`).
     let user_panel_bg = if let Some(t) = tint {
         match t.user_panel_bg {
-            Some(c) => (c & 0xffff_ff00) | (up_a as u32),
-            None => make_glass(0x1b1c_22, b.user_panel_opacity),
+            Some(c) => (c & 0xffff_ff00) | 0xff,
+            None => 0x1b1c_22ff,
         }
     } else {
-        make_glass(0x1b1c_22, b.user_panel_opacity)
+        0x1b1c_22ff
     };
     for tok in ["panel-bg", "background-secondary-alt"] {
         out.insert(tok.to_string(), user_panel_bg);

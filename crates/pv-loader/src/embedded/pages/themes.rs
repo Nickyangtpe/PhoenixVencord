@@ -3261,71 +3261,7 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
                 ],
             ));
         }
-        // Embedded compact interactive quick-preview right inside the Visual Layout &
-        // Appearance Editor so users can see the exact position & click regions directly.
-        let mut quick_preview_bg: Option<String> = crate::backdrop::cached_path();
-        if quick_preview_bg.is_none() {
-            let assets = themes_dir().join("custom-workspace").join("assets");
-            quick_preview_bg = std::fs::read_dir(assets).ok().and_then(|rd| {
-                rd.flatten().find_map(|e| {
-                    let path = e.path();
-                    let s = path.to_string_lossy().to_string();
-                    let l = s.to_ascii_lowercase();
-                    if crate::video_backdrop::is_video_extension(&s) {
-                        crate::video_backdrop::ensure_video_poster_preview(&s)
-                    } else if l.ends_with(".png")
-                        || l.ends_with(".jpg")
-                        || l.ends_with(".jpeg")
-                        || l.ends_with(".webp")
-                        || l.ends_with(".bmp")
-                    {
-                        Some(s)
-                    } else {
-                        None
-                    }
-                })
-            });
-        }
-        let mut qp_wrap_st = Style::row();
-        qp_wrap_st.width = Some(Length::Fraction(1.0));
-        qp_wrap_st.justify = Some(JUSTIFY_CENTER);
-        qp_wrap_st.align = Some(ALIGN_CENTER);
-        qp_wrap_st.padding = Some([4.0, 0.0, 4.0, 0.0]);
-        let quick_preview_frame = render_discord_mini_preview(
-            b,
-            p,
-            MiniPreviewSpec {
-                width: 480.0,
-                height: 224.0,
-                scale: 0.78,
-                padding_px: draft.padding_px,
-                roundness_px: draft.roundness_px,
-                border_alpha_pct: draft.border_alpha_pct,
-                serverlist_pct: draft.serverlist_pct,
-                left_pct: draft.left_pct,
-                middle_pct: draft.middle_pct,
-                right_pct: draft.right_pct,
-                overlay_pct: draft.overlay_pct,
-                msg_alpha_pct: draft.msg_alpha_pct,
-                composer_alpha_pct: draft.composer_alpha_pct,
-                user_panel_pct: draft.user_panel_pct,
-                msg_spacing_px: draft.msg_spacing_px,
-                avatar_round_pct: draft.avatar_round_pct,
-                tint_rgba: draft.tint_rgb(),
-                tint_alpha_pct: draft.tint_alpha_pct,
-                panel_rgba: draft.panel_rgb(),
-                accent_rgba: draft.accent_rgba,
-                bg_image_path: quick_preview_bg,
-                nitro_gradient: None,
-                highlight_target: if is_global { None } else { Some(target_raw) },
-                panel_overrides: Some(draft.panel_overrides),
-                card_alpha_pct: Some(draft.card_alpha_pct),
-                header_alpha_pct: Some(draft.header_alpha_pct),
-                hover_alpha_pct: Some(draft.hover_alpha_pct),
-                interactive: true,
-            },
-        );
-        body.push(b.div_box(Some(false), Some(&qp_wrap_st), None, vec![quick_preview_frame]));
+        // Keep the single top interactive preview (`studio_mini_preview`) without duplicating a second preview below.
         body.push(soft_divider(b, p));
         if is_global {
             let rows = vec![

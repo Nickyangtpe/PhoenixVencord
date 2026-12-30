@@ -23,6 +23,24 @@ static LAST_FORCE_RENDER_DURATION_MS: std::sync::atomic::AtomicU64 =
 static LAST_USER_INPUT_MS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
+fn slider_target_from_key(key: u64) -> Option<(u8, usize)> {
+    if (KEY_THEME_STUDIO_TRACK_BASE..KEY_THEME_STUDIO_TRACK_BASE + STUDIO_PARAM_COUNT as u64)
+        .contains(&key)
+    {
+        return Some((1, (key - KEY_THEME_STUDIO_TRACK_BASE) as usize));
+    }
+    if (KEY_THEME_RGB_TRACK_BASE..KEY_THEME_RGB_TRACK_BASE + 3).contains(&key) {
+        return Some((2, (key - KEY_THEME_RGB_TRACK_BASE) as usize));
+    }
+    if (KEY_THEME_RGB_EXTRA_TRACK_BASE..KEY_THEME_RGB_EXTRA_TRACK_BASE + 3).contains(&key) {
+        return Some((3, (key - KEY_THEME_RGB_EXTRA_TRACK_BASE) as usize));
+    }
+    if (KEY_THEME_STUDIO_OBJ_TRACK_BASE..KEY_THEME_STUDIO_OBJ_TRACK_BASE + 4).contains(&key) {
+        return Some((4, (key - KEY_THEME_STUDIO_OBJ_TRACK_BASE) as usize));
+    }
+    None
+}
+
 pub(crate) fn handle_track_click_from_cursor(key: u64) {
     let hwnd = SEARCH_SUBCLASS_HWND.load(Ordering::Acquire);
     let target = if hwnd != 0 {
@@ -39,16 +57,16 @@ pub(crate) fn handle_track_click_from_cursor(key: u64) {
             return;
         }
     }
-    if let Some((kind, idx, x0, x1)) = hit_test_slider_track(pt.x, pt.y) {
+    let explicit = slider_target_from_key(key);
+    let hit = hit_test_slider_track(pt.x, pt.y);
+    if let Some((hit_kind, hit_idx, x0, x1)) = hit {
+        let (kind, idx) = explicit.unwrap_or((hit_kind, hit_idx));
         SLIDER_DRAG_KIND.store(kind, Ordering::Release);
         SLIDER_DRAG_IDX.store(idx, Ordering::Release);
         SLIDER_DRAG_X0.store(x0, Ordering::Release);
         SLIDER_DRAG_X1.store(x1, Ordering::Release);
         apply_slider_drag_x(pt.x);
         SLIDER_DRAG_KIND.store(0, Ordering::Release);
-    } else {
-        // Direct fallback: compute fraction across track nodes if available
-        let _ = key;
     }
 }
 
@@ -448,17 +466,19 @@ fn hit_test_slider_track(x_client: i32, y_client: i32) -> Option<(u8, usize, i32
             }
         }
     }
+    let mut best: Option<(i32, u8, usize, i32, i32)> = None;
     for (kind, idx, lx0, ly0, lx1, ly1) in labels {
         let cy = (ly0 + ly1) * 0.5;
+        let dy = (y_client as f64 - cy).abs().round() as i32;
+        if dy > 18 {
+            continue;
+        }
         let track_left = if kind == 1 || kind == 4 {
             // Layout: label(165) + gap(8) + dec(24) + gap(8) = +205px
             (lx0 + 205.0).round() as i32
         } else {
             ((lx0 + lx1) * 0.5 - 9.0 + 58.0).round() as i32
         };
-        if y_client < (cy - 18.0).round() as i32 || y_client > (cy + 18.0).round() as i32 {
-            continue;
-        }
         // Find value text node on the same horizontal row to determine right edge.
         let mut track_right = track_left + 180;
         for n in &nodes {
@@ -479,10 +499,12 @@ fn hit_test_slider_track(x_client: i32, y_client: i32) -> Option<(u8, usize, i32
             && x_client >= track_left - 8
             && x_client <= track_right + 8
         {
-            return Some((kind, idx, track_left, track_right));
+            if best.map_or(true, |(best_dy, ..)| dy < best_dy) {
+                best = Some((dy, kind, idx, track_left, track_right));
+            }
         }
     }
-    None
+    best.map(|(_, kind, idx, x0, x1)| (kind, idx, x0, x1))
 }
 
 fn apply_slider_drag_x(x_client: i32) {
