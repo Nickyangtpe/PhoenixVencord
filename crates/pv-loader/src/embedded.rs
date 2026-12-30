@@ -34,6 +34,7 @@ pub mod style;
 pub mod context_menu;
 pub mod view_raw_ui;
 pub mod ui_accesskit;
+pub mod user_panel_buttons_ui;
 pub mod widgets;
 
 use pv_core::{pv_log, LogCategory, LogLevel};
@@ -217,6 +218,22 @@ pub fn install(base: usize) -> Result<(), String> {
             LogLevel::Info,
             "pv-loader/embedded",
             "composer_buttons_ui hook installed"
+        );
+    }
+    if let Err(e) = user_panel_buttons_ui::install(base) {
+        crate::early_log(format!("user_panel_buttons_ui hook install note: {e}"));
+        pv_log!(
+            LogCategory::Hook,
+            LogLevel::Warn,
+            "pv-loader/embedded",
+            "user_panel_buttons_ui hook install note: {e}"
+        );
+    } else {
+        pv_log!(
+            LogCategory::Hook,
+            LogLevel::Info,
+            "pv-loader/embedded",
+            "user_panel_buttons_ui hook installed"
         );
     }
     pv_log!(

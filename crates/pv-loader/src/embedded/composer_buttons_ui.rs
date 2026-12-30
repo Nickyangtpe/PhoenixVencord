@@ -145,7 +145,7 @@ fn read_toggle_states() -> (bool, bool, bool, bool, bool) {
 
 /// Notifies all live GPUI entities in `app`'s `EntityMap` (`app + 0x28`) so the
 /// composer bar redraws immediately after toggling a button.
-unsafe fn notify_app_entities(app: usize) {
+pub(super) unsafe fn notify_app_entities(app: usize) {
     let base = BASE_ADDR.load(Ordering::Acquire);
     if base == 0 || app < 0x10000 {
         return;

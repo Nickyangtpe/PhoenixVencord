@@ -243,6 +243,9 @@ pub struct BuildProfile {
     // Composer button slot 5 (`SEND_MESSAGE`, `embedded/composer_buttons_ui.rs`)
     pub composer_send_slot: HookSpec,
 
+    // Bottom-left user panel Settings Cog builder (`USER_SETTINGSsettings-cog`, `embedded/user_panel_buttons_ui.rs`)
+    pub user_panel_cog: HookSpec,
+
     // Auto-relocation signatures for context menu & settings hooks
     pub open_context_menu_sig: Option<&'static str>,
     pub settings_section_sig: Option<&'static str>,
@@ -516,6 +519,12 @@ pub static PROFILE_101652: BuildProfile = BuildProfile {
         expected_prologue: &[],
         fallback_sig: None,
     },
+    user_panel_cog: HookSpec {
+        name: "user_panel_cog",
+        rva: 0,
+        expected_prologue: &[],
+        fallback_sig: None,
+    },
 
     open_context_menu_sig: None,
     settings_section_sig: None,
@@ -785,6 +794,12 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
         expected_prologue: &[],
         fallback_sig: None,
     },
+    user_panel_cog: HookSpec {
+        name: "user_panel_cog",
+        rva: 0,
+        expected_prologue: &[],
+        fallback_sig: None,
+    },
 
     open_context_menu_sig: Some("55 56 48 83 ec 68 48 8d 6c 24 60 48 c7 45 00 fe ff ff ff 48 89 ce 48 8d 45 f0 4c 89 00 4c 89 48 08 48 8b 0a 4c 69 42 10 20 02 00 00 4c 8b 4a 08 4d 01 c8 48 8d 55 c8 4c 89 0a 4c 89 4a 08 48 89 4a 10 4c 89 42 18 48 89 42 20 48 89 f1 e8 ? ?"),
     settings_section_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 98 02 00 00 48 8d ac 24 80 00 00 00 48 c7 85 10 02 00 00 fe ff ff ff 4d 89 cd 4c 89 85 00 02 00 00"),
@@ -986,6 +1001,16 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
             0xec, 0x58, 0x0c, 0x00, 0x00,
         ],
         fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 58 0c 00 00 48 8d ac 24 80 00 00 00 48 c7 85 d0 0b 00 00 fe ff ff ff 48 89 ce 45 8a 60 30 45 8b 68"),
+    },
+    // Verified 15-byte instruction-aligned prologue for `sub_152B6647D` (account panel `settings-cog`).
+    user_panel_cog: HookSpec {
+        name: "user_panel_cog",
+        rva: 0x12b6_647d,
+        expected_prologue: &[
+            0x55, 0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xe8, 0x02, 0x00,
+            0x00,
+        ],
+        fallback_sig: Some("55 41 57 41 56 56 57 53 48 81 ec e8 02 00 00 48 8d ac 24 80 00 00 00 0f 29 b5 50 02 00 00 48 c7 85 48 02 00 00 fe ff ff ff 45 89 ce 4c 89 c3"),
     },
 
     ..PROFILE_101989

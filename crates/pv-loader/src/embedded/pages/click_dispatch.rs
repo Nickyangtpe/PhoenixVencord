@@ -53,6 +53,10 @@ pub(super) fn handle_click(key: u64) {
         KEY_COMPOSER_SEND_TIMESTAMPS => {
             crate::embedded::modal::open_timestamp_modal();
         }
+        KEY_USER_PANEL_GAME_ACTIVITY_TOGGLE => {
+            crate::embedded::user_panel_buttons_ui::handle_game_activity_toggle_click();
+            save_config_to_env();
+        }
         KEY_PLUGIN_SEARCH_FOCUS => {
             ensure_search_wndproc_installed();
             PLUGIN_SEARCH_FOCUSED.store(true, Ordering::Release);

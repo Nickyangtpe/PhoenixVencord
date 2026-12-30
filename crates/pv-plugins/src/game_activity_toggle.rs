@@ -5,8 +5,10 @@
 //!
 //! Differences from Vencord:
 //! - Vencord toggles Discord's `ShowCurrentGame` user setting and adds an account-panel button.
-//! - On the network layer, when `hideActivity` is enabled, we clear `d.activities` in outgoing
-//!   Gateway `op: 3` (`PRESENCE_UPDATE`) frames. Account-panel UI toggle is Phase 3.
+//! - On the network layer, when `hideActivity` is enabled, we strip game activities (`type == 0`)
+//!   in outgoing Gateway `op: 3` (`PRESENCE_UPDATE`) frames.
+//! - On Discord Phoenix `2.0.102170`, `embedded/user_panel_buttons_ui.rs` adds a native GPUI
+//!   `GameController.svg` toggle button next to the bottom-left account-panel Settings Cog.
 
 use pv_core::{
     Event, EventKind, Host, Plugin, PluginMeta, SettingDef, SettingValue, Verdict,
