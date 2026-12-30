@@ -10,6 +10,7 @@ target/
 *.har
 *.ico
 !resources/icons/*.ico
+resources/presets/
 
 AGENTS.md
 TODO.md

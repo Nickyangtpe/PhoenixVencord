@@ -327,6 +327,8 @@ pub const KEY_TIMESTAMP_PRESET_BASE: u64 = 8001; // + 0..=6 (Now, +5m, +15m, +30
 pub const KEY_TIMESTAMP_ADJ_BASE: u64 = 8010;    // + 0..=5 (-1h, +1h, -5m, +5m, -1m, +1m)
 pub const KEY_TIMESTAMP_FMT_BASE: u64 = 8016;    // + 0..=6 (t, T, d, D, f, F, R)
 pub const KEY_TIMESTAMP_COPY: u64 = 8025;
+// Media Library delete buttons (8030..=8129)
+pub const KEY_MEDIA_LIB_DELETE_BASE: u64 = 8030; // + 0..=99
 
 #[cfg(test)]
 mod tests {
@@ -396,6 +398,7 @@ mod tests {
             ("media_lib_and_warn", KEY_MEDIA_LIB_CLOSE, 7599),
             ("theme_studio_v2", KEY_THEME_STUDIO_TRACK_BASE, 7999),
             ("timestamp_picker", KEY_TIMESTAMP_MODAL_CLOSE, 8029),
+            ("media_lib_delete", KEY_MEDIA_LIB_DELETE_BASE, 8129),
         ];
         for i in 0..ranges.len() {
             for j in (i + 1)..ranges.len() {

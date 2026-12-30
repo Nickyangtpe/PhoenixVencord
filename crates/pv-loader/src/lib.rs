@@ -569,6 +569,8 @@ pub(crate) fn themes_dir() -> std::path::PathBuf {
     settings_dir().join("themes")
 }
 
+const BUNDLED_PRESETS_ZIP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bundled_presets.zip"));
+
 /// Directory containing the shared Media Library (`items/`, `presets/`, `manifest.json`).
 /// Placed directly under `settings_dir()` (`%LOCALAPPDATA%\PhoenixVencord\media-library`),
 /// migrating any legacy `themes/media-library` folder automatically on first access.
@@ -578,6 +580,18 @@ pub(crate) fn media_library_dir() -> std::path::PathBuf {
         let legacy = themes_dir().join("media-library");
         if legacy.is_dir() {
             let _ = std::fs::rename(&legacy, &dir);
+        }
+    }
+    if !BUNDLED_PRESETS_ZIP.is_empty() {
+        let presets_dir = dir.join("presets");
+        let _ = std::fs::create_dir_all(&presets_dir);
+        let target_zip = presets_dir.join("bundled-presets.zip");
+        let need_write = std::fs::metadata(&target_zip)
+            .map(|m| m.len() != BUNDLED_PRESETS_ZIP.len() as u64)
+            .unwrap_or(true);
+        if need_write {
+            let _ = std::fs::remove_dir_all(presets_dir.join(".unpacked").join("bundled-presets"));
+            let _ = std::fs::write(&target_zip, BUNDLED_PRESETS_ZIP);
         }
     }
     dir

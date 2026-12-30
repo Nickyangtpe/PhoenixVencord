@@ -56,4 +56,34 @@ fn main() {
     println!("cargo:rustc-env=PV_BUILD_COUNT={count}");
     println!("cargo:rustc-env=PV_BUILD_ID={build_id}");
     println!("cargo:rustc-env=PV_BUILD_LABEL={build_label}");
+
+    // Auto-compress any default preset media placed in `resources/presets/`
+    // (git-ignored) into `OUT_DIR/bundled_presets.zip` at compile time.
+    let presets_src = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|root| root.join("resources").join("presets"))
+        .unwrap_or_else(|| manifest_dir.join("presets"));
+    println!("cargo:rerun-if-changed={}", presets_src.display());
+    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap_or_else(|_| ".".into()));
+    let zip_out = out_dir.join("bundled_presets.zip");
+    let _ = fs::remove_file(&zip_out);
+    let has_presets = presets_src.is_dir()
+        && fs::read_dir(&presets_src)
+            .map(|rd| rd.flatten().any(|e| e.path().is_file()))
+            .unwrap_or(false);
+    if has_presets {
+        let ok = std::process::Command::new("tar.exe")
+            .args(["-a", "-c", "-f"])
+            .arg(&zip_out)
+            .arg(".")
+            .current_dir(&presets_src)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok || !zip_out.is_file() {
+            let _ = fs::write(&zip_out, b"");
+        }
+    } else {
+        let _ = fs::write(&zip_out, b"");
+    }
 }

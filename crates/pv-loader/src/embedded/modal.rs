@@ -7,8 +7,8 @@
 
 use super::gpui::{notify_redraw, AnySlot, Builders, SharedString};
 use super::keys::{
-    KEY_MEDIA_LIB_CLOSE, KEY_MEDIA_LIB_IMPORT_NEW, KEY_MEDIA_LIB_ITEM_BASE,
-    KEY_MEDIA_LIB_OPEN_PRESETS, KEY_MODAL_ABSORB, KEY_PERF_WARN_CANCEL,
+    KEY_MEDIA_LIB_CLOSE, KEY_MEDIA_LIB_DELETE_BASE, KEY_MEDIA_LIB_IMPORT_NEW,
+    KEY_MEDIA_LIB_ITEM_BASE, KEY_MEDIA_LIB_OPEN_PRESETS, KEY_MODAL_ABSORB, KEY_PERF_WARN_CANCEL,
     KEY_PERF_WARN_CONTINUE, KEY_PERF_WARN_DONT_SHOW, KEY_STUDIO_CLOSE_CANCEL,
     KEY_STUDIO_CLOSE_DISCARD, KEY_STUDIO_CLOSE_SAVE, KEY_TIMESTAMP_ADJ_BASE, KEY_TIMESTAMP_COPY,
     KEY_TIMESTAMP_FMT_BASE, KEY_TIMESTAMP_MODAL_CLOSE, KEY_TIMESTAMP_PRESET_BASE,
@@ -897,12 +897,36 @@ unsafe fn render_media_library_modal(b: &Builders) -> AnySlot {
                 vec![b.text(SharedString::from_owned(item.display_name.clone()))],
             );
             let meta_elem = owned_text(b, item.id.clone(), 10.5, p.text_muted);
+            let foot_row = if !item.is_preset {
+                let mut del_st = Style::row();
+                del_st.align = Some(ALIGN_CENTER);
+                del_st.justify = Some(JUSTIFY_CENTER);
+                del_st.width = Some(Length::Px(24.0));
+                del_st.height = Some(Length::Px(24.0));
+                del_st.radius = Some(6.0);
+                del_st.background = Some(p.bg_danger.with_alpha(0.18));
+                del_st.border = Some((1.0, p.bg_danger.with_alpha(0.45)));
+                del_st.pointer = true;
+                let del_btn = b.div_box_occlude(
+                    Some(false),
+                    Some(&del_st),
+                    Some((KEY_MEDIA_LIB_DELETE_BASE + idx as u64, "media_lib_del")),
+                    b.icon("icons/Trash.svg", 12.0, p.bg_danger).into_iter().collect(),
+                );
+                let mut fr_st = Style::row();
+                fr_st.width = Some(Length::Fraction(1.0));
+                fr_st.align = Some(ALIGN_CENTER);
+                fr_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+                b.div_box(Some(false), Some(&fr_st), None, vec![meta_elem, del_btn])
+            } else {
+                meta_elem
+            };
 
             cards.push(b.div_box(
                 Some(true),
                 Some(&card_st),
                 Some((KEY_MEDIA_LIB_ITEM_BASE + idx as u64, "media_lib_item")),
-                vec![thumb_box, badge_row, name_elem, meta_elem],
+                vec![thumb_box, badge_row, name_elem, foot_row],
             ));
         }
     }

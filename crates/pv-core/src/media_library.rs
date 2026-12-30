@@ -276,6 +276,22 @@ pub fn list_media_library(library_dir: &Path) -> Vec<MediaItem> {
     out
 }
 
+/// Deletes a user-imported media item by `id` from `library_dir` and `manifest.json`.
+/// Built-in/preset items (`is_preset == true`) cannot be deleted.
+pub fn delete_media_from_library(library_dir: &Path, id: &str) -> Result<bool, String> {
+    let mut manifest = load_manifest(library_dir);
+    let Some(pos) = manifest.items.iter().position(|it| it.id == id) else {
+        return Ok(false);
+    };
+    let removed = manifest.items.remove(pos);
+    let abs = library_dir.join(&removed.rel_path);
+    if abs.is_file() {
+        let _ = std::fs::remove_file(&abs);
+    }
+    save_manifest(library_dir, &manifest)?;
+    Ok(true)
+}
+
 /// Copies a media library item into `workspace_dir/assets/` using an ID+hash filename
 /// (`<id>_<hash8>.<ext>`) so it never collides or overwrites existing assets, and returns
 /// `(workspace_asset_filename, display_name)`.

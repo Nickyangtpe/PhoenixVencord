@@ -1346,6 +1346,19 @@ pub(super) fn handle_click(key: u64) {
                 crate::embedded::modal::close_media_library_modal();
             }
         }
+        k if (KEY_MEDIA_LIB_DELETE_BASE..KEY_MEDIA_LIB_DELETE_BASE + 100).contains(&k) => {
+            let idx = (k - KEY_MEDIA_LIB_DELETE_BASE) as usize;
+            if let Some(item) = crate::embedded::modal::get_media_library_item(idx) {
+                if !item.is_preset {
+                    let _ = pv_core::media_library::delete_media_from_library(
+                        &crate::media_library_dir(),
+                        &item.id,
+                    );
+                    crate::embedded::modal::refresh_media_library_items();
+                    notify_redraw();
+                }
+            }
+        }
         KEY_PERF_WARN_CONTINUE => {
             if let Some((kind, dont_show)) = crate::embedded::modal::take_perf_warn_state() {
                 if dont_show {
