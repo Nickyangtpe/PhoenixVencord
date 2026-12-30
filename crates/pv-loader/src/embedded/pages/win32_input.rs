@@ -319,6 +319,15 @@ fn plugins_list_geometry() -> Option<PluginsListGeometry> {
     })
 }
 
+fn is_any_modal_open() -> bool {
+    pv_core::get_top_modal().is_some()
+        || crate::embedded::modal::is_media_library_modal_open()
+        || crate::embedded::modal::is_perf_warn_modal_open()
+        || crate::embedded::modal::is_studio_close_modal_open()
+        || crate::embedded::modal::is_timestamp_modal_open()
+        || crate::embedded::view_raw_ui::is_open()
+}
+
 fn is_on_plugins_grid() -> bool {
     SELECTION.current() == Some(VencordPage::Plugins)
         && current_plugins_subview() == PluginsSubView::Grid
@@ -355,7 +364,24 @@ fn is_on_themes_slider_page() -> bool {
     let Some(page) = SELECTION.current() else {
         return false;
     };
-    matches!(page, VencordPage::Themes | VencordPage::ThemeStudio)
+    if !matches!(page, VencordPage::Themes | VencordPage::ThemeStudio) {
+        return false;
+    }
+    // Verify the Theme / Studio settings page is actually visible in the current
+    // AccessKit tree: when the user closes Settings and returns to Discord's main
+    // window (chat/VC), `SELECTION` remains `Some(ThemeStudio)`! Without this check,
+    // `WM_LBUTTONDOWN` anywhere inside the main Discord window could accidentally
+    // match stale slider coordinates, call `SetCapture(hwnd)`, and swallow clicks!
+    let nodes = crate::embedded::ui_accesskit::cached_nodes();
+    if nodes.is_empty() {
+        return false;
+    }
+    nodes.iter().any(|n| {
+        n.author_id.contains("pv_studio_")
+            || n.author_id.contains("pv_rgb_")
+            || n.name == crate::embedded::i18n::tr_studio_controls_title()
+            || n.name == crate::embedded::i18n::tr_studio_obj_global()
+    })
 }
 
 fn hit_test_slider_track(x_client: i32, y_client: i32) -> Option<(u8, usize, i32, i32)> {
@@ -850,7 +876,15 @@ unsafe extern "system" fn search_wnd_proc(
         return 0;
     }
 
-    if msg == WM_LBUTTONDOWN && is_on_themes_slider_page() {
+    if msg == WM_LBUTTONDOWN {
+        if SLIDER_DRAG_KIND.load(Ordering::Acquire) != 0
+            || PLUGINS_SB_DRAGGING.load(Ordering::Acquire)
+        {
+            clear_active_drag_state();
+        }
+    }
+
+    if msg == WM_LBUTTONDOWN && is_on_themes_slider_page() && !is_any_modal_open() {
         let x = (lparam as u16) as i16 as i32;
         let y = ((lparam >> 16) as u16) as i16 as i32;
         if let Some((kind, idx, x0, x1)) = hit_test_slider_track(x, y) {
@@ -866,9 +900,13 @@ unsafe extern "system" fn search_wnd_proc(
     }
 
     if msg == WM_MOUSEMOVE && SLIDER_DRAG_KIND.load(Ordering::Acquire) != 0 {
-        let x = (lparam as u16) as i16 as i32;
-        apply_slider_drag_x(x);
-        return 0;
+        if (wparam & 0x0001) == 0 || !is_on_themes_slider_page() || is_any_modal_open() {
+            clear_active_drag_state();
+        } else {
+            let x = (lparam as u16) as i16 as i32;
+            apply_slider_drag_x(x);
+            return 0;
+        }
     }
 
     if (msg == WM_LBUTTONUP || msg == WM_CAPTURECHANGED || msg == WM_KILLFOCUS)
@@ -883,7 +921,11 @@ unsafe extern "system" fn search_wnd_proc(
         notify_redraw();
     }
 
-    if msg == WM_LBUTTONDOWN && is_on_plugins_grid() && PLUGINS_SHOW_SCROLLBAR.load(Ordering::Acquire) {
+    if msg == WM_LBUTTONDOWN
+        && is_on_plugins_grid()
+        && PLUGINS_SHOW_SCROLLBAR.load(Ordering::Acquire)
+        && !is_any_modal_open()
+    {
         let x = (lparam as u16) as i16 as i32;
         let y = ((lparam >> 16) as u16) as i16 as i32;
         if let Some((left, top, right, bottom)) = plugins_scrollbar_rect(hwnd) {
@@ -900,7 +942,7 @@ unsafe extern "system" fn search_wnd_proc(
     }
 
     if msg == WM_MOUSEMOVE && PLUGINS_SB_DRAGGING.load(Ordering::Acquire) {
-        if !is_on_plugins_grid() {
+        if (wparam & 0x0001) == 0 || !is_on_plugins_grid() || is_any_modal_open() {
             PLUGINS_SB_DRAGGING.store(false, Ordering::Release);
             let _ = ReleaseCapture();
             notify_redraw();
@@ -924,7 +966,11 @@ unsafe extern "system" fn search_wnd_proc(
         }
     }
 
-    if msg == WM_MOUSEWHEEL && is_on_plugins_grid() && PLUGINS_SHOW_SCROLLBAR.load(Ordering::Acquire) {
+    if msg == WM_MOUSEWHEEL
+        && is_on_plugins_grid()
+        && PLUGINS_SHOW_SCROLLBAR.load(Ordering::Acquire)
+        && !is_any_modal_open()
+    {
         let mut pt = WinPoint {
             x: (lparam as u16) as i16 as i32,
             y: ((lparam >> 16) as u16) as i16 as i32,
