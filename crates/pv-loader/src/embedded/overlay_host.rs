@@ -540,7 +540,7 @@ unsafe extern "C" fn window_root_detour(
             let mut img_st = Style::default();
             img_st.width = Some(Length::Fraction(1.0));
             img_st.height = Some(Length::Fraction(1.0));
-            if let Some(bg_img) = b.img_from_path(path, Some(&img_st), 2) {
+            if let Some(bg_img) = b.img_from_path(path, Some(&img_st), crate::backdrop::bg_fit()) {
                 bg_children.push(bg_img);
             }
         }

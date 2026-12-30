@@ -1534,7 +1534,7 @@ unsafe fn render_discord_mini_preview(
         let mut img_st = Style::default();
         img_st.width = Some(Length::Fraction(1.0));
         img_st.height = Some(Length::Fraction(1.0));
-        if let Some(bg_img) = b.img_from_path(bg_path, Some(&img_st), 2) {
+        if let Some(bg_img) = b.img_from_path(bg_path, Some(&img_st), crate::backdrop::bg_fit()) {
             let mut bg_wrap_st = Style::column();
             bg_wrap_st.inset = Some([Some(0.0), Some(0.0), Some(0.0), Some(0.0)]);
             bg_wrap_st.width = Some(Length::Fraction(1.0));
@@ -3924,6 +3924,24 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
         }
         let vfx_quality_row = b.div_box(Some(false), Some(&vfx_row_st), None, quality_items);
 
+        let mut fit_items: Vec<AnySlot> = Vec::with_capacity(5);
+        fit_items.push(styled_text(
+            b,
+            SharedString::of(crate::embedded::i18n::tr_video_bg_fit_label()),
+            12.0,
+            p.text_muted,
+        ));
+        for fit in [2u8, 1u8, 0u8, 3u8] {
+            fit_items.push(build_styled_button(
+                b,
+                crate::embedded::i18n::tr_video_bg_fit_mode(fit),
+                KEY_VIDEO_BG_FIT_BASE + fit as u64,
+                "pv_video_bg_fit",
+                if video_cfg.bg_fit == fit { p.bg_accent } else { p.bg_pill },
+            ));
+        }
+        let vfx_fit_row = b.div_box(Some(false), Some(&vfx_row_st), None, fit_items);
+
         let mut vfx_hdr_st = Style::row();
         vfx_hdr_st.width = Some(Length::Fraction(1.0));
         vfx_hdr_st.align = Some(ALIGN_CENTER);
@@ -4040,6 +4058,13 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
                 if video_cfg.auto_pause_mode == mode { p.bg_accent } else { p.bg_pill },
             ));
         }
+        autopause_items.push(build_styled_button(
+            b,
+            crate::embedded::i18n::tr_video_unfocused_low_fps(),
+            KEY_VIDEO_UNFOCUSED_LOW_FPS,
+            "pv_video_unfocused_low_fps",
+            if video_cfg.unfocused_low_fps { p.bg_accent } else { p.bg_pill },
+        ));
         let vfx_autopause_row = b.div_box(Some(false), Some(&vfx_row_st), None, autopause_items);
 
         let mut vfx_rows: Vec<AnySlot> = Vec::new();
@@ -4066,6 +4091,7 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
             soft_divider(b, p),
             vfx_fps_row,
             vfx_quality_row,
+            vfx_fit_row,
             vfx_toggle_hdr,
         ];
         media_children.extend(vfx_rows.into_iter().take(shown_vfx));

@@ -17,6 +17,16 @@ struct ActiveBackdrop {
     cached_path: Option<String>,
 }
 
+static ACTIVE_BG_FIT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+
+pub fn bg_fit() -> u8 {
+    ACTIVE_BG_FIT.load(std::sync::atomic::Ordering::Acquire).min(3)
+}
+
+pub fn set_bg_fit(fit: u8) {
+    ACTIVE_BG_FIT.store(fit.min(3), std::sync::atomic::Ordering::Release);
+}
+
 static STATE: OnceLock<Mutex<Option<ActiveBackdrop>>> = OnceLock::new();
 
 fn state_lock() -> &'static Mutex<Option<ActiveBackdrop>> {

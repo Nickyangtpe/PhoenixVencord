@@ -3469,6 +3469,89 @@ pub fn tr_video_autopause_mode(idx: u8) -> &'static str {
     }
 }
 
+pub fn tr_video_unfocused_low_fps() -> &'static str {
+    tr_lang!(
+        en: "15 FPS When Unfocused",
+        zh_tw: "不在焦點時降至 15 FPS",
+        zh_cn: "失去焦点时降至 15 FPS",
+        ja: "非フォーカス時 15 FPS",
+        ko: "비활성 시 15 FPS 제한",
+        de: "15 FPS ohne Fokus",
+        fr: "15 FPS sans focus",
+        es: "15 FPS sin foco",
+        pt_br: "15 FPS sem foco",
+        ru: "15 FPS без фокуса",
+    )
+}
+
+pub fn tr_video_bg_fit_label() -> &'static str {
+    tr_lang!(
+        en: "Scaling & Aspect",
+        zh_tw: "背景縮放比例",
+        zh_cn: "背景缩放比例",
+        ja: "背景のアスペクト比",
+        ko: "배경 비율 맞춤",
+        de: "Hintergrund-Skalierung",
+        fr: "Mise à l'échelle",
+        es: "Escala y proporción",
+        pt_br: "Escala e proporção",
+        ru: "Масштаб фона",
+    )
+}
+
+pub fn tr_video_bg_fit_mode(idx: u8) -> &'static str {
+    match idx {
+        0 => tr_lang!(
+            en: "Fill (Stretch)",
+            zh_tw: "拉伸填滿",
+            zh_cn: "拉伸填满",
+            ja: "引き伸ばし",
+            ko: "늘려서 채우기",
+            de: "Strecken",
+            fr: "Étirer",
+            es: "Estirar",
+            pt_br: "Esticar",
+            ru: "Растянуть",
+        ),
+        1 => tr_lang!(
+            en: "Contain (Full)",
+            zh_tw: "完整顯示（不裁切）",
+            zh_cn: "完整显示（不裁切）",
+            ja: "全体表示",
+            ko: "전체 표시",
+            de: "Einpassen",
+            fr: "Contenir",
+            es: "Contener",
+            pt_br: "Conter",
+            ru: "Вместить",
+        ),
+        3 => tr_lang!(
+            en: "Scale Down",
+            zh_tw: "僅縮小適應",
+            zh_cn: "仅缩小适应",
+            ja: "縮小のみ",
+            ko: "축소 맞춤",
+            de: "Verkleinern",
+            fr: "Réduire",
+            es: "Reducir",
+            pt_br: "Reduzir",
+            ru: "Уменьшить",
+        ),
+        _ => tr_lang!(
+            en: "Cover (Crop Fill)",
+            zh_tw: "等比填滿（裁切）",
+            zh_cn: "等比填满（裁切）",
+            ja: "カバー（切り抜き）",
+            ko: "채우기(자르기)",
+            de: "Abdecken",
+            fr: "Couvrir",
+            es: "Cubrir",
+            pt_br: "Cobrir",
+            ru: "Заполнить",
+        ),
+    }
+}
+
 pub fn tr_media_lib_title() -> &'static str {
     tr_lang!(
         en: "Media Library",

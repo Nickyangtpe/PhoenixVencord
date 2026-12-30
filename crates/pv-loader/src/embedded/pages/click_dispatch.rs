@@ -1453,6 +1453,23 @@ pub(super) fn handle_click(key: u64) {
             save_config_to_env();
             notify_redraw();
         }
+        KEY_VIDEO_UNFOCUSED_LOW_FPS => {
+            if let Ok(mut host) = host_state().lock() {
+                host.config.video.unfocused_low_fps = !host.config.video.unfocused_low_fps;
+                crate::video_audio::sync_from_config(&host.config.video);
+            }
+            save_config_to_env();
+            notify_redraw();
+        }
+        k if (KEY_VIDEO_BG_FIT_BASE..KEY_VIDEO_BG_FIT_BASE + 4).contains(&k) => {
+            let fit = (k - KEY_VIDEO_BG_FIT_BASE) as u8;
+            if let Ok(mut host) = host_state().lock() {
+                host.config.video.bg_fit = fit;
+                crate::video_audio::sync_from_config(&host.config.video);
+            }
+            save_config_to_env();
+            notify_redraw();
+        }
         KEY_THEME_STUDIO_CLEAR_MEDIA => {
             if !require_studio_project() {
                 return;

@@ -83,6 +83,8 @@ pub fn sync_from_config(cfg: &pv_core::VideoBehaviorConfig) {
         s.other_audio_behavior = cfg.other_audio_behavior.min(2);
         s.auto_pause_mode = cfg.auto_pause_mode.min(2);
     });
+    crate::video_backdrop::set_unfocused_low_fps(cfg.unfocused_low_fps);
+    crate::backdrop::set_bg_fit(cfg.bg_fit);
 }
 
 fn now_ms() -> u64 {

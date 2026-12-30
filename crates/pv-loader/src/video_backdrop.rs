@@ -92,6 +92,11 @@ static LAST_LOOP_MODE: AtomicU8 = AtomicU8::new(0);
 /// poster BMP once per video and exits, preventing per-frame disk BMP spam,
 /// GPUI `ImageCache` bloat, flicker, and OOM crashes.
 static LIVE_TEXTURE_SINK: AtomicBool = AtomicBool::new(false);
+static UNFOCUSED_LOW_FPS: AtomicBool = AtomicBool::new(false);
+
+pub fn set_unfocused_low_fps(enabled: bool) {
+    UNFOCUSED_LOW_FPS.store(enabled, Ordering::Release);
+}
 
 pub fn set_live_texture_sink(enabled: bool) {
     LIVE_TEXTURE_SINK.store(enabled, Ordering::Release);
@@ -1337,6 +1342,8 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
         let mut logged_first_frame = false;
         let mut logged_buf_err = false;
         let mut wrote_poster = false;
+        let mut unbound_streak: u32 = 0;
+        let mut rearm_epoch: u64 = 0;
         let mut consecutive_errors: u32 = 0;
 
         let (max_w, max_h) = quality_bounds(playback_state().quality);
@@ -1668,19 +1675,47 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                     // DirectXAtlas tile on the D3D11 render thread, and
                     // `WM_PV_VIDEO_REDRAW` refreshes the UI thread safely.
                     if crate::video_atlas_sink::submit_frame_swap(gen_id, dw, dh, out_buf) {
+                        unbound_streak = 0;
                         if crate::video_atlas_sink::has_pending_frame() {
                             crate::embedded::gpui::request_redraw_from_worker();
                         }
-                    } else if seq % 3 == 0 {
-                        // Tile temporarily unbound; poke UI redraw periodically so GPUI re-uploads.
-                        crate::embedded::gpui::request_redraw_from_worker();
+                    } else {
+                        unbound_streak = unbound_streak.saturating_add(1);
+                        if unbound_streak >= 8 {
+                            unbound_streak = 0;
+                            rearm_epoch = rearm_epoch.saturating_add(1);
+                            crate::video_atlas_sink::arm_poster(gen_id, dw, dh, out_buf);
+                            let poster_name = format!("poster_{gen_id}_r{rearm_epoch}.bmp");
+                            let out_path = dir.join(&poster_name);
+                            if crate::backdrop::write_bmp_bgra(&out_path, dw, dh, out_buf).is_ok() {
+                                if let Ok(mut fp) = frame_path_lock().lock() {
+                                    *fp = Some(out_path.to_string_lossy().to_string());
+                                }
+                                cleanup_video_frames(&dir, Some(&poster_name));
+                            }
+                            crate::embedded::gpui::request_redraw_from_worker();
+                        } else if seq % 3 == 0 {
+                            // Tile temporarily unbound; poke UI redraw periodically so GPUI re-uploads.
+                            crate::embedded::gpui::request_redraw_from_worker();
+                        }
                     }
                 }
             }
 
+            let effective_fps_limit = if UNFOCUSED_LOW_FPS.load(Ordering::Acquire)
+                && crate::embedded::pages::win32_input::is_window_unfocused()
+            {
+                if pb.fps_limit == 0 {
+                    15
+                } else {
+                    pb.fps_limit.min(15)
+                }
+            } else {
+                pb.fps_limit
+            };
             let interval = Duration::from_millis(target_frame_interval_ms(
                 source_fps,
-                pb.fps_limit,
+                effective_fps_limit,
                 pb.speed_pct,
             ));
             next_deadline += interval;

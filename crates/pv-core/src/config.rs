@@ -1118,6 +1118,11 @@ pub struct VideoBehaviorConfig {
     /// Auto-pause mode to save CPU/GPU:
     /// `0` = never, `1` = when minimized, `2` = when unfocused or minimized.
     pub auto_pause_mode: u8,
+    /// When enabled, caps background video FPS to 15 whenever the Discord window
+    /// is not the foreground window.
+    pub unfocused_low_fps: bool,
+    /// Background image/video scaling mode (`0` = Fill, `1` = Contain, `2` = Cover, `3` = ScaleDown).
+    pub bg_fit: u8,
     /// Whether the user dismissed the video performance warning modal.
     pub perf_warn_video_dismissed: bool,
     /// Whether the user dismissed the QuickCSS Beta warning modal.
@@ -1132,6 +1137,8 @@ impl Default for VideoBehaviorConfig {
             vc_behavior: 1,
             other_audio_behavior: 1,
             auto_pause_mode: 1,
+            unfocused_low_fps: false,
+            bg_fit: 2,
             perf_warn_video_dismissed: false,
             perf_warn_quickcss_dismissed: false,
         }
