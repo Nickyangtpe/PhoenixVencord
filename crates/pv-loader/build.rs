@@ -65,23 +65,38 @@ fn main() {
         .map(|root| root.join("resources").join("presets"))
         .unwrap_or_else(|| manifest_dir.join("presets"));
     println!("cargo:rerun-if-changed={}", presets_src.display());
+    let mut preset_files: Vec<PathBuf> = Vec::new();
+    if presets_src.is_dir() {
+        if let Ok(rd) = fs::read_dir(&presets_src) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if p.is_file() {
+                    println!("cargo:rerun-if-changed={}", p.display());
+                    preset_files.push(p);
+                }
+            }
+        }
+    }
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap_or_else(|_| ".".into()));
     let zip_out = out_dir.join("bundled_presets.zip");
     let _ = fs::remove_file(&zip_out);
-    let has_presets = presets_src.is_dir()
-        && fs::read_dir(&presets_src)
-            .map(|rd| rd.flatten().any(|e| e.path().is_file()))
-            .unwrap_or(false);
-    if has_presets {
-        let ok = std::process::Command::new("tar.exe")
-            .args(["-a", "-c", "-f"])
-            .arg(&zip_out)
-            .arg(".")
-            .current_dir(&presets_src)
+    if !preset_files.is_empty() {
+        // Use PowerShell Compress-Archive (supports Unicode/CJK filenames reliably;
+        // Windows bsdtar crashes with 0xC0000005 on full-width CJK filenames).
+        let src_escaped = presets_src.to_string_lossy().replace('\'', "''");
+        let dst_escaped = zip_out.to_string_lossy().replace('\'', "''");
+        let ps_cmd = format!(
+            "Compress-Archive -LiteralPath (Get-ChildItem -LiteralPath '{src_escaped}' -File | Select-Object -ExpandProperty FullName) -DestinationPath '{dst_escaped}' -Force"
+        );
+        let ok = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd])
             .status()
             .is_ok_and(|s| s.success());
-        if !ok || !zip_out.is_file() {
-            let _ = fs::write(&zip_out, b"");
+        if !ok || !zip_out.is_file() || fs::metadata(&zip_out).map(|m| m.len()).unwrap_or(0) == 0 {
+            panic!(
+                "failed to compress resources/presets into {}",
+                zip_out.display()
+            );
         }
     } else {
         let _ = fs::write(&zip_out, b"");

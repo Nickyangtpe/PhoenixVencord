@@ -50,9 +50,15 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
             st.align = Some(ALIGN_CENTER);
             st.padding = Some([6.0, 14.0, 6.0, 14.0]);
             st.radius = Some(6.0);
-            st.background = Some(text_primary());
+            let btn_bg = text_primary();
+            st.background = Some(btn_bg);
             st.pointer = true;
-            let txt = label_text(b, crate::embedded::i18n::tr_donate_info(), 12.0, text_on_special());
+            let txt = label_text(
+                b,
+                crate::embedded::i18n::tr_donate_info(),
+                12.0,
+                crate::embedded::widgets::tokens::text_on_bg(btn_bg),
+            );
             b.div_box(Some(false), Some(&st), Some((KEY_DONATE_INFO, "pv_btn_donate")), vec![txt])
         };
         let mut btn_row = Style::row();

@@ -345,6 +345,16 @@ pub(crate) fn palette_from_live(live: LiveThemeColors) -> ThemePalette {
     } else {
         Hsla::rgb(0xffffff, 1.0)
     };
+    if p.is_light && perceived_luma(p.text_primary) > 0.55 {
+        p.text_primary = Hsla::rgb(0x060607, 1.0);
+    } else if !p.is_light && perceived_luma(p.text_primary) < 0.45 {
+        p.text_primary = Hsla::rgb(0xf2f3f5, 1.0);
+    }
+    if p.is_light && perceived_luma(p.text_muted) > 0.65 {
+        p.text_muted = Hsla::rgb(0x4e5058, 1.0);
+    } else if !p.is_light && perceived_luma(p.text_muted) < 0.35 {
+        p.text_muted = Hsla::rgb(0xb5bac1, 1.0);
+    }
     p
 }
 
@@ -355,8 +365,20 @@ pub fn current_palette() -> ThemePalette {
     let ov = crate::theme_overlay::custom_color_overrides();
     if let Some(v) = ov.bg_surface {
         let c = Hsla::rgba(v).with_alpha(1.0);
+        let old_light = p.is_light;
         p.bg_surface = c;
         p.is_light = c.l > 0.55;
+        if p.is_light != old_light {
+            let base = fallback_palette(if p.is_light { 1 } else { 0 });
+            p.bg_card = base.bg_card;
+            p.bg_card_alt = base.bg_card_alt;
+            p.bg_modal = base.bg_modal;
+            p.bg_input = base.bg_input;
+            p.bg_pill = base.bg_pill;
+            p.border_subtle = base.border_subtle;
+            p.text_primary = base.text_primary;
+            p.text_muted = base.text_muted;
+        }
     }
     if let Some(v) = ov.bg_card {
         let c = Hsla::rgba(v).with_alpha(1.0);
@@ -431,9 +453,15 @@ pub fn perceived_luma(c: Hsla) -> f32 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
-/// Returns white/dark text with readable contrast against `bg`.
+/// Returns white/dark text with readable contrast against `bg` (composited over
+/// the active card canvas when `bg` is translucent).
 pub fn text_on_bg(bg: Hsla) -> Hsla {
-    if perceived_luma(bg) > 0.56 {
+    let effective = if bg.a < 0.99 {
+        composite_over(bg, current_palette().bg_card)
+    } else {
+        bg
+    };
+    if perceived_luma(effective) > 0.54 {
         Hsla::rgb(0x111214, 1.0)
     } else {
         Hsla::rgb(0xffffff, 1.0)

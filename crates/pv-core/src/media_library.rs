@@ -190,7 +190,7 @@ fn unpack_preset_zips(presets_dir: &Path) {
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let ok = std::process::Command::new("tar.exe")
+            let tar_ok = std::process::Command::new("tar.exe")
                 .args(["-xf"])
                 .arg(&p)
                 .arg("-C")
@@ -198,6 +198,23 @@ fn unpack_preset_zips(presets_dir: &Path) {
                 .creation_flags(CREATE_NO_WINDOW)
                 .status()
                 .is_ok_and(|s| s.success());
+            let has_files = std::fs::read_dir(&out_dir)
+                .map(|rd| rd.flatten().any(|e| e.path().exists()))
+                .unwrap_or(false);
+            let ok = if tar_ok && has_files {
+                true
+            } else {
+                let src_esc = p.to_string_lossy().replace('\'', "''");
+                let dst_esc = out_dir.to_string_lossy().replace('\'', "''");
+                let ps_cmd = format!(
+                    "Expand-Archive -LiteralPath '{src_esc}' -DestinationPath '{dst_esc}' -Force"
+                );
+                std::process::Command::new("powershell.exe")
+                    .args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .status()
+                    .is_ok_and(|s| s.success())
+            };
             if !ok {
                 let _ = std::fs::remove_dir_all(&out_dir);
             }
