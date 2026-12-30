@@ -263,6 +263,10 @@ pub fn has_bound_tile() -> bool {
     TILE_BOUND.load(Ordering::Acquire)
 }
 
+pub fn has_pending_frame() -> bool {
+    PENDING_READY.load(Ordering::Acquire)
+}
+
 pub fn notify_ui_route_changed() {
     NEED_FULL_DAMAGE_RESET.store(true, Ordering::Release);
 }

@@ -800,21 +800,29 @@ fn downscale_bgra_into(
         for y in 0..dh {
             let row_off = y.saturating_mul(src_stride);
             if row_off.saturating_add(row_bytes) <= src.len() {
-                let src_row = &src[row_off..row_off + row_bytes];
-                let dst_row = &mut out[y * row_bytes..(y + 1) * row_bytes];
-                // Fast 64-bit (2-pixel) pass forcing opaque alpha (byte 3 = 0xFF).
-                let (s8, s_rem) = src_row.split_at(src_row.len() & !7);
-                let (d8, d_rem) = dst_row.split_at_mut(dst_row.len() & !7);
-                for (sp, dp) in s8.chunks_exact(8).zip(d8.chunks_exact_mut(8)) {
-                    let v = u64::from_le_bytes([sp[0], sp[1], sp[2], sp[3], sp[4], sp[5], sp[6], sp[7]]);
-                    let opaque = v | 0xFF00_0000_FF00_0000;
-                    dp.copy_from_slice(&opaque.to_le_bytes());
+                let src_ptr = unsafe { src.as_ptr().add(row_off) };
+                let dst_ptr = unsafe { out.as_mut_ptr().add(y * row_bytes) };
+                let n8 = row_bytes / 8;
+                let mut i = 0usize;
+                while i < n8 {
+                    unsafe {
+                        let v = std::ptr::read_unaligned(src_ptr.add(i * 8) as *const u64);
+                        std::ptr::write_unaligned(
+                            dst_ptr.add(i * 8) as *mut u64,
+                            v | 0xFF00_0000_FF00_0000,
+                        );
+                    }
+                    i += 1;
                 }
-                for (sp, dp) in s_rem.chunks_exact(4).zip(d_rem.chunks_exact_mut(4)) {
-                    dp[0] = sp[0];
-                    dp[1] = sp[1];
-                    dp[2] = sp[2];
-                    dp[3] = 0xFF;
+                if (row_bytes & 4) != 0 {
+                    let rem_off = n8 * 8;
+                    unsafe {
+                        let v = std::ptr::read_unaligned(src_ptr.add(rem_off) as *const u32);
+                        std::ptr::write_unaligned(
+                            dst_ptr.add(rem_off) as *mut u32,
+                            v | 0xFF00_0000,
+                        );
+                    }
                 }
             }
         }
@@ -837,16 +845,13 @@ fn downscale_bgra_into(
         if row_off.saturating_add(src_w.saturating_mul(4)) > src.len() {
             continue;
         }
-        let src_row = &src[row_off..row_off + src_w * 4];
-        let dst_row = &mut out[y * row_bytes..(y + 1) * row_bytes];
-        for (dp, &sx_off) in dst_row.chunks_exact_mut(4).zip(x_offsets.iter()) {
-            let px = u32::from_le_bytes([
-                src_row[sx_off],
-                src_row[sx_off + 1],
-                src_row[sx_off + 2],
-                src_row[sx_off + 3],
-            ]) | 0xFF00_0000;
-            dp.copy_from_slice(&px.to_le_bytes());
+        let src_ptr = unsafe { src.as_ptr().add(row_off) };
+        let dst_ptr = unsafe { out.as_mut_ptr().add(y * row_bytes) as *mut u32 };
+        for (x, &sx_off) in x_offsets.iter().enumerate() {
+            unsafe {
+                let px = std::ptr::read_unaligned(src_ptr.add(sx_off) as *const u32) | 0xFF00_0000;
+                std::ptr::write_unaligned(dst_ptr.add(x), px);
+            }
         }
     }
     (dw, dh)
@@ -1496,11 +1501,24 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                     consecutive_errors = 0;
                     crate::video_audio::update_video_pts(ts);
                     let mut media_buf: *mut c_void = std::ptr::null_mut();
-                    // IMFSample::ConvertToContiguousBuffer is vtable slot 41
-                    // (verified against Windows SDK 10.0.26100.0 mfobjects.h IMFSampleVtbl).
-                    let to_buf: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
-                        std::mem::transmute(*com_vtbl(sample).add(41));
-                    let buf_hr = to_buf(sample, &mut media_buf);
+                    // Fast zero-copy path: if the sample has a single buffer, grab it
+                    // directly via `IMFSample::GetBufferByIndex` (vtable slot 38) instead
+                    // of `ConvertToContiguousBuffer` (slot 41), avoiding an extra 8MB copy.
+                    let get_count: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32 =
+                        std::mem::transmute(*com_vtbl(sample).add(37));
+                    let mut buf_count: u32 = 0;
+                    let mut buf_hr: i32 = -1;
+                    if get_count(sample, &mut buf_count) >= 0 && buf_count == 1 {
+                        let get_buf: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32 =
+                            std::mem::transmute(*com_vtbl(sample).add(38));
+                        buf_hr = get_buf(sample, 0, &mut media_buf);
+                    }
+                    if buf_hr < 0 || media_buf.is_null() {
+                        // Fallback: `IMFSample::ConvertToContiguousBuffer` (vtable slot 41).
+                        let to_buf: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
+                            std::mem::transmute(*com_vtbl(sample).add(41));
+                        buf_hr = to_buf(sample, &mut media_buf);
+                    }
                     if buf_hr >= 0 && !media_buf.is_null() {
                         // IMFMediaBuffer::Lock (slot 3) & Unlock (slot 4)
                         let lock_fn: unsafe extern "system" fn(
@@ -1629,10 +1647,11 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                     // DirectXAtlas tile on the D3D11 render thread, and
                     // `WM_PV_VIDEO_REDRAW` refreshes the UI thread safely.
                     if crate::video_atlas_sink::submit_frame_swap(gen_id, dw, dh, out_buf) {
-                        crate::embedded::gpui::request_redraw_from_worker();
-                    } else if seq % 2 == 0 {
-                        // Tile temporarily unbound (e.g. after switching to a Guild);
-                        // poke UI redraw quickly so GPUI re-uploads the poster tile.
+                        if crate::video_atlas_sink::has_pending_frame() {
+                            crate::embedded::gpui::request_redraw_from_worker();
+                        }
+                    } else if seq % 3 == 0 {
+                        // Tile temporarily unbound; poke UI redraw periodically so GPUI re-uploads.
                         crate::embedded::gpui::request_redraw_from_worker();
                     }
                 }
