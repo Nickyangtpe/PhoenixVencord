@@ -958,7 +958,7 @@ pub(super) static THEME_STUDIO_MEDIA: Mutex<Option<String>> = Mutex::new(None);
 //   - Blank/raw CSS editing
 //   - Copy/unpack an installed `.theme.css` / `.pvtheme` to edit
 // ---------------------------------------------------------------------------
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum StudioProjectSource {
     Original,
     Css,
@@ -1000,10 +1000,36 @@ pub(super) struct StudioProjectMeta {
     pub updated_ms: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum StudioProjectEditBlock {
+    InvalidId,
+    MissingFolder,
+    UnsupportedSource,
+    Unavailable,
+}
+
+impl StudioProjectEditBlock {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::InvalidId => crate::embedded::i18n::tr_studio_project_non_editable_invalid_id(),
+            Self::MissingFolder => crate::embedded::i18n::tr_studio_project_non_editable_missing_folder(),
+            Self::UnsupportedSource => crate::embedded::i18n::tr_studio_project_non_editable_invalid_source(),
+            Self::Unavailable => crate::embedded::i18n::tr_studio_project_non_editable_unavailable(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct StudioNonEditableProject {
+    pub meta: StudioProjectMeta,
+    pub reason: StudioProjectEditBlock,
+}
+
 static STUDIO_PROJECT_SOURCE: Mutex<Option<StudioProjectSource>> = Mutex::new(None);
 static STUDIO_PROJECT_PERSISTED: Mutex<Option<StudioProjectSource>> = Mutex::new(None);
 static STUDIO_ACTIVE_PROJECT_ID: Mutex<Option<String>> = Mutex::new(None);
 static STUDIO_ACTIVE_PROJECT_NAME: Mutex<String> = Mutex::new(String::new());
+static STUDIO_NON_EDITABLE_PROJECT: Mutex<Option<StudioNonEditableProject>> = Mutex::new(None);
 
 pub(super) fn studio_projects_root() -> std::path::PathBuf {
     themes_dir().join("studio-projects")
@@ -1050,6 +1076,25 @@ pub(super) fn studio_active_project_id() -> Option<String> {
         .and_then(|g| g.clone())
 }
 
+fn studio_project_meta_at(dir: &std::path::Path, id: &str) -> StudioProjectMeta {
+    let parsed = std::fs::read_to_string(studio_meta_path(dir))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<StudioProjectMeta>(&raw).ok());
+    let mut meta = parsed.unwrap_or_else(|| StudioProjectMeta {
+        id: id.to_string(),
+        name: id.to_string(),
+        source: String::new(),
+        updated_ms: 0,
+    });
+    // Always bind the project to its real directory name. Corrupt or missing
+    // metadata is still shown so the UI can present it as non-editable.
+    meta.id = id.to_string();
+    if meta.name.trim().is_empty() {
+        meta.name = meta.id.clone();
+    }
+    meta
+}
+
 pub(super) fn studio_list_projects() -> Vec<StudioProjectMeta> {
     let root = studio_projects_root();
     let Ok(rd) = std::fs::read_dir(&root) else {
@@ -1061,14 +1106,70 @@ pub(super) fn studio_list_projects() -> Vec<StudioProjectMeta> {
         if !path.is_dir() {
             continue;
         }
-        if let Ok(raw) = std::fs::read_to_string(studio_meta_path(&path)) {
-            if let Ok(meta) = serde_json::from_str::<StudioProjectMeta>(&raw) {
-                out.push(meta);
-            }
+        let dir_name = ent.file_name().to_string_lossy().to_string();
+        if dir_name.starts_with('.') || dir_name.is_empty() {
+            continue;
         }
+        out.push(studio_project_meta_at(&path, &dir_name));
     }
     out.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms).then_with(|| a.name.cmp(&b.name)));
     out
+}
+
+fn is_safe_studio_project_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    !trimmed.is_empty()
+        && id == trimmed
+        && trimmed != "."
+        && trimmed != ".."
+        && !trimmed.contains(['/', '\\', ':', '\0'])
+}
+
+fn studio_project_editability_in(
+    root: &std::path::Path,
+    meta: &StudioProjectMeta,
+) -> Result<StudioProjectSource, StudioProjectEditBlock> {
+    if !is_safe_studio_project_id(&meta.id) {
+        return Err(StudioProjectEditBlock::InvalidId);
+    }
+    if !root.join(&meta.id).is_dir() {
+        return Err(StudioProjectEditBlock::MissingFolder);
+    }
+    StudioProjectSource::parse(&meta.source).ok_or(StudioProjectEditBlock::UnsupportedSource)
+}
+
+pub(super) fn studio_project_editability(
+    meta: &StudioProjectMeta,
+) -> Result<StudioProjectSource, StudioProjectEditBlock> {
+    studio_project_editability_in(&studio_projects_root(), meta)
+}
+
+pub(super) fn studio_non_editable_project() -> Option<StudioNonEditableProject> {
+    STUDIO_NON_EDITABLE_PROJECT
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+}
+
+pub(super) fn studio_show_non_editable_project(
+    meta: &StudioProjectMeta,
+    reason: StudioProjectEditBlock,
+) {
+    STUDIO_RENAME_FOCUSED.store(false, Ordering::Release);
+    STUDIO_PROJECT_PICKER_OPEN.store(false, Ordering::Release);
+    STUDIO_PROJECT_SWITCHER_OPEN.store(false, Ordering::Release);
+    if let Ok(mut g) = STUDIO_NON_EDITABLE_PROJECT.lock() {
+        *g = Some(StudioNonEditableProject {
+            meta: meta.clone(),
+            reason,
+        });
+    }
+}
+
+pub(super) fn studio_clear_non_editable_project() {
+    if let Ok(mut g) = STUDIO_NON_EDITABLE_PROJECT.lock() {
+        *g = None;
+    }
 }
 
 fn studio_next_default_name() -> String {
@@ -1095,26 +1196,53 @@ fn studio_project_persisted_source() -> Option<StudioProjectSource> {
     }
     if let Ok(active_id) = std::fs::read_to_string(studio_active_ptr_path()) {
         let id = active_id.trim().to_string();
-        let dir = studio_projects_root().join(&id);
-        if dir.is_dir() {
-            if let Ok(raw_meta) = std::fs::read_to_string(studio_meta_path(&dir)) {
-                if let Ok(meta) = serde_json::from_str::<StudioProjectMeta>(&raw_meta) {
-                    if let Some(src) = StudioProjectSource::parse(&meta.source) {
-                        if let Ok(mut gid) = STUDIO_ACTIVE_PROJECT_ID.lock() {
-                            *gid = Some(id);
-                        }
-                        if let Ok(mut gname) = STUDIO_ACTIVE_PROJECT_NAME.lock() {
-                            *gname = meta.name;
-                        }
-                        studio_project_load_draft(src);
-                        if let Ok(mut g) = STUDIO_PROJECT_PERSISTED.lock() {
-                            *g = Some(src);
-                        }
-                        return Some(src);
-                    }
-                }
+        if !is_safe_studio_project_id(&id) {
+            let mut meta = StudioProjectMeta {
+                id,
+                name: String::new(),
+                source: String::new(),
+                updated_ms: 0,
+            };
+            if meta.id.is_empty() {
+                meta.name = crate::embedded::i18n::tr_studio_project_non_editable_title()
+                    .to_string();
             }
+            let _ = std::fs::remove_file(studio_active_ptr_path());
+            studio_show_non_editable_project(&meta, StudioProjectEditBlock::InvalidId);
+            return None;
         }
+        let dir = studio_projects_root().join(&id);
+        if !dir.is_dir() {
+            let meta = StudioProjectMeta {
+                id: id.clone(),
+                name: id,
+                source: String::new(),
+                updated_ms: 0,
+            };
+            let _ = std::fs::remove_file(studio_active_ptr_path());
+            studio_show_non_editable_project(&meta, StudioProjectEditBlock::MissingFolder);
+            return None;
+        }
+        let meta = studio_project_meta_at(&dir, &id);
+        if let Some(src) = StudioProjectSource::parse(&meta.source) {
+            if let Ok(mut gid) = STUDIO_ACTIVE_PROJECT_ID.lock() {
+                *gid = Some(id);
+            }
+            if let Ok(mut gname) = STUDIO_ACTIVE_PROJECT_NAME.lock() {
+                *gname = meta.name;
+            }
+            studio_project_load_draft(src);
+            if let Ok(mut g) = STUDIO_PROJECT_PERSISTED.lock() {
+                *g = Some(src);
+            }
+            return Some(src);
+        }
+        // The persisted active project is not editable. Clear the stale
+        // pointer and show the read-only non-editable view instead of
+        // silently falling back to another project.
+        let _ = std::fs::remove_file(studio_active_ptr_path());
+        studio_show_non_editable_project(&meta, StudioProjectEditBlock::UnsupportedSource);
+        return None;
     }
     let raw = std::fs::read_to_string(studio_project_marker_path()).ok()?;
     let src = StudioProjectSource::parse(&raw)?;
@@ -1176,16 +1304,20 @@ pub(super) fn studio_project_set_source(source: StudioProjectSource) -> Result<(
     STUDIO_DIRTY.store(false, Ordering::Release);
     STUDIO_PROJECT_PICKER_OPEN.store(false, Ordering::Release);
     STUDIO_PROJECT_SWITCHER_OPEN.store(false, Ordering::Release);
+    studio_clear_non_editable_project();
     studio_project_save_draft();
     Ok(())
 }
 
 pub(super) fn studio_project_switch(id: &str) -> Result<StudioProjectSource, String> {
+    if !is_safe_studio_project_id(id) {
+        return Err("invalid project id".to_string());
+    }
     let dir = studio_projects_root().join(id);
-    let raw_meta = std::fs::read_to_string(studio_meta_path(&dir))
-        .map_err(|e| format!("project not found: {e}"))?;
-    let meta: StudioProjectMeta = serde_json::from_str(&raw_meta)
-        .map_err(|e| format!("invalid project metadata: {e}"))?;
+    if !dir.is_dir() {
+        return Err("project folder not found".to_string());
+    }
+    let meta = studio_project_meta_at(&dir, id);
     let src = StudioProjectSource::parse(&meta.source)
         .ok_or_else(|| "invalid project source".to_string())?;
     let _ = std::fs::write(studio_active_ptr_path(), id);
@@ -1211,6 +1343,7 @@ pub(super) fn studio_project_switch(id: &str) -> Result<StudioProjectSource, Str
     STUDIO_DIRTY.store(false, Ordering::Release);
     STUDIO_PROJECT_PICKER_OPEN.store(false, Ordering::Release);
     STUDIO_PROJECT_SWITCHER_OPEN.store(false, Ordering::Release);
+    studio_clear_non_editable_project();
     Ok(src)
 }
 
@@ -1239,12 +1372,19 @@ pub(super) fn studio_project_rename_active(new_name: &str) -> bool {
 }
 
 pub(super) fn studio_project_delete(id: &str) {
-    let dir = studio_projects_root().join(id);
-    if dir.is_dir() {
-        let _ = std::fs::remove_dir_all(&dir);
+    if is_safe_studio_project_id(id) {
+        let dir = studio_projects_root().join(id);
+        if dir.is_dir() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
     if studio_active_project_id().as_deref() == Some(id) {
         studio_project_clear_source();
+    }
+    if studio_non_editable_project()
+        .is_some_and(|view| view.meta.id == id)
+    {
+        studio_clear_non_editable_project();
     }
 }
 
@@ -1253,6 +1393,7 @@ pub(super) fn studio_project_clear_source() {
     STUDIO_RENAME_FOCUSED.store(false, Ordering::Release);
     STUDIO_PROJECT_PICKER_OPEN.store(false, Ordering::Release);
     STUDIO_PROJECT_SWITCHER_OPEN.store(false, Ordering::Release);
+    studio_clear_non_editable_project();
     let _ = std::fs::remove_file(studio_active_ptr_path());
     let _ = std::fs::remove_file(studio_project_marker_path());
     if let Ok(mut gid) = STUDIO_ACTIVE_PROJECT_ID.lock() {
@@ -1281,6 +1422,7 @@ pub(crate) fn studio_close_on_external_css() {
         studio_project_save_draft();
         studio_project_clear_source();
     }
+    studio_clear_non_editable_project();
 }
 
 pub(super) fn studio_project_save_draft() {
@@ -2102,6 +2244,91 @@ mod tests {
         required: false,
         settings: &[],
     };
+
+    #[test]
+    fn studio_project_editability_detects_non_editable_projects() {
+        let root = std::env::temp_dir().join(format!(
+            "pv-studio-editability-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("proj-ok")).unwrap();
+        std::fs::create_dir_all(root.join("proj-bad-source")).unwrap();
+
+        let ok = StudioProjectMeta {
+            id: "proj-ok".to_string(),
+            name: "OK".to_string(),
+            source: "original".to_string(),
+            updated_ms: 1,
+        };
+        assert_eq!(
+            studio_project_editability_in(&root, &ok).unwrap(),
+            StudioProjectSource::Original
+        );
+
+        let bad_source = StudioProjectMeta {
+            id: "proj-bad-source".to_string(),
+            name: "Bad Source".to_string(),
+            source: "external-locked".to_string(),
+            updated_ms: 2,
+        };
+        assert_eq!(
+            studio_project_editability_in(&root, &bad_source),
+            Err(StudioProjectEditBlock::UnsupportedSource)
+        );
+
+        let missing = StudioProjectMeta {
+            id: "proj-missing".to_string(),
+            name: "Missing".to_string(),
+            source: "original".to_string(),
+            updated_ms: 3,
+        };
+        assert_eq!(
+            studio_project_editability_in(&root, &missing),
+            Err(StudioProjectEditBlock::MissingFolder)
+        );
+
+        for bad_id in ["", "../escape", "sub/dir", "proj\\escape", "..", " proj-ok"] {
+            let invalid = StudioProjectMeta {
+                id: bad_id.to_string(),
+                name: "Invalid".to_string(),
+                source: "original".to_string(),
+                updated_ms: 4,
+            };
+            assert_eq!(
+                studio_project_editability_in(&root, &invalid),
+                Err(StudioProjectEditBlock::InvalidId),
+                "id={bad_id:?}"
+            );
+        }
+
+        std::fs::create_dir_all(root.join("proj-corrupt")).unwrap();
+        std::fs::write(studio_meta_path(&root.join("proj-corrupt")), "{not-json").unwrap();
+        let corrupt = studio_project_meta_at(&root.join("proj-corrupt"), "proj-corrupt");
+        assert_eq!(corrupt.id, "proj-corrupt");
+        assert_eq!(corrupt.name, "proj-corrupt");
+        assert!(corrupt.source.is_empty());
+        assert_eq!(
+            studio_project_editability_in(&root, &corrupt),
+            Err(StudioProjectEditBlock::UnsupportedSource)
+        );
+
+        std::fs::create_dir_all(root.join("proj-mismatch")).unwrap();
+        std::fs::write(
+            studio_meta_path(&root.join("proj-mismatch")),
+            r#"{"id":"other-folder","name":"Mismatch","source":"original","updated_ms":5}"#,
+        )
+        .unwrap();
+        let mismatch = studio_project_meta_at(&root.join("proj-mismatch"), "proj-mismatch");
+        assert_eq!(mismatch.id, "proj-mismatch");
+        assert_eq!(
+            studio_project_editability_in(&root, &mismatch).unwrap(),
+            StudioProjectSource::Original
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn plugin_search_matches_name_id_and_description_case_insensitively() {

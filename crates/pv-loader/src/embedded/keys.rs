@@ -327,6 +327,8 @@ pub const KEY_STUDIO_PROJECT_SWITCH_BASE: u64 = 7810; // + 0..=29
 pub const KEY_STUDIO_PROJECT_DELETE_BASE: u64 = 7840; // + 0..=29
 pub const KEY_STUDIO_PROJECT_NEW_CANCEL: u64 = 7870;
 pub const KEY_STUDIO_PROJECT_SWITCH_TOGGLE: u64 = 7871;
+pub const KEY_STUDIO_PROJECT_NON_EDITABLE_BACK: u64 = 7872;
+pub const KEY_STUDIO_PROJECT_NON_EDITABLE_DELETE: u64 = 7873;
 // SendTimestamps modal picker controls (8000..=8029)
 pub const KEY_TIMESTAMP_MODAL_CLOSE: u64 = 8000;
 pub const KEY_TIMESTAMP_PRESET_BASE: u64 = 8001; // + 0..=6 (Now, +5m, +15m, +30m, +1h, +3h, +1d)

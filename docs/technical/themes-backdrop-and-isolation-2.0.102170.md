@@ -319,6 +319,7 @@
   - `embedded/pages/themes.rs` 重設計 `studio_slider_track`（可拖曳軌道 + 14px 圓形滑塊頭 `knob`）與 `studio_reset_icon_btn`（`icons/Undo.svg` 單項數值還原按鈕）；`win32_input.rs` 支援 4 組物件透明度滑桿拖曳。
 - **多專案生命週期與 QuickCSS 連動**：
   - `embedded/pages/mod.rs`、`themes.rs`、`click_dispatch.rs`、`win32_input.rs`：專案存放於 `themes/studio-projects/<id>/`（含 `.pv-project.json` 與 `.active-project` 指標），預設命名為 `未命名的專案1`（依語系 i18n），支援新增、切換、行內重新命名（`WM_CHAR` / `Enter`）、刪除、匯出 `.pvtheme` 與關閉確認；於 QuickCSS 頁面啟用/重載或啟用非 `pvtheme` 本機主題時自動呼叫 `studio_close_on_external_css()` 儲存並關閉專案。
+  - 不可編輯專案處理：`studio_project_editability()` 驗證安全專案 ID（不含 `/`、`\\`、`:`、`..`、前後空白）、目錄存在與 `source` 可解析；`studio_list_projects()` 亦納入 metadata 損壞的專案目錄並綁定實際目錄名稱。專案列表以警示樣式與 `icons/Warning.svg` 標示不可編輯專案；點擊時不改動目前作用中的可編輯專案，改設定 `STUDIO_NON_EDITABLE_PROJECT` 顯示唯讀卡片（名稱、原因、`source`、返回與刪除按鈕），同時 `require_studio_project()` 在唯讀檢視開啟期間阻擋編輯操作。啟動時若 `.active-project` 指向非可編輯專案，會移除失效指標並以唯讀不可編輯檢視呈現，不靜默切換至其他專案。相關鍵值為 `KEY_STUDIO_PROJECT_NON_EDITABLE_BACK=7872`、`KEY_STUDIO_PROJECT_NON_EDITABLE_DELETE=7873`。
 - **影片播放零畫質減損效能優化**：
   - `crates/pv-loader/src/video_atlas_sink.rs`：在解碼執行緒執行 64-bit 就地 `bgra_to_rgba_inplace()`（依 `TILE_SWAP_RB` 與 `is_rgba` 追蹤），消除 `swap_buf` 額外記憶體配置與 D3D11 render thread 像素轉換負荷。
   - `crates/pv-loader/src/video_backdrop.rs`：使用 64-bit opaque alpha pass，並在未啟用特效或非 PingPong 模式時立即釋放 `blur_tmp` / `bloom_tmp` / `pingpong_buf` 緩衝區。

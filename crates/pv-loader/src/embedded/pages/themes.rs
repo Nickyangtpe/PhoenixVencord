@@ -87,7 +87,7 @@ pub(super) fn resolve_active_media_display_name() -> Option<String> {
 }
 
 use super::{
-    build_styled_button, label_text, label_text_semibold, styled_text, styled_text_weighted,
+    build_icon_button, build_styled_button, label_text, label_text_semibold, styled_text, styled_text_weighted,
     StudioDraft, NITRO_CUSTOM_DRAFT, NITRO_PALETTE_TARGET, SECTION_NITRO_OPEN,
     SECTION_STUDIO_SLIDERS_OPEN, SECTION_VIDEO_VFX_OPEN, STUDIO_PALETTE_TARGET,
     STUDIO_PRESET_COUNT, THEME_COLOR_TARGETS, THEME_HEX_INPUT, THEME_HEX_INPUT_FOCUSED,
@@ -2774,6 +2774,108 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
 
     // Subtab 2: PV Studio (Visual `.pvtheme` editor with live mini preview)
     if subtab == 2 {
+        if let Some(view) = super::studio_non_editable_project() {
+            let display_name = if view.meta.name.trim().is_empty() {
+                view.meta.id.clone()
+            } else {
+                view.meta.name.clone()
+            };
+            let mut info_st = Style::row();
+            info_st.align = Some(ALIGN_CENTER);
+            info_st.gap = Some(12.0);
+            info_st.padding = Some([12.0, 14.0, 12.0, 14.0]);
+            info_st.radius = Some(8.0);
+            info_st.background = Some(p.bg_warn);
+            info_st.border = Some((1.0, p.border_warn));
+            info_st.width = Some(Length::Fraction(1.0));
+            let mut info_items: Vec<AnySlot> = Vec::new();
+            if let Some(ic) = b.icon("icons/Warning.svg", 18.0, p.text_primary) {
+                info_items.push(ic);
+            }
+            let mut info_text_st = Style::column();
+            info_text_st.gap = Some(4.0);
+            info_text_st.grow = Some(1.0);
+            info_text_st.shrink = Some(1.0);
+            info_text_st.min_width = Some(Length::Px(0.0));
+            info_text_st.width = Some(Length::Fraction(1.0));
+            let mut info_text_items = vec![
+                styled_text_weighted(
+                    b,
+                    SharedString::from_owned(display_name),
+                    14.0,
+                    p.text_primary,
+                    Some(WEIGHT_SEMIBOLD),
+                ),
+                styled_text(
+                    b,
+                    SharedString::from_owned(format!(
+                        "{}: {}",
+                        crate::embedded::i18n::tr_studio_project_non_editable_badge(),
+                        view.reason.message()
+                    )),
+                    12.0,
+                    p.text_primary,
+                ),
+            ];
+            if !view.meta.source.trim().is_empty() {
+                info_text_items.push(styled_text(
+                    b,
+                    SharedString::from_owned(view.meta.source.clone()),
+                    11.0,
+                    p.text_muted,
+                ));
+            }
+            info_items.push(b.div_box(
+                Some(true),
+                Some(&info_text_st),
+                None,
+                info_text_items,
+            ));
+            let info_box = b.div_box(Some(false), Some(&info_st), None, info_items);
+
+            let mut actions_st = Style::row();
+            actions_st.wrap = true;
+            actions_st.align = Some(ALIGN_CENTER);
+            actions_st.gap = Some(8.0);
+            let actions = b.div_box(
+                Some(false),
+                Some(&actions_st),
+                None,
+                vec![
+                    build_styled_button(
+                        b,
+                        crate::embedded::i18n::tr_studio_project_back(),
+                        KEY_STUDIO_PROJECT_NON_EDITABLE_BACK,
+                        "pv_studio_noneditable_back",
+                        p.bg_accent,
+                    ),
+                    build_icon_button(
+                        b,
+                        "icons/Trash.svg",
+                        crate::embedded::i18n::tr_studio_project_delete_btn(),
+                        KEY_STUDIO_PROJECT_NON_EDITABLE_DELETE,
+                        "pv_studio_noneditable_delete",
+                        p.bg_danger,
+                    ),
+                ],
+            );
+            let non_editable_card = theme_card(
+                b,
+                p,
+                crate::embedded::i18n::tr_studio_project_non_editable_title(),
+                Some(SharedString::of(
+                    crate::embedded::i18n::tr_studio_project_non_editable_desc(),
+                )),
+                None,
+                vec![info_box, actions],
+            );
+            return b.div_box(
+                Some(true),
+                Some(&col_st),
+                None,
+                vec![header_bar, non_editable_card],
+            );
+        }
         let Some(project_source) = super::studio_project_source() else {
             let mut start_row_st = Style::row();
             start_row_st.wrap = true;
@@ -2857,6 +2959,7 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
                 saved_col_st.width = Some(Length::Fraction(1.0));
                 let mut saved_rows = Vec::new();
                 for (idx, meta) in saved_projects.iter().take(30).enumerate() {
+                    let blocked = super::studio_project_editability(meta).is_err();
                     let mut row_st = Style::row();
                     row_st.align = Some(ALIGN_CENTER);
                     row_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
@@ -2864,23 +2967,43 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
                     row_st.width = Some(Length::Fraction(1.0));
                     let mut sel_st = Style::row();
                     sel_st.align = Some(ALIGN_CENTER);
+                    sel_st.gap = Some(6.0);
                     sel_st.grow = Some(1.0);
                     sel_st.shrink = Some(1.0);
                     sel_st.padding = Some([7.0, 12.0, 7.0, 12.0]);
                     sel_st.radius = Some(7.0);
-                    sel_st.background = Some(p.bg_input);
-                    sel_st.border = Some((1.0, p.border_subtle));
+                    sel_st.background = Some(if blocked { p.bg_warn } else { p.bg_input });
+                    sel_st.border = Some((
+                        1.0,
+                        if blocked { p.border_warn } else { p.border_subtle },
+                    ));
                     sel_st.pointer = true;
+                    let mut sel_children: Vec<AnySlot> = Vec::new();
+                    if blocked {
+                        if let Some(ic) = b.icon("icons/Warning.svg", 13.0, p.text_primary) {
+                            sel_children.push(ic);
+                        }
+                    }
+                    let label = if blocked {
+                        format!(
+                            "{} ({})",
+                            meta.name,
+                            crate::embedded::i18n::tr_studio_project_non_editable_badge()
+                        )
+                    } else {
+                        format!("{} ({})", meta.name, meta.source)
+                    };
+                    sel_children.push(styled_text(
+                        b,
+                        SharedString::from_owned(label),
+                        12.0,
+                        p.text_primary,
+                    ));
                     let sel_btn = b.div_box(
                         Some(false),
                         Some(&sel_st),
                         Some((KEY_STUDIO_PROJECT_SWITCH_BASE + idx as u64, "pv_studio_proj_open")),
-                        vec![styled_text(
-                            b,
-                            SharedString::from_owned(format!("{} ({})", meta.name, meta.source)),
-                            12.0,
-                            p.text_primary,
-                        )],
+                        sel_children,
                     );
                     let mut del_st = Style::row();
                     del_st.align = Some(ALIGN_CENTER);
@@ -3120,6 +3243,7 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
             } else {
                 for (idx, meta) in saved.iter().take(30).enumerate() {
                     let is_cur = active_id.as_deref() == Some(meta.id.as_str());
+                    let blocked = super::studio_project_editability(meta).is_err();
                     let mut row_st = Style::row();
                     row_st.align = Some(ALIGN_CENTER);
                     row_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
@@ -3127,23 +3251,53 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
                     row_st.width = Some(Length::Fraction(1.0));
                     let mut sel_st = Style::row();
                     sel_st.align = Some(ALIGN_CENTER);
+                    sel_st.gap = Some(6.0);
                     sel_st.grow = Some(1.0);
                     sel_st.shrink = Some(1.0);
                     sel_st.padding = Some([6.0, 10.0, 6.0, 10.0]);
                     sel_st.radius = Some(6.0);
-                    sel_st.background = Some(if is_cur { p.bg_accent } else { p.bg_input });
-                    sel_st.border = Some((1.0, p.border_subtle));
+                    sel_st.background = Some(if blocked {
+                        p.bg_warn
+                    } else if is_cur {
+                        p.bg_accent
+                    } else {
+                        p.bg_input
+                    });
+                    sel_st.border = Some((
+                        1.0,
+                        if blocked { p.border_warn } else { p.border_subtle },
+                    ));
                     sel_st.pointer = true;
+                    let mut sel_children: Vec<AnySlot> = Vec::new();
+                    if blocked {
+                        if let Some(ic) = b.icon("icons/Warning.svg", 13.0, p.text_primary) {
+                            sel_children.push(ic);
+                        }
+                    }
+                    let label = if blocked {
+                        format!(
+                            "{} ({})",
+                            meta.name,
+                            crate::embedded::i18n::tr_studio_project_non_editable_badge()
+                        )
+                    } else {
+                        format!("{} ({})", meta.name, meta.source)
+                    };
+                    sel_children.push(styled_text(
+                        b,
+                        SharedString::from_owned(label),
+                        12.0,
+                        if is_cur && !blocked {
+                            p.text_on_accent
+                        } else {
+                            p.text_primary
+                        },
+                    ));
                     let sel_btn = b.div_box(
                         Some(false),
                         Some(&sel_st),
                         Some((KEY_STUDIO_PROJECT_SWITCH_BASE + idx as u64, "pv_studio_proj_sw_item")),
-                        vec![styled_text(
-                            b,
-                            SharedString::from_owned(format!("{} ({})", meta.name, meta.source)),
-                            12.0,
-                            if is_cur { p.text_on_accent } else { p.text_primary },
-                        )],
+                        sel_children,
                     );
                     let mut del_st = Style::row();
                     del_st.align = Some(ALIGN_CENTER);

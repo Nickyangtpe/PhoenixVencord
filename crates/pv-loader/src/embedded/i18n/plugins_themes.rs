@@ -4880,6 +4880,172 @@ pub fn tr_studio_project_deleted() -> &'static str {
     )
 }
 
+pub fn tr_studio_project_non_editable_badge() -> &'static str {
+    tr_lang!(
+        en: "Non-editable",
+        zh_tw: "不可編輯",
+        zh_cn: "不可编辑",
+        ja: "編集不可",
+        ko: "편집 불가",
+        de: "Nicht bearbeitbar",
+        fr: "Non modifiable",
+        es: "No editable",
+        pt_br: "Não editável",
+        ru: "Не редактируется",
+    )
+}
+
+pub fn tr_studio_project_non_editable_title() -> &'static str {
+    tr_lang!(
+        en: "Non-editable Project",
+        zh_tw: "不可編輯的專案",
+        zh_cn: "不可编辑的项目",
+        ja: "編集不可のプロジェクト",
+        ko: "편집할 수 없는 프로젝트",
+        de: "Nicht bearbeitbares Projekt",
+        fr: "Projet non modifiable",
+        es: "Proyecto no editable",
+        pt_br: "Projeto não editável",
+        ru: "Не редактируемый проект",
+    )
+}
+
+pub fn tr_studio_project_non_editable_desc() -> &'static str {
+    tr_lang!(
+        en: "This project cannot be edited, so it was not switched to. It is shown here in read-only mode.",
+        zh_tw: "此專案無法編輯，因此不會切換過去；目前以唯讀方式顯示。",
+        zh_cn: "此项目无法编辑，因此不会切换过去；当前以只读方式显示。",
+        ja: "このプロジェクトは編集できないため切り替えず、読み取り専用で表示しています。",
+        ko: "이 프로젝트는 편집할 수 없어 전환하지 않았으며 읽기 전용으로 표시합니다.",
+        de: "Dieses Projekt kann nicht bearbeitet werden und wurde daher nicht geöffnet. Es wird schreibgeschützt angezeigt.",
+        fr: "Ce projet ne peut pas être modifié et n'a donc pas été activé. Il est affiché en lecture seule.",
+        es: "Este proyecto no se puede editar, por lo que no se cambió a él. Se muestra en modo de solo lectura.",
+        pt_br: "Este projeto não pode ser editado, por isso não foi ativado. Ele é exibido em modo somente leitura.",
+        ru: "Этот проект нельзя редактировать, поэтому переключение не выполнено. Он показан только для чтения.",
+    )
+}
+
+pub fn tr_studio_project_non_editable_status(name: &str) -> String {
+    tr_fmt!(
+        en: "Cannot edit project: {name} (shown as non-editable)",
+        zh_tw: "無法編輯專案：{name}（已顯示為不可編輯）",
+        zh_cn: "无法编辑项目：{name}（已显示为不可编辑）",
+        ja: "プロジェクトを編集できません：{name}（編集不可として表示）",
+        ko: "프로젝트를 편집할 수 없음: {name} (편집 불가로 표시)",
+        de: "Projekt kann nicht bearbeitet werden: {name} (als nicht bearbeitbar angezeigt)",
+        fr: "Impossible de modifier le projet : {name} (affiché comme non modifiable)",
+        es: "No se puede editar el proyecto: {name} (mostrado como no editable)",
+        pt_br: "Não é possível editar o projeto: {name} (exibido como não editável)",
+        ru: "Невозможно редактировать проект: {name} (показан как не редактируемый)",
+        name = name
+    )
+}
+
+pub fn tr_studio_project_non_editable_locked() -> &'static str {
+    tr_lang!(
+        en: "This is a non-editable project. Return before editing other projects.",
+        zh_tw: "這是不可編輯的專案，請先返回再編輯其他專案。",
+        zh_cn: "这是不可编辑的项目，请先返回再编辑其他项目。",
+        ja: "これは編集不可のプロジェクトです。戻ってから他のプロジェクトを編集してください。",
+        ko: "편집할 수 없는 프로젝트입니다. 돌아간 후 다른 프로젝트를 편집하세요.",
+        de: "Dies ist ein nicht bearbeitbares Projekt. Kehre zurück, bevor du andere Projekte bearbeitest.",
+        fr: "Ce projet n'est pas modifiable. Revenez en arrière avant de modifier d'autres projets.",
+        es: "Este es un proyecto no editable. Vuelve antes de editar otros proyectos.",
+        pt_br: "Este é um projeto não editável. Volte antes de editar outros projetos.",
+        ru: "Это не редактируемый проект. Вернитесь, прежде чем редактировать другие проекты.",
+    )
+}
+
+pub fn tr_studio_project_non_editable_invalid_id() -> &'static str {
+    tr_lang!(
+        en: "The project identifier is invalid or points outside the project folder.",
+        zh_tw: "專案識別碼無效，或指向專案資料夾之外。",
+        zh_cn: "项目标识符无效，或指向项目文件夹之外。",
+        ja: "プロジェクト識別子が無効、またはプロジェクトフォルダの外を指しています。",
+        ko: "프로젝트 식별자가 잘못되었거나 프로젝트 폴더 밖을 가리킵니다.",
+        de: "Die Projektkennung ist ungültig oder verweist außerhalb des Projektordners.",
+        fr: "L'identifiant du projet est invalide ou pointe en dehors du dossier du projet.",
+        es: "El identificador del proyecto no es válido o apunta fuera de la carpeta del proyecto.",
+        pt_br: "O identificador do projeto é inválido ou aponta para fora da pasta do projeto.",
+        ru: "Идентификатор проекта недействителен или указывает за пределы папки проекта.",
+    )
+}
+
+pub fn tr_studio_project_non_editable_missing_folder() -> &'static str {
+    tr_lang!(
+        en: "The project folder is missing or unreadable.",
+        zh_tw: "找不到專案資料夾，或無法讀取。",
+        zh_cn: "找不到项目文件夹，或无法读取。",
+        ja: "プロジェクトフォルダが見つからないか、読み取れません。",
+        ko: "프로젝트 폴더가 없거나 읽을 수 없습니다.",
+        de: "Der Projektordner fehlt oder ist nicht lesbar.",
+        fr: "Le dossier du projet est introuvable ou illisible.",
+        es: "La carpeta del proyecto no existe o no se puede leer.",
+        pt_br: "A pasta do projeto está ausente ou não pode ser lida.",
+        ru: "Папка проекта отсутствует или недоступна для чтения.",
+    )
+}
+
+pub fn tr_studio_project_non_editable_invalid_source() -> &'static str {
+    tr_lang!(
+        en: "The project uses an unsupported or missing source type.",
+        zh_tw: "專案使用了不支援或缺少的來源類型。",
+        zh_cn: "项目使用了不支持或缺少的来源类型。",
+        ja: "プロジェクトのソース種類が未対応、または欠落しています。",
+        ko: "프로젝트에 지원되지 않거나 누락된 소스 유형이 사용되었습니다.",
+        de: "Das Projekt verwendet einen nicht unterstützten oder fehlenden Quelltyp.",
+        fr: "Le projet utilise un type de source non pris en charge ou manquant.",
+        es: "El proyecto usa un tipo de origen no compatible o ausente.",
+        pt_br: "O projeto usa um tipo de origem não suportado ou ausente.",
+        ru: "В проекте используется неподдерживаемый или отсутствующий тип источника.",
+    )
+}
+
+pub fn tr_studio_project_non_editable_unavailable() -> &'static str {
+    tr_lang!(
+        en: "The project files could not be opened for editing.",
+        zh_tw: "無法開啟專案檔案進行編輯。",
+        zh_cn: "无法打开项目文件进行编辑。",
+        ja: "プロジェクトファイルを編集用に開けませんでした。",
+        ko: "편집을 위해 프로젝트 파일을 열 수 없습니다.",
+        de: "Die Projektdateien konnten nicht zum Bearbeiten geöffnet werden.",
+        fr: "Les fichiers du projet n'ont pas pu être ouverts pour modification.",
+        es: "No se pudieron abrir los archivos del proyecto para editar.",
+        pt_br: "Não foi possível abrir os arquivos do projeto para edição.",
+        ru: "Не удалось открыть файлы проекта для редактирования.",
+    )
+}
+
+pub fn tr_studio_project_back() -> &'static str {
+    tr_lang!(
+        en: "Back",
+        zh_tw: "返回",
+        zh_cn: "返回",
+        ja: "戻る",
+        ko: "뒤로",
+        de: "Zurück",
+        fr: "Retour",
+        es: "Volver",
+        pt_br: "Voltar",
+        ru: "Назад",
+    )
+}
+
+pub fn tr_studio_project_delete_btn() -> &'static str {
+    tr_lang!(
+        en: "Delete Project",
+        zh_tw: "刪除專案",
+        zh_cn: "删除项目",
+        ja: "プロジェクトを削除",
+        ko: "프로젝트 삭제",
+        de: "Projekt löschen",
+        fr: "Supprimer le projet",
+        es: "Eliminar proyecto",
+        pt_br: "Excluir projeto",
+        ru: "Удалить проект",
+    )
+}
+
 pub fn tr_ts_picker_title() -> &'static str {
     tr_lang!(
         en: "Timestamp Picker",

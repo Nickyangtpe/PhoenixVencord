@@ -998,6 +998,17 @@ pub(super) fn handle_click(key: u64) {
             STUDIO_PROJECT_PICKER_OPEN.store(false, Ordering::Release);
             notify_redraw();
         }
+        KEY_STUDIO_PROJECT_NON_EDITABLE_BACK => {
+            studio_clear_non_editable_project();
+            notify_redraw();
+        }
+        KEY_STUDIO_PROJECT_NON_EDITABLE_DELETE => {
+            if let Some(view) = studio_non_editable_project() {
+                studio_project_delete(&view.meta.id);
+                set_status(crate::embedded::i18n::tr_studio_project_deleted());
+                notify_redraw();
+            }
+        }
         KEY_STUDIO_PROJECT_RENAME_FOCUS => {
             if !STUDIO_RENAME_FOCUSED.load(Ordering::Acquire) {
                 if let Ok(mut inp) = STUDIO_RENAME_INPUT.lock() {
@@ -1048,14 +1059,30 @@ pub(super) fn handle_click(key: u64) {
             let idx = (k - KEY_STUDIO_PROJECT_SWITCH_BASE) as usize;
             let projects = studio_list_projects();
             if let Some(meta) = projects.get(idx) {
-                match studio_project_switch(&meta.id) {
-                    Ok(_) => {
-                        apply_studio_draft_live();
-                        set_status(crate::embedded::i18n::tr_studio_project_switched(&meta.name));
+                if let Err(reason) = studio_project_editability(meta) {
+                    studio_show_non_editable_project(meta, reason);
+                    set_status(crate::embedded::i18n::tr_studio_project_non_editable_status(
+                        &meta.name,
+                    ));
+                    notify_redraw();
+                } else {
+                    match studio_project_switch(&meta.id) {
+                        Ok(_) => {
+                            apply_studio_draft_live();
+                            set_status(crate::embedded::i18n::tr_studio_project_switched(&meta.name));
+                        }
+                        Err(_) => {
+                            studio_show_non_editable_project(
+                                meta,
+                                StudioProjectEditBlock::Unavailable,
+                            );
+                            set_status(crate::embedded::i18n::tr_studio_project_non_editable_status(
+                                &meta.name,
+                            ));
+                        }
                     }
-                    Err(e) => set_status(format!("Switch error: {e}")),
+                    notify_redraw();
                 }
-                notify_redraw();
             }
         }
         k if (KEY_STUDIO_PROJECT_DELETE_BASE..KEY_STUDIO_PROJECT_DELETE_BASE + 30).contains(&k) => {
@@ -2538,6 +2565,11 @@ pub(super) fn save_studio_project_rename() {
 }
 
 pub(super) fn require_studio_project() -> bool {
+    if studio_non_editable_project().is_some() {
+        set_status(crate::embedded::i18n::tr_studio_project_non_editable_locked());
+        notify_redraw();
+        return false;
+    }
     if studio_project_source().is_some() {
         true
     } else {
