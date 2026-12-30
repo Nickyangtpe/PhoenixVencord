@@ -4304,23 +4304,28 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
     let nitro_expanded = SECTION_NITRO_OPEN.load(Ordering::Acquire);
     let nitro_t = section_anim_step(&NITRO_SECTION_ANIM, nitro_expanded);
     let total_nitro = crate::theme_overlay::NITRO_PRESETS.len();
-    let base_nitro: Vec<_> = crate::theme_overlay::NITRO_PRESETS
-        .iter()
-        .enumerate()
-        .filter(|(idx, np)| *idx < 6 || nitro_preset == Some(np.id))
-        .map(|(_, np)| np)
-        .collect();
-    let extra_nitro: Vec<_> = crate::theme_overlay::NITRO_PRESETS
-        .iter()
-        .enumerate()
-        .filter(|(idx, np)| *idx >= 6 && nitro_preset != Some(np.id))
-        .map(|(_, np)| np)
-        .collect();
-    let extra_shown = ((extra_nitro.len() as f32 * nitro_t).ceil() as usize).min(extra_nitro.len());
-    let shown_nitro: Vec<_> = base_nitro
-        .into_iter()
-        .chain(extra_nitro.into_iter().take(extra_shown))
-        .collect();
+    let shown_nitro: Vec<_> = if nitro_expanded || nitro_t >= 0.999 {
+        crate::theme_overlay::NITRO_PRESETS.iter().collect()
+    } else {
+        let base_nitro: Vec<_> = crate::theme_overlay::NITRO_PRESETS
+            .iter()
+            .enumerate()
+            .filter(|(idx, np)| *idx < 6 || nitro_preset == Some(np.id))
+            .map(|(_, np)| np)
+            .collect();
+        let extra_nitro: Vec<_> = crate::theme_overlay::NITRO_PRESETS
+            .iter()
+            .enumerate()
+            .filter(|(idx, np)| *idx >= 6 && nitro_preset != Some(np.id))
+            .map(|(_, np)| np)
+            .collect();
+        let extra_shown =
+            ((extra_nitro.len() as f32 * nitro_t).ceil() as usize).min(extra_nitro.len());
+        base_nitro
+            .into_iter()
+            .chain(extra_nitro.into_iter().take(extra_shown))
+            .collect()
+    };
     let hidden_nitro = total_nitro.saturating_sub(shown_nitro.len());
     let mut nitro_chips = Vec::with_capacity(shown_nitro.len() + 1);
     for np in shown_nitro {

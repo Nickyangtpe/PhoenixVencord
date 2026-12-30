@@ -196,7 +196,7 @@ pub fn is_video_extension(path_or_url: &str) -> bool {
         || clean.ends_with(".m4v")
 }
 
-const POSTER_FRAME_COUNT: usize = 90;
+const POSTER_FRAME_COUNT: usize = 30;
 const POSTER_STEP_100NS: i64 = 10_000_000; // 1.0 second in 100ns units (1 FPS)
 
 fn preview_now_ms() -> u64 {
@@ -698,6 +698,13 @@ const MF_MT_FRAME_RATE: Guid = Guid {
     d3: 0x4E44,
     d4: [0xB1, 0x32, 0xFE, 0xE5, 0x15, 0x6C, 0x7B, 0xB0],
 };
+// MF_LOW_LATENCY = {9C27891A-ED7A-40E1-88E8-B22727A024EE}
+const MF_LOW_LATENCY: Guid = Guid {
+    d1: 0x9C27_891A,
+    d2: 0xED7A,
+    d3: 0x40E1,
+    d4: [0x88, 0xE8, 0xB2, 0x27, 0x27, 0xA0, 0x24, 0xEE],
+};
 // MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING = {FB394F3D-CCF1-42EE-BBB3-F9B845D5681D}
 const MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING: Guid = Guid {
     d1: 0xFB39_4F3D,
@@ -742,6 +749,14 @@ struct PropVariant {
 extern "system" {
     fn LoadLibraryW(lpLibFileName: *const u16) -> *mut c_void;
     fn GetProcAddress(hModule: *mut c_void, lpProcName: *const u8) -> *mut c_void;
+    fn GetCurrentProcess() -> *mut c_void;
+    fn SetProcessWorkingSetSize(hProcess: *mut c_void, min_size: usize, max_size: usize) -> i32;
+}
+
+fn trim_process_working_set() {
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
 }
 
 unsafe fn com_vtbl(obj: *mut c_void) -> *const usize {
@@ -1130,12 +1145,15 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
         let mut hw_decode = false;
         let open_reader = |enable_hw: bool| -> (*mut c_void, i32) {
             let mut attrs: *mut c_void = std::ptr::null_mut();
-            let cap = if enable_hw { 2 } else { 1 };
+            let cap = if enable_hw { 3 } else { 2 };
             if mf_create_attrs(&mut attrs, cap) >= 0 && !attrs.is_null() {
                 // IMFAttributes::SetUINT32 is vtable slot 21
                 let set_u32: unsafe extern "system" fn(*mut c_void, *const Guid, u32) -> i32 =
                     std::mem::transmute(*com_vtbl(attrs).add(21));
                 let _ = set_u32(attrs, &MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1);
+                // Prevent Media Foundation from pre-buffering dozens of uncompressed
+                // 1080p/4K frames in its internal decoder queue (~250MB-1GB RAM).
+                let _ = set_u32(attrs, &MF_LOW_LATENCY, 1);
                 if enable_hw {
                     let _ = set_u32(attrs, &MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
                 }
@@ -1601,6 +1619,9 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                 }
                 let out_buf: &mut Vec<u8> = &mut frame_buf;
                 let seq = FRAME_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
+                if seq == 60 || seq % 900 == 0 {
+                    trim_process_working_set();
+                }
 
                 // Write a single static poster BMP once per loaded video so the
                 // backdrop and Studio preview render immediately with zero

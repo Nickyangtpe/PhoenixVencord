@@ -174,6 +174,7 @@ pub fn arm_poster(gen_id: u64, w: usize, h: usize, bgra: &[u8]) {
         });
         st.tile = None;
         st.pending.bgra.clear();
+        st.pending.bgra.shrink_to_fit();
         st.pending.gen_id = gen_id;
         st.pending.w = w;
         st.pending.h = h;
@@ -247,6 +248,7 @@ pub fn submit_frame(gen_id: u64, w: usize, h: usize, bgra: &[u8]) -> bool {
         st.pending.w = w;
         st.pending.h = h;
         st.pending.bgra.clear();
+        st.pending.bgra.shrink_to_fit();
         st.pending.bgra.extend_from_slice(bgra);
         let has_tile = st.tile.is_some_and(|t| t.gen_id == gen_id);
         PENDING_READY.store(has_tile, Ordering::Release);
@@ -281,6 +283,7 @@ pub fn clear() {
         st.poster = None;
         st.tile = None;
         st.pending.bgra.clear();
+        st.pending.bgra.shrink_to_fit();
         st.pending.w = 0;
         st.pending.h = 0;
         st.logged_bind = false;
