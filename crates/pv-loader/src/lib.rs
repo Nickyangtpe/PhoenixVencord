@@ -507,8 +507,17 @@ pub(crate) fn themes_dir() -> std::path::PathBuf {
 }
 
 /// Directory containing the shared Media Library (`items/`, `presets/`, `manifest.json`).
+/// Placed directly under `settings_dir()` (`%LOCALAPPDATA%\PhoenixVencord\media-library`),
+/// migrating any legacy `themes/media-library` folder automatically on first access.
 pub(crate) fn media_library_dir() -> std::path::PathBuf {
-    themes_dir().join("media-library")
+    let dir = settings_dir().join("media-library");
+    if !dir.exists() {
+        let legacy = themes_dir().join("media-library");
+        if legacy.is_dir() {
+            let _ = std::fs::rename(&legacy, &dir);
+        }
+    }
+    dir
 }
 
 /// Path to the user's QuickCSS file.

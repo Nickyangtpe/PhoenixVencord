@@ -2573,6 +2573,15 @@ fn install_media_item_to_workspace(item: &pv_core::media_library::MediaItem) {
     }
     let ws = studio_workspace_dir();
     ensure_neutral_workspace(&ws);
+    // Remove previous media files from `ws/assets/` BEFORE copying the new one so
+    // replacing a video/image always takes effect immediately (otherwise `read_dir`
+    // kept picking the old file first).
+    let assets_dir = ws.join("assets");
+    if let Ok(rd) = std::fs::read_dir(&assets_dir) {
+        for ent in rd.flatten() {
+            let _ = std::fs::remove_file(ent.path());
+        }
+    }
     match pv_core::media_library::install_media_to_workspace(
         &crate::media_library_dir(),
         item,

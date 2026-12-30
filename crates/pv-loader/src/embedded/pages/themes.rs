@@ -3281,17 +3281,36 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
             let has_ov = !draft.panel_overrides[i].is_empty();
             let bg = if active {
                 p.bg_accent
-            } else if has_ov {
-                p.bg_input
             } else {
                 p.bg_pill
             };
-            target_btns.push(build_styled_button(
-                b,
-                crate::embedded::i18n::tr_studio_obj_name(i),
-                KEY_STUDIO_OBJ_SELECT_BASE + i as u64,
-                "pv_studio_obj_sel",
-                bg,
+            let border = if active {
+                (1.5, p.bg_accent)
+            } else if has_ov {
+                (1.5, p.bg_accent.with_alpha(0.75))
+            } else {
+                (1.0, p.border_subtle)
+            };
+            let mut bst = Style::row();
+            bst.align = Some(ALIGN_CENTER);
+            bst.justify = Some(JUSTIFY_CENTER);
+            bst.padding = Some([6.0, 12.0, 6.0, 12.0]);
+            bst.radius = Some(7.0);
+            bst.background = Some(bg);
+            bst.border = Some(border);
+            bst.pointer = true;
+            let fg = if active { p.text_on_accent } else { p.text_primary };
+            target_btns.push(b.div_box(
+                Some(false),
+                Some(&bst),
+                Some((KEY_STUDIO_OBJ_SELECT_BASE + i as u64, "pv_studio_obj_sel")),
+                vec![styled_text_weighted(
+                    b,
+                    SharedString::of(crate::embedded::i18n::tr_studio_obj_name(i)),
+                    12.0,
+                    fg,
+                    Some(if active || has_ov { WEIGHT_SEMIBOLD } else { WEIGHT_MEDIUM }),
+                )],
             ));
         }
         let target_selector = b.div_box(Some(false), Some(&target_sel_st), None, target_btns);
