@@ -58,16 +58,83 @@ pub(crate) fn handle_track_click_from_cursor(key: u64) {
         }
     }
     let explicit = slider_target_from_key(key);
-    let hit = hit_test_slider_track(pt.x, pt.y);
-    if let Some((hit_kind, hit_idx, x0, x1)) = hit {
-        let (kind, idx) = explicit.unwrap_or((hit_kind, hit_idx));
+    let Some((kind, idx)) = explicit else {
+        return;
+    };
+    let hit = find_track_bounds_for_target(kind, idx, pt.y)
+        .or_else(|| hit_test_slider_track(pt.x, pt.y).map(|(_, _, x0, x1)| (x0, x1)));
+    if let Some((x0, x1)) = hit {
         SLIDER_DRAG_KIND.store(kind, Ordering::Release);
         SLIDER_DRAG_IDX.store(idx, Ordering::Release);
         SLIDER_DRAG_X0.store(x0, Ordering::Release);
         SLIDER_DRAG_X1.store(x1, Ordering::Release);
         apply_slider_drag_x(pt.x);
-        SLIDER_DRAG_KIND.store(0, Ordering::Release);
+        // If the left mouse button is still held down, enter live drag mode with
+        // capture so dragging continues smoothly without ever hijacking other buttons.
+        let still_down = unsafe { (GetKeyState(0x01) as u16 & 0x8000) != 0 };
+        if still_down {
+            let _ = unsafe { SetCapture(target as *mut std::ffi::c_void) };
+        } else {
+            SLIDER_DRAG_KIND.store(0, Ordering::Release);
+        }
     }
+}
+
+fn find_track_bounds_for_target(kind: u8, idx: usize, y_client: i32) -> Option<(i32, i32)> {
+    let nodes = crate::embedded::ui_accesskit::cached_nodes();
+    let target_label: &str = match kind {
+        1 => crate::embedded::i18n::tr_studio_param(idx),
+        2 | 3 => match idx {
+            0 => "R",
+            1 => "G",
+            _ => "B",
+        },
+        4 => match idx {
+            0 => crate::embedded::i18n::tr_studio_obj_opacity(),
+            1 => crate::embedded::i18n::tr_studio_obj_border_opacity(),
+            2 => crate::embedded::i18n::tr_studio_obj_accent_opacity(),
+            _ => crate::embedded::i18n::tr_studio_obj_text_opacity(),
+        },
+        _ => return None,
+    };
+    let mut best: Option<(i32, i32, i32)> = None;
+    for n in &nodes {
+        let Some(b) = n.bounds else { continue };
+        if b.x0 < 220.0 || n.name.as_str() != target_label {
+            continue;
+        }
+        if (kind == 2 || kind == 3) && b.width() > 24.0 {
+            continue;
+        }
+        let cy = (b.y0 + b.y1) * 0.5;
+        let dy = (y_client as f64 - cy).abs().round() as i32;
+        if dy > 28 {
+            continue;
+        }
+        let track_left = if kind == 1 || kind == 4 {
+            (b.x0 + 205.0).round() as i32
+        } else {
+            ((b.x0 + b.x1) * 0.5 - 9.0 + 58.0).round() as i32
+        };
+        let mut track_right = track_left + 180;
+        for vn in &nodes {
+            let Some(vb) = vn.bounds else { continue };
+            let vcy = (vb.y0 + vb.y1) * 0.5;
+            if (vcy - cy).abs() <= 14.0 && vb.x0 > b.x0 + 180.0 && vb.width() <= 72.0 {
+                let vc = (vb.x0 + vb.x1) * 0.5;
+                track_right = if kind == 1 || kind == 4 {
+                    (vc - 62.0).round() as i32
+                } else {
+                    (vc - 56.0).round() as i32
+                };
+                break;
+            }
+        }
+        if track_right > track_left + 30 && best.map_or(true, |(bd, ..)| dy < bd) {
+            best = Some((dy, track_left, track_right));
+        }
+    }
+    best.map(|(_, x0, x1)| (x0, x1))
 }
 
 pub(crate) fn clear_active_drag_state() {
@@ -507,7 +574,7 @@ fn hit_test_slider_track_mode(
     for (kind, idx, lx0, ly0, lx1, ly1) in labels {
         let cy = (ly0 + ly1) * 0.5;
         let dy = (y_client as f64 - cy).abs().round() as i32;
-        if dy > 18 {
+        if dy > 11 {
             continue;
         }
         let track_left = if kind == 1 || kind == 4 {
@@ -517,11 +584,12 @@ fn hit_test_slider_track_mode(
             ((lx0 + lx1) * 0.5 - 9.0 + 58.0).round() as i32
         };
         // Find value text node on the same horizontal row to determine right edge.
-        let mut track_right = track_left + 180;
+        let mut track_right = track_left + 160;
+        let mut found_val = false;
         for n in &nodes {
             let Some(vb) = n.bounds else { continue };
             let vcy = (vb.y0 + vb.y1) * 0.5;
-            if (vcy - cy).abs() <= 14.0 && vb.x0 > lx0 + 180.0 && vb.width() <= 72.0 {
+            if (vcy - cy).abs() <= 10.0 && vb.x0 > lx0 + 200.0 && vb.width() <= 72.0 {
                 let vc = (vb.x0 + vb.x1) * 0.5;
                 track_right = if kind == 1 || kind == 4 {
                     // Layout before value center: track + gap(8) + inc(24) + gap(8) + val/2(22) = 62px
@@ -529,12 +597,14 @@ fn hit_test_slider_track_mode(
                 } else {
                     (vc - 56.0).round() as i32
                 };
+                found_val = true;
                 break;
             }
         }
-        if track_right > track_left + 30
-            && x_client >= track_left - 8
-            && x_client <= track_right + 8
+        if found_val
+            && track_right > track_left + 40
+            && x_client >= track_left + 2
+            && x_client <= track_right - 2
         {
             if best.map_or(true, |(best_dy, ..)| dy < best_dy) {
                 best = Some((dy, kind, idx, track_left, track_right));
@@ -898,9 +968,11 @@ unsafe extern "system" fn search_wnd_proc(
     if msg == WM_LBUTTONDOWN && is_on_themes_slider_page() && !is_any_modal_open() {
         let x = (lparam as u16) as i16 as i32;
         let y = ((lparam >> 16) as u16) as i16 as i32;
-        // On `WM_LBUTTONDOWN`, ONLY accept exact AccessKit track IDs (`allow_label_fallback = false`)
-    // so clicks on Reset buttons, `+`/`-` steppers, swatches, or nearby rows are NEVER swallowed!
-    if let Some((kind, idx, x0, x1)) = hit_test_slider_track_mode(x, y, false) {
+        // Tighten `allow_label_fallback = true` on `WM_LBUTTONDOWN`: require the click to be
+    // strictly inside the horizontal track strip (`[track_left + 2, track_right - 2]`, `dy <= 11`)
+    // so dragging starts immediately on mouse-down while `-` / `+` / Undo / swatch buttons are
+    // NEVER hijacked.
+    if let Some((kind, idx, x0, x1)) = hit_test_slider_track_mode(x, y, true) {
             unfocus_text_inputs();
             SLIDER_DRAG_KIND.store(kind, Ordering::Release);
             SLIDER_DRAG_IDX.store(idx, Ordering::Release);
