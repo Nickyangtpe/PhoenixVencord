@@ -29,10 +29,6 @@ type UserPanelCogFn = unsafe extern "C" fn(usize, usize, usize, u8) -> usize;
 type ArcDivNewFn = unsafe extern "C" fn() -> usize;
 type ArcDivStyleMutFn = unsafe extern "C" fn(*mut usize) -> *mut u8;
 type ArcDivPushDivFn = unsafe extern "C" fn(usize, usize) -> usize;
-type DivMutFn = unsafe extern "C" fn(usize) -> usize;
-type VecPushAnyFn = unsafe extern "C" fn(usize, *const AnySlot) -> usize;
-
-const CHILDREN_VEC_OFFSET: usize = 0xb0;
 
 fn get_bool_setting(cfg: &pv_core::Config, id: &str, key: &str, default: bool) -> bool {
     cfg.plugins
@@ -144,50 +140,29 @@ unsafe extern "C" fn user_panel_cog_detour(
         || prof.rva_arc_div_new == 0
         || prof.rva_arc_div_style_mut == 0
         || prof.rva_arc_div_push_div == 0
-        || prof.rva_div_mut == 0
-        || prof.rva_vec_push_any == 0
     {
         return orig_cog_div;
     }
 
-    let arc_div_new: ArcDivNewFn = std::mem::transmute(base + prof.rva_arc_div_new);
-    let style_mut_fn: ArcDivStyleMutFn = std::mem::transmute(base + prof.rva_arc_div_style_mut);
-    let push_div: ArcDivPushDivFn = std::mem::transmute(base + prof.rva_arc_div_push_div);
-    let div_mut: DivMutFn = std::mem::transmute(base + prof.rva_div_mut);
-    let vec_push_any: VecPushAnyFn = std::mem::transmute(base + prof.rva_vec_push_any);
-
-    let mut row_div = arc_div_new();
-    if row_div < 0x10000 {
-        return orig_cog_div;
-    }
-    let mut row_st = Style::row();
-    row_st.align = Some(ALIGN_CENTER);
-    row_st.gap = Some(2.0);
-    let style_ptr = style_mut_fn((&raw mut row_div) as *mut usize);
-    if style_ptr as usize >= 0x10000 && is_writable(style_ptr as usize, style::SIZE) {
-        let _ = style::write(style_ptr, &row_st);
-    }
-
-    let b = Builders::from_base(base);
-    let btn = build_game_activity_button(&b, hide_activity);
-    let div_inner = div_mut((&raw mut row_div) as usize);
-    if div_inner < 0x10000 || !is_writable(div_inner + CHILDREN_VEC_OFFSET, 0x28) {
-        return orig_cog_div;
-    }
-    vec_push_any(div_inner, &btn as *const AnySlot);
-    row_div = push_div(row_div, orig_cog_div);
-
+    // SAFETY: `Arc<DivInner>` children are 32-byte tagged enum entries:
+    // - tag 0 (`sub_14A0055AD`): `Arc<DivInner>` pointer at `+0x08`
+    // - tag 1 (`sub_14A0054D0`): `SharedString` at `+0x04..+0x20`
+    // Pushing a raw 32-byte GPUI `AnySlot` directly into `sub_14AE2E1A0` misinterprets
+    // its first dword as the enum discriminant and crashes `sub_14AC9CCF0` (jump table
+    // `Discord.exe+0xac9d104`, `0xc0000005`). Keep `orig_cog_div` untouched until we
+    // wire a verified `ArcDivChild` builder for interactive buttons.
+    let _ = (hide_activity, build_game_activity_button as usize);
     let n = HITS.fetch_add(1, Ordering::Relaxed) + 1;
-    if n <= 3 {
+    if n == 1 {
         pv_log!(
             LogCategory::Hook,
-            LogLevel::Info,
+            LogLevel::Warn,
             "pv-loader/user_panel_buttons_ui",
-            "injected account-panel gameActivityToggle (#{n}) hide_activity={hide_activity}"
+            "user_panel_cog hook active (skipping raw AnySlot push into Arc<DivInner> to prevent 0xc0000005 at 0xac9d104)"
         );
     }
 
-    row_div
+    orig_cog_div
 }
 
 pub fn install(base: usize) -> Result<(), String> {
