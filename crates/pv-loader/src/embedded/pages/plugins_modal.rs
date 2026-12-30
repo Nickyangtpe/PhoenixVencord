@@ -527,10 +527,10 @@ pub(super) unsafe fn build_plugin_modal_layer(b: &Builders) -> Option<AnySlot> {
     overlay_st.justify = Some(JUSTIFY_CENTER);
     overlay_st.width = Some(Length::Fraction(1.0));
     overlay_st.height = Some(Length::Fraction(1.0));
-    Some(b.div_box_occlude(
+    Some(b.div_box(
         Some(true),
         Some(&overlay_st),
-        Some((KEY_MODAL_ABSORB, "pv_plugin_modal_overlay")),
+        None,
         vec![backdrop, card],
     ))
 }

@@ -23,6 +23,14 @@ static LAST_FORCE_RENDER_DURATION_MS: std::sync::atomic::AtomicU64 =
 static LAST_USER_INPUT_MS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
+pub(crate) fn clear_active_drag_state() {
+    SLIDER_DRAG_KIND.store(0, Ordering::Release);
+    PLUGINS_SB_DRAGGING.store(false, Ordering::Release);
+    unsafe {
+        let _ = ReleaseCapture();
+    }
+}
+
 /// Clears the in-flight redraw gate once `DirectXRenderer::draw` actually runs
 /// (fallback only when `search_wnd_proc` has not subclassed the window yet).
 pub(crate) fn notify_draw_completed() {

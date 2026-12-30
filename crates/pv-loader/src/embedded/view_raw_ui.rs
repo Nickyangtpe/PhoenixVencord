@@ -540,10 +540,10 @@ pub unsafe fn build_layer(b: &Builders) -> Option<AnySlot> {
     overlay_st.height = Some(Length::Fraction(1.0));
     overlay_st.align = Some(ALIGN_CENTER);
     overlay_st.justify = Some(JUSTIFY_CENTER);
-    Some(b.div_box_occlude(
+    Some(b.div_box(
         Some(true),
         Some(&overlay_st),
-        Some((KEY_MODAL_ABSORB, "pv_view_raw_overlay")),
+        None,
         vec![backdrop, card],
     ))
 }

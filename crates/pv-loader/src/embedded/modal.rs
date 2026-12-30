@@ -451,10 +451,14 @@ unsafe fn render_timestamp_picker_modal(b: &Builders) -> AnySlot {
     overlay_st.height = Some(Length::Fraction(1.0));
     overlay_st.align = Some(ALIGN_CENTER);
     overlay_st.justify = Some(JUSTIFY_CENTER);
-    b.div_box_occlude(
+    // Do NOT attach `blocks_hits` on the outer full-window wrapper: on Discord's
+    // `Deferred` overlay layer, a full-screen `occlude` div can leave a stale
+    // hit-box blocking clicks even after the modal closes (e.g. VC buttons).
+    // `backdrop` already covers the screen with `occlude` while open.
+    b.div_box(
         Some(true),
         Some(&overlay_st),
-        Some((KEY_MODAL_ABSORB, "ts_picker_overlay")),
+        None,
         vec![backdrop, card],
     )
 }
@@ -575,10 +579,10 @@ unsafe fn render_studio_close_modal(b: &Builders) -> AnySlot {
     overlay_st.height = Some(Length::Fraction(1.0));
     overlay_st.align = Some(ALIGN_CENTER);
     overlay_st.justify = Some(JUSTIFY_CENTER);
-    b.div_box_occlude(
+    b.div_box(
         Some(true),
         Some(&overlay_st),
-        Some((KEY_MODAL_ABSORB, "studio_close_overlay")),
+        None,
         vec![backdrop, card],
     )
 }
@@ -696,10 +700,10 @@ unsafe fn render_perf_warn_modal(
     overlay_st.height = Some(Length::Fraction(1.0));
     overlay_st.align = Some(ALIGN_CENTER);
     overlay_st.justify = Some(JUSTIFY_CENTER);
-    b.div_box_occlude(
+    b.div_box(
         Some(true),
         Some(&overlay_st),
-        Some((KEY_MODAL_ABSORB, "perf_warn_overlay")),
+        None,
         vec![backdrop, card],
     )
 }
@@ -947,10 +951,10 @@ unsafe fn render_media_library_modal(b: &Builders) -> AnySlot {
     overlay_st.height = Some(Length::Fraction(1.0));
     overlay_st.align = Some(ALIGN_CENTER);
     overlay_st.justify = Some(JUSTIFY_CENTER);
-    b.div_box_occlude(
+    b.div_box(
         Some(true),
         Some(&overlay_st),
-        Some((KEY_MODAL_ABSORB, "media_lib_overlay")),
+        None,
         vec![backdrop, card],
     )
 }
@@ -1114,10 +1118,10 @@ unsafe fn render_modal_dialog(b: &Builders, modal: &ModalDef) -> AnySlot {
     overlay_st.align = Some(ALIGN_CENTER);
     overlay_st.justify = Some(JUSTIFY_CENTER);
 
-    b.div_box_occlude(
+    b.div_box(
         Some(true),
         Some(&overlay_st),
-        Some((KEY_MODAL_ABSORB, "modal_overlay")),
+        None,
         vec![backdrop, card],
     )
 }
@@ -1165,6 +1169,7 @@ pub fn handle_modal_click(key: u64) -> bool {
     }
     if key == KEY_MEDIA_LIB_CLOSE {
         close_media_library_modal();
+        crate::embedded::pages::win32_input::clear_active_drag_state();
         return true;
     }
     if key == KEY_TIMESTAMP_MODAL_CLOSE {
