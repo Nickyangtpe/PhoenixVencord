@@ -46,6 +46,13 @@ const GPUI_RENDER_PROLOGUE_102170: [u8; 19] = [
     0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x78,
     0x03, 0x00, 0x00,
 ];
+const GPUI_RENDER_SIG_102170: &str =
+    "55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 78 03 00 00 48 8d ac 24 80 00 00 00 48 c7 85 f0 02 00 00 fe ff ff ff 80 b9 16 16 00 00 00 74 07 31 c0";
+const MUTEX_UNLOCK_PROLOGUE_102170: [u8; 14] = [
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x30,
+];
+const MUTEX_UNLOCK_SIG_102170: &str =
+    "41 57 41 56 41 54 56 57 55 53 48 83 ec 30 89 d5 48 89 cb 49 be 15 7c 4a 7f b9 79 37 9e 4c 0f af f1 4c 8b 3d ? ? ? ?";
 
 type AtlasUploadFn = unsafe extern "C" fn(usize, u32, u32, *const [i32; 4], *const u8, usize) -> usize;
 type AtlasFreeTileFn = unsafe extern "C" fn(usize, *const [u32; 2]) -> usize;
@@ -866,16 +873,43 @@ pub fn install(base: usize) {
         fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 58 03 00 00 48 8d ac 24 80 00 00 00 66 44 0f 7f 8d"),
     };
 
-    let Ok((_, upload_tramp)) = detour::install_wrapper_detour(
+    let upload_resolved = match detour::install_wrapper_detour(
         base,
         &upload_spec,
         atlas_upload_detour as *const () as usize,
-    ) else {
-        crate::abi_log("[video-sink] failed to install atlas_upload detour".into());
-        return;
+    ) {
+        Ok((_, upload_tramp)) => {
+            UPLOAD_TRAMPOLINE.store(upload_tramp as u64, Ordering::Release);
+            true
+        }
+        Err(e) => {
+            crate::hook_registry::record_err("atlas_upload", RVA_ATLAS_UPLOAD_102170, &e);
+            crate::abi_log(format!("[video-sink] failed to install atlas_upload detour: {e}"));
+            false
+        }
     };
-    UPLOAD_TRAMPOLINE.store(upload_tramp as u64, Ordering::Release);
-    UNLOCK_SLOW_ADDR.store((base + RVA_MUTEX_UNLOCK_SLOW_102170) as u64, Ordering::Release);
+    if !upload_resolved {
+        return;
+    }
+    match crate::sigscan::resolve_hook(
+        base,
+        RVA_MUTEX_UNLOCK_SLOW_102170,
+        &MUTEX_UNLOCK_PROLOGUE_102170,
+        Some(MUTEX_UNLOCK_SIG_102170),
+    ) {
+        Ok(addr) => {
+            UNLOCK_SLOW_ADDR.store(addr as u64, Ordering::Release);
+            crate::hook_registry::record_ok(
+                "mutex_unlock_slow",
+                RVA_MUTEX_UNLOCK_SLOW_102170,
+                addr.saturating_sub(base),
+            );
+        }
+        Err(e) => {
+            crate::hook_registry::record_err("mutex_unlock_slow", RVA_MUTEX_UNLOCK_SLOW_102170, &e);
+            crate::abi_log(format!("[video-sink] mutex_unlock_slow resolve failed: {e}"));
+        }
+    }
 
     let Ok((_, free_tramp)) = detour::install_wrapper_detour(
         base,
@@ -897,20 +931,27 @@ pub fn install(base: usize) {
     };
     DRAW_TRAMPOLINE.store(draw_tramp as u64, Ordering::Release);
 
-    let render_addr = base + RVA_GPUI_RENDER_102170;
-    let prologue_ok = unsafe {
-        std::slice::from_raw_parts(
-            render_addr as *const u8,
-            GPUI_RENDER_PROLOGUE_102170.len(),
-        ) == GPUI_RENDER_PROLOGUE_102170
+    let (render_rva, render_ok) = match crate::sigscan::resolve_hook(
+        base,
+        RVA_GPUI_RENDER_102170,
+        &GPUI_RENDER_PROLOGUE_102170,
+        Some(GPUI_RENDER_SIG_102170),
+    ) {
+        Ok(addr) => {
+            let rva = addr.saturating_sub(base);
+            RENDER_SCENE_ADDR.store(addr as u64, Ordering::Release);
+            crate::hook_registry::record_ok("gpui_render_scene", RVA_GPUI_RENDER_102170, rva);
+            (rva, true)
+        }
+        Err(e) => {
+            crate::hook_registry::record_err("gpui_render_scene", RVA_GPUI_RENDER_102170, &e);
+            (0, false)
+        }
     };
-    if prologue_ok {
-        RENDER_SCENE_ADDR.store(render_addr as u64, Ordering::Release);
-    }
 
     crate::video_backdrop::set_live_texture_sink(true);
     crate::abi_log(format!(
-        "[video-sink] installed live in-memory atlas sink (upload={RVA_ATLAS_UPLOAD_102170:#x} free={RVA_ATLAS_FREE_TILE_102170:#x} draw={RVA_RENDERER_DRAW_102170:#x} render={RVA_GPUI_RENDER_102170:#x} render_ok={prologue_ok})"
+        "[video-sink] installed live in-memory atlas sink (upload={RVA_ATLAS_UPLOAD_102170:#x} free={RVA_ATLAS_FREE_TILE_102170:#x} draw={RVA_RENDERER_DRAW_102170:#x} render={render_rva:#x} render_ok={render_ok})"
     ));
 }
 

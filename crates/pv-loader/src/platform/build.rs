@@ -710,7 +710,7 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
     rva_div_mut: 0x0b01_ece0,
     rva_vec_push_any: 0x0ae2_e1a0,
     rva_arc_div_new: 0x0af9_7d60,
-    arc_div_new_sig: Some("55 56 48 81 ec 38 01 00 00 48 8d ac 24 80 00 00 00 48 c7 85 b0 00 00 00 fe ff ff ff e8 ff d8 d3"),
+    arc_div_new_sig: Some("55 56 48 81 ec 38 01 00 00 48 8d ac 24 80 00 00 00 48 c7 85 b0 00 00 00 fe ff ff ff e8 ? ? ? ? 48 85 c0 74 0a"),
     rva_arc_div_push_text: 0x0a00_54d0,
     arc_div_push_text_sig: Some("55 48 81 ec a0 00 00 00 48 8d ac 24 80 00 00 00 48 c7 45 18 fe ff ff ff 48 8b 42 10 48 89 45 00 0f 10 02 0f 11 45 f0 48 8d 45 08 48 89 08 48 8d 55 c8 48 89 42 f8 c7 02 01 00 00 00 0f 10 45 ec 0f 11 42 04 48 8b 4d f8 48 89 4a 10 48 8b 4d 00 48 89 4a 18 c6 45 17 01 48 89 c1 e8 b0 97 01 01"),
     rva_arc_div_push_div: 0x0a00_55ad,
@@ -805,7 +805,7 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
     settings_section_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 98 02 00 00 48 8d ac 24 80 00 00 00 48 c7 85 10 02 00 00 fe ff ff ff 4d 89 cd 4c 89 85 00 02 00 00"),
     settings_title_sig: Some("56 48 83 ec 50 48 89 ce 0f b6 c2 48 8d 0d ? ? ? ?"),
     developer_render_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 28 02 00 00 48 8d ac 24 80 00 00 00 66 44 0f 7f 85 90 01 00 00 66 0f 7f bd 80 01 00 00 66 0f 7f b5 70 01 00 00 48 c7 85 68 01 00 00 fe ff ff ff 4c 89 cf 4c 89 c3 49 89 d6 48 89 8d b8 00 00 00 4c 8b 25 ? ? ? ? 49 8b 04 24 48 83 f8 01 0f 87"),
-    list_call_sig: Some("e8 3e 01 0e 00 90 48 8b 85 20 1b 00 00 4c 8b bd"),
+    list_call_sig: Some("e8 ? ? ? ? 90 48 8b 85 20 1b 00 00 4c 8b bd 28 1b 00 00 48 89 85 38 1d 00 00"),
 };
 
 pub static PROFILE_102170: BuildProfile = BuildProfile {

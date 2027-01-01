@@ -495,6 +495,8 @@ const WROOT_RVA_102170: usize = 0x0661_bf7f;
 const WROOT_EXPECTED_PROLOGUE: [u8; 15] = [
     0x55, 0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x38, 0x02, 0x00, 0x00,
 ];
+const WROOT_SIG_102170: &str =
+    "55 41 57 41 56 56 57 53 48 81 ec 38 02 00 00 48 8d ac 24 80 00 00 00 48 c7 85 b0 01 00 00 fe ff ff ff 4d 89 ce 4c 89 c3 48 89 d7 48 89 ce";
 static WROOT_TRAMPOLINE: AtomicU64 = AtomicU64::new(0);
 static WROOT_INSTALLED: AtomicBool = AtomicBool::new(false);
 static WROOT_HITS: AtomicU64 = AtomicU64::new(0);
@@ -630,17 +632,32 @@ fn install_window_root_probe(base: usize) {
     if WROOT_INSTALLED.swap(true, Ordering::AcqRel) {
         return;
     }
-    let target = base + WROOT_RVA_102170;
-    let ok_sig = unsafe {
-        std::slice::from_raw_parts(target as *const u8, WROOT_EXPECTED_PROLOGUE.len())
-            == WROOT_EXPECTED_PROLOGUE
+    let target = match crate::sigscan::resolve_hook(
+        base,
+        WROOT_RVA_102170,
+        &WROOT_EXPECTED_PROLOGUE,
+        Some(WROOT_SIG_102170),
+    ) {
+        Ok(addr) => {
+            crate::hook_registry::record_ok(
+                "window_root_render",
+                WROOT_RVA_102170,
+                addr.saturating_sub(base),
+            );
+            addr
+        }
+        Err(e) => {
+            crate::hook_registry::record_err("window_root_render", WROOT_RVA_102170, &e);
+            WROOT_INSTALLED.store(false, Ordering::Release);
+            crate::abi_log(format!("[wroot] resolve failed: {e}"));
+            return;
+        }
     };
-    if !ok_sig {
-        WROOT_INSTALLED.store(false, Ordering::Release);
+    let resolved_rva = target.saturating_sub(base);
+    if resolved_rva != WROOT_RVA_102170 {
         crate::abi_log(format!(
-            "[wroot] prologue mismatch at rva={WROOT_RVA_102170:#x}"
+            "[wroot] auto-relocated window_root_render {WROOT_RVA_102170:#x} -> {resolved_rva:#x}"
         ));
-        return;
     }
     let page = match unsafe { detour::alloc_exec_page() } {
         Some(p) => p,
@@ -664,7 +681,7 @@ fn install_window_root_probe(base: usize) {
     }
     WROOT_TRAMPOLINE.store(page as usize as u64, Ordering::Release);
     crate::abi_log(format!(
-        "[wroot] installed at rva={WROOT_RVA_102170:#x}"
+        "[wroot] installed at rva={resolved_rva:#x}"
     ));
 }
 
