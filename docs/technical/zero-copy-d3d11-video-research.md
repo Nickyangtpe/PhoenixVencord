@@ -72,3 +72,27 @@ Conclusion: Even with optimized CPU `NV12 -> BGRA`, two fundamental ceilings rem
   - **隔離實測（`3840x2160 -> 1280x720`, `symphony.mp4`, `PV_NO_ACTIVATE=1`, `unfocused_low_fps = false`）**：
     - **FPS**：由 `15.9–27.4 fps` 穩定提升至 **`28.6–30.0 fps`**（穩態可達 **`30.0 fps`**，`avg_up_us = 243 us`）。
     - **資源佔用**：整機 CPU **`5.99%`**、PID 過濾 GPU **`7.34%`**、總 WS **`750.9 MB`** / Private **`586.1 MB`**（2 個程序）。
+- **Phase 5 (Route B: Direct Cached-Scene Replay + `0x82B7` Wake-Storm Fix, 2027-01-01)**:
+  - **Baseline decomposition (observed, `local/notes/bench_baseline_timing.log`, 4K Symphony, 4 s windows)**:
+    - `0x82B7` (`WM_GPUI_FORCE_RENDER_102170`) heavy bucket (10–30 ms): exactly ~120 calls / 4 s (~1 per video frame) at ~22–28 ms each => ~2.7 s of 4 s wall on the UI thread (~67% of one core). `draw_calls=120`, `draw_avg_us ≈ 550–610 us` only, so the GPUI scene rebuild/layout/paint dominates.
+    - Cheap `<200 us` bucket: thousands of calls (~45 ms total / 4 s) caused by a self-inflicted feedback storm — `notify_force_render_completed` unconditionally re-posted `0x82B7` whenever `has_pending_frame()` was true, so an empty/cheap render immediately queued another wake until a heavy render consumed the frame (`fr_own == fr_calls` confirmed every wake was our own post).
+    - Baseline totals: CPU `5.58%` total16 (`89.2%` single), GPU `7.98%`, WS `711.8 MB`, Priv `587.7 MB`, FPS `29.7–30.1`.
+  - **IDA MCP call chain (observed, `local/notes/dx_draw_caller_102170.c`, `dx_renderer_draw_102170.c`, `events_idle_frames_102170.c`, `guild_video_re.c`)**:
+    - `sub_14F0A4CA0` → `sub_1519FCA50` → `sub_1519F1660(renderer, scene, flag)` → `sub_1519F6820(renderer, scene, flag)` (`DirectXRenderer::draw`, RVA `0x119f6820`).
+    - `sub_1519F1660` (RVA `0x119f1660`, base `0x180000000`) validates swapchain/DComp/display/scene state and calls `sub_1519F6820`; the scene pointer is stable across frames while only the video atlas tile changes.
+    - Real wndproc `sub_14F071FF0` routes `0x82B7` (33463) to `sub_14F071FF0(a1, hwnd, 1)` with a re-entrancy guard at `*(*(a1+6680)+160)`.
+  - **Implementation (`crates/pv-loader/src/video_atlas_sink.rs`, `embedded/pages/win32_input.rs`, `embedded/gpui.rs`, `embedded/pages/mod.rs`, `video_backdrop.rs`)**:
+    - New private message `WM_PV_VIDEO_DIRECT_DRAW = 0x805A`; per-frame video worker now calls `request_video_frame_redraw()` (registered poster `post_video_frame_redraw_from_worker`), preferring the direct message and falling back to `0x82B7`.
+    - UI-thread handler calls `try_direct_scene_draw()` → `sub_1519F1660(renderer, cached_scene, flag)` directly, skipping GPUI scene rebuild/layout/paint. `sub_1519F6820` still uploads the pending atlas tile (`ok=1`), and `render_ok=true` is logged at install after verifying the `sub_1519F1660` prologue.
+    - `PENDING_SEQ` increments on every `submit_frame_swap`; `notify_force_render_completed(duration_us, seq_start)` only re-posts if a **newer** frame arrived during the render (`pending_seq() != seq_start`), eliminating the cheap-wake storm.
+    - Safety guards for direct replay: build must be `V2_0_102170`; `RENDER_SCENE_ADDR` prologue-verified; `DIRECT_SCENE_VALID`; renderer/scene non-null; device at `renderer+5456` non-null; viewport `(renderer+5644/+5648)` must match cached `vp` (`1264x892`); `TILE_BOUND`; `PENDING_READY`; not minimized; not in `WM_ENTERSIZEMOVE`; no user input in last 180 ms; no pending studio live apply; no pending custom animation frame. Otherwise fall back to full `0x82B7`.
+    - `DIRECT_SCENE_VALID` is invalidated on `WM_SIZE` and after a failed direct draw; the next real GPUI render refreshes renderer/scene/viewport.
+    - Diagnostic counters added to `[video-sink]` log: `direct=calls/fails`, `dpost` 22-slot vector `[direct_posted, fallback, skipped_input, busy, post_fail, direct_ok, direct_skip, direct_fail | skip_iconic, skip_sizemove, skip_input, skip_studio, skip_anim, skip_build, skip_direct_block | block codes 1..7]`.
+  - **Benchmark (observed, `local/notes/bench_direct_final.log` / `.out.txt`, `bench_video_iso.ps1 -SampleSec 30 -WarmupFrame 240`)**:
+    - CPU **`1.40%` total16** (`22.4%` single-core, `7.50 s / 33.46 s`) vs baseline `5.58%` (**-75%**).
+    - GPU `7.83%` avg (`8.09%` max), WS `705.1 MB`, Priv `592.4 MB`.
+    - FPS steady **`30.0 fps`**; `direct=119–120/0` per 120 frames, `fr_calls=0` in nearly all windows (1–5 fallback wakes only around startup), zero direct failures.
+    - Remaining CPU is dominated by the video worker's CPU post-processing (`apply_video_effects_inplace` half-res blur + fused 3:1 upsample/LUT) plus hardware decode management, not the UI thread.
+  - **Edge-case validation (observed, `local/tools/test_direct_resize.ps1`, output `local/notes/test_direct_resize.out.txt`)**:
+    - Resizing the isolated window to 80% and back without activation (`SWP_NOZORDER | SWP_NOACTIVATE`) triggered `WM_SIZE` invalidation and exactly one fallback `0x82B7` wake, then direct replay recovered (`direct=119/0`, `fr_calls=1`, `fps=30.0`); process stayed alive and no crash/exit was logged.
+  - **Tests/build**: `cargo test -p pv-core -p pv-loader` => 28 + 148 passed; release `pv_loader.dll` `14,858,240` bytes (`SHA-256 9F8A4F7B681FC8F36F2E0ED893274CD9EB6F6C4D0B60CE74E23C45C5DBC24730`), `pv-launcher.exe` / `PhoenixVencord.exe` / `PhoenixVencord-Setup.exe` `36,815,872` bytes (`SHA-256 B999D1602FE12CAF437265968D5ED64E0CB48717700B3995A5B0270AB7BF6F2C`), synced to `local/`.

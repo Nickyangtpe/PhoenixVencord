@@ -2331,7 +2331,7 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                     if crate::video_atlas_sink::submit_frame_swap(gen_id, dw, dh, out_buf) {
                         unbound_streak = 0;
                         if crate::video_atlas_sink::has_pending_frame() {
-                            crate::embedded::gpui::request_redraw_from_worker();
+                            crate::embedded::gpui::request_video_frame_redraw();
                         }
                     } else {
                         unbound_streak = unbound_streak.saturating_add(1);

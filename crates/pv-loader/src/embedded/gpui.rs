@@ -1010,6 +1010,7 @@ fn ensure_ui_thread_for_notify() -> bool {
     false
 }
 static UI_REDRAW_POSTER: AtomicUsize = AtomicUsize::new(0);
+static VIDEO_REDRAW_POSTER: AtomicUsize = AtomicUsize::new(0);
 
 pub fn register_anim_pump_start(f: fn()) {
     ANIM_PUMP_START.store(f as usize, Ordering::Release);
@@ -1022,6 +1023,12 @@ pub fn register_ui_redraw_poster(f: fn()) {
     UI_REDRAW_POSTER.store(f as usize, Ordering::Release);
 }
 
+/// Registers the poster used for pure video-frame updates. It prefers a direct
+/// cached-scene renderer draw and falls back to the normal GPUI force render.
+pub fn register_video_frame_redraw_poster(f: fn()) {
+    VIDEO_REDRAW_POSTER.store(f as usize, Ordering::Release);
+}
+
 /// Safely requests a redraw from a background thread by posting a message to
 /// the main UI thread's subclassed HWND. Never calls `app_notify` directly.
 pub fn request_redraw_from_worker() {
@@ -1029,6 +1036,19 @@ pub fn request_redraw_from_worker() {
     if ptr != 0 {
         let f: fn() = unsafe { std::mem::transmute(ptr) };
         f();
+    }
+}
+
+/// Requests a redraw caused solely by a newly decoded video frame. The UI
+/// thread replays the cached GPUI scene when possible instead of rebuilding
+/// the whole scene, and falls back to `0x82B7` otherwise.
+pub fn request_video_frame_redraw() {
+    let ptr = VIDEO_REDRAW_POSTER.load(Ordering::Acquire);
+    if ptr != 0 {
+        let f: fn() = unsafe { std::mem::transmute(ptr) };
+        f();
+    } else {
+        request_redraw_from_worker();
     }
 }
 
@@ -1053,6 +1073,11 @@ pub fn request_sidebar_anim_frame() {
         let f: fn() = unsafe { std::mem::transmute(ptr) };
         f();
     }
+}
+
+/// True while a custom animation frame (slider, sidebar, modal) is pending.
+pub fn anim_frame_pending() -> bool {
+    ANIM_FRAME_REQUESTED.load(Ordering::Acquire) || ANIM_FULL_REDRAW_REQUESTED.load(Ordering::Acquire)
 }
 
 /// Returns `(needs_frame, needs_full_redraw)` and clears both flags.

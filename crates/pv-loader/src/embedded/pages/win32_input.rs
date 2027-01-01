@@ -22,6 +22,91 @@ static LAST_DRAW_DONE_MS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 static LAST_FORCE_RENDER_DURATION_MS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
+static FORCE_RENDER_CALLS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static FORCE_RENDER_TOTAL_US: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static FORCE_RENDER_MAX_US: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+/// Duration buckets for `0x82B7`: <200us, <1ms, <3ms, <10ms, <30ms, >=30ms.
+const FORCE_RENDER_BUCKET_EDGES_US: [u64; 5] = [200, 1_000, 3_000, 10_000, 30_000];
+static FORCE_RENDER_BUCKET_CALLS: [std::sync::atomic::AtomicU64; 6] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+static FORCE_RENDER_BUCKET_TOTAL_US: [std::sync::atomic::AtomicU64; 6] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+static OWN_FORCE_RENDER_POSTS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+/// Diagnostic counters for video-frame redraw scheduling:
+/// [direct_posted, fallback, skipped_input, busy, post_fail,
+///  direct_ok, direct_skip, direct_fail]
+static VIDEO_POST_STATS: [std::sync::atomic::AtomicU64; 8] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+/// Handler `can_try` skip reasons: [iconic, sizemove, input, studio, anim, build, direct_block].
+static VIDEO_SKIP_REASONS: [std::sync::atomic::AtomicU64; 7] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+/// Direct draw block code counts (codes 1..=7).
+static VIDEO_BLOCK_CODES: [std::sync::atomic::AtomicU64; 8] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+pub(crate) fn take_video_post_stats() -> Vec<u64> {
+    let mut out = Vec::with_capacity(22);
+    for slot in VIDEO_POST_STATS.iter() {
+        out.push(slot.swap(0, Ordering::AcqRel));
+    }
+    for slot in VIDEO_SKIP_REASONS.iter() {
+        out.push(slot.swap(0, Ordering::AcqRel));
+    }
+    for slot in VIDEO_BLOCK_CODES.iter() {
+        out.push(slot.swap(0, Ordering::AcqRel));
+    }
+    out
+}
+
+/// Snapshot of `0x82B7` force-render timing since the previous video-sink log.
+pub(crate) struct ForceRenderStats {
+    pub calls: u64,
+    pub total_us: u64,
+    pub max_us: u64,
+    pub bucket_calls: [u64; 6],
+    pub bucket_total_us: [u64; 6],
+    pub own_posts: u64,
+}
 static LAST_USER_INPUT_MS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 static IN_WINDOW_SIZE_MOVE: std::sync::atomic::AtomicBool =
@@ -256,24 +341,50 @@ pub(crate) fn notify_draw_completed() {
 
 /// Clears the in-flight redraw gate after `WM_GPUI_FORCE_RENDER_102170` (`0x82B7`)
 /// finishes layout, paint, `DirectXRenderer::draw`, and `Present` on the UI thread.
-fn notify_force_render_completed(duration_ms: u64) {
-    LAST_FORCE_RENDER_DURATION_MS.store(duration_ms, Ordering::Release);
+/// `duration_us` is the measured `CallWindowProcW` time in microseconds.
+/// `seq_start` is `video_atlas_sink::pending_seq()` captured when the message
+/// began; a new frame staged during the render is replayed once, while idle
+/// `0x82B7` wakes no longer self-post a feedback storm.
+fn notify_force_render_completed(duration_us: u64, seq_start: u64) {
+    LAST_FORCE_RENDER_DURATION_MS.store(duration_us / 1000, Ordering::Release);
+    FORCE_RENDER_CALLS.fetch_add(1, Ordering::Relaxed);
+    FORCE_RENDER_TOTAL_US.fetch_add(duration_us, Ordering::Relaxed);
+    FORCE_RENDER_MAX_US.fetch_max(duration_us, Ordering::Relaxed);
+    let mut bucket = 5;
+    for (i, edge) in FORCE_RENDER_BUCKET_EDGES_US.iter().enumerate() {
+        if duration_us < *edge {
+            bucket = i;
+            break;
+        }
+    }
+    FORCE_RENDER_BUCKET_CALLS[bucket].fetch_add(1, Ordering::Relaxed);
+    FORCE_RENDER_BUCKET_TOTAL_US[bucket].fetch_add(duration_us, Ordering::Relaxed);
     LAST_DRAW_DONE_MS.store(now_ms(), Ordering::Release);
     UI_REDRAW_POSTED.store(false, Ordering::Release);
-    static LAST_ZERO_RETRY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if SLIDER_REDRAW_PENDING.swap(false, Ordering::AcqRel) {
         post_slider_force_render(false);
-    } else if crate::video_atlas_sink::has_pending_frame() {
-        if duration_ms > 0 {
-            post_ui_redraw_from_worker_inner(true);
-        } else {
-            let now = now_ms();
-            let prev = LAST_ZERO_RETRY_MS.load(Ordering::Acquire);
-            if now.saturating_sub(prev) >= 8 {
-                LAST_ZERO_RETRY_MS.store(now, Ordering::Release);
-                post_ui_redraw_from_worker_inner(true);
-            }
-        }
+    } else if crate::video_atlas_sink::has_pending_frame()
+        && crate::video_atlas_sink::pending_seq() != seq_start
+    {
+        post_video_frame_redraw_from_worker_inner();
+    }
+}
+
+/// Returns the `0x82B7` timing snapshot accumulated since the previous call and resets it.
+pub(crate) fn take_force_render_stats() -> ForceRenderStats {
+    let mut bucket_calls = [0u64; 6];
+    let mut bucket_total_us = [0u64; 6];
+    for i in 0..6 {
+        bucket_calls[i] = FORCE_RENDER_BUCKET_CALLS[i].swap(0, Ordering::AcqRel);
+        bucket_total_us[i] = FORCE_RENDER_BUCKET_TOTAL_US[i].swap(0, Ordering::AcqRel);
+    }
+    ForceRenderStats {
+        calls: FORCE_RENDER_CALLS.swap(0, Ordering::AcqRel),
+        total_us: FORCE_RENDER_TOTAL_US.swap(0, Ordering::AcqRel),
+        max_us: FORCE_RENDER_MAX_US.swap(0, Ordering::AcqRel),
+        bucket_calls,
+        bucket_total_us,
+        own_posts: OWN_FORCE_RENDER_POSTS.swap(0, Ordering::AcqRel),
     }
 }
 
@@ -345,6 +456,7 @@ const WM_PV_VIDEO_REDRAW: u32 = 0x8056; // WM_APP + 0x56: thread-safe UI-thread 
 pub(crate) const WM_PV_UI_NOTIFY_REDRAW: u32 = 0x8057; // WM_APP + 0x57: cross-thread GPUI App::notify trampoline
 const WM_PV_DCOMP_CREATE_CHILD: u32 = 0x8058; // WM_APP + 0x58: create DComp bottom child HWND on UI thread
 const WM_PV_DCOMP_DESTROY_CHILD: u32 = 0x8059; // WM_APP + 0x59: destroy DComp child HWND on UI thread
+const WM_PV_VIDEO_DIRECT_DRAW: u32 = 0x805A; // WM_APP + 0x5A: replay cached GPUI scene for a video frame
 /// GPUI `gpui_platform_windows` (`sub_14F095000` @ `0x14f095bc5` in `2.0.102170`)
 /// internal wake message (`33463` = `0x82B7`) that calls `sub_14F071FF0(..., a3 = 1)`
 /// with `force_render = true`, bypassing `WM_PAINT`'s `v50[24]` / `dirty_views` skip.
@@ -390,7 +502,8 @@ extern "system" {
     fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
     fn SendMessageW(hwnd: *mut std::ffi::c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
     fn InvalidateRect(hwnd: *mut std::ffi::c_void, lp_rect: *const WinRect, erase: i32) -> i32;
-    fn IsIconic(hwnd: *mut std::ffi::c_void) -> i32;
+        fn IsIconic(hwnd: *mut std::ffi::c_void) -> i32;
+    fn IsWindow(hwnd: *mut std::ffi::c_void) -> i32;
     fn GetForegroundWindow() -> *mut std::ffi::c_void;
     fn SetCapture(hwnd: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
     fn ReleaseCapture() -> i32;
@@ -1422,6 +1535,7 @@ unsafe extern "system" fn search_wnd_proc(
         return 0;
     }
     if msg == WM_SIZE {
+        crate::video_atlas_sink::invalidate_direct_scene();
         let child = DCOMP_CHILD_HWND.load(Ordering::Acquire);
         if child != 0 {
             let cw = ((lparam as usize) & 0xFFFF) as i32;
@@ -1448,13 +1562,66 @@ unsafe extern "system" fn search_wnd_proc(
         }
         flush_due_studio_live_apply();
         let t0 = std::time::Instant::now();
+        let seq_start = crate::video_atlas_sink::pending_seq();
         let ret = if orig != 0 {
             CallWindowProcW(orig, hwnd, msg, wparam, lparam)
         } else {
             0
         };
-        notify_force_render_completed(t0.elapsed().as_millis() as u64);
+        notify_force_render_completed(t0.elapsed().as_micros() as u64, seq_start);
         return ret;
+    }
+    if msg == WM_PV_VIDEO_DIRECT_DRAW {
+        UI_REDRAW_POSTED.store(false, Ordering::Release);
+        LAST_DRAW_DONE_MS.store(now_ms(), Ordering::Release);
+        let recent_input =
+            now_ms().saturating_sub(LAST_USER_INPUT_MS.load(Ordering::Acquire)) < 180;
+        let mut skip_reason = 0usize;
+        let mut block_code = 0u8;
+        if IsIconic(hwnd) != 0 {
+            skip_reason = 1;
+        } else if IN_WINDOW_SIZE_MOVE.load(Ordering::Acquire) {
+            skip_reason = 2;
+        } else if recent_input {
+            skip_reason = 3;
+        } else if studio_live_apply_pending() {
+            skip_reason = 4;
+        } else if crate::embedded::gpui::anim_frame_pending() {
+            skip_reason = 5;
+        } else if crate::build::current().build != crate::build::PhoenixBuild::V2_0_102170 {
+            skip_reason = 6;
+        } else {
+            block_code = crate::video_atlas_sink::direct_draw_block_code();
+            if block_code != 0 {
+                skip_reason = 7;
+            }
+        }
+        if skip_reason != 0 {
+            VIDEO_POST_STATS[6].fetch_add(1, Ordering::Relaxed);
+            VIDEO_SKIP_REASONS[skip_reason - 1].fetch_add(1, Ordering::Relaxed);
+            if block_code != 0 {
+                VIDEO_BLOCK_CODES[(block_code as usize).min(7)].fetch_add(1, Ordering::Relaxed);
+            }
+            // Block code 4 means a concurrent GPUI draw already consumed and
+            // uploaded the pending frame; no extra `0x82B7` wake is needed.
+            if block_code != 4 {
+                post_ui_redraw_from_worker_inner(true);
+            }
+            return 0;
+        }
+        let seq_start = crate::video_atlas_sink::pending_seq();
+        if crate::video_atlas_sink::try_direct_scene_draw() {
+            VIDEO_POST_STATS[5].fetch_add(1, Ordering::Relaxed);
+            if crate::video_atlas_sink::has_pending_frame()
+                && crate::video_atlas_sink::pending_seq() != seq_start
+            {
+                post_video_frame_redraw_from_worker_inner();
+            }
+            return 0;
+        }
+        VIDEO_POST_STATS[7].fetch_add(1, Ordering::Relaxed);
+        post_ui_redraw_from_worker_inner(true);
+        return 0;
     }
     if matches!(
         msg,
@@ -1884,6 +2051,62 @@ pub(super) fn post_ui_redraw_from_worker() {
     post_ui_redraw_from_worker_inner(false);
 }
 
+/// Requests a redraw caused solely by a newly decoded video frame. Prefers the
+/// direct cached-scene replay (`sub_1519F1660`) on the UI thread and falls back
+/// to GPUI's full `0x82B7` force render whenever the cache is invalid, resizing,
+/// studio live-apply, or user input is active.
+pub(super) fn post_video_frame_redraw_from_worker() {
+    if IN_WINDOW_SIZE_MOVE.load(Ordering::Acquire) {
+        return;
+    }
+    let now = now_ms();
+    let last_input_ms = LAST_USER_INPUT_MS.load(Ordering::Acquire);
+    if now.saturating_sub(last_input_ms) < 180 {
+        VIDEO_POST_STATS[2].fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    let hwnd = SEARCH_SUBCLASS_HWND.load(Ordering::Acquire);
+    let hwnd_live = hwnd != 0 && unsafe { IsWindow(hwnd as *mut std::ffi::c_void) != 0 };
+    let use_direct = hwnd_live
+        && crate::build::current().build == crate::build::PhoenixBuild::V2_0_102170
+        && !studio_live_apply_pending()
+        && !crate::embedded::gpui::anim_frame_pending()
+        && crate::video_atlas_sink::can_direct_draw()
+        && unsafe { IsIconic(hwnd as *mut std::ffi::c_void) == 0 };
+    if !use_direct {
+        VIDEO_POST_STATS[1].fetch_add(1, Ordering::Relaxed);
+        post_ui_redraw_from_worker_inner(false);
+        return;
+    }
+    if UI_REDRAW_POSTED
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        if now.saturating_sub(UI_REDRAW_POSTED_MS.load(Ordering::Acquire)) < 250 {
+            VIDEO_POST_STATS[3].fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        // Recover from a lost completion callback instead of wedging forever.
+        UI_REDRAW_POSTED.store(true, Ordering::Release);
+    }
+    UI_REDRAW_POSTED_MS.store(now, Ordering::Release);
+    unsafe {
+        if PostMessageW(hwnd as isize, WM_PV_VIDEO_DIRECT_DRAW, 0, 0) == 0 {
+            UI_REDRAW_POSTED.store(false, Ordering::Release);
+            VIDEO_POST_STATS[4].fetch_add(1, Ordering::Relaxed);
+            post_ui_redraw_from_worker_inner(false);
+        } else {
+            VIDEO_POST_STATS[0].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Like `post_video_frame_redraw_from_worker` but used after a render completes
+/// (when `UI_REDRAW_POSTED` was already cleared) and with the input guard applied.
+fn post_video_frame_redraw_from_worker_inner() {
+    post_video_frame_redraw_from_worker();
+}
+
 fn post_ui_redraw_from_worker_inner(bypass_done_gap: bool) {
     if IN_WINDOW_SIZE_MOVE.load(Ordering::Acquire) {
         return;
@@ -1912,11 +2135,12 @@ fn post_ui_redraw_from_worker_inner(bypass_done_gap: bool) {
     }
     UI_REDRAW_POSTED_MS.store(now, Ordering::Release);
     let hwnd = SEARCH_SUBCLASS_HWND.load(Ordering::Acquire);
-    let target = if hwnd != 0 {
+    let hwnd_live = hwnd != 0 && unsafe { IsWindow(hwnd as *mut std::ffi::c_void) != 0 };
+    let target = if hwnd_live {
         hwnd
     } else {
         let ak = crate::embedded::ui_accesskit::last_hwnd();
-        if ak != 0 {
+        if ak != 0 && unsafe { IsWindow(ak as *mut std::ffi::c_void) != 0 } {
             ak
         } else {
             crate::d3d11_video::find_self_main_hwnd()
@@ -1937,8 +2161,11 @@ fn post_ui_redraw_from_worker_inner(bypass_done_gap: bool) {
             // no redundant `InvalidateRect`, no synchronous wndproc re-entry.
             if PostMessageW(target as isize, WM_GPUI_FORCE_RENDER_102170, 0, 0) == 0 {
                 UI_REDRAW_POSTED.store(false, Ordering::Release);
+                VIDEO_POST_STATS[4].fetch_add(1, Ordering::Relaxed);
+            } else {
+                OWN_FORCE_RENDER_POSTS.fetch_add(1, Ordering::Relaxed);
             }
-        } else if hwnd != 0 {
+        } else if hwnd_live {
             if PostMessageW(hwnd as isize, WM_PV_VIDEO_REDRAW, 0, 0) == 0 {
                 UI_REDRAW_POSTED.store(false, Ordering::Release);
             }

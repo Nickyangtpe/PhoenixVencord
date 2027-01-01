@@ -1554,6 +1554,12 @@ pub(super) fn schedule_studio_live_apply() {
     }
 }
 
+/// True when a Studio live apply is due and must rebuild the GPUI scene.
+pub(crate) fn studio_live_apply_pending() -> bool {
+    let due = STUDIO_LIVE_APPLY_DUE_MS.load(Ordering::Acquire);
+    due != 0 && now_epoch_ms() >= due
+}
+
 pub(crate) fn flush_due_studio_live_apply() {
     let due = STUDIO_LIVE_APPLY_DUE_MS.load(Ordering::Acquire);
     if due != 0 && now_epoch_ms() >= due {
@@ -1640,7 +1646,8 @@ static MCP_SCOPE_INPUT_FOCUSED: AtomicBool = AtomicBool::new(false);
 static MCP_SCOPE_INPUT: Mutex<String> = Mutex::new(String::new());
 use win32_input::{
     current_focused_plugin_str_idx, current_mcp_scope_input, ensure_search_wndproc_installed,
-    post_ui_redraw_from_worker, start_anim_timer_on_ui_thread, unfocus_text_inputs,
+    post_ui_redraw_from_worker, post_video_frame_redraw_from_worker, start_anim_timer_on_ui_thread,
+    unfocus_text_inputs,
 };
 
 /// Resets transient page/sub-view state whenever the user navigates in the
@@ -1765,6 +1772,9 @@ pub fn ensure_handlers_registered() {
         register_handlers(handle_click, handle_switch);
         register_anim_pump_start(start_anim_timer_on_ui_thread);
         register_ui_redraw_poster(post_ui_redraw_from_worker);
+        crate::embedded::gpui::register_video_frame_redraw_poster(
+            post_video_frame_redraw_from_worker,
+        );
     }
 }
 

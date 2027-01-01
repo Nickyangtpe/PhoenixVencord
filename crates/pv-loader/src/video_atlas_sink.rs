@@ -28,6 +28,7 @@ use std::sync::{Mutex, OnceLock};
 const RVA_ATLAS_UPLOAD_102170: usize = 0x12e4_d4b0; // sub_152E4D4B0
 const RVA_ATLAS_FREE_TILE_102170: usize = 0x12e7_0520; // sub_152E70520
 const RVA_RENDERER_DRAW_102170: usize = 0x119f_6820; // sub_1519F6820
+const RVA_GPUI_RENDER_102170: usize = 0x119f_1660; // sub_1519F1660
 const RVA_MUTEX_UNLOCK_SLOW_102170: usize = 0x1403_b102; // sub_15403B102
 
 const UPLOAD_PROLOGUE_102170: [u8; 14] = [
@@ -41,22 +42,153 @@ const DRAW_PROLOGUE_102170: [u8; 19] = [
     0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x58,
     0x03, 0x00, 0x00,
 ];
+const GPUI_RENDER_PROLOGUE_102170: [u8; 19] = [
+    0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x78,
+    0x03, 0x00, 0x00,
+];
 
 type AtlasUploadFn = unsafe extern "C" fn(usize, u32, u32, *const [i32; 4], *const u8, usize) -> usize;
 type AtlasFreeTileFn = unsafe extern "C" fn(usize, *const [u32; 2]) -> usize;
 type MutexUnlockSlowFn = unsafe extern "C" fn(*mut u8, u32);
+type RendererDrawFn = unsafe extern "C" fn(usize, usize, usize, usize) -> usize;
+type GpuiRenderFn = unsafe extern "C" fn(usize, usize, usize) -> i64;
 
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 static UPLOAD_TRAMPOLINE: AtomicU64 = AtomicU64::new(0);
 static FREE_TILE_TRAMPOLINE: AtomicU64 = AtomicU64::new(0);
 static UNLOCK_SLOW_ADDR: AtomicU64 = AtomicU64::new(0);
+static DRAW_TRAMPOLINE: AtomicU64 = AtomicU64::new(0);
 static DRAW_OBSERVER_HITS: AtomicU64 = AtomicU64::new(0);
+/// Address of `sub_1519F1660` (GPUI render entry: window renderer + Scene + flag),
+/// verified by prologue before use. Zero when unavailable.
+static RENDER_SCENE_ADDR: AtomicU64 = AtomicU64::new(0);
+/// True while the cached `(renderer, scene)` pair can be replayed directly
+/// without a GPUI scene rebuild (cleared on resize / renderer or scene change).
+static DIRECT_SCENE_VALID: AtomicBool = AtomicBool::new(false);
+/// Recorded renderer viewport `(w << 32) | h` for the cached scene.
+static DIRECT_SCENE_VP: AtomicU64 = AtomicU64::new(0);
+static DIRECT_DRAW_CALLS: AtomicU64 = AtomicU64::new(0);
+static DIRECT_DRAW_FAILS: AtomicU64 = AtomicU64::new(0);
+
+/// Per-redraw timing split (DirectXRenderer::draw = `sub_1519F6820`).
+static DRAW_TIMED_CALLS: AtomicU64 = AtomicU64::new(0);
+static DRAW_TIMED_TOTAL_US: AtomicU64 = AtomicU64::new(0);
+static DRAW_TIMED_MAX_US: AtomicU64 = AtomicU64::new(0);
+static DRAW_LAST_RET: AtomicU64 = AtomicU64::new(0);
+static LAST_RENDERER: AtomicU64 = AtomicU64::new(0);
+static LAST_SCENE: AtomicU64 = AtomicU64::new(0);
+static LAST_SCENE_FLAG: AtomicU64 = AtomicU64::new(0);
+
+/// Aggregate timing snapshot consumed by the `[video-sink]` log.
+#[derive(Default)]
+pub(crate) struct RenderTiming {
+    pub calls: u64,
+    pub total_us: u64,
+    pub max_us: u64,
+    pub last_ret: u64,
+    pub renderer: u64,
+    pub scene: u64,
+    pub scene_flag: u64,
+    pub direct_calls: u64,
+    pub direct_fails: u64,
+}
+
+pub(crate) fn take_render_timing() -> RenderTiming {
+    RenderTiming {
+        calls: DRAW_TIMED_CALLS.swap(0, Ordering::AcqRel),
+        total_us: DRAW_TIMED_TOTAL_US.swap(0, Ordering::AcqRel),
+        max_us: DRAW_TIMED_MAX_US.swap(0, Ordering::AcqRel),
+        last_ret: DRAW_LAST_RET.load(Ordering::Relaxed),
+        renderer: LAST_RENDERER.load(Ordering::Relaxed),
+        scene: LAST_SCENE.load(Ordering::Relaxed),
+        scene_flag: LAST_SCENE_FLAG.load(Ordering::Relaxed),
+        direct_calls: DIRECT_DRAW_CALLS.swap(0, Ordering::AcqRel),
+        direct_fails: DIRECT_DRAW_FAILS.swap(0, Ordering::AcqRel),
+    }
+}
+
+/// Drops the cached direct-draw scene until the next real GPUI render refreshes it.
+pub(crate) fn invalidate_direct_scene() {
+    DIRECT_SCENE_VALID.store(false, Ordering::Release);
+}
+
+/// Returns 0 when direct replay is possible, otherwise a diagnostic block code:
+/// 1 no render addr, 2 scene invalid, 3 tile unbound, 4 no pending frame,
+/// 5 null renderer/scene, 6 no device, 7 viewport mismatch.
+pub(crate) fn direct_draw_block_code() -> u8 {
+    if RENDER_SCENE_ADDR.load(Ordering::Acquire) == 0 {
+        return 1;
+    }
+    if !DIRECT_SCENE_VALID.load(Ordering::Acquire) {
+        return 2;
+    }
+    if !TILE_BOUND.load(Ordering::Acquire) {
+        return 3;
+    }
+    if !PENDING_READY.load(Ordering::Acquire) {
+        return 4;
+    }
+    let renderer = LAST_RENDERER.load(Ordering::Relaxed);
+    let scene = LAST_SCENE.load(Ordering::Relaxed);
+    if renderer == 0 || scene == 0 {
+        return 5;
+    }
+    unsafe {
+        if *((renderer as usize + 5456) as *const usize) == 0 {
+            return 6;
+        }
+        let vw = *((renderer as usize + 5644) as *const u32);
+        let vh = *((renderer as usize + 5648) as *const u32);
+        if DIRECT_SCENE_VP.load(Ordering::Relaxed) != (((vw as u64) << 32) | vh as u64) {
+            return 7;
+        }
+    }
+    0
+}
+
+/// True when the last recorded GPUI scene can be replayed directly to present
+/// a pending video frame without rebuilding the GPUI scene.
+pub(crate) fn can_direct_draw() -> bool {
+    direct_draw_block_code() == 0
+}
+
+/// Replays the cached GPUI `Scene` through `sub_1519F1660` on the UI thread.
+/// The hooked `DirectXRenderer::draw` uploads the pending video frame into the
+/// atlas tile and presents the scene; returns `true` when draw actually ran.
+pub(crate) fn try_direct_scene_draw() -> bool {
+    if !can_direct_draw() {
+        return false;
+    }
+    let f = RENDER_SCENE_ADDR.load(Ordering::Acquire);
+    if f == 0 {
+        return false;
+    }
+    let renderer = LAST_RENDERER.load(Ordering::Relaxed) as usize;
+    let scene = LAST_SCENE.load(Ordering::Relaxed) as usize;
+    let flag = LAST_SCENE_FLAG.load(Ordering::Relaxed) as usize;
+    let hits_before = DRAW_OBSERVER_HITS.load(Ordering::Relaxed);
+    let ret = unsafe {
+        let func: GpuiRenderFn = std::mem::transmute(f);
+        func(renderer, scene, flag)
+    };
+    if DRAW_OBSERVER_HITS.load(Ordering::Relaxed) == hits_before {
+        DIRECT_DRAW_FAILS.fetch_add(1, Ordering::Relaxed);
+        DIRECT_SCENE_VALID.store(false, Ordering::Release);
+        return false;
+    }
+    let _ = ret;
+    DIRECT_DRAW_CALLS.fetch_add(1, Ordering::Relaxed);
+    true
+}
 
 /// Fast-path atomic gates so idle frames pay almost zero overhead.
 static POSTER_ARMED: AtomicBool = AtomicBool::new(false);
 static TILE_BOUND: AtomicBool = AtomicBool::new(false);
 static TILE_SWAP_RB: AtomicBool = AtomicBool::new(false);
 static PENDING_READY: AtomicBool = AtomicBool::new(false);
+/// Monotonically increasing sequence for staged video frames; used to detect
+/// whether a newer frame arrived while a render/redraw was in flight.
+static PENDING_SEQ: AtomicU64 = AtomicU64::new(0);
 static NEED_FULL_DAMAGE_RESET: AtomicBool = AtomicBool::new(false);
 
 static SINK_STATE: OnceLock<Mutex<SinkState>> = OnceLock::new();
@@ -222,6 +354,7 @@ pub fn submit_frame_swap(gen_id: u64, w: usize, h: usize, bgra: &mut Vec<u8>) ->
         std::mem::swap(&mut st.pending.bgra, bgra);
         let has_tile = st.tile.is_some_and(|t| t.gen_id == gen_id);
         PENDING_READY.store(has_tile, Ordering::Release);
+        PENDING_SEQ.fetch_add(1, Ordering::Relaxed);
         has_tile
     } else {
         false
@@ -252,6 +385,7 @@ pub fn submit_frame(gen_id: u64, w: usize, h: usize, bgra: &[u8]) -> bool {
         st.pending.bgra.extend_from_slice(bgra);
         let has_tile = st.tile.is_some_and(|t| t.gen_id == gen_id);
         PENDING_READY.store(has_tile, Ordering::Release);
+        PENDING_SEQ.fetch_add(1, Ordering::Relaxed);
         has_tile
     } else {
         false
@@ -267,6 +401,11 @@ pub fn has_bound_tile() -> bool {
 
 pub fn has_pending_frame() -> bool {
     PENDING_READY.load(Ordering::Acquire)
+}
+
+/// Sequence number of the most recently staged video frame.
+pub fn pending_seq() -> u64 {
+    PENDING_SEQ.load(Ordering::Acquire)
 }
 
 /// Clears any armed poster, bound tile, and pending frame (called on stop or
@@ -412,6 +551,44 @@ unsafe extern "C" fn atlas_free_tile_detour(storage: usize, tile_id_ptr: *const 
     orig(storage, tile_id_ptr)
 }
 
+/// Full wrapper around `DirectXRenderer::draw` (`sub_1519F6820`): records
+/// `(renderer=rcx, scene=rdx, force=r8)` for the direct-draw path and measures
+/// the total time spent inside the renderer per redraw.
+extern "C" fn renderer_draw_wrapper(rcx: usize, rdx: usize, r8: usize, r9: usize) -> usize {
+    let t0 = std::time::Instant::now();
+    renderer_draw_observer(rcx, rdx, r8, r9);
+    if rcx != 0 && rdx != 0 {
+        LAST_RENDERER.store(rcx as u64, Ordering::Relaxed);
+        LAST_SCENE.store(rdx as u64, Ordering::Relaxed);
+        LAST_SCENE_FLAG.store(r8 as u64, Ordering::Relaxed);
+        unsafe {
+            let has_device = *((rcx + 5456) as *const usize) != 0;
+            let vw = *((rcx + 5644) as *const u32);
+            let vh = *((rcx + 5648) as *const u32);
+            if has_device && vw > 0 && vh > 0 {
+                DIRECT_SCENE_VP.store(((vw as u64) << 32) | vh as u64, Ordering::Relaxed);
+                DIRECT_SCENE_VALID.store(
+                    RENDER_SCENE_ADDR.load(Ordering::Acquire) != 0,
+                    Ordering::Release,
+                );
+            }
+        }
+    }
+    let tramp = DRAW_TRAMPOLINE.load(Ordering::Acquire);
+    let ret = if tramp != 0 {
+        let orig: RendererDrawFn = unsafe { std::mem::transmute(tramp) };
+        unsafe { orig(rcx, rdx, r8, r9) }
+    } else {
+        0
+    };
+    let us = t0.elapsed().as_micros() as u64;
+    DRAW_TIMED_CALLS.fetch_add(1, Ordering::Relaxed);
+    DRAW_TIMED_TOTAL_US.fetch_add(us, Ordering::Relaxed);
+    DRAW_TIMED_MAX_US.fetch_max(us, Ordering::Relaxed);
+    DRAW_LAST_RET.store(ret as u64, Ordering::Relaxed);
+    ret
+}
+
 /// Runs on the D3D11 render thread inside `DirectXRenderer::draw`.
 extern "C" fn renderer_draw_observer(rcx: usize, _rdx: usize, _r8: usize, _r9: usize) {
     DRAW_OBSERVER_HITS.fetch_add(1, Ordering::Relaxed);
@@ -550,8 +727,31 @@ extern "C" fn renderer_draw_observer(rcx: usize, _rdx: usize, _r8: usize, _r9: u
                     let avg_up_us = st.upload_total_us / st.uploaded_count;
                     let max_up_us = st.upload_max_us;
                     st.upload_max_us = 0;
+                    let rt = take_render_timing();
+                    let fr = crate::embedded::pages::win32_input::take_force_render_stats();
+                    let avg_us = |total: u64, calls: u64| if calls > 0 { total / calls } else { 0 };
+                    let fr_calls = fr.calls;
+                    let fr_avg_us = avg_us(fr.total_us, fr.calls);
+                    let fr_max_us = fr.max_us;
+                    let fr_own = fr.own_posts;
+                    let fr_bkt = fr.bucket_calls.map(|v| v.to_string()).join(":");
+                    let fr_bkt_us = fr.bucket_total_us.map(|v| v.to_string()).join(":");
+                    let draw_calls = rt.calls;
+                    let draw_avg_us = avg_us(rt.total_us, rt.calls);
+                    let draw_max_us = rt.max_us;
+                    let draw_ret = rt.last_ret;
+                    let renderer = rt.renderer;
+                    let scene = rt.scene;
+                    let scene_flag = rt.scene_flag;
+                    let direct_calls = rt.direct_calls;
+                    let direct_fails = rt.direct_fails;
+                    let dpost = crate::embedded::pages::win32_input::take_video_post_stats()
+                        .iter()
+                        .map(|v| v.to_string())
+                        .collect::<Vec<_>>()
+                        .join(":");
                     crate::abi_log(format!(
-                        "[video-sink] uploaded frame #{} (fps={upload_fps:.1} draws={draws} span_ms={span_ms} up_us={up_us} avg_up_us={avg_up_us} max_up_us={max_up_us} rcx={rcx:#x} vp={vp_w}x{vp_h} sc={sc_ptr:#x} f4560={f4560} f5176={f5176:#x} f5336={f5336} f5456={f5456:#x} f3284={f3284} f2024={f2024} forced={forced_full} presented={presented} +{presented_delta} occ={occluded} skip={skip_flag} ok={ok_flag} hash={frame_hash:#018x} changed={hash_changed}) gen={} tex_id={} kind={} bounds={:?}",
+                        "[video-sink] uploaded frame #{} (fps={upload_fps:.1} draws={draws} span_ms={span_ms} up_us={up_us} avg_up_us={avg_up_us} max_up_us={max_up_us} fr_calls={fr_calls} fr_avg_us={fr_avg_us} fr_max_us={fr_max_us} fr_own={fr_own} fr_bkt={fr_bkt} fr_bkt_us={fr_bkt_us} direct={direct_calls}/{direct_fails} dpost={dpost} draw_calls={draw_calls} draw_avg_us={draw_avg_us} draw_max_us={draw_max_us} draw_ret={draw_ret:#x} renderer={renderer:#x} scene={scene:#x} scene_flag={scene_flag} rcx={rcx:#x} vp={vp_w}x{vp_h} sc={sc_ptr:#x} f4560={f4560} f5176={f5176:#x} f5336={f5336} f5456={f5456:#x} f3284={f3284} f2024={f2024} forced={forced_full} presented={presented} +{presented_delta} occ={occluded} skip={skip_flag} ok={ok_flag} hash={frame_hash:#018x} changed={hash_changed}) gen={} tex_id={} kind={} bounds={:?}",
                         st.uploaded_count, tile.gen_id, tile.tex_id, tile.kind, tile.bounds
                     ));
                 }
@@ -630,14 +830,30 @@ pub fn install(base: usize) {
     };
     FREE_TILE_TRAMPOLINE.store(free_tramp as u64, Ordering::Release);
 
-    if let Err(e) = detour::install_observer_detour(base, &draw_spec, renderer_draw_observer) {
-        crate::abi_log(format!("[video-sink] failed to install directx_renderer_draw observer: {e}"));
+    let Ok((_, draw_tramp)) = detour::install_wrapper_detour(
+        base,
+        &draw_spec,
+        renderer_draw_wrapper as *const () as usize,
+    ) else {
+        crate::abi_log("[video-sink] failed to install directx_renderer_draw wrapper".into());
         return;
+    };
+    DRAW_TRAMPOLINE.store(draw_tramp as u64, Ordering::Release);
+
+    let render_addr = base + RVA_GPUI_RENDER_102170;
+    let prologue_ok = unsafe {
+        std::slice::from_raw_parts(
+            render_addr as *const u8,
+            GPUI_RENDER_PROLOGUE_102170.len(),
+        ) == GPUI_RENDER_PROLOGUE_102170
+    };
+    if prologue_ok {
+        RENDER_SCENE_ADDR.store(render_addr as u64, Ordering::Release);
     }
 
     crate::video_backdrop::set_live_texture_sink(true);
     crate::abi_log(format!(
-        "[video-sink] installed live in-memory atlas sink (upload={RVA_ATLAS_UPLOAD_102170:#x} free={RVA_ATLAS_FREE_TILE_102170:#x} draw={RVA_RENDERER_DRAW_102170:#x})"
+        "[video-sink] installed live in-memory atlas sink (upload={RVA_ATLAS_UPLOAD_102170:#x} free={RVA_ATLAS_FREE_TILE_102170:#x} draw={RVA_RENDERER_DRAW_102170:#x} render={RVA_GPUI_RENDER_102170:#x} render_ok={prologue_ok})"
     ));
 }
 

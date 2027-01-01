@@ -22,6 +22,7 @@
 | [deferred-overlay-and-sidebar-2.0.102170.md](deferred-overlay-and-sidebar-2.0.102170.md) | `Deferred` vtable 正確基底 `0x1759_cc68`（更正舊值 `0x1759_cc80`）逆向分析（`request_layout`/`prepaint`/`paint`/`drop` 與 `defer_draw`）、`overlay_host` 包裝與 `Root` `EntityId` 修正、本地自刪 `pending_delete_record` + `sub_14C831880` 觀察、Settings 側欄折疊群組設計 | Phoenix 2.0.102170 stable/win |
 | [sidebar-plugins-extra-pages-and-redraw-2.0.102170.md](sidebar-plugins-extra-pages-and-redraw-2.0.102170.md) | Settings 側欄 `Plugins`（單一合併 `MessageLogger` 選項）與 `Vencord`（`Notification Settings` / `View Notification Log`）原生摺疊重構、動態可用性與自動展開/重開收合、`SIDEBAR_ENTITY`（`donor.captures + 0x38`）高光動畫修復（live log 已驗證） | Phoenix 2.0.102170 stable/win |
 | [themes-backdrop-and-isolation-2.0.102170.md](themes-backdrop-and-isolation-2.0.102170.md) | 原生主題引擎（`set_base_theme` `0x0b6d_8f60`、`set_nitro_theme` `0x0b6d_8bb0`、`build_custom_theme` `0x0d3b_d606`、Nitro 清除 `+0xa0 = 2`）、FrostedGlass / `dazecoop/liquid-glass` 與原生 `backdrop_blur`（`0x01cd_f8b1`）、零磁碟 `DirectXAtlas` 影片紋理 sink、`Present`/`Present1` 閘門追查、GPU 硬體解碼與 `0x82B7` 自動刷新、`.pvtheme` STORE ZIP、`.pv-isolated` 單實例分離、Plugins 獨立捲動與安全性加固 | Phoenix 2.0.102170 stable/win |
+| [zero-copy-d3d11-video-research.md](zero-copy-d3d11-video-research.md) | 零拷貝 D3D11VA 硬體解碼 + `ID3D11VideoProcessorBlt` + `DirectXAtlas` 影片背景管線：Phase 1–4（`staging_tex[2]`、微秒節拍、2x2 降採樣模糊＋融合 LUT）與 Phase 5（快取 GPUI scene 直接重播 `sub_1519F1660`、`0x82B7` wake 風暴修復、4K 30fps CPU 1.40% 實測） | Phoenix 2.0.102170 stable/win |
 
 
 ## 相關本機資源（不進 repo）
