@@ -215,6 +215,117 @@ pub fn scan_text_unique(
     Ok(addr)
 }
 
+/// Centralized IDA-style `.text` fallback signatures for cross-version hook
+/// relocation. Keeping all patterns here makes post-update auditing and
+/// maintenance straightforward.
+pub mod sigs {
+    // Core observer & theme hooks
+    pub const HTTP_SEND: &str =
+        "55 41 57 41 56 41 55 41 54 56 57 53 b8 e8 1e 00 00 e8 ? ? ? ? 48 29 c4";
+    pub const HTTP_POLL: &str =
+        "55 41 57 41 56 41 55 41 54 56 57 53 b8 58 1f 00 00 e8 ? ? ? ? 48 29 c4";
+    pub const GATEWAY_SEND_TEXT: &str =
+        "55 56 57 48 83 ec 60 48 8d 6c 24 60 48 c7 45 f8 fe ff ff ff 48 89 d7 48 89 ce 49 8b";
+    pub const GATEWAY_INFLATE: &str =
+        "55 56 57 53 48 81 ec c8 00 00 00 48 8d ac 24 80 00 00 00 48 c7 45 40 fe ff ff ff 48 89 ce 0f 10 02 0f 29 45 f0 48 c7 02";
+    pub const GATEWAY_FRAME: &str =
+        "55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 98 03 00 00 48 8d ac 24 80 00 00 00 66 0f 7f b5 00";
+    pub const MANA_SET_GLOBAL: &str =
+        "55 56 57 48 81 ec a0 00 00 00 48 8d ac 24 80 00 00 00 48 c7 45 18 fe ff ff ff 48 89 55 f8 48 89 ce 0f 10 05 ? ? ? ?";
+    pub const MANA_THEME_SYNC: &str =
+        "55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 68 01 00 00 48 8d ac 24 80 00 00 00 48 c7 85 e0 00 00 00 fe ff ff ff 48 89 ce e8 ? ? ? ? 0f b6";
+    pub const OVERLAY_RENDER: &str =
+        "56 48 83 ec 30 48 89 ce 48 8b 44 24 60 48 89 44 24 28 4c 89";
+    pub const RUST_ALLOC_HOOK: &str =
+        "56 57 48 83 ec 28 48 89 d7 48 89 ce 48 8b 15 ed";
+
+    // Message delete & MessageLogger UI hooks
+    pub const PENDING_DELETE_RECORD: &str =
+        "55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 28 0a 00 00 48 8d ac 24 80 00 00 00 48 c7 85 a0 09 00 00 fe ff ff ff 4c 89 8d 60 09 00 00 4c 89 c7";
+    pub const LOCAL_DELETE_APPLY: &str =
+        "56 57 53 48 81 ec f0 00 00 00 4c 89 c7 48 89 d3 48 89 ce 48 89 54 24 30 4c 89 44 24 38 c6 44 24";
+    pub const MESSAGE_ROW_RENDER: &str =
+        "55 41 57 41 56 41 55 41 54 56 57 53 b8 a8 48 00";
+    pub const BODY_COLORS_BUILD: &str =
+        "55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 78 0b 00 00 48 8d ac 24 80 00 00 00 44 0f 29 8d e0 0a 00 00 44 0f 29 85 d0 0a 00 00 0f 29 bd c0 0a 00 00 0f 29 b5 b0 0a 00 00 48 c7 85 a8 0a 00 00 fe ff ff ff 45 89 cc 48";
+    pub const COZY_APPEND_BODY: &str =
+        "55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec e8 00 00 00 48 8d ac 24 80 00 00 00 48 c7 45 60 fe";
+    pub const MESSAGE_CONTENT: &str =
+        "55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 28 06 00 00 48 8d ac 24 80 00 00 00 44 0f 29 95 90 05 00 00 44 0f 29 8d 80 05 00 00 44 0f 29 85 70 05 00 00 0f 29 bd 60 05 00 00 0f 29 b5 50 05 00 00 48 c7 85 48 05 00 00 fe ff ff ff 0f 28 f2";
+    pub const MESSAGE_INNER_LAYOUT: &str =
+        "55 41 56 56 57 53 48 81 ec 90 00 00 00 48 8d ac 24 80 00 00 00 0f 29 7d 00 0f 29 75 f0 48 c7 45 e8 fe ff ff ff 48 89 ce";
+    pub const HOVER_BAR_2: &str =
+        "55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec b8 01 00 00 48 8d ac 24 80 00 00 00 0f 29 b5 20 01 00 00 48 c7 85 18 01 00 00 fe ff ff ff 48 89 ce 48 8b 02";
+    pub const HOVER_BAR_CONTAINER: &str =
+        "55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 08 01 00 00 48 8d ac 24 80 00 00 00 48 c7 85 80 00 00 00 fe ff ff ff 44 89 c3 49 89 d6";
+    pub const ARC_DIV_NEW: &str =
+        "55 56 48 81 ec 38 01 00 00 48 8d ac 24 80 00 00 00 48 c7 85 b0 00 00 00 fe ff ff ff e8 ? ? ? ? 48 85 c0 74 0a";
+    pub const ARC_DIV_PUSH_TEXT: &str =
+        "55 48 81 ec a0 00 00 00 48 8d ac 24 80 00 00 00 48 c7 45 18 fe ff ff ff 48 8b 42 10 48 89 45 00 0f 10 02 0f 11 45 f0 48 8d 45 08 48 89 08 48 8d 55 c8 48 89 42 f8 c7 02 01 00 00 00 0f 10 45 ec 0f 11 42 04 48 8b 4d f8 48 89 4a 10 48 8b 4d 00 48 89 4a 18 c6 45 17 01 48 89 c1 e8 b0 97 01 01";
+    pub const ARC_DIV_PUSH_DIV: &str =
+        "55 56 48 81 ec 88 00 00 00 48 8d ac 24 80 00 00 00 48 c7 45 00 fe ff ff ff 48 89 d6 48 8d 45 f0 48 89 08 48 8d 4d d0 48 89 41 f8 c7 01 00 00 00 00 48 89 51 08 c6 45 ff 01 48 89 c1 e8 f2 96 01";
+    pub const ARC_DIV_STYLE_MUT: &str =
+        "56 48 83 ec 20 e8 c4 af eb 00 48 89 c6 48 8b 40 68 48 85 c0 74 0d 48 83 78 08 01 75 06 48 83 38";
+
+    // Chrome, settings & context menu hooks
+    pub const LAYER_HOST_RENDER: &str =
+        "55 56 57 53 48 81 ec 28 03 00 00 48 8d ac 24 80 00 00 00 48 c7 85 a0 02 00 00 fe ff ff ff 48 8b 01 48 83 38 00 48 c7 00 00 00 00 00 0f 84 ? ? ? ? 4c 89 cf 48 89 ce 49 8b 40 18 48 8d 5d a0 48 89 d9";
+    pub const WINDOW_CHROME_RENDER: &str =
+        "55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec a8 04 00 00 48 8d ac 24 80 00 00 00 48 c7 85 20 04 00 00 fe ff ff ff 4c 89 ce 4c 89 c3 49 89 d5 48 89 cf 48 81 c2 d8 02 00 00 4c 8d bd f0 01 00 00";
+    pub const WINDOW_ROOT_RENDER: &str =
+        "55 41 57 41 56 56 57 53 48 81 ec 38 02 00 00 48 8d ac 24 80 00 00 00 48 c7 85 b0 01 00 00 fe ff ff ff 4d 89 ce 4c 89 c3 48 89 d7 48 89 ce";
+    pub const OPEN_CONTEXT_MENU: &str =
+        "55 56 48 83 ec 68 48 8d 6c 24 60 48 c7 45 00 fe ff ff ff 48 89 ce 48 8d 45 f0 4c 89 00 4c 89 48 08 48 8b 0a 4c 69 42 10 20 02 00 00 4c 8b 4a 08 4d 01 c8 48 8d 55 c8 4c 89 0a 4c 89 4a 08 48 89 4a 10 4c 89 42 18 48 89 42 20 48 89 f1 e8 ? ?";
+    pub const SETTINGS_SECTION: &str =
+        "55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 98 02 00 00 48 8d ac 24 80 00 00 00 48 c7 85 10 02 00 00 fe ff ff ff 4d 89 cd 4c 89 85 00 02 00 00";
+    pub const SETTINGS_TITLE: &str =
+        "56 48 83 ec 50 48 89 ce 0f b6 c2 48 8d 0d ? ? ? ?";
+    pub const DEVELOPER_RENDER: &str =
+        "55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 28 02 00 00 48 8d ac 24 80 00 00 00 66 44 0f 7f 85 90 01 00 00 66 0f 7f bd 80 01 00 00 66 0f 7f b5 70 01 00 00 48 c7 85 68 01 00 00 fe ff ff ff 4c 89 cf 4c 89 c3 49 89 d6 48 89 8d b8 00 00 00 4c 8b 25 ? ? ? ? 49 8b 04 24 48 83 f8 01 0f 87";
+    pub const LIST_CALL: &str =
+        "e8 ? ? ? ? 90 48 8b 85 20 1b 00 00 4c 8b bd 28 1b 00 00 48 89 85 38 1d 00 00";
+
+    // AccessKit UI hooks
+    pub const ACCESSKIT_UPDATE: &str =
+        "55 56 57 53 48 81 ec 28 01 00 00 48 8d ac 24 80 00 00 00 48 c7 85 a0 00 00 00 fe ff ff ff 48 8b 09 48 8b 81 80 19 00 00";
+    pub const ACCESSKIT_ADAPTER_NEW: &str =
+        "55 41 56 56 57 53 48 81 ec a0 05 00 00 48 8d ac 24 80 00 00 00 48 c7 85 18 05 00 00 fe ff ff ff 4c 89 cf 4c 89 c3 48 89";
+    pub const GPUI_HANDLE_A11Y_ACTION: &str =
+        "55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 18 01 00 00 48 8d ac 24 80 00 00 00 48 c7 85 90 00 00 00 fe ff ff ff 4c 89 c3 48 89 95 80 00 00 00";
+
+    // Video atlas sink hooks
+    pub const ATLAS_UPLOAD: &str =
+        "41 57 41 56 56 57 53 48 81 ec b0 00 00 00 4c 89 ce 48 89 cf 48 89 c8 45";
+    pub const ATLAS_FREE_TILE: &str =
+        "55 56 57 53 48 81 ec 38 01 00 00 48 8d ac 24 80 00 00 00 48 c7 85 b0 00 00 00 fe ff ff ff 8b 02 44 8b 42 04 4d 85 c0 74";
+    pub const DIRECTX_RENDERER_DRAW: &str =
+        "55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 58 03 00 00 48 8d ac 24 80 00 00 00 66 44 0f 7f 8d";
+    pub const GPUI_RENDER_SCENE: &str =
+        "55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 78 03 00 00 48 8d ac 24 80 00 00 00 48 c7 85 f0 02 00 00 fe ff ff ff 80 b9 16 16 00 00 00 74 07 31 c0";
+    pub const MUTEX_UNLOCK_SLOW: &str =
+        "41 57 41 56 41 54 56 57 55 53 48 83 ec 30 89 d5 48 89 cb 49 be 15 7c 4a 7f b9 79 37 9e 4c 0f af f1 4c 8b 3d ? ? ? ?";
+
+    // Plugin UI hooks (2.0.102170)
+    pub const MEMBER_ROW_CROWN_A: &str =
+        "55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 18 09 00 00 48 8d ac 24 80 00 00 00 0f 29 b5 80 08 00 00 48 c7 85 78 08 00 00 fe ff ff ff 4c 89 8d";
+    pub const MEMBER_ROW_CROWN_B: &str =
+        "55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 08 09 00 00 48 8d ac 24 80 00 00 00 0f 29 b5 70 08 00 00 48 c7 85 68 08 00 00 fe ff ff ff 4c 89 8d";
+    pub const EMOJI_FILTER: &str =
+        "55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec e8 00 00 00 48 8d ac 24 80 00 00 00 66 44 0f 7f 45 50 66 0f 7f 7d 40 66 0f 7f 75 30 48 c7 45 28 fe ff ff ff 4c 89 4d 00 4c";
+    pub const ATTACHMENT_TILE: &str =
+        "55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec b8 02 00 00 48 8d ac 24 80 00 00 00 44 0f 29 85 20 02 00 00 0f 29 bd 10 02 00 00 0f 29 b5 00 02 00 00 48 c7 85 f8 01 00 00 fe ff ff ff 4c 89 8d e0";
+    pub const ROW_EMBEDS_RENDER: &str =
+        "55 41 57 41 56 41 55 41 54 56 57 53 b8 38 20 00 00 e8 ? ? ? ? 48 29";
+    pub const ROW_ATTACHMENTS_A: &str =
+        "55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 18 01 00 00 48 8d ac 24 80 00 00 00 0f 29 b5 80 00 00 00 48 c7 45 78 fe ff ff ff 4c 89 cb 4c 89 c0";
+    pub const ROW_ATTACHMENTS_B: &str =
+        "56 57 48 81 ec d8 00 00 00 4c 89 c0 49 89 d0 48 89 ca 48 8b b1 e8 01 00";
+    pub const COMPOSER_SEND_SLOT: &str =
+        "55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 58 0c 00 00 48 8d ac 24 80 00 00 00 48 c7 85 d0 0b 00 00 fe ff ff ff 48 89 ce 45 8a 60 30 45 8b 68";
+    pub const USER_PANEL_COG: &str =
+        "55 41 57 41 56 56 57 53 48 81 ec e8 02 00 00 48 8d ac 24 80 00 00 00 0f 29 b5 50 02 00 00 48 c7 85 48 02 00 00 fe ff ff ff 45 89 ce 4c 89 c3";
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

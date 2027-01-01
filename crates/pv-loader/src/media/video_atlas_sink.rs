@@ -46,13 +46,9 @@ const GPUI_RENDER_PROLOGUE_102170: [u8; 19] = [
     0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x78,
     0x03, 0x00, 0x00,
 ];
-const GPUI_RENDER_SIG_102170: &str =
-    "55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 78 03 00 00 48 8d ac 24 80 00 00 00 48 c7 85 f0 02 00 00 fe ff ff ff 80 b9 16 16 00 00 00 74 07 31 c0";
 const MUTEX_UNLOCK_PROLOGUE_102170: [u8; 14] = [
     0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x30,
 ];
-const MUTEX_UNLOCK_SIG_102170: &str =
-    "41 57 41 56 41 54 56 57 55 53 48 83 ec 30 89 d5 48 89 cb 49 be 15 7c 4a 7f b9 79 37 9e 4c 0f af f1 4c 8b 3d ? ? ? ?";
 
 type AtlasUploadFn = unsafe extern "C" fn(usize, u32, u32, *const [i32; 4], *const u8, usize) -> usize;
 type AtlasFreeTileFn = unsafe extern "C" fn(usize, *const [u32; 2]) -> usize;
@@ -858,19 +854,19 @@ pub fn install(base: usize) {
         name: "atlas_upload",
         rva: RVA_ATLAS_UPLOAD_102170,
         expected_prologue: &UPLOAD_PROLOGUE_102170,
-        fallback_sig: Some("41 57 41 56 56 57 53 48 81 ec b0 00 00 00 4c 89 ce 48 89 cf 48 89 c8 45"),
+        fallback_sig: Some(crate::sigscan::sigs::ATLAS_UPLOAD),
     };
     let free_spec = HookTarget {
         name: "atlas_free_tile",
         rva: RVA_ATLAS_FREE_TILE_102170,
         expected_prologue: &FREE_TILE_PROLOGUE_102170,
-        fallback_sig: Some("55 56 57 53 48 81 ec 38 01 00 00 48 8d ac 24 80 00 00 00 48 c7 85 b0 00 00 00 fe ff ff ff 8b 02 44 8b 42 04 4d 85 c0 74"),
+        fallback_sig: Some(crate::sigscan::sigs::ATLAS_FREE_TILE),
     };
     let draw_spec = HookTarget {
         name: "directx_renderer_draw",
         rva: RVA_RENDERER_DRAW_102170,
         expected_prologue: &DRAW_PROLOGUE_102170,
-        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 58 03 00 00 48 8d ac 24 80 00 00 00 66 44 0f 7f 8d"),
+        fallback_sig: Some(crate::sigscan::sigs::DIRECTX_RENDERER_DRAW),
     };
 
     let upload_resolved = match detour::install_wrapper_detour(
@@ -895,7 +891,7 @@ pub fn install(base: usize) {
         base,
         RVA_MUTEX_UNLOCK_SLOW_102170,
         &MUTEX_UNLOCK_PROLOGUE_102170,
-        Some(MUTEX_UNLOCK_SIG_102170),
+        Some(crate::sigscan::sigs::MUTEX_UNLOCK_SLOW),
     ) {
         Ok(addr) => {
             UNLOCK_SLOW_ADDR.store(addr as u64, Ordering::Release);
@@ -935,7 +931,7 @@ pub fn install(base: usize) {
         base,
         RVA_GPUI_RENDER_102170,
         &GPUI_RENDER_PROLOGUE_102170,
-        Some(GPUI_RENDER_SIG_102170),
+        Some(crate::sigscan::sigs::GPUI_RENDER_SCENE),
     ) {
         Ok(addr) => {
             let rva = addr.saturating_sub(base);

@@ -495,8 +495,6 @@ const WROOT_RVA_102170: usize = 0x0661_bf7f;
 const WROOT_EXPECTED_PROLOGUE: [u8; 15] = [
     0x55, 0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x38, 0x02, 0x00, 0x00,
 ];
-const WROOT_SIG_102170: &str =
-    "55 41 57 41 56 56 57 53 48 81 ec 38 02 00 00 48 8d ac 24 80 00 00 00 48 c7 85 b0 01 00 00 fe ff ff ff 4d 89 ce 4c 89 c3 48 89 d7 48 89 ce";
 static WROOT_TRAMPOLINE: AtomicU64 = AtomicU64::new(0);
 static WROOT_INSTALLED: AtomicBool = AtomicBool::new(false);
 static WROOT_HITS: AtomicU64 = AtomicU64::new(0);
@@ -636,7 +634,7 @@ fn install_window_root_probe(base: usize) {
         base,
         WROOT_RVA_102170,
         &WROOT_EXPECTED_PROLOGUE,
-        Some(WROOT_SIG_102170),
+        Some(crate::sigscan::sigs::WINDOW_ROOT_RENDER),
     ) {
         Ok(addr) => {
             crate::hook_registry::record_ok(

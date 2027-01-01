@@ -5,6 +5,7 @@
 //! fail-closed before patching.
 
 use crate::embedded::memory::read_bytes;
+use crate::sigscan::sigs;
 use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -542,13 +543,13 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
         name: "http_send",
         rva: 0x102f_f1e0,
         expected_prologue: PROLOGUE_PUSH_ALL,
-        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 b8 e8 1e 00 00 e8 ? ? ? ? 48 29 c4"),
+        fallback_sig: Some(sigs::HTTP_SEND),
     },
     http_poll: HookSpec {
         name: "http_poll",
         rva: 0x102e_a720,
         expected_prologue: PROLOGUE_PUSH_ALL,
-        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 b8 58 1f 00 00 e8 ? ? ? ? 48 29 c4"),
+        fallback_sig: Some(sigs::HTTP_POLL),
     },
     gateway_send_text: HookSpec {
         name: "gateway_send_text",
@@ -556,43 +557,43 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
         expected_prologue: &[
             0x55, 0x56, 0x57, 0x48, 0x83, 0xec, 0x60, 0x48, 0x8d, 0x6c, 0x24, 0x60,
         ],
-        fallback_sig: Some("55 56 57 48 83 ec 60 48 8d 6c 24 60 48 c7 45 f8 fe ff ff ff 48 89 d7 48 89 ce 49 8b"),
+        fallback_sig: Some(sigs::GATEWAY_SEND_TEXT),
     },
     gateway_inflate: HookSpec {
         name: "gateway_inflate",
         rva: 0x0f19_9d50,
         expected_prologue: PROLOGUE_GW_INFLATE,
-        fallback_sig: Some("55 56 57 53 48 81 ec c8 00 00 00 48 8d ac 24 80 00 00 00 48 c7 45 40 fe ff ff ff 48 89 ce 0f 10 02 0f 29 45 f0 48 c7 02"),
+        fallback_sig: Some(sigs::GATEWAY_INFLATE),
     },
     gateway_frame: HookSpec {
         name: "gateway_frame",
         rva: 0x0f1c_2e40,
         expected_prologue: PROLOGUE_PUSH_ALL,
-        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 98 03 00 00 48 8d ac 24 80 00 00 00 66 0f 7f b5 00"),
+        fallback_sig: Some(sigs::GATEWAY_FRAME),
     },
     mana_set_global: HookSpec {
         name: "mana_set_global",
         rva: 0x0b11_6fd0,
         expected_prologue: PROLOGUE_MANA_SET_GLOBAL,
-        fallback_sig: Some("55 56 57 48 81 ec a0 00 00 00 48 8d ac 24 80 00 00 00 48 c7 45 18 fe ff ff ff 48 89 55 f8 48 89 ce 0f 10 05 ? ? ? ?"),
+        fallback_sig: Some(sigs::MANA_SET_GLOBAL),
     },
     mana_theme_sync: HookSpec {
         name: "mana_theme_sync",
         rva: 0x0b72_d7c0,
         expected_prologue: PROLOGUE_PUSH_ALL,
-        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 68 01 00 00 48 8d ac 24 80 00 00 00 48 c7 85 e0 00 00 00 fe ff ff ff 48 89 ce e8 ? ? ? ? 0f b6"),
+        fallback_sig: Some(sigs::MANA_THEME_SYNC),
     },
     overlay_render: HookSpec {
         name: "overlay_render",
         rva: 0x089e_7b76,
         expected_prologue: PROLOGUE_OVERLAY_RENDER,
-        fallback_sig: Some("56 48 83 ec 30 48 89 ce 48 8b 44 24 60 48 89 44 24 28 4c 89"),
+        fallback_sig: Some(sigs::OVERLAY_RENDER),
     },
     rust_alloc_hook: HookSpec {
         name: "rust_alloc",
         rva: 0x0699_01c0,
         expected_prologue: PROLOGUE_RUST_ALLOC,
-        fallback_sig: Some("56 57 48 83 ec 28 48 89 d7 48 89 ce 48 8b 15 ed"),
+        fallback_sig: Some(sigs::RUST_ALLOC_HOOK),
     },
     rva_bytes_static_vtable: 0x19a6_8878,
     rva_mana_theme_get_mut: 0x0d3b_deff,
@@ -663,7 +664,7 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
 
     rva_pending_delete_record: 0x0c82_ff00,
     pending_delete_prologue: PROLOGUE_PUSH_ALL,
-    pending_delete_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 28 0a 00 00 48 8d ac 24 80 00 00 00 48 c7 85 a0 09 00 00 fe ff ff ff 4c 89 8d 60 09 00 00 4c 89 c7"),
+    pending_delete_sig: Some(sigs::PENDING_DELETE_RECORD),
     rva_pending_delete_drop_action: 0x0c2d_5670,
 
     rva_local_delete_apply: 0x0c82_fb40,
@@ -671,16 +672,16 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
         0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xf0, 0x00, 0x00, 0x00, 0x4c, 0x89, 0xc7, 0x48, 0x89,
         0xd3, 0x48, 0x89, 0xce,
     ],
-    local_delete_apply_sig: Some("56 57 53 48 81 ec f0 00 00 00 4c 89 c7 48 89 d3 48 89 ce 48 89 54 24 30 4c 89 44 24 38 c6 44 24"),
+    local_delete_apply_sig: Some(sigs::LOCAL_DELETE_APPLY),
 
     rva_message_row_render: 0x0df3_1426,
     message_row_render_prologue: PROLOGUE_PUSH_ALL,
-    message_row_render_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 b8 a8 48 00"),
+    message_row_render_sig: Some(sigs::MESSAGE_ROW_RENDER),
     message_row_rc_offset: 0x7e0,
     message_row_msg_id_offset: 0x1f8,
     rva_body_colors_build: 0x07f7_c7cd,
     body_colors_build_prologue: PROLOGUE_PUSH_ALL,
-    body_colors_build_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 78 0b 00 00 48 8d ac 24 80 00 00 00 44 0f 29 8d e0 0a 00 00 44 0f 29 85 d0 0a 00 00 0f 29 bd c0 0a 00 00 0f 29 b5 b0 0a 00 00 48 c7 85 a8 0a 00 00 fe ff ff ff 45 89 cc 48"),
+    body_colors_build_sig: Some(sigs::BODY_COLORS_BUILD),
     body_colors_msg_id_offset: 0x1f8,
     body_colors_row_colors_offset: 0x170,
     rva_cozy_append_body: 0x07eb_e770,
@@ -689,34 +690,34 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
         0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec,
         0xe8, 0x00, 0x00, 0x00,
     ],
-    cozy_append_body_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec e8 00 00 00 48 8d ac 24 80 00 00 00 48 c7 45 60 fe"),
+    cozy_append_body_sig: Some(sigs::COZY_APPEND_BODY),
     cozy_append_body_msg_id_offset: 0x1f8,
     rva_message_content: 0x07dc_e4ed,
     message_content_prologue: PROLOGUE_PUSH_ALL,
-    message_content_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 28 06 00 00 48 8d ac 24 80 00 00 00 44 0f 29 95 90 05 00 00 44 0f 29 8d 80 05 00 00 44 0f 29 85 70 05 00 00 0f 29 bd 60 05 00 00 0f 29 b5 50 05 00 00 48 c7 85 48 05 00 00 fe ff ff ff 0f 28 f2"),
+    message_content_sig: Some(sigs::MESSAGE_CONTENT),
     message_content_msg_id_offset: 0x568,
     ctx_text_color_offsets: &[0xd1c, 0xd38, 0xd54],
     rva_message_inner_layout: 0x07e6_2255,
     message_inner_layout_prologue: &[
         0x55, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x90, 0x00, 0x00, 0x00,
     ],
-    message_inner_layout_sig: Some("55 41 56 56 57 53 48 81 ec 90 00 00 00 48 8d ac 24 80 00 00 00 0f 29 7d 00 0f 29 75 f0 48 c7 45 e8 fe ff ff ff 48 89 ce"),
+    message_inner_layout_sig: Some(sigs::MESSAGE_INNER_LAYOUT),
     rva_hover_bar_2: 0x07e6_51b1,
     hover_bar_2_prologue: PROLOGUE_PUSH_ALL,
-    hover_bar_2_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec b8 01 00 00 48 8d ac 24 80 00 00 00 0f 29 b5 20 01 00 00 48 c7 85 18 01 00 00 fe ff ff ff 48 89 ce 48 8b 02"),
+    hover_bar_2_sig: Some(sigs::HOVER_BAR_2),
     rva_hover_bar_container: 0x07dd_6d1f,
     hover_bar_container_prologue: PROLOGUE_PUSH_ALL,
-    hover_bar_container_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 08 01 00 00 48 8d ac 24 80 00 00 00 48 c7 85 80 00 00 00 fe ff ff ff 44 89 c3 49 89 d6"),
+    hover_bar_container_sig: Some(sigs::HOVER_BAR_CONTAINER),
     rva_div_mut: 0x0b01_ece0,
     rva_vec_push_any: 0x0ae2_e1a0,
     rva_arc_div_new: 0x0af9_7d60,
-    arc_div_new_sig: Some("55 56 48 81 ec 38 01 00 00 48 8d ac 24 80 00 00 00 48 c7 85 b0 00 00 00 fe ff ff ff e8 ? ? ? ? 48 85 c0 74 0a"),
+    arc_div_new_sig: Some(sigs::ARC_DIV_NEW),
     rva_arc_div_push_text: 0x0a00_54d0,
-    arc_div_push_text_sig: Some("55 48 81 ec a0 00 00 00 48 8d ac 24 80 00 00 00 48 c7 45 18 fe ff ff ff 48 8b 42 10 48 89 45 00 0f 10 02 0f 11 45 f0 48 8d 45 08 48 89 08 48 8d 55 c8 48 89 42 f8 c7 02 01 00 00 00 0f 10 45 ec 0f 11 42 04 48 8b 4d f8 48 89 4a 10 48 8b 4d 00 48 89 4a 18 c6 45 17 01 48 89 c1 e8 b0 97 01 01"),
+    arc_div_push_text_sig: Some(sigs::ARC_DIV_PUSH_TEXT),
     rva_arc_div_push_div: 0x0a00_55ad,
-    arc_div_push_div_sig: Some("55 56 48 81 ec 88 00 00 00 48 8d ac 24 80 00 00 00 48 c7 45 00 fe ff ff ff 48 89 d6 48 8d 45 f0 48 89 08 48 8d 4d d0 48 89 41 f8 c7 01 00 00 00 00 48 89 51 08 c6 45 ff 01 48 89 c1 e8 f2 96 01"),
+    arc_div_push_div_sig: Some(sigs::ARC_DIV_PUSH_DIV),
     rva_arc_div_style_mut: 0x0a16_3d12,
-    arc_div_style_mut_sig: Some("56 48 83 ec 20 e8 c4 af eb 00 48 89 c6 48 8b 40 68 48 85 c0 74 0d 48 83 78 08 01 75 06 48 83 38"),
+    arc_div_style_mut_sig: Some(sigs::ARC_DIV_STYLE_MUT),
 
     rva_accesskit_update: 0x0f0a_01a0,
     accesskit_update_prologue: &[
@@ -739,9 +740,9 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
     rva_action_vt_submit_on_enter: 0x144c_dc90,
 
     rva_layer_host_render: 0x0894_7000,
-    layer_host_render_sig: Some("55 56 57 53 48 81 ec 28 03 00 00 48 8d ac 24 80 00 00 00 48 c7 85 a0 02 00 00 fe ff ff ff 48 8b 01 48 83 38 00 48 c7 00 00 00 00 00 0f 84 ? ? ? ? 4c 89 cf 48 89 ce 49 8b 40 18 48 8d 5d a0 48 89 d9"),
+    layer_host_render_sig: Some(sigs::LAYER_HOST_RENDER),
     rva_window_chrome_render: 0x08da_49ed,
-    window_chrome_render_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec a8 04 00 00 48 8d ac 24 80 00 00 00 48 c7 85 20 04 00 00 fe ff ff ff 4c 89 ce 4c 89 c3 49 89 d5 48 89 cf 48 81 c2 d8 02 00 00 4c 8d bd f0 01 00 00"),
+    window_chrome_render_sig: Some(sigs::WINDOW_CHROME_RENDER),
     rva_deferred_vt: 0x1759_7c58,
 
     member_row_crown_a: HookSpec {
@@ -801,11 +802,11 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
         fallback_sig: None,
     },
 
-    open_context_menu_sig: Some("55 56 48 83 ec 68 48 8d 6c 24 60 48 c7 45 00 fe ff ff ff 48 89 ce 48 8d 45 f0 4c 89 00 4c 89 48 08 48 8b 0a 4c 69 42 10 20 02 00 00 4c 8b 4a 08 4d 01 c8 48 8d 55 c8 4c 89 0a 4c 89 4a 08 48 89 4a 10 4c 89 42 18 48 89 42 20 48 89 f1 e8 ? ?"),
-    settings_section_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 98 02 00 00 48 8d ac 24 80 00 00 00 48 c7 85 10 02 00 00 fe ff ff ff 4d 89 cd 4c 89 85 00 02 00 00"),
-    settings_title_sig: Some("56 48 83 ec 50 48 89 ce 0f b6 c2 48 8d 0d ? ? ? ?"),
-    developer_render_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 28 02 00 00 48 8d ac 24 80 00 00 00 66 44 0f 7f 85 90 01 00 00 66 0f 7f bd 80 01 00 00 66 0f 7f b5 70 01 00 00 48 c7 85 68 01 00 00 fe ff ff ff 4c 89 cf 4c 89 c3 49 89 d6 48 89 8d b8 00 00 00 4c 8b 25 ? ? ? ? 49 8b 04 24 48 83 f8 01 0f 87"),
-    list_call_sig: Some("e8 ? ? ? ? 90 48 8b 85 20 1b 00 00 4c 8b bd 28 1b 00 00 48 89 85 38 1d 00 00"),
+    open_context_menu_sig: Some(sigs::OPEN_CONTEXT_MENU),
+    settings_section_sig: Some(sigs::SETTINGS_SECTION),
+    settings_title_sig: Some(sigs::SETTINGS_TITLE),
+    developer_render_sig: Some(sigs::DEVELOPER_RENDER),
+    list_call_sig: Some(sigs::LIST_CALL),
 };
 
 pub static PROFILE_102170: BuildProfile = BuildProfile {
@@ -919,7 +920,7 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
             0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81,
             0xec, 0x18, 0x09, 0x00, 0x00,
         ],
-        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 18 09 00 00 48 8d ac 24 80 00 00 00 0f 29 b5 80 08 00 00 48 c7 85 78 08 00 00 fe ff ff ff 4c 89 8d"),
+        fallback_sig: Some(sigs::MEMBER_ROW_CROWN_A),
     },
     member_row_crown_b: HookSpec {
         name: "member_row_crown_b",
@@ -928,7 +929,7 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
             0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81,
             0xec, 0x08, 0x09, 0x00, 0x00,
         ],
-        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 08 09 00 00 48 8d ac 24 80 00 00 00 0f 29 b5 70 08 00 00 48 c7 85 68 08 00 00 fe ff ff ff 4c 89 8d"),
+        fallback_sig: Some(sigs::MEMBER_ROW_CROWN_B),
     },
     // Verified 19-byte instruction-aligned prologue for `sub_14E89B36D` (custom emoji filter):
     // `push rbp..rbx` (12B) + `sub rsp, 0xe8` (7B). (Previously truncated mid-`lea rbp, [rsp+0x80]` at 24B.)
@@ -939,7 +940,7 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
             0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81,
             0xec, 0xe8, 0x00, 0x00, 0x00,
         ],
-        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec e8 00 00 00 48 8d ac 24 80 00 00 00 66 44 0f 7f 45 50 66 0f 7f 7d 40 66 0f 7f 75 30 48 c7 45 28 fe ff ff ff 4c 89 4d 00 4c"),
+        fallback_sig: Some(sigs::EMOJI_FILTER),
     },
     // Verified 19-byte instruction-aligned prologue for `sub_147EC3830` (`row_attachments\tiles.rs`):
     // `push rbp..rbx` (12B) + `sub rsp, 0x2b8` (7B).
@@ -950,7 +951,7 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
             0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81,
             0xec, 0xb8, 0x02, 0x00, 0x00,
         ],
-        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec b8 02 00 00 48 8d ac 24 80 00 00 00 44 0f 29 85 20 02 00 00 0f 29 bd 10 02 00 00 0f 29 b5 00 02 00 00 48 c7 85 f8 01 00 00 fe ff ff ff 4c 89 8d e0"),
+        fallback_sig: Some(sigs::ATTACHMENT_TILE),
     },
     // Verified 17-byte instruction-aligned prologue for `sub_147F17CC9` (`row_embeds_hooks.rs`):
     // `push rbp..rbx` (12B) + `mov eax, 0x2038` (5B).
@@ -961,7 +962,7 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
             0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0xb8, 0x38,
             0x20, 0x00, 0x00,
         ],
-        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 b8 38 20 00 00 e8 ? ? ? ? 48 29"),
+        fallback_sig: Some(sigs::ROW_EMBEDS_RENDER),
     },
     // Verified 19-byte instruction-aligned prologue for `sub_14656FA20` (`row_attachments\hooks.rs`, 8 args):
     // `push rbp..rbx` (12B) + `sub rsp, 0x118` (7B).
@@ -972,7 +973,7 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
             0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81,
             0xec, 0x18, 0x01, 0x00, 0x00,
         ],
-        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 18 01 00 00 48 8d ac 24 80 00 00 00 0f 29 b5 80 00 00 00 48 c7 45 78 fe ff ff ff 4c 89 cb 4c 89 c0"),
+        fallback_sig: Some(sigs::ROW_ATTACHMENTS_A),
     },
     // Verified 17-byte instruction-aligned prologue for `sub_14656F9D0` (`row_attachments\hooks.rs`, 4 args):
     // `push rsi; push rdi; sub rsp, 0xd8; mov rax, r8; mov r8, rdx` (15B) + `mov rdx, rcx` (3B) -> 15B?
@@ -984,7 +985,7 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
             0x56, 0x57, 0x48, 0x81, 0xec, 0xd8, 0x00, 0x00, 0x00, 0x4c, 0x89, 0xc0, 0x49, 0x89,
             0xd0,
         ],
-        fallback_sig: Some("56 57 48 81 ec d8 00 00 00 4c 89 c0 49 89 d0 48 89 ca 48 8b b1 e8 01 00"),
+        fallback_sig: Some(sigs::ROW_ATTACHMENTS_B),
     },
     // `sub_14A636360` (thunk -> `0x0ce9_fbd0`) builds an empty `AnyElement` / `gpui::Empty`.
     rva_empty_element: 0x0a63_6360,
@@ -1000,7 +1001,7 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
             0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81,
             0xec, 0x58, 0x0c, 0x00, 0x00,
         ],
-        fallback_sig: Some("55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 58 0c 00 00 48 8d ac 24 80 00 00 00 48 c7 85 d0 0b 00 00 fe ff ff ff 48 89 ce 45 8a 60 30 45 8b 68"),
+        fallback_sig: Some(sigs::COMPOSER_SEND_SLOT),
     },
     // Verified 15-byte instruction-aligned prologue for `sub_152B6647D` (account panel `settings-cog`).
     user_panel_cog: HookSpec {
@@ -1010,7 +1011,7 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
             0x55, 0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xe8, 0x02, 0x00,
             0x00,
         ],
-        fallback_sig: Some("55 41 57 41 56 56 57 53 48 81 ec e8 02 00 00 48 8d ac 24 80 00 00 00 0f 29 b5 50 02 00 00 48 c7 85 48 02 00 00 fe ff ff ff 45 89 ce 4c 89 c3"),
+        fallback_sig: Some(sigs::USER_PANEL_COG),
     },
 
     ..PROFILE_101989

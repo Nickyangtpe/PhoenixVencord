@@ -49,18 +49,10 @@ pub const RVA_GPUI_HANDLE_A11Y_ACTION: usize = 0x0b96_3fa0;
 pub const PROLOGUE_GPUI_HANDLE_A11Y_ACTION: [u8; 12] = [
     0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53,
 ];
-/// Unique 48-byte `.text` signature for `Window::handle_accessibility_action`
-/// (verified unique on `Discord.exe` `2.0.101989`) so minor updates can
-/// auto-relocate when the hardcoded RVA shifts.
-pub const SIG_GPUI_HANDLE_A11Y_ACTION: &str =
-    "55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 18 01 00 00 48 8d ac 24 80 00 00 00 48 c7 85 90 00 00 00 fe ff ff ff 4c 89 c3 48 89 95 80 00 00 00";
-
-/// Unique 40-byte `.text` signatures for auto-relocating `accesskit_update`
-/// and `accesskit_adapter_new` (verified unique on `Discord.exe` `2.0.101989`).
-pub const SIG_ACCESSKIT_UPDATE: &str =
-    "55 56 57 53 48 81 ec 28 01 00 00 48 8d ac 24 80 00 00 00 48 c7 85 a0 00 00 00 fe ff ff ff 48 8b 09 48 8b 81 80 19 00 00";
-pub const SIG_ACCESSKIT_ADAPTER_NEW: &str =
-    "55 41 56 56 57 53 48 81 ec a0 05 00 00 48 8d ac 24 80 00 00 00 48 c7 85 18 05 00 00 fe ff ff ff 4c 89 cf 4c 89 c3 48 89";
+/// Unique `.text` fallback signatures are centralized in `crate::sigscan::sigs`.
+pub const SIG_GPUI_HANDLE_A11Y_ACTION: &str = crate::sigscan::sigs::GPUI_HANDLE_A11Y_ACTION;
+pub const SIG_ACCESSKIT_UPDATE: &str = crate::sigscan::sigs::ACCESSKIT_UPDATE;
+pub const SIG_ACCESSKIT_ADAPTER_NEW: &str = crate::sigscan::sigs::ACCESSKIT_ADAPTER_NEW;
 
 /// GPUI `Window::dispatch_action_on_node(window, node_id, action_data, action_vtable, cx)`.
 #[allow(dead_code)]
