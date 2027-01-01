@@ -808,6 +808,7 @@ extern "C" fn renderer_draw_observer(rcx: usize, _rdx: usize, _r8: usize, _r9: u
             st.tile = None;
             st.logged_bind = false;
             TILE_BOUND.store(false, Ordering::Release);
+            TILE_SWAP_RB.store(false, Ordering::Release);
             PENDING_READY.store(false, Ordering::Release);
             if st.poster.is_some() {
                 POSTER_ARMED.store(true, Ordering::Release);

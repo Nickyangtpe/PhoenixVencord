@@ -697,6 +697,17 @@ pub fn start_or_update(cfg: BackdropConfig) {
         .ok();
 }
 
+const POSTER_RING_SLOTS: u64 = 4;
+
+/// Returns a bounded rotating poster filename for `(gen_id, rearm_epoch)` so
+/// repeated atlas tile evictions never create unbounded unique paths in GPUI's
+/// `intern_arc_path` cache (which previously returned null and turned the
+/// backdrop permanently black once capped).
+fn poster_filename(gen_id: u64, rearm_epoch: u64) -> String {
+    let slot = rearm_epoch % POSTER_RING_SLOTS;
+    format!("poster_{gen_id}_s{slot}.bmp")
+}
+
 fn frames_dir() -> PathBuf {
     crate::backdrop::cache_dir().join("video_frames")
 }
@@ -1904,6 +1915,8 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
         let mut logged_first_frame = false;
         let mut logged_buf_err = false;
         let mut wrote_poster = false;
+        let mut poster_bgra: Vec<u8> = Vec::new();
+        let mut poster_dim: (usize, usize) = (0, 0);
         let mut unbound_streak: u32 = 0;
         let mut rearm_epoch: u64 = 0;
         let mut consecutive_errors: u32 = 0;
@@ -2293,11 +2306,15 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                     if live_sink {
                         crate::video_atlas_sink::arm_poster(gen_id, dw, dh, out_buf);
                     }
-                    let poster_name = format!("poster_{gen_id}.bmp");
+                    let poster_name = poster_filename(gen_id, 0);
                     let out_path = dir.join(&poster_name);
                     match crate::backdrop::write_bmp_bgra(&out_path, dw, dh, out_buf) {
                         Ok(()) => {
                             wrote_poster = true;
+                            if live_sink {
+                                poster_bgra = out_buf.clone();
+                                poster_dim = (dw, dh);
+                            }
                             if !logged_first_frame {
                                 logged_first_frame = true;
                                 crate::abi_log(format!(
@@ -2308,6 +2325,7 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                             if let Ok(mut fp) = frame_path_lock().lock() {
                                 *fp = Some(out_path.to_string_lossy().to_string());
                             }
+                            cleanup_video_frames(&dir, Some(&poster_name));
                             crate::embedded::gpui::request_redraw_from_worker();
                             if !live_sink {
                                 // Avoid decoding frames into a void when the
@@ -2338,10 +2356,17 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                         if unbound_streak >= 8 {
                             unbound_streak = 0;
                             rearm_epoch = rearm_epoch.saturating_add(1);
-                            crate::video_atlas_sink::arm_poster(gen_id, dw, dh, out_buf);
-                            let poster_name = format!("poster_{gen_id}_r{rearm_epoch}.bmp");
+                            // Keep poster pixels stable per `gen_id` while cycling a
+                            // fixed ring of filenames so GPUI ImageCache hits always
+                            // match `arm_poster` and `intern_arc_path` never fills up.
+                            if poster_bgra.is_empty() || poster_dim != (dw, dh) {
+                                poster_bgra = out_buf.clone();
+                                poster_dim = (dw, dh);
+                            }
+                            crate::video_atlas_sink::arm_poster(gen_id, dw, dh, &poster_bgra);
+                            let poster_name = poster_filename(gen_id, rearm_epoch);
                             let out_path = dir.join(&poster_name);
-                            if crate::backdrop::write_bmp_bgra(&out_path, dw, dh, out_buf).is_ok() {
+                            if crate::backdrop::write_bmp_bgra(&out_path, dw, dh, &poster_bgra).is_ok() {
                                 if let Ok(mut fp) = frame_path_lock().lock() {
                                     *fp = Some(out_path.to_string_lossy().to_string());
                                 }
@@ -2447,6 +2472,21 @@ mod tests {
         assert!(is_video_extension("C:\\Users\\test\\Song #1 #2 [id].mp4"));
         assert!(!is_video_extension("wallpaper.png"));
         assert!(!is_video_extension("banner.jpg"));
+    }
+
+    #[test]
+    fn poster_filename_cycles_within_bounded_ring() {
+        use std::collections::HashSet;
+        let mut seen = HashSet::new();
+        for epoch in 0..200u64 {
+            let name = poster_filename(7, epoch);
+            assert!(name.starts_with("poster_7_s") && name.ends_with(".bmp"));
+            if epoch > 0 {
+                assert_ne!(name, poster_filename(7, epoch - 1));
+            }
+            seen.insert(name);
+        }
+        assert_eq!(seen.len() as u64, POSTER_RING_SLOTS);
     }
 
     #[test]
