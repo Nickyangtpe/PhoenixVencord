@@ -53,6 +53,14 @@ static GROW_ONE: OnceLock<GrowOneFn> = OnceLock::new();
 static TRAMPOLINE: OnceLock<usize> = OnceLock::new();
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
+static LOCKED_MENU_MSG_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Clears the latched context-menu `msg_id` when a new right-click or menu
+/// dismissal starts, so the next message menu resolves cleanly.
+pub fn reset_locked_message_menu() {
+    LOCKED_MENU_MSG_ID.store(0, Ordering::Release);
+}
+
 static ACTION_REGISTRY: OnceLock<
     Mutex<HashMap<u64, (Option<&'static str>, ContextMenuItem, ContextMenuTarget)>>,
 > = OnceLock::new();
@@ -457,7 +465,26 @@ pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
 
     let mut target = classify_menu(&labels);
     let hovered_msg_id = if target.kind == ContextMenuKind::Message {
-        let id = crate::embedded::message_logger_ui::last_hovered_message_id();
+        // Priority:
+        // 1) Fresh hit-tested `msg_id` from `WM_RBUTTONDOWN` (exact cursor row,
+        //    never confused with a nearby message or missing hover_bar).
+        // 2) Already-latched `LOCKED_MENU_MSG_ID` for this open menu (prevents
+        //    flickering or reverting when losing window focus / hovering items).
+        // 3) Fallback to `last_hovered_message_id()`.
+        let fresh_rc = crate::embedded::message_logger_ui::recent_right_clicked_message_id(600);
+        let locked = LOCKED_MENU_MSG_ID.load(Ordering::Acquire);
+        let id = if fresh_rc != 0 {
+            LOCKED_MENU_MSG_ID.store(fresh_rc, Ordering::Release);
+            fresh_rc
+        } else if locked != 0 {
+            locked
+        } else {
+            let hov = crate::embedded::message_logger_ui::last_hovered_message_id();
+            if hov != 0 {
+                LOCKED_MENU_MSG_ID.store(hov, Ordering::Release);
+            }
+            hov
+        };
         if id != 0 {
             target.id = Some(id);
         }

@@ -701,9 +701,36 @@ pub fn drain_host_ui_signals(hs: &mut pv_core::HostState) {
 }
 
 static LAST_HOVERED_MSG_ID: AtomicU64 = AtomicU64::new(0);
+static RIGHT_CLICK_MSG_ID: AtomicU64 = AtomicU64::new(0);
+static RIGHT_CLICK_MSG_MS: AtomicU64 = AtomicU64::new(0);
 
 pub fn last_hovered_message_id() -> u64 {
     LAST_HOVERED_MSG_ID.load(Ordering::Acquire)
+}
+
+/// Records the exact `msg_id` hit-tested at the cursor during `WM_RBUTTONDOWN`
+/// so `context_menu` never picks a stale/nearby `LAST_HOVERED_MSG_ID`.
+pub fn set_right_clicked_message_id(msg_id: u64) {
+    RIGHT_CLICK_MSG_ID.store(msg_id, Ordering::Release);
+    RIGHT_CLICK_MSG_MS.store(crate::win32::now_ms(), Ordering::Release);
+    if msg_id != 0 {
+        LAST_HOVERED_MSG_ID.store(msg_id, Ordering::Release);
+    }
+}
+
+/// Returns the `msg_id` captured from the most recent `WM_RBUTTONDOWN` if it
+/// happened within `max_age_ms`, otherwise `0`.
+pub fn recent_right_clicked_message_id(max_age_ms: u64) -> u64 {
+    let id = RIGHT_CLICK_MSG_ID.load(Ordering::Acquire);
+    if id == 0 {
+        return 0;
+    }
+    let ts = RIGHT_CLICK_MSG_MS.load(Ordering::Acquire);
+    if crate::win32::now_ms().saturating_sub(ts) <= max_age_ms {
+        id
+    } else {
+        0
+    }
 }
 
 unsafe fn read_msg_id_at(ptr: usize, offset: usize) -> u64 {

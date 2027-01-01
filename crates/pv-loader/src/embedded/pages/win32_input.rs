@@ -1723,6 +1723,40 @@ unsafe extern "system" fn search_wnd_proc(
         return 0;
     }
 
+    if msg == WM_RBUTTONDOWN {
+        let x = (lparam as u16) as i16 as i32;
+        let y = ((lparam >> 16) as u16) as i16 as i32;
+        let nodes = crate::embedded::ui_accesskit::cached_nodes();
+        let scale = accesskit_to_client_scale(hwnd as usize, &nodes);
+        let mut hit_msg_id = 0u64;
+        let mut best_area = f64::MAX;
+        for n in &nodes {
+            let Some(rest) = n.author_id.strip_prefix("chat-messages-") else {
+                continue;
+            };
+            let Some((_, msg_str)) = rest.split_once('-') else {
+                continue;
+            };
+            let Ok(mid) = msg_str.parse::<u64>() else {
+                continue;
+            };
+            let Some(b) = n.bounds else { continue };
+            let x0 = (b.x0 * scale).round() as i32;
+            let y0 = (b.y0 * scale).round() as i32;
+            let x1 = (b.x1 * scale).round() as i32;
+            let y1 = (b.y1 * scale).round() as i32;
+            if x >= x0 && x <= x1 && y >= y0 && y <= y1 {
+                let area = b.width() * b.height();
+                if area < best_area {
+                    best_area = area;
+                    hit_msg_id = mid;
+                }
+            }
+        }
+        crate::embedded::context_menu::reset_locked_message_menu();
+        crate::embedded::message_logger_ui::set_right_clicked_message_id(hit_msg_id);
+    }
+
     if msg == WM_LBUTTONDOWN {
         if SLIDER_DRAG_KIND.load(Ordering::Acquire) != 0
             || PLUGINS_SB_DRAGGING.load(Ordering::Acquire)
