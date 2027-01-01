@@ -4085,8 +4085,23 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
             12.0,
             p.text_muted,
         ));
+        let effective_fps = crate::video_backdrop::clamp_fps_for_media(draft.video_fps_limit, active_media_ref);
+        let effective_quality = crate::video_backdrop::clamp_quality_for_media(draft.video_quality, active_media_ref);
+        if (effective_fps != draft.video_fps_limit || effective_quality != draft.video_quality)
+            && active_media_ref.is_some_and(crate::video_backdrop::is_video_extension)
+            && crate::video_backdrop::source_info().is_some()
+        {
+            if let Ok(mut d) = THEME_STUDIO_DRAFT.try_lock() {
+                d.video_fps_limit = effective_fps;
+                d.video_quality = effective_quality;
+            }
+            crate::video_backdrop::set_playback_state(|s| {
+                s.fps_limit = effective_fps;
+                s.quality = effective_quality;
+            });
+        }
         for (idx, (val, lbl)) in FPS_OPTIONS.iter().enumerate() {
-            let active = draft.video_fps_limit == *val;
+            let active = effective_fps == *val;
             let allowed = crate::video_backdrop::is_fps_allowed(*val, active_media_ref);
             let text = if *val == 0 {
                 crate::embedded::i18n::tr_studio_video_fps_auto()
@@ -4111,7 +4126,7 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
             p.text_muted,
         ));
         for q in 0..7u8 {
-            let active = draft.video_quality == q;
+            let active = effective_quality == q;
             let allowed = crate::video_backdrop::is_quality_allowed(q, active_media_ref);
             quality_items.push(build_opt_btn(
                 crate::embedded::i18n::tr_studio_video_quality(q),

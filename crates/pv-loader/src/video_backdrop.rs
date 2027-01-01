@@ -200,6 +200,34 @@ pub fn is_quality_allowed(quality: u8, active_media: Option<&str>) -> bool {
     }
 }
 
+/// Clamps `quality` (`0..=6`) down to the highest tier supported by `active_media`.
+pub fn clamp_quality_for_media(quality: u8, active_media: Option<&str>) -> u8 {
+    let q = quality.min(6);
+    if is_quality_allowed(q, active_media) {
+        return q;
+    }
+    for cand in (0..q).rev() {
+        if is_quality_allowed(cand, active_media) {
+            return cand;
+        }
+    }
+    0
+}
+
+/// Clamps `fps` down to the highest tier supported by `active_media` (or `0` = Auto).
+pub fn clamp_fps_for_media(fps: u8, active_media: Option<&str>) -> u8 {
+    if is_fps_allowed(fps, active_media) {
+        return fps;
+    }
+    const FPS_TIERS: [u8; 7] = [240, 144, 120, 60, 30, 24, 15];
+    for &cand in &FPS_TIERS {
+        if cand <= fps && is_fps_allowed(cand, active_media) {
+            return cand;
+        }
+    }
+    0
+}
+
 pub fn is_video_extension(path_or_url: &str) -> bool {
     let trimmed = path_or_url.trim();
     let lower_trim = trimmed.to_ascii_lowercase();
@@ -1795,6 +1823,17 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                 fps: source_fps,
             });
         }
+        let clamped_q = clamp_quality_for_media(playback_state().quality, Some("video.mp4"));
+        let clamped_fps = clamp_fps_for_media(playback_state().fps_limit, Some("video.mp4"));
+        set_playback_state(|s| {
+            if s.quality != clamped_q {
+                s.quality = clamped_q;
+            }
+            if s.fps_limit != clamped_fps {
+                s.fps_limit = clamped_fps;
+            }
+        });
+        crate::embedded::gpui::notify_redraw();
 
         // Query total media duration via IMFSourceReader::GetPresentationAttribute (slot 12).
         let mut dur_pv = PropVariant {
@@ -2389,6 +2428,8 @@ mod tests {
         assert!(!is_fps_allowed(60, Some("bg.mp4")));
         assert!(is_quality_allowed(3, Some("bg.mp4"))); // 720p
         assert!(!is_quality_allowed(4, Some("bg.mp4"))); // 1080p > 720p
+        assert_eq!(clamp_quality_for_media(6, Some("bg.mp4")), 3); // 2160p -> 720p
+        assert_eq!(clamp_fps_for_media(60, Some("bg.mp4")), 30); // 60 -> 30
         if let Ok(mut si) = source_info_lock().lock() {
             *si = None;
         }
