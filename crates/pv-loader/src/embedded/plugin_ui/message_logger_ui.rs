@@ -1803,45 +1803,31 @@ fn install_single_detour(
     detour_fn: usize,
     name: &str,
 ) -> Result<(usize, u64), String> {
-    if expected.len() < 12 {
-        return Err(format!("{name}: unavailable on this build"));
-    }
-    let target = match crate::sigscan::resolve_hook(base, rva, expected, fallback_sig) {
-        Ok(addr) => {
-            crate::hook_registry::record_ok(name, rva, addr.saturating_sub(base));
-            addr
+    match detour::install_relocatable_detour(base, name, rva, expected, fallback_sig, detour_fn) {
+        Ok((resolved_rva, tramp)) => {
+            if resolved_rva != rva {
+                crate::early_log(format!(
+                    "message_logger_ui: auto-relocated {name} RVA {rva:#x} -> {resolved_rva:#x}"
+                ));
+                pv_log!(
+                    LogCategory::Hook,
+                    LogLevel::Warn,
+                    "pv-loader/message_logger_ui",
+                    "auto-relocated {name} rva={rva:#x} -> {resolved_rva:#x}"
+                );
+            }
+            Ok((resolved_rva, tramp))
         }
         Err(e) => {
-            crate::hook_registry::record_err(name, rva, &e);
             pv_log!(
                 LogCategory::Hook,
                 LogLevel::Warn,
                 "pv-loader/message_logger_ui",
                 "hook {name} resolve failed rva={rva:#x} error={e}"
             );
-            return Err(format!("{name}: {e}"));
+            Err(e)
         }
-    };
-    let resolved_rva = target.saturating_sub(base);
-    if resolved_rva != rva {
-        crate::early_log(format!(
-            "message_logger_ui: auto-relocated {name} RVA {rva:#x} -> {resolved_rva:#x}"
-        ));
-        pv_log!(
-            LogCategory::Hook,
-            LogLevel::Warn,
-            "pv-loader/message_logger_ui",
-            "auto-relocated {name} rva={rva:#x} -> {resolved_rva:#x}"
-        );
     }
-    let page = detour::alloc_exec_page_err(name)?;
-    let trampoline = detour::encode_trampoline(expected, (target + expected.len()) as u64);
-    unsafe {
-        std::ptr::copy_nonoverlapping(trampoline.as_ptr(), page as *mut u8, trampoline.len());
-    }
-    let patch = detour::encode_abs_jmp_rax(detour_fn as u64);
-    crate::apply_patch(target, &patch)?;
-    Ok((resolved_rva, page as usize as u64))
 }
 
 pub fn install(base: usize) -> Result<(), String> {

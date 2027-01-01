@@ -213,6 +213,42 @@ pub fn install_wrapper_detour(
     Ok((page_addr, page_addr))
 }
 
+/// Resolves `rva` (falling back to `fallback_sig` via `sigscan`), records the
+/// result in `hook_registry`, allocates an executable trampoline page, and
+/// patches `target` with an absolute jump to `detour_fn`.
+/// Returns `(resolved_rva, trampoline_addr)`.
+pub(crate) fn install_relocatable_detour(
+    base: usize,
+    name: &str,
+    rva: usize,
+    expected: &[u8],
+    fallback_sig: Option<&str>,
+    detour_fn: usize,
+) -> Result<(usize, u64), String> {
+    if expected.len() < 12 {
+        return Err(format!("{name}: unavailable on this build"));
+    }
+    let target = match crate::sigscan::resolve_hook(base, rva, expected, fallback_sig) {
+        Ok(addr) => {
+            crate::hook_registry::record_ok(name, rva, addr.saturating_sub(base));
+            addr
+        }
+        Err(e) => {
+            crate::hook_registry::record_err(name, rva, &e);
+            return Err(format!("{name}: {e}"));
+        }
+    };
+    let resolved_rva = target.saturating_sub(base);
+    let page = alloc_exec_page_err(name)?;
+    let trampoline = encode_trampoline(expected, (target + expected.len()) as u64);
+    unsafe {
+        std::ptr::copy_nonoverlapping(trampoline.as_ptr(), page as *mut u8, trampoline.len());
+    }
+    let patch = encode_abs_jmp_rax(detour_fn as u64);
+    crate::apply_patch(target, &patch)?;
+    Ok((resolved_rva, page as usize as u64))
+}
+
 /// Builds the trampoline: stolen prologue bytes followed by an absolute jump
 /// back to `resume_addr` (`target + prologue.len()`).
 pub fn encode_trampoline(prologue: &[u8], resume_addr: u64) -> Vec<u8> {

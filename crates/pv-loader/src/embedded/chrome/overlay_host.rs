@@ -630,57 +630,28 @@ fn install_window_root_probe(base: usize) {
     if WROOT_INSTALLED.swap(true, Ordering::AcqRel) {
         return;
     }
-    let target = match crate::sigscan::resolve_hook(
+    let (resolved_rva, tramp) = match detour::install_relocatable_detour(
         base,
+        "window_root_render",
         WROOT_RVA_102170,
         &WROOT_EXPECTED_PROLOGUE,
         Some(crate::sigscan::sigs::WINDOW_ROOT_RENDER),
+        window_root_detour as *const () as usize,
     ) {
-        Ok(addr) => {
-            crate::hook_registry::record_ok(
-                "window_root_render",
-                WROOT_RVA_102170,
-                addr.saturating_sub(base),
-            );
-            addr
-        }
+        Ok(v) => v,
         Err(e) => {
-            crate::hook_registry::record_err("window_root_render", WROOT_RVA_102170, &e);
             WROOT_INSTALLED.store(false, Ordering::Release);
-            crate::abi_log(format!("[wroot] resolve failed: {e}"));
+            crate::abi_log(format!("[wroot] install failed: {e}"));
             return;
         }
     };
-    let resolved_rva = target.saturating_sub(base);
     if resolved_rva != WROOT_RVA_102170 {
         crate::abi_log(format!(
             "[wroot] auto-relocated window_root_render {WROOT_RVA_102170:#x} -> {resolved_rva:#x}"
         ));
     }
-    let page = match unsafe { detour::alloc_exec_page() } {
-        Some(p) => p,
-        None => {
-            WROOT_INSTALLED.store(false, Ordering::Release);
-            return;
-        }
-    };
-    let trampoline = detour::encode_trampoline(
-        &WROOT_EXPECTED_PROLOGUE,
-        (target + WROOT_EXPECTED_PROLOGUE.len()) as u64,
-    );
-    unsafe {
-        std::ptr::copy_nonoverlapping(trampoline.as_ptr(), page as *mut u8, trampoline.len());
-    }
-    let patch = detour::encode_abs_jmp_rax(window_root_detour as *const () as u64);
-    if let Err(e) = crate::apply_patch(target, &patch) {
-        WROOT_INSTALLED.store(false, Ordering::Release);
-        crate::abi_log(format!("[wroot] patch failed: {e}"));
-        return;
-    }
-    WROOT_TRAMPOLINE.store(page as usize as u64, Ordering::Release);
-    crate::abi_log(format!(
-        "[wroot] installed at rva={resolved_rva:#x}"
-    ));
+    WROOT_TRAMPOLINE.store(tramp, Ordering::Release);
+    crate::abi_log(format!("[wroot] installed at rva={resolved_rva:#x}"));
 }
 
 fn install_window_chrome(base: usize) {
@@ -691,55 +662,24 @@ fn install_window_chrome(base: usize) {
     if CHROME_INSTALLED.swap(true, Ordering::AcqRel) {
         return;
     }
-    let target = match crate::sigscan::resolve_hook(
+    let (resolved_rva, tramp) = match detour::install_relocatable_detour(
         base,
+        "window_chrome_render",
         prof.rva_window_chrome_render,
         &CHROME_EXPECTED_PROLOGUE,
         prof.window_chrome_render_sig,
+        window_chrome_render_detour as *const () as usize,
     ) {
-        Ok(addr) => {
-            crate::hook_registry::record_ok(
-                "window_chrome_render",
-                prof.rva_window_chrome_render,
-                addr.saturating_sub(base),
-            );
-            addr
-        }
+        Ok(v) => v,
         Err(e) => {
-            crate::hook_registry::record_err(
-                "window_chrome_render",
-                prof.rva_window_chrome_render,
-                &e,
-            );
             CHROME_INSTALLED.store(false, Ordering::Release);
-            crate::abi_log(format!("[chrome] window_chrome_render resolve failed: {e}"));
+            crate::abi_log(format!("[chrome] window_chrome_render install failed: {e}"));
             return;
         }
     };
-    let page = match unsafe { detour::alloc_exec_page() } {
-        Some(p) => p,
-        None => {
-            CHROME_INSTALLED.store(false, Ordering::Release);
-            return;
-        }
-    };
-    let trampoline = detour::encode_trampoline(
-        &CHROME_EXPECTED_PROLOGUE,
-        (target + CHROME_EXPECTED_PROLOGUE.len()) as u64,
-    );
-    unsafe {
-        std::ptr::copy_nonoverlapping(trampoline.as_ptr(), page as *mut u8, trampoline.len());
-    }
-    let patch = detour::encode_abs_jmp_rax(window_chrome_render_detour as *const () as u64);
-    if let Err(e) = crate::apply_patch(target, &patch) {
-        CHROME_INSTALLED.store(false, Ordering::Release);
-        crate::abi_log(format!("[chrome] window_chrome_render patch failed: {e}"));
-        return;
-    }
-    CHROME_TRAMPOLINE.store(page as usize as u64, Ordering::Release);
+    CHROME_TRAMPOLINE.store(tramp, Ordering::Release);
     crate::abi_log(format!(
-        "[chrome] window_chrome_render installed at rva={:#x}",
-        target.saturating_sub(base)
+        "[chrome] window_chrome_render installed at rva={resolved_rva:#x}"
     ));
 }
 
@@ -768,57 +708,35 @@ pub fn install(base: usize) -> Result<(), String> {
         prof.rva_deferred_vt
     ));
     pv_core::set_modal_change_hook(on_modal_changed);
-    let target = match crate::sigscan::resolve_hook(
+    let (resolved_rva, tramp) = match detour::install_relocatable_detour(
         base,
+        "layer_host_render",
         prof.rva_layer_host_render,
         &EXPECTED_PROLOGUE,
         prof.layer_host_render_sig,
+        layer_host_render_detour as *const () as usize,
     ) {
-        Ok(addr) => {
-            crate::hook_registry::record_ok(
-                "layer_host_render",
-                prof.rva_layer_host_render,
-                addr.saturating_sub(base),
-            );
-            addr
-        }
+        Ok(v) => v,
         Err(e) => {
-            crate::hook_registry::record_err("layer_host_render", prof.rva_layer_host_render, &e);
             INSTALLED.store(false, Ordering::Release);
             pv_log!(
                 LogCategory::Hook,
                 LogLevel::Error,
                 "pv-loader/overlay",
-                "layer_host_render resolve failed rva={:#x} error={e}",
+                "layer_host_render install failed rva={:#x} error={e}",
                 prof.rva_layer_host_render
             );
-            return Err(format!("layer_host_render: {e}"));
+            return Err(e);
         }
     };
-    let resolved_rva = target.saturating_sub(base);
     if resolved_rva != prof.rva_layer_host_render {
         crate::early_log(format!(
             "overlay_host: auto-relocated layer_host_render RVA {:#x} -> {resolved_rva:#x}",
             prof.rva_layer_host_render
         ));
     }
-    let page = unsafe {
-        detour::alloc_exec_page().ok_or_else(|| {
-            INSTALLED.store(false, Ordering::Release);
-            "layer_host_render: VirtualAlloc failed".to_string()
-        })?
-    };
-    let trampoline = detour::encode_trampoline(&EXPECTED_PROLOGUE, (target + EXPECTED_PROLOGUE.len()) as u64);
-    unsafe {
-        std::ptr::copy_nonoverlapping(trampoline.as_ptr(), page as *mut u8, trampoline.len());
-    }
-    let patch = detour::encode_abs_jmp_rax(layer_host_render_detour as *const () as u64);
-    if let Err(e) = crate::apply_patch(target, &patch) {
-        INSTALLED.store(false, Ordering::Release);
-        return Err(format!("layer_host_render: {e}"));
-    }
     BASE_ADDR.store(base as u64, Ordering::Relaxed);
-    TRAMPOLINE.store(page as usize as u64, Ordering::Release);
+    TRAMPOLINE.store(tramp, Ordering::Release);
     crate::early_log(format!(
         "overlay_host: layer_host_render installed at rva={resolved_rva:#x}"
     ));
@@ -826,7 +744,8 @@ pub fn install(base: usize) -> Result<(), String> {
         LogCategory::Hook,
         LogLevel::Info,
         "pv-loader/overlay",
-        "layer_host_render installed target={target:#x} rva={resolved_rva:#x} page={page:p}"
+        "layer_host_render installed target={:#x} rva={resolved_rva:#x} page={tramp:#x}",
+        base + resolved_rva
     );
     install_window_chrome(base);
     install_window_root_probe(base);

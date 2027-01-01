@@ -17,7 +17,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
-const PAGE_READWRITE: u32 = 0x04;
 
 type Handle = *mut c_void;
 type Hwnd = *mut c_void;
@@ -40,12 +39,6 @@ static ORIG_CREATE_WINDOW_EX_W: AtomicUsize = AtomicUsize::new(0);
 
 #[link(name = "kernel32")]
 extern "system" {
-    fn VirtualProtect(
-        address: *mut c_void,
-        size: usize,
-        new_protect: u32,
-        old_protect: *mut u32,
-    ) -> Bool;
     fn CreateMutexW(attrs: *mut c_void, initial_owner: Bool, name: *const u16) -> Handle;
     fn OpenMutexW(access: u32, inherit: Bool, name: *const u16) -> Handle;
     fn CreateMutexExW(
@@ -563,26 +556,10 @@ unsafe fn patch_iat_slot(
     value: *const c_void,
     orig_out: &AtomicUsize,
 ) -> bool {
-    let mut old_protect = 0u32;
-    if VirtualProtect(
-        slot as *mut c_void,
-        std::mem::size_of::<usize>(),
-        PAGE_READWRITE,
-        &mut old_protect,
-    ) == 0
-    {
+    let Some(prev) = crate::win32::patch_ptr_slot(slot, value) else {
         return false;
-    }
-    let prev = slot.read() as usize;
-    let _ = orig_out.compare_exchange(0, prev, Ordering::AcqRel, Ordering::Acquire);
-    slot.write(value);
-    let mut ignored = 0u32;
-    VirtualProtect(
-        slot as *mut c_void,
-        std::mem::size_of::<usize>(),
-        old_protect,
-        &mut ignored,
-    );
+    };
+    let _ = orig_out.compare_exchange(0, prev as usize, Ordering::AcqRel, Ordering::Acquire);
     true
 }
 

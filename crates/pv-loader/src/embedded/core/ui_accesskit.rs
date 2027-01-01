@@ -1848,33 +1848,14 @@ fn install_single_detour(
     detour_fn: usize,
     name: &str,
 ) -> Result<(usize, u64), String> {
-    if expected.len() < 12 {
-        return Err(format!("{name}: invalid prologue spec"));
-    }
-    let target = match crate::sigscan::resolve_hook(base, rva, expected, fallback_sig) {
-        Ok(addr) => {
-            crate::hook_registry::record_ok(name, rva, addr.saturating_sub(base));
-            addr
-        }
-        Err(e) => {
-            crate::hook_registry::record_err(name, rva, &e);
-            return Err(format!("{name}: {e}"));
-        }
-    };
-    let resolved_rva = target.saturating_sub(base);
+    let (resolved_rva, tramp) =
+        detour::install_relocatable_detour(base, name, rva, expected, fallback_sig, detour_fn)?;
     if resolved_rva != rva {
         crate::early_log(format!(
             "ui_accesskit: auto-relocated {name} from RVA {rva:#x} -> {resolved_rva:#x}"
         ));
     }
-    let page = detour::alloc_exec_page_err(name)?;
-    let trampoline = detour::encode_trampoline(expected, (target + expected.len()) as u64);
-    unsafe {
-        std::ptr::copy_nonoverlapping(trampoline.as_ptr(), page as *mut u8, trampoline.len());
-    }
-    let patch = detour::encode_abs_jmp_rax(detour_fn as u64);
-    crate::apply_patch(target, &patch)?;
-    Ok((resolved_rva, page as usize as u64))
+    Ok((resolved_rva, tramp))
 }
 
 pub fn install(base: usize) -> Result<(), String> {

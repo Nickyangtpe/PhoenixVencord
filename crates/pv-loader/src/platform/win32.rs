@@ -49,6 +49,49 @@ extern "system" {
     pub(crate) fn RegisterClassExW(lpwcx: *const WndClassExW) -> u16;
 }
 
+#[cfg(windows)]
+pub(crate) const PAGE_READWRITE: u32 = 0x04;
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    pub(crate) fn VirtualProtect(
+        lp_address: *mut c_void,
+        dw_size: usize,
+        fl_new_protect: u32,
+        lpfl_old_protect: *mut u32,
+    ) -> i32;
+}
+
+/// Temporarily marks a pointer-sized slot writable (e.g. an IAT entry), writes
+/// `value`, restores protection, and returns the previous value on success.
+#[cfg(windows)]
+pub(crate) unsafe fn patch_ptr_slot(
+    slot: *mut *const c_void,
+    value: *const c_void,
+) -> Option<*const c_void> {
+    let mut old_protect = 0u32;
+    if VirtualProtect(
+        slot as *mut c_void,
+        std::mem::size_of::<usize>(),
+        PAGE_READWRITE,
+        &mut old_protect,
+    ) == 0
+    {
+        return None;
+    }
+    let prev = slot.read();
+    slot.write(value);
+    let mut ignored = 0u32;
+    VirtualProtect(
+        slot as *mut c_void,
+        std::mem::size_of::<usize>(),
+        old_protect,
+        &mut ignored,
+    );
+    Some(prev)
+}
+
 /// Encodes a Rust string as a NUL-terminated UTF-16 buffer for Win32 `*W` APIs.
 pub(crate) fn wide_z(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()

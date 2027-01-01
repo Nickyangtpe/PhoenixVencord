@@ -16,7 +16,6 @@ use pv_core::{pv_log, LogCategory, LogLevel};
 type Hwnd = *mut c_void;
 type Bool = i32;
 
-const PAGE_READWRITE: u32 = 0x04;
 const SW_SHOWNOACTIVATE: i32 = 4;
 const SW_SHOWMINNOACTIVE: i32 = 7;
 const SWP_NOSIZE: u32 = 0x0001;
@@ -34,12 +33,6 @@ const WS_CHILD: u32 = 0x4000_0000;
 #[link(name = "kernel32")]
 extern "system" {
     fn GetCurrentProcessId() -> u32;
-    fn VirtualProtect(
-        lp_address: *mut c_void,
-        dw_size: usize,
-        fl_new_protect: u32,
-        lpfl_old_protect: *mut u32,
-    ) -> Bool;
 }
 
 #[link(name = "user32")]
@@ -414,25 +407,7 @@ unsafe fn read_import_name<'a>(ptr: *const u8, buf: &'a mut [u8; 64]) -> Option<
 }
 
 unsafe fn patch_iat_slot(slot: *mut *const c_void, value: *const c_void) -> bool {
-    let mut old_protect = 0u32;
-    if VirtualProtect(
-        slot as *mut c_void,
-        std::mem::size_of::<usize>(),
-        PAGE_READWRITE,
-        &mut old_protect,
-    ) == 0
-    {
-        return false;
-    }
-    slot.write(value);
-    let mut ignored = 0u32;
-    VirtualProtect(
-        slot as *mut c_void,
-        std::mem::size_of::<usize>(),
-        old_protect,
-        &mut ignored,
-    );
-    true
+    crate::win32::patch_ptr_slot(slot, value).is_some()
 }
 
 /// Patches the main module's `user32.dll` IAT entries. Must be called from
