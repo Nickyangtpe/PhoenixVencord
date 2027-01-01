@@ -258,58 +258,12 @@ fn find_track_bounds_for_target(kind: u8, idx: usize, y_client: i32) -> Option<(
         if dy > (28.0 * scale).round() as i32 {
             continue;
         }
-        let track_left_dip = if kind == 1 || kind == 4 {
-            b.x0 + 205.0
-        } else if kind == 5 {
-            b.x1 + 8.0
-        } else {
-            (b.x0 + b.x1) * 0.5 - 9.0 + 56.0
-        };
-        let mut track_right_dip = track_left_dip + 180.0;
-        let min_val_x0 = if kind == 1 || kind == 4 { b.x0 + 260.0 } else { b.x0 + 120.0 };
-        let mut best_val: Option<(f64, f64, f64)> = None;
-        for vn in &nodes {
-            let Some(vb) = vn.bounds else { continue };
-            let vname = vn.name.as_str();
-            if vname.is_empty() {
-                continue;
+        if let Some((track_left, track_right)) =
+            resolve_track_bounds_from_label(&nodes, kind, b.x0, b.y0, b.x1, b.y1, scale)
+        {
+            if best.map_or(true, |(bd, ..)| dy < bd) {
+                best = Some((dy, track_left, track_right));
             }
-            let vcy = (vb.y0 + vb.y1) * 0.5;
-            if kind == 5 {
-                if (vcy - cy).abs() <= 14.0
-                    && vb.x0 > b.x1 + 30.0
-                    && vb.width() <= 140.0
-                    && vname.contains('/')
-                {
-                    track_right_dip = vb.x0 - 8.0;
-                    break;
-                }
-            } else if (vcy - cy).abs() <= 14.0
-                && vb.x0 > min_val_x0
-                && vb.width() <= 72.0
-                && is_slider_value_text(kind, vname)
-            {
-                let vdy = (vcy - cy).abs();
-                let vc = (vb.x0 + vb.x1) * 0.5;
-                let right_cand = if kind == 1 || kind == 4 { vc - 62.0 } else { vc - 54.0 };
-                let better = match best_val {
-                    None => true,
-                    Some((b_dy, b_x0, _)) => {
-                        vdy + 2.0 < b_dy || ((vdy - b_dy).abs() <= 2.0 && vb.x0 > b_x0)
-                    }
-                };
-                if better {
-                    best_val = Some((vdy, vb.x0, right_cand));
-                }
-            }
-        }
-        if let Some((_, _, r_dip)) = best_val {
-            track_right_dip = r_dip;
-        }
-        let track_left = (track_left_dip * scale).round() as i32;
-        let track_right = (track_right_dip * scale).round() as i32;
-        if track_right > track_left + 30 && best.map_or(true, |(bd, ..)| dy < bd) {
-            best = Some((dy, track_left, track_right));
         }
     }
     best.map(|(_, x0, x1)| (x0, x1))
@@ -682,7 +636,8 @@ fn accesskit_to_client_scale(
 
 fn slider_knob_half_for_kind(kind: u8, scale: f64) -> i32 {
     match kind {
-        1 | 4 | 5 => (7.0 * scale).round() as i32,
+        // `studio_slider_track` renders `knob_sz = 18.0` while `is_dragging` is true.
+        1 | 4 | 5 => (9.0 * scale).round() as i32,
         _ => 0,
     }
 }
@@ -863,6 +818,56 @@ fn hit_test_slider_track(x_client: i32, y_client: i32) -> Option<(u8, usize, i32
     hit_test_slider_track_mode(x_client, y_client, true)
 }
 
+fn settings_viewport_y_range(
+    hwnd: usize,
+    nodes: &[crate::embedded::ui_accesskit::CachedNode],
+    scale: f64,
+) -> (i32, i32) {
+    let min_y = (100.0 * scale).round() as i32;
+    let mut rc = WinRect {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let client_bottom = if hwnd != 0
+        && unsafe { GetClientRect(hwnd as *mut std::ffi::c_void, &mut rc) } != 0
+        && rc.bottom > 160
+    {
+        rc.bottom
+    } else {
+        i32::MAX
+    };
+    let footer_y0 = nodes
+        .iter()
+        .filter_map(|n| {
+            let b = n.bounds?;
+            if b.x0 >= 300.0
+                && b.y0 > 400.0
+                && n.name.starts_with("PhoenixVencord ")
+                && n.name.contains("Build #")
+            {
+                Some(b.y0)
+            } else {
+                None
+            }
+        })
+        .min_by(|a, b| a.total_cmp(b));
+    let max_y = if let Some(fy0) = footer_y0 {
+        ((fy0 - 14.0) * scale).round() as i32
+    } else if client_bottom < i32::MAX {
+        client_bottom - (56.0 * scale).round() as i32
+    } else {
+        i32::MAX
+    };
+    let max_y = if client_bottom < i32::MAX {
+        max_y.min(client_bottom - (40.0 * scale).round() as i32)
+    } else {
+        max_y
+    };
+    (min_y, max_y)
+}
+
 fn is_point_inside_settings_viewport(
     hwnd: usize,
     nodes: &[crate::embedded::ui_accesskit::CachedNode],
@@ -882,16 +887,103 @@ fn is_point_inside_settings_viewport(
     if unsafe { GetClientRect(hwnd as *mut std::ffi::c_void, &mut rc) } == 0 || rc.right <= 200 {
         return true;
     }
-    // Reject clicks in window titlebar / bottom edge / far-left server+nav sidebar.
+    // Reject clicks in window titlebar / bottom footer / far-left server+nav sidebar.
     let min_x = (300.0 * scale).round() as i32;
-    let min_y = (88.0 * scale).round() as i32;
-    let max_y = rc.bottom - (36.0 * scale).round() as i32;
+    let (min_y, max_y) = settings_viewport_y_range(hwnd, nodes, scale);
     if x_client < min_x || x_client > rc.right - 20 || y_client < min_y || y_client > max_y {
         return false;
     }
-    // Also require the page header/content nodes to still be near the right pane.
-    let _ = nodes;
     true
+}
+
+/// Resolves `(track_left_px, track_right_px)` from a slider row's AccessKit label
+/// and matching value text node using exact `themes.rs` layout widths/gaps.
+fn resolve_track_bounds_from_label(
+    nodes: &[crate::embedded::ui_accesskit::CachedNode],
+    kind: u8,
+    lx0: f64,
+    ly0: f64,
+    lx1: f64,
+    ly1: f64,
+    scale: f64,
+) -> Option<(i32, i32)> {
+    let cy = (ly0 + ly1) * 0.5;
+    // Layout math from `themes.rs`:
+    // - kind 1 (`studio_stepper_row`): label(192) + gap(8) + dec(24) + gap(8) = +232
+    // - kind 4 (`build_obj_slider_row`): label(165) + gap(8) + dec(24) + gap(8) = +205
+    // - kind 2/3 (`rgb_slider_row_with_keys`): label(16) + gap(8) + dec(24) + gap(8) = +56
+    // - kind 5 (`vfx_timeline_row`): label_x1 + gap(8)
+    let track_left_dip = match kind {
+        1 => lx0 + 232.0,
+        4 => lx0 + 205.0,
+        5 => lx1 + 8.0,
+        2 | 3 => lx0 + 56.0,
+        _ => return None,
+    };
+    let min_val_x0 = match kind {
+        1 => lx0 + 280.0,
+        4 => lx0 + 260.0,
+        _ => lx0 + 120.0,
+    };
+    let mut track_right_dip = track_left_dip + 160.0;
+    let mut found_val = false;
+    let mut best_val: Option<(f64, f64, f64)> = None;
+    for n in nodes {
+        let Some(vb) = n.bounds else { continue };
+        let vname = n.name.as_str();
+        if vname.is_empty() {
+            continue;
+        }
+        let vcy = (vb.y0 + vb.y1) * 0.5;
+        if kind == 5 {
+            if (vcy - cy).abs() <= 14.0
+                && vb.x0 > lx1 + 30.0
+                && vb.width() <= 140.0
+                && vname.contains('/')
+            {
+                track_right_dip = vb.x0 - 8.0;
+                found_val = true;
+                break;
+            }
+        } else if (vcy - cy).abs() <= 10.0
+            && vb.x0 > min_val_x0
+            && vb.width() <= 72.0
+            && is_slider_value_text(kind, vname)
+        {
+            let vdy = (vcy - cy).abs();
+            let vc = (vb.x0 + vb.x1) * 0.5;
+            let right_cand = if kind == 1 || kind == 4 {
+                // `val_box`(46/2=23) + gap(8) + `inc_btn`(24) + gap(8) = 63
+                vc - 63.0
+            } else {
+                // `val_box`(32/2=16) + gap(8) + `inc_btn`(24) + gap(8) = 56
+                vc - 56.0
+            };
+            let better = match best_val {
+                None => true,
+                Some((b_dy, b_x0, _)) => {
+                    vdy + 2.0 < b_dy || ((vdy - b_dy).abs() <= 2.0 && vb.x0 > b_x0)
+                }
+            };
+            if better {
+                best_val = Some((vdy, vb.x0, right_cand));
+            }
+        }
+    }
+    if let Some((_, _, r_dip)) = best_val {
+        track_right_dip = r_dip;
+        found_val = true;
+    }
+    if !found_val {
+        return None;
+    }
+    let track_left = (track_left_dip * scale).round() as i32;
+    let track_right = (track_right_dip * scale).round() as i32;
+    if track_right > track_left + 40 {
+        Some((track_left, track_right))
+    } else {
+        None
+    }
 }
 
 fn hit_test_slider_track_mode(
@@ -1031,95 +1123,25 @@ fn hit_test_slider_track_mode(
     }
     let mut best: Option<(i32, u8, usize, i32, i32)> = None;
     let max_dy = (10.0 * scale).round() as i32;
+    let (vp_min_y, vp_max_y) = settings_viewport_y_range(hwnd, &nodes, scale);
     for (kind, idx, lx0, ly0, lx1, ly1) in labels {
         let cy = (ly0 + ly1) * 0.5;
         let dy = (y_client as f64 - cy * scale).abs().round() as i32;
         if dy > max_dy {
             continue;
         }
-        let track_left_dip = if kind == 1 || kind == 4 {
-            // Layout: label(165) + gap(8) + dec(24) + gap(8) = +205px
-            lx0 + 205.0
-        } else if kind == 5 {
-            lx1 + 8.0
-        } else {
-            // Layout: label(18) + gap(6) + dec(26) + gap(6) = +56px
-            (lx0 + lx1) * 0.5 - 9.0 + 56.0
-        };
-        // Find value text node on the same horizontal row to determine right edge.
-        // Strictly filter value text format and pick the rightmost match so hidden
-        // background Discord AccessKit nodes can never truncate `track_right`.
-        let mut track_right_dip = track_left_dip + 160.0;
-        let mut found_val = false;
-        let min_val_x0 = if kind == 1 || kind == 4 { lx0 + 260.0 } else { lx0 + 120.0 };
-        let mut best_val: Option<(f64, f64, f64)> = None;
-        for n in &nodes {
-            let Some(vb) = n.bounds else { continue };
-            let vname = n.name.as_str();
-            if vname.is_empty() {
-                continue;
-            }
-            let vcy = (vb.y0 + vb.y1) * 0.5;
-            if kind == 5 {
-                if (vcy - cy).abs() <= 14.0
-                    && vb.x0 > lx1 + 30.0
-                    && vb.width() <= 140.0
-                    && vname.contains('/')
-                {
-                    track_right_dip = vb.x0 - 8.0;
-                    found_val = true;
-                    break;
-                }
-            } else if (vcy - cy).abs() <= 10.0
-                && vb.x0 > min_val_x0
-                && vb.width() <= 72.0
-                && is_slider_value_text(kind, vname)
-            {
-                let vdy = (vcy - cy).abs();
-                let vc = (vb.x0 + vb.x1) * 0.5;
-                let right_cand = if kind == 1 || kind == 4 {
-                    // Layout before value center: track + gap(8) + inc(24) + gap(8) + val/2(22) = 62px
-                    vc - 62.0
-                } else {
-                    // Layout before value center: track + gap(6) + inc(26) + gap(6) + val/2(16) = 54px
-                    vc - 54.0
-                };
-                let better = match best_val {
-                    None => true,
-                    Some((b_dy, b_x0, _)) => {
-                        vdy + 2.0 < b_dy || ((vdy - b_dy).abs() <= 2.0 && vb.x0 > b_x0)
-                    }
-                };
-                if better {
-                    best_val = Some((vdy, vb.x0, right_cand));
-                }
-            }
-        }
-        if let Some((_, _, r_dip)) = best_val {
-            track_right_dip = r_dip;
-            found_val = true;
-        }
-        let track_left = (track_left_dip * scale).round() as i32;
-        let track_right = (track_right_dip * scale).round() as i32;
-        // Require `y_client` to match the slider track row strictly AND ensure the
-        // label itself is inside the visible settings viewport so offscreen/scrolled
-        // or clipped labels can never hijack clicks in blank space.
+        // Require the label itself to sit inside the visible settings viewport so
+        // offscreen/scrolled or clipped labels can never hijack clicks in blank space.
         let label_cy_px = (cy * scale).round() as i32;
-        let in_viewport = label_cy_px >= (96.0 * scale).round() as i32
-            && label_cy_px <= (if let Some(rc) = {
-                let mut r = WinRect { left: 0, top: 0, right: 0, bottom: 0 };
-                if hwnd != 0 && unsafe { GetClientRect(hwnd as *mut std::ffi::c_void, &mut r) } != 0 {
-                    Some(r)
-                } else {
-                    None
-                }
-            } { rc.bottom - (40.0 * scale).round() as i32 } else { i32::MAX });
-        if in_viewport
-            && found_val
-            && track_right > track_left + 40
-            && x_client >= track_left
-            && x_client <= track_right
-        {
+        if label_cy_px < vp_min_y || label_cy_px > vp_max_y {
+            continue;
+        }
+        let Some((track_left, track_right)) =
+            resolve_track_bounds_from_label(&nodes, kind, lx0, ly0, lx1, ly1, scale)
+        else {
+            continue;
+        };
+        if x_client >= track_left && x_client <= track_right {
             if best.map_or(true, |(best_dy, ..)| dy < best_dy) {
                 best = Some((dy, kind, idx, track_left, track_right));
             }
@@ -1747,6 +1769,10 @@ unsafe extern "system" fn search_wnd_proc(
     if (msg == WM_LBUTTONUP || msg == WM_CAPTURECHANGED || msg == WM_KILLFOCUS)
         && SLIDER_DRAG_KIND.load(Ordering::Acquire) != 0
     {
+        if msg == WM_LBUTTONUP {
+            let x = (lparam as u16) as i16 as i32;
+            apply_slider_drag_x(x);
+        }
         let prev_kind = SLIDER_DRAG_KIND.swap(0, Ordering::AcqRel);
         let was_timeline = prev_kind == 5;
         if was_timeline {
@@ -2272,5 +2298,62 @@ pub(crate) fn ensure_search_wndproc_installed() -> usize {
             SEARCH_SUBCLASS_HWND.store(0, Ordering::Release);
             0
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::embedded::ui_accesskit::{CachedNode, NodeBounds};
+
+    fn make_node(name: &str, x0: f64, y0: f64, x1: f64, y1: f64) -> CachedNode {
+        CachedNode {
+            name: name.to_string(),
+            bounds: Some(NodeBounds { x0, y0, x1, y1 }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn slider_drag_fraction_accounts_for_knob_half_and_clamps_overshoot() {
+        // Studio slider track [581, 1058] with knob_half = 9 => effective [590, 1049]
+        assert_eq!(slider_drag_fraction(590, 581, 1058, 9), 0.0);
+        assert_eq!(slider_drag_fraction(500, 581, 1058, 9), 0.0);
+        assert_eq!(slider_drag_fraction(-200, 581, 1058, 9), 0.0);
+        assert_eq!(slider_drag_fraction(1049, 581, 1058, 9), 1.0);
+        assert_eq!(slider_drag_fraction(1400, 581, 1058, 9), 1.0);
+        let mid = slider_drag_fraction(819, 581, 1058, 9);
+        assert!((mid - 0.5).abs() < 0.005, "mid={mid}");
+        // RGB discrete bar [456, 1040] with knob_half = 0
+        assert_eq!(slider_drag_fraction(456, 456, 1040, 0), 0.0);
+        assert_eq!(slider_drag_fraction(1040, 456, 1040, 0), 1.0);
+    }
+
+    #[test]
+    fn resolve_track_bounds_from_label_matches_studio_and_rgb_layouts() {
+        let nodes = vec![
+            make_node("背景模糊強度 (px)", 349.0, 355.0, 447.0, 375.0),
+            make_node("4px", 1112.0, 355.0, 1130.0, 375.0),
+            make_node("R", 360.0, 620.0, 370.0, 636.0),
+            make_node("128", 1100.0, 620.0, 1124.0, 636.0),
+        ];
+        // kind 1: lx0(349) + 232 = 581; vc(1121) - 63 = 1058
+        assert_eq!(
+            resolve_track_bounds_from_label(&nodes, 1, 349.0, 355.0, 447.0, 375.0, 1.0),
+            Some((581, 1058))
+        );
+        // kind 2: lx0(360) + 56 = 416; vc(1112) - 56 = 1056
+        assert_eq!(
+            resolve_track_bounds_from_label(&nodes, 2, 360.0, 620.0, 370.0, 636.0, 1.0),
+            Some((416, 1056))
+        );
+        // 1.5x DPI scale
+        assert_eq!(
+            resolve_track_bounds_from_label(&nodes, 1, 349.0, 355.0, 447.0, 375.0, 1.5),
+            Some((872, 1587))
+        );
+        assert_eq!(slider_knob_half_for_kind(1, 1.0), 9);
+        assert_eq!(slider_knob_half_for_kind(2, 1.0), 0);
+        assert_eq!(slider_knob_half_for_kind(5, 1.5), 14);
     }
 }

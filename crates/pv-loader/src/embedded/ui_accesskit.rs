@@ -319,7 +319,7 @@ struct AccessKitState {
     /// Queued in-process GPUI actions to run on the UI thread inside the
     /// `handle_accessibility_action` detour (Strategy 1: direct GPUI dispatch).
     pending_gpui_actions: Vec<PendingGpuiAction>,
-    root_node: u64,
+    root_node: Option<u64>,
     focus_node: u64,
     action_data: usize,
     action_vtable: usize,
@@ -385,23 +385,29 @@ pub fn cached_nodes() -> Vec<CachedNode> {
     let Ok(s) = state().read() else {
         return Vec::new();
     };
-    if s.root_node != 0 && s.nodes.contains_key(&s.root_node) {
-        let mut out = Vec::with_capacity(s.nodes.len().min(2048));
-        let mut visited = std::collections::HashSet::with_capacity(s.nodes.len().min(2048));
-        let mut queue = std::collections::VecDeque::new();
-        visited.insert(s.root_node);
-        queue.push_back(s.root_node);
-        while let Some(id) = queue.pop_front() {
-            if let Some(node) = s.nodes.get(&id) {
-                for &child_id in &node.children {
-                    if visited.insert(child_id) {
-                        queue.push_back(child_id);
+    collect_live_nodes(&s)
+}
+
+fn collect_live_nodes(s: &AccessKitState) -> Vec<CachedNode> {
+    if let Some(root_id) = s.root_node {
+        if s.nodes.contains_key(&root_id) {
+            let mut out = Vec::with_capacity(s.nodes.len().min(2048));
+            let mut visited = std::collections::HashSet::with_capacity(s.nodes.len().min(2048));
+            let mut queue = std::collections::VecDeque::new();
+            visited.insert(root_id);
+            queue.push_back(root_id);
+            while let Some(id) = queue.pop_front() {
+                if let Some(node) = s.nodes.get(&id) {
+                    for &child_id in &node.children {
+                        if visited.insert(child_id) {
+                            queue.push_back(child_id);
+                        }
                     }
+                    out.push(node.clone());
                 }
-                out.push(node.clone());
             }
+            return out;
         }
-        return out;
     }
     s.nodes.values().cloned().collect()
 }
@@ -1000,18 +1006,10 @@ unsafe fn ingest_tree_update(update_ptr: usize) {
         return;
     }
 
-    // Coalesce high-frequency AccessKit tree updates (e.g. 30 Hz background video
-    // force-renders) when no tree root replacement occurred, avoiding thousands of
-    // per-second String/Vec allocations on the GPUI main thread.
-    static LAST_INGEST_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    if tree_tag == TREE_UPDATE_TREE_NONE && vec_len > 4 {
-        let now = crate::embedded::pages::win32_input::now_ms_pub();
-        let prev = LAST_INGEST_MS.load(Ordering::Relaxed);
-        if now.saturating_sub(prev) < 100 {
-            return;
-        }
-        LAST_INGEST_MS.store(now, Ordering::Relaxed);
-    }
+    // Note: Background video now replays the cached GPUI scene via `0x805A`
+    // without triggering GPUI renders or AccessKit tree updates, so we must
+    // ingest every TreeUpdate here without dropping high-frequency scroll/drag
+    // updates (dropping updates within 100 ms leaves stale bounds after scroll).
 
     let mut parsed = Vec::with_capacity(vec_len.min(2048));
     let cap = vec_len.min(2048);
@@ -1029,16 +1027,44 @@ unsafe fn ingest_tree_update(update_ptr: usize) {
         s.focus_node = focus;
         for n in parsed {
             if n.role == 0x85 {
-                s.root_node = n.id;
+                s.root_node = Some(n.id);
             }
             s.nodes.insert(n.id, n);
         }
-        // Bound cache growth on long-running sessions.
-        if s.nodes.len() > 8192 {
-            let excess = s.nodes.len() - 4096;
-            let keys: Vec<u64> = s.nodes.keys().take(excess).copied().collect();
-            for k in keys {
-                s.nodes.remove(&k);
+        // Prune unreachable/stale nodes when cache grows so dead off-page
+        // nodes never accumulate or get evicted by key order (which would drop root 0x0).
+        if s.nodes.len() > 4096 {
+            if let Some(root_id) = s.root_node {
+                if s.nodes.contains_key(&root_id) {
+                    let mut reachable = std::collections::HashSet::with_capacity(s.nodes.len().min(2048));
+                    let mut queue = std::collections::VecDeque::new();
+                    reachable.insert(root_id);
+                    queue.push_back(root_id);
+                    while let Some(id) = queue.pop_front() {
+                        if let Some(node) = s.nodes.get(&id) {
+                            for &child_id in &node.children {
+                                if reachable.insert(child_id) {
+                                    queue.push_back(child_id);
+                                }
+                            }
+                        }
+                    }
+                    s.nodes.retain(|k, _| reachable.contains(k));
+                }
+            }
+            if s.nodes.len() > 8192 {
+                let root_id = s.root_node;
+                let excess = s.nodes.len() - 4096;
+                let keys: Vec<u64> = s
+                    .nodes
+                    .keys()
+                    .copied()
+                    .filter(|k| Some(*k) != root_id)
+                    .take(excess)
+                    .collect();
+                for k in keys {
+                    s.nodes.remove(&k);
+                }
             }
         }
     }
@@ -1996,5 +2022,43 @@ mod tests {
     #[test]
     fn action_request_size_matches_observed_abi() {
         assert_eq!(std::mem::size_of::<RawActionRequest>(), 0x48);
+    }
+
+    #[test]
+    fn cached_nodes_supports_zero_root_node_id_and_excludes_stale_nodes() {
+        let mut s = AccessKitState::default();
+        s.root_node = Some(0);
+        s.nodes.insert(
+            0,
+            CachedNode {
+                id: 0,
+                role: 0x85,
+                children: vec![10],
+                ..Default::default()
+            },
+        );
+        s.nodes.insert(
+            10,
+            CachedNode {
+                id: 10,
+                role: 0x03,
+                name: "live".to_string(),
+                ..Default::default()
+            },
+        );
+        s.nodes.insert(
+            999,
+            CachedNode {
+                id: 999,
+                role: 0x03,
+                name: "stale".to_string(),
+                ..Default::default()
+            },
+        );
+        let live = collect_live_nodes(&s);
+        let names: Vec<&str> = live.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(live.len(), 2);
+        assert!(names.contains(&"live"));
+        assert!(!names.contains(&"stale"));
     }
 }

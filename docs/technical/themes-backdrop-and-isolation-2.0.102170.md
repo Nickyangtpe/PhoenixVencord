@@ -339,3 +339,38 @@
   - 本機 `.theme.css`／`.pvtheme` 卡片不再依賴 QuickCSS 開關即可點擊（移除 `theme_file_grid_card` 的 `quickcss_on` 參數與 `KEY_THEME_FILE_BASE` 的 `!quickcss_on` 阻擋）；`set_quickcss_enabled` 不改 `css_file`、`activate_local_theme_by_idx` 不改 `theme.css`，兩者獨立共存。
   - `switch_dispatch.rs::KEY_ENABLE_CSS` 開啟 QuickCSS 時補呼叫 `studio_close_on_external_css()`，與 `click_dispatch.rs` 一致。
   - 測試：`cargo test -p pv-core --lib` 28 passed；`cargo test -p pv-loader --lib -- --test-threads=1` 147 passed（含 `only_studio_projects_are_treated_as_studio_css` 與 `quickcss_css_text` 即時讀檔斷言）。
+
+---
+
+## 16. 頁面滾動後滑桿誤觸與拖曳偏移修復（2027-01-01）
+
+### 根因
+1. **滾動後點擊其他位置誤觸滑桿（AccessKit 節點過期／未過濾）**：
+   - `ui_accesskit.rs` 的 `AccessKitState::root_node` 原為 `u64` 並以 `s.root_node != 0` 判斷是否進行存活節點走訪；但 Discord Phoenix 的根視窗 AccessKit 節點 ID 為 `0x0`，導致 `cached_nodes()` 永遠退回傾倒整張 map（實測 Theme Studio 累積 `3,125+` 個節點，含大量已離開視窗／重複的 `R`/`G`/`B` 與滑桿標籤）。
+   - `ingest_tree_update()` 原對 `TREE_UPDATE_TREE_NONE` 且 `vec_len > 4` 的更新施加 `100ms` 節流丟棄；由於直接 scene 重播（`0x805A`）在閒置播放影片時已繞過 GPUI render 與 AccessKit 更新，該節流只會丟掉滾動／拖曳期間的最後一批 bounds 更新。
+2. **滑桿拖曳不精準／快速或長距離拖曳偏移**：
+   - `win32_input.rs` 原以舊版硬編碼估計 track 左右緣（`studio_stepper_row` 誤用 `lx0 + 205.0`，實際 label `192` + gap `8` + dec `24` + gap `8` = `232.0`；右緣誤用 `vc - 62.0` / RGB `vc - 54.0`，實際 `63.0` / `56.0`），且 `slider_knob_half_for_kind()` 對 kind `1 | 4 | 5` 誤用 `7.0`（實際拖曳時 `studio_slider_track` 的 `knob_sz = 18.0`，半徑為 `9.0`）。
+   - `search_wnd_proc` 處理 `WM_LBUTTONUP` 時未先以放開當下的 client `x` 同步呼叫 `apply_slider_drag_x(x)`，快速單步拖曳可能遺漏最終落點。
+
+### 已實作修復
+- `crates/pv-loader/src/embedded/ui_accesskit.rs`：
+  - 將 `AccessKitState::root_node` 改為 `Option<u64>`，正確支援 `0x0` 根節點。
+  - 抽出 `collect_live_nodes()`，並於 `ingest_tree_update()` 在 `s.nodes.len() > 4096` 時進行可達性剪枝（保留 `root_node` 即使為 `0x0`）。
+  - 移除 `ingest_tree_update()` 的 `100ms` 節流丟棄邏輯。
+  - 新增單元測試 `cached_nodes_supports_zero_root_node_id_and_excludes_stale_nodes`。
+- `crates/pv-loader/src/embedded/pages/win32_input.rs`：
+  - `slider_knob_half_for_kind()` 對 kind `1 | 4 | 5` 改為 `9.0`。
+  - 新增 `settings_viewport_y_range()`，依 `PhoenixVencord ... Build #` footer 動態界定可視區並排除裁切／離屏標籤。
+  - 抽出 `resolve_track_bounds_from_label()`，統一 `find_track_bounds_for_target()` 與 `hit_test_slider_track_mode()` 使用與 `themes.rs` 一致的精確幾何常數（kind `1`: `lx0+232`..`vc-63`；kind `4`: `lx0+205`..`vc-63`；kind `2|3`: `lx0+56`..`vc-56`；kind `5`: `lx1+8`..`vb.x0-8`）。
+  - `WM_LBUTTONUP` 結束拖曳前先呼叫 `apply_slider_drag_x(x)`。
+  - 新增單元測試 `slider_drag_fraction_accounts_for_knob_half_and_clamps_overshoot`、`resolve_track_bounds_from_label_matches_studio_and_rgb_layouts`。
+
+### 驗證結果
+- 單元測試：`cargo test -p pv-core -p pv-loader -- --test-threads=1` → **`pv-core` 28 passed、`pv-loader` 151 passed**（0 failed）。
+- 隔離客戶端實測（`PV_NO_ACTIVATE=1`、`PV_MODE=net-active`，`pid=8948` / `hwnd=48499268`，MCP port `38421`）：
+  - Theme Studio 快照節點數由 `3,125+` 降至 `~881–883`，重複的離屏 `R`/`G`/`B` 節點消失。
+  - 全域 `BLUR`（範圍 `0..30px`，`track=[600, 1077]`、`usable=[609, 1068]`）：
+    - 慢速拖曳：`0% -> 0px`、`25% -> 8px`（預期 7.5）、`50% -> 15px`、`75% -> 22px`（預期 22.5）、`100% -> 30px`。
+    - 快速單步拖曳 + overshoot：`0->100% -> 30px`、`100->0% -> 0px`、`0->50% -> 15px`、`50->25% -> 8px`、`25->75% -> 22px`、右越界 `1250 -> 30px`、左越界 `350 -> 0px`（7/7 精確命中）。
+  - 9 個非滑桿座標逐點點擊檢查（含 `(520,120)`、`(700,120)`、`(360,450)`、`(1150,450)`、`(650,860)`、`(410,364)`、`(550,364)`、`(1085,364)` [此時 BLUR=30 已滿]、`(1130,364)`）皆回傳 `diffs=[]`。（註：早先批次測試 `2->4->8->10px` 變化係因該批點位含 `BLUR` 右側 `+` 按鈕 `(1085, 364)`）。
+- MCP `ui_scroll` 備註：`crates/pv-loader/src/embedded/mcp/ui_tools.rs` 目前以視窗 client 座標 `(x, y)` 投遞 `WM_MOUSEWHEEL`，尚未提供 `node_id` 參數驗證滾動目標元素。
