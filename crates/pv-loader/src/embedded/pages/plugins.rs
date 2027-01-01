@@ -1414,13 +1414,69 @@ pub(super) const SB_TRACK_W: f32 = 4.0;
 pub(super) const SB_THUMB_W: f32 = 10.0;
 pub(super) const SB_HIT_W: f32 = 24.0;
 
-/// Returns the target scroll offset in pixels without spawning a multi-frame
-/// full-window redraw loop (each `0x82B7` rebuild takes ~55ms, so a 60Hz timer
-/// loop saturates the UI thread and makes wheel scrolling feel sluggish).
+/// Critically-damped exponential scroll smoother driven on the UI timer.
+/// Uses closed-form exponential decay (zero velocity oscillation / zero end
+/// jitter, frame-rate independent) while dragging stays locked 1:1.
 fn plugins_scroll_display_offset_px(max_scroll_px: f32) -> f32 {
+    struct ScrollSmoothState {
+        cur_px: f32,
+        initialized: bool,
+        last_at: std::time::Instant,
+    }
+    static SMOOTH: std::sync::OnceLock<std::sync::Mutex<ScrollSmoothState>> =
+        std::sync::OnceLock::new();
     let target_ratio =
         (PLUGINS_SCROLL_RATIO_MILLI.load(Ordering::Acquire) as f32 / 1000.0).clamp(0.0, 1.0);
-    (target_ratio * max_scroll_px).round()
+    let target_px = target_ratio * max_scroll_px;
+    let lock = SMOOTH.get_or_init(|| {
+        std::sync::Mutex::new(ScrollSmoothState {
+            cur_px: target_px,
+            initialized: false,
+            last_at: std::time::Instant::now(),
+        })
+    });
+    if PLUGINS_SB_DRAGGING.load(Ordering::Acquire) {
+        if let Ok(mut st) = lock.lock() {
+            st.cur_px = target_px;
+            st.initialized = true;
+            st.last_at = std::time::Instant::now();
+        }
+        return target_px;
+    }
+    let mut need_tick = false;
+    let cur_px = lock
+        .lock()
+        .map(|mut st| {
+            let now = std::time::Instant::now();
+            if !st.initialized {
+                st.cur_px = target_px;
+                st.initialized = true;
+                st.last_at = now;
+                return target_px;
+            }
+            let dt = now.duration_since(st.last_at).as_secs_f32().clamp(0.001, 0.05);
+            st.last_at = now;
+            let diff = target_px - st.cur_px;
+            if diff.abs() <= 0.5 {
+                st.cur_px = target_px;
+            } else {
+                // Exponential decay (`RATE = 18.0`): brisk, monotonic, zero jitter.
+                const RATE: f32 = 18.0;
+                let alpha = 1.0 - (-RATE * dt).exp();
+                st.cur_px += diff * alpha;
+                if (target_px - st.cur_px).abs() > 0.5 {
+                    need_tick = true;
+                } else {
+                    st.cur_px = target_px;
+                }
+            }
+            st.cur_px
+        })
+        .unwrap_or(target_px);
+    if need_tick {
+        crate::embedded::gpui::request_anim_frame();
+    }
+    cur_px.round()
 }
 
 pub(super) unsafe fn build_plugins_scrollbar_overlay(b: &Builders, ratio: f32) -> AnySlot {
