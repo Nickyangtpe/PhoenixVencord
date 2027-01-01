@@ -58,7 +58,14 @@ pub fn remember_auth_token(token: String) {
     }
     redact::register_secret(&trimmed);
     if let Ok(mut guard) = cache().lock() {
-        *guard = Some(trimmed);
+        let changed = guard.as_deref() != Some(trimmed.as_str());
+        if changed {
+            let fp = sha256::prefixed_digest_12(trimmed.as_bytes());
+            let len = trimmed.len();
+            *guard = Some(trimmed);
+            drop(guard);
+            crate::abi_log(format!("[auth] captured token len={len} fp={fp}"));
+        }
     }
 }
 

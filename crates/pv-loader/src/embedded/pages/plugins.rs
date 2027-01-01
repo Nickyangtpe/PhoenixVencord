@@ -359,13 +359,13 @@ pub(super) fn is_verified_plugin(id: &str) -> bool {
         "messageLogger"
             | "hideAttachments"
             | "noServerEmojis"
-            | "forceOwnerCrown"
             | "silentTyping"
             | "silentMessageToggle"
             | "viewRaw"
-            | "validUser"
             | "reverseImageSearch"
             | "replaceGoogleSearch"
+            | "alwaysAnimate"
+            | "disableCallIdle"
     )
 }
 

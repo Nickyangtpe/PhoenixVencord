@@ -743,7 +743,28 @@ pub(crate) fn dispatch_pending_rest(pending: Vec<pv_core::PendingRestRequest>) {
                     idempotent: None,
                 };
                 match embedded::mcp::http::send_discord(dreq) {
-                    Ok(_) => {
+                    Ok(val) => {
+                        let clean_path = path.split('?').next().unwrap_or(&path);
+                        if req.method == pv_core::HttpMethod::Get && clean_path.starts_with("/users/") {
+                            let user_obj = val.get("user").unwrap_or(&val);
+                            if user_obj.get("id").is_some() {
+                                pv_plugins::entity_cache::ingest_user(user_obj);
+                            }
+                        }
+                        let mut body_json = Some(val);
+                        if let Ok(mut hs) = host_state().lock() {
+                            let _ = plugin_chain().run_rest_response(
+                                &mut hs,
+                                req.method,
+                                &path,
+                                200,
+                                &mut body_json,
+                            );
+                            for line in hs.logs.drain(..) {
+                                abi_log(format!("[plugin] {line}"));
+                            }
+                            let _ = hs.drain_pending_rest();
+                        }
                         pv_log!(
                             LogCategory::Rest,
                             LogLevel::Info,
@@ -754,6 +775,21 @@ pub(crate) fn dispatch_pending_rest(pending: Vec<pv_core::PendingRestRequest>) {
                         );
                     }
                     Err(e) => {
+                        let status = e.http_status.unwrap_or(500);
+                        if let Ok(mut hs) = host_state().lock() {
+                            let mut empty: Option<serde_json::Value> = None;
+                            let _ = plugin_chain().run_rest_response(
+                                &mut hs,
+                                req.method,
+                                &path,
+                                status,
+                                &mut empty,
+                            );
+                            for line in hs.logs.drain(..) {
+                                abi_log(format!("[plugin] {line}"));
+                            }
+                            let _ = hs.drain_pending_rest();
+                        }
                         pv_log!(
                             LogCategory::Rest,
                             LogLevel::Warn,

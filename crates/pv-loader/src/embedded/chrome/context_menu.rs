@@ -657,8 +657,9 @@ pub unsafe fn inject_custom_items(vec: &mut MenuVec) {
             }
         }
     }
+    let injected_ids: Vec<&str> = custom_items.iter().map(|(_, it)| it.id).collect();
     crate::abi_log(format!(
-        "[ctx] menu labels={} kind={target_kind_log} hovered={hovered_msg_id} injected={}",
+        "[ctx] menu labels={} kind={target_kind_log} hovered={hovered_msg_id} injected={} ids={injected_ids:?}",
         labels.len(),
         custom_items.len()
     ));

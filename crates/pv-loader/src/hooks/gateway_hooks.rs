@@ -482,60 +482,9 @@ fn observe_gateway_frame_inner(
                         ops_summary.join(",")
                     ));
                 }
-                if *ev_name == "GUILD_MEMBER_LIST_UPDATE"
-                    && hs.config.is_enabled("forceOwnerCrown", false)
-                    && hs
-                        .config
-                        .plugins
-                        .get("forceOwnerCrown")
-                        .and_then(|p| p.settings.get("showOfflineOwner"))
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(true)
-                {
-                    if let Some(gid) = d_val.get("guild_id").and_then(|x| x.as_str()) {
-                        if let Some(owner_id) = pv_plugins::force_owner_crown::offline_owner::claim_owner_fetch(gid) {
-                            let gid_owned = gid.to_string();
-                            let oid_owned = owner_id.clone();
-                            std::thread::Builder::new()
-                                .name("pv-foc-owner-fetch".into())
-                                .spawn(move || {
-                                    let path = format!("/guilds/{gid_owned}/members/{oid_owned}");
-                                    let dreq = embedded::mcp::http::DiscordRequest {
-                                        method: "GET",
-                                        path: &path,
-                                        query: Vec::new(),
-                                        body: None,
-                                        audit_reason: None,
-                                        idempotent: None,
-                                    };
-                                    match embedded::mcp::http::send_discord(dreq) {
-                                        Ok(member) => {
-                                            let roles = member
-                                                .get("roles")
-                                                .cloned()
-                                                .unwrap_or(serde_json::Value::Null);
-                                            pv_plugins::force_owner_crown::offline_owner::set_fetched_owner_member(
-                                                &gid_owned,
-                                                member,
-                                            );
-                                            crate::abi_log(format!(
-                                                "[foc-offline] fetched owner member guild={gid_owned} owner={oid_owned} roles={roles}"
-                                            ));
-                                        }
-                                        Err(e) => {
-                                            pv_plugins::force_owner_crown::offline_owner::release_owner_fetch(
-                                                &gid_owned,
-                                            );
-                                            crate::abi_log(format!(
-                                                "[foc-offline] fetch owner failed guild={gid_owned} owner={oid_owned} err={e:?}"
-                                            ));
-                                        }
-                                    }
-                                })
-                                .ok();
-                        }
-                    }
-                }
+                // Duplicate offline-owner REST fetch disabled alongside
+                // `GUILD_MEMBER_LIST_UPDATE` rewriting in `force_owner_crown.rs`
+                // so Discord's member list is never mutated or spammed with 401s.
                 if native_ui {
                     bridge_message_logger_dispatch(
                         &mut hs,

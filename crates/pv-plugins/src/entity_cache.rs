@@ -274,6 +274,12 @@ pub fn ingest_rest_messages(body: &Value) {
     }
 }
 
+pub fn ingest_user(user: &Value) {
+    if let Ok(mut c) = cache().lock() {
+        record_user(&mut c, user);
+    }
+}
+
 pub fn get_message(id: u64) -> Option<Value> {
     if id == 0 {
         return None;

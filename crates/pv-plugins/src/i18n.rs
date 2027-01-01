@@ -402,6 +402,8 @@ pub fn setting_choice_label(plugin_id: &str, setting_key: &str, idx: usize, fall
         ("reverseImageSearch", "engine", 2) => Some(&["Yandex", "Yandex", "Yandex", "Yandex", "Yandex", "Yandex", "Yandex", "Yandex", "Yandex", "Яндекс"]),
         ("reverseImageSearch", "engine", 3) => Some(&["TinEye", "TinEye", "TinEye", "TinEye", "TinEye", "TinEye", "TinEye", "TinEye", "TinEye", "TinEye"]),
         ("reverseImageSearch", "engine", 4) => Some(&["Bing", "Bing", "Bing", "Bing", "Bing", "Bing", "Bing", "Bing", "Bing", "Bing"]),
+        ("reverseImageSearch", "engine", 5) => Some(&["IQDB", "IQDB", "IQDB", "IQDB", "IQDB", "IQDB", "IQDB", "IQDB", "IQDB", "IQDB"]),
+        ("reverseImageSearch", "engine", 6) => Some(&["ImgOps", "ImgOps", "ImgOps", "ImgOps", "ImgOps", "ImgOps", "ImgOps", "ImgOps", "ImgOps", "ImgOps"]),
         ("replaceGoogleSearch", "engine", 0) => Some(&["DuckDuckGo", "DuckDuckGo", "DuckDuckGo", "DuckDuckGo", "DuckDuckGo", "DuckDuckGo", "DuckDuckGo", "DuckDuckGo", "DuckDuckGo", "DuckDuckGo"]),
         ("replaceGoogleSearch", "engine", 1) => Some(&["Google", "Google", "Google", "Google", "Google", "Google", "Google", "Google", "Google", "Google"]),
         ("replaceGoogleSearch", "engine", 2) => Some(&["Brave", "Brave", "Brave", "Brave", "Brave", "Brave", "Brave", "Brave", "Brave", "Brave"]),

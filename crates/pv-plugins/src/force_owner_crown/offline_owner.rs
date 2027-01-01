@@ -635,8 +635,14 @@ pub fn inject_offline_owner_in_list_update(d: &mut Value) -> InjectResult {
     }
 
     let owner_item = build_offline_member_item(&owner_id, &owner_member);
+    if raw_prefix.is_empty() {
+        return InjectResult::NoChange;
+    }
     let (merged_items, item_shift, created_in_items) =
         build_merged_prefix(raw_prefix, info, &group_id, owner_item);
+    if merged_items.is_empty() {
+        return InjectResult::NoChange;
+    }
     let prev_len = if raw_list.was_injected {
         raw_list.last_emitted_prefix_len
     } else {

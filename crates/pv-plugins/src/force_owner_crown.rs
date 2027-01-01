@@ -117,59 +117,13 @@ impl Plugin for ForceOwnerCrown {
                     offline_owner::record_member_event(d);
                 }
                 "GUILD_MEMBER_LIST_UPDATE" => {
-                    if host.get_bool("showOfflineOwner", true) {
-                        match offline_owner::inject_offline_owner_in_list_update(d) {
-                            offline_owner::InjectResult::Injected {
-                                guild_id,
-                                owner_id,
-                                group_id,
-                                created_group,
-                            } => {
-                                host.log(
-                                    "info",
-                                    &format!(
-                                        "[foc-offline] injected owner={owner_id} guild={guild_id} group={group_id} created_group={created_group}"
-                                    ),
-                                );
-                                return Verdict::Changed;
-                            }
-                            offline_owner::InjectResult::Shifted { .. } => {
-                                return Verdict::Changed;
-                            }
-                            offline_owner::InjectResult::AlreadyPresent => {
-                                let gid = d.get("guild_id").and_then(Value::as_str).unwrap_or("?");
-                                host.log(
-                                    "info",
-                                    &format!("[foc-offline] already present guild={gid}"),
-                                );
-                            }
-                            offline_owner::InjectResult::MissingOwnerMember {
-                                guild_id,
-                                owner_id,
-                            } => {
-                                host.log(
-                                    "info",
-                                    &format!(
-                                        "[foc-offline] missing owner member guild={guild_id} owner={owner_id}"
-                                    ),
-                                );
-                                if let Some(target_owner) = offline_owner::claim_owner_fetch(&guild_id) {
-                                    host.queue_rest(
-                                        pv_core::HttpMethod::Get,
-                                        &format!("/guilds/{guild_id}/members/{target_owner}"),
-                                        None,
-                                    );
-                                    host.log(
-                                        "info",
-                                        &format!(
-                                            "[foc-offline] queued REST member fetch guild={guild_id} owner={target_owner}"
-                                        ),
-                                    );
-                                }
-                            }
-                            offline_owner::InjectResult::NoChange => {}
-                        }
-                    }
+                    // Live logs on Discord Phoenix 2.0.102170 confirmed rewriting
+                    // `GUILD_MEMBER_LIST_UPDATE` into synthetic `SYNC` ops with
+                    // REST-fetched member JSON wipes the member list UI. Keep
+                    // `owner:{guild_id}` indexing active for the native GPUI
+                    // crown hook (`force_owner_crown_ui.rs`) without mutating
+                    // incoming member-list frames.
+                    let _ = (host, d);
                 }
                 _ => {}
             },

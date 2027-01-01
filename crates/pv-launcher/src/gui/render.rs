@@ -1377,6 +1377,8 @@ impl AppState {
                     HitId::DialogCancel
                         | HitId::DialogCopyError
                         | HitId::DialogUninstallKeepPhoenix
+                        | HitId::DialogCreateIsoCustom
+                        | HitId::DialogShowHidden
                 ))
         {
             self.add_hit(id.clone(), rc);
@@ -1415,7 +1417,12 @@ impl AppState {
         if self.dialog.is_none()
             || matches!(
                 id,
-                HitId::DialogOk | HitId::DialogConfirmClose | HitId::DialogUninstallRestore
+                HitId::DialogOk
+                    | HitId::DialogConfirmClose
+                    | HitId::DialogUninstallRestore
+                    | HitId::DialogCreateIsoDefault
+                    | HitId::DialogDeleteIsolatedConfirm
+                    | HitId::DialogBrowseManual
             )
         {
             self.add_hit(id.clone(), rc);

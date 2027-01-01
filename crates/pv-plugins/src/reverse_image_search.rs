@@ -1,6 +1,6 @@
 //! ReverseImageSearch — adds reverse image search actions (Google Lens, SauceNAO,
-//! Yandex, TinEye) to the message context menu for messages with image attachments
-//! or embeds.
+//! Yandex, TinEye, Bing, IQDB, ImgOps) to the message context menu for messages
+//! with image attachments or embeds.
 //!
 //! Upstream Vencord reference: `../Vencord/src/plugins/reverseImageSearch/index.tsx` (GPL-3.0-or-later).
 
@@ -33,7 +33,12 @@ fn engine_prefix(engine: &str) -> (&'static str, &'static str) {
         "saucenao" => ("SauceNAO", "https://saucenao.com/search.php?url="),
         "yandex" => ("Yandex", "https://yandex.com/images/search?rpt=imageview&url="),
         "tineye" => ("TinEye", "https://www.tineye.com/search?url="),
-        "bing" => ("Bing", "https://www.bing.com/images/search?view=detailv2&iss=sbi&q=imgurl:"),
+        "bing" => (
+            "Bing",
+            "https://www.bing.com/images/search?view=detailv2&iss=sbi&q=imgurl:",
+        ),
+        "iqdb" => ("IQDB", "https://iqdb.org/?url="),
+        "imgops" => ("ImgOps", "https://imgops.com/start?url="),
         _ => ("Google Lens", "https://lens.google.com/uploadbyurl?url="),
     }
 }
@@ -45,36 +50,79 @@ fn percent_encode_url(raw: &str) -> String {
             out.push(b as char);
         } else {
             out.push('%');
-            out.push(char::from_digit((b >> 4) as u32, 16).unwrap_or('0').to_ascii_uppercase());
-            out.push(char::from_digit((b & 0x0F) as u32, 16).unwrap_or('0').to_ascii_uppercase());
+            out.push(
+                char::from_digit((b >> 4) as u32, 16)
+                    .unwrap_or('0')
+                    .to_ascii_uppercase(),
+            );
+            out.push(
+                char::from_digit((b & 0x0F) as u32, 16)
+                    .unwrap_or('0')
+                    .to_ascii_uppercase(),
+            );
         }
     }
     out
 }
 
+fn has_image_extension(url: &str) -> bool {
+    let path = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
+    [
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".jfif",
+    ]
+    .iter()
+    .any(|ext| path.ends_with(ext))
+}
+
 pub fn first_image_url_in_message(msg: &Value) -> Option<String> {
     if let Some(atts) = msg.get("attachments").and_then(Value::as_array) {
         for att in atts {
-            let is_img = att
+            let url = att
+                .get("url")
+                .and_then(Value::as_str)
+                .filter(|s| s.starts_with("http"));
+            let proxy_url = att
+                .get("proxy_url")
+                .and_then(Value::as_str)
+                .filter(|s| s.starts_with("http"));
+            let filename = att.get("filename").and_then(Value::as_str);
+            let ext_is_img = url
+                .or(proxy_url)
+                .is_some_and(has_image_extension)
+                || filename.is_some_and(has_image_extension);
+            let is_img = match att
                 .get("content_type")
                 .and_then(Value::as_str)
-                .is_some_and(|ct| ct.starts_with("image/"))
-                || att.get("width").and_then(Value::as_u64).is_some();
-            if is_img {
-                if let Some(u) = att
-                    .get("url")
-                    .or_else(|| att.get("proxy_url"))
-                    .and_then(Value::as_str)
-                    .filter(|s| s.starts_with("http"))
-                {
-                    return Some(u.to_string());
-                }
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+            {
+                Some(ct) if ct.starts_with("image/") => true,
+                Some(ct) if ct.starts_with("video/") || ct.starts_with("audio/") => false,
+                Some(_) => ext_is_img,
+                None => ext_is_img,
+            };
+            if !is_img {
+                continue;
+            }
+            if let Some(u) = url.filter(|u| has_image_extension(u)).or(url).or(proxy_url) {
+                return Some(u.to_string());
             }
         }
     }
     if let Some(embeds) = msg.get("embeds").and_then(Value::as_array) {
         for emb in embeds {
-            for ptr in ["/image/url", "/thumbnail/url"] {
+            let is_video = emb.get("type").and_then(Value::as_str) == Some("video");
+            let candidates: &[&str] = if is_video {
+                &["/image/url", "/image/proxy_url"]
+            } else {
+                &[
+                    "/image/url",
+                    "/image/proxy_url",
+                    "/thumbnail/url",
+                    "/thumbnail/proxy_url",
+                ]
+            };
+            for ptr in candidates {
                 if let Some(u) = emb
                     .pointer(ptr)
                     .and_then(Value::as_str)
@@ -95,14 +143,24 @@ impl Plugin for ReverseImageSearch {
 
     fn setting_choices(&self, key: &str) -> &'static [&'static str] {
         match key {
-            "engine" => &["google", "saucenao", "yandex", "tineye", "bing"],
+            "engine" => &[
+                "google", "saucenao", "yandex", "tineye", "bing", "iqdb", "imgops",
+            ],
             _ => &[],
         }
     }
 
     fn setting_choice_labels(&self, key: &str) -> &'static [&'static str] {
         match key {
-            "engine" => &["Google Lens", "SauceNAO", "Yandex", "TinEye", "Bing"],
+            "engine" => &[
+                "Google Lens",
+                "SauceNAO",
+                "Yandex",
+                "TinEye",
+                "Bing",
+                "IQDB",
+                "ImgOps",
+            ],
             _ => &[],
         }
     }
@@ -199,6 +257,46 @@ mod tests {
         assert_eq!(
             first_image_url_in_message(&emb_msg).as_deref(),
             Some("https://example.com/thumb.jpg")
+        );
+    }
+
+    #[test]
+    fn ignores_video_attachments_and_video_embed_thumbnails() {
+        let vid_msg = json!({
+            "attachments": [{"content_type": "video/mp4", "width": 1280, "height": 720, "url": "https://cdn.discordapp.com/clip.mp4"}]
+        });
+        assert_eq!(first_image_url_in_message(&vid_msg), None);
+
+        let vid_emb = json!({
+            "embeds": [{"type": "video", "thumbnail": {"url": "https://example.com/poster.jpg"}}]
+        });
+        assert_eq!(first_image_url_in_message(&vid_emb), None);
+    }
+
+    #[test]
+    fn handles_empty_content_type_and_filename_extension() {
+        let empty_ct = json!({
+            "attachments": [{"content_type": "", "url": "https://cdn.discordapp.com/attachments/1/2/pic.png?ex=1"}]
+        });
+        assert_eq!(
+            first_image_url_in_message(&empty_ct).as_deref(),
+            Some("https://cdn.discordapp.com/attachments/1/2/pic.png?ex=1")
+        );
+
+        let filename_only = json!({
+            "attachments": [{"filename": "photo.JPG", "url": "https://cdn.discordapp.com/asset/123"}]
+        });
+        assert_eq!(
+            first_image_url_in_message(&filename_only).as_deref(),
+            Some("https://cdn.discordapp.com/asset/123")
+        );
+
+        let upper_ct = json!({
+            "attachments": [{"content_type": "IMAGE/WEBP", "url": "https://cdn.discordapp.com/asset/456"}]
+        });
+        assert_eq!(
+            first_image_url_in_message(&upper_ct).as_deref(),
+            Some("https://cdn.discordapp.com/asset/456")
         );
     }
 
