@@ -579,7 +579,15 @@ unsafe extern "C" fn atlas_free_tile_detour(storage: usize, tile_id_ptr: *const 
                         ));
                         if st.poster.is_some() {
                             POSTER_ARMED.store(true, Ordering::Release);
-                            crate::embedded::gpui::request_redraw_from_worker();
+                            // Cooldown prevents back-to-back 50ms full GPUI rebuilds when
+                            // startup layout/cache churn evicts tiles in a rapid burst.
+                            static LAST_FREE_REDRAW_MS: AtomicU64 = AtomicU64::new(0);
+                            let now = crate::win32::now_ms();
+                            let prev = LAST_FREE_REDRAW_MS.load(Ordering::Relaxed);
+                            if now.saturating_sub(prev) >= 150 {
+                                LAST_FREE_REDRAW_MS.store(now, Ordering::Relaxed);
+                                crate::embedded::gpui::request_redraw_from_worker();
+                            }
                         }
                     }
                 }

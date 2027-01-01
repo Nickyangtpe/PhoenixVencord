@@ -1835,17 +1835,17 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                 fps: source_fps,
             });
         }
-        let clamped_q = clamp_quality_for_media(playback_state().quality, Some("video.mp4"));
-        let clamped_fps = clamp_fps_for_media(playback_state().fps_limit, Some("video.mp4"));
-        set_playback_state(|s| {
-            if s.quality != clamped_q {
+        let prev_pb = playback_state();
+        let clamped_q = clamp_quality_for_media(prev_pb.quality, Some("video.mp4"));
+        let clamped_fps = clamp_fps_for_media(prev_pb.fps_limit, Some("video.mp4"));
+        let pb_changed = prev_pb.quality != clamped_q || prev_pb.fps_limit != clamped_fps;
+        if pb_changed {
+            set_playback_state(|s| {
                 s.quality = clamped_q;
-            }
-            if s.fps_limit != clamped_fps {
                 s.fps_limit = clamped_fps;
-            }
-        });
-        crate::embedded::gpui::notify_redraw();
+            });
+            crate::embedded::gpui::notify_redraw();
+        }
 
         // Query total media duration via IMFSourceReader::GetPresentationAttribute (slot 12).
         let mut dur_pv = PropVariant {
@@ -1901,7 +1901,7 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                 let gct: unsafe extern "system" fn() -> *mut c_void = std::mem::transmute(get_cur_thr);
                 let stp: unsafe extern "system" fn(*mut c_void, i32) -> i32 =
                     std::mem::transmute(set_thr_prio);
-                let _ = stp(gct(), 0); // THREAD_PRIORITY_NORMAL for smooth FPS
+                let _ = stp(gct(), -1); // THREAD_PRIORITY_BELOW_NORMAL so UI thread wins startup bursts
             }
         }
 
@@ -1918,6 +1918,7 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
         let mut wrote_poster = false;
         let mut unbound_streak: u32 = 0;
         let mut rearm_epoch: u64 = 0;
+        let mut last_rearm_at: Option<Instant> = None;
         let mut consecutive_errors: u32 = 0;
 
         let (max_w, max_h) = quality_bounds(playback_state().quality);
@@ -2348,8 +2349,11 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                         }
                     } else {
                         unbound_streak = unbound_streak.saturating_add(1);
-                        if unbound_streak >= 8 {
+                        let rearm_ready = last_rearm_at
+                            .is_none_or(|t| t.elapsed() >= Duration::from_millis(350));
+                        if unbound_streak >= 8 && rearm_ready {
                             unbound_streak = 0;
+                            last_rearm_at = Some(Instant::now());
                             rearm_epoch = rearm_epoch.saturating_add(1);
                             // Always write the current decoded frame (`out_buf`) so re-arm
                             // never visibly flashes/rewinds back to frame #0, and use a
@@ -2365,8 +2369,9 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                                 cleanup_video_frames(&dir, Some(&poster_name));
                             }
                             crate::embedded::gpui::request_redraw_from_worker();
-                        } else if seq % 3 == 0 {
-                            // Tile temporarily unbound; poke UI redraw periodically so GPUI re-uploads.
+                        } else if seq % 12 == 0 {
+                            // Tile temporarily unbound; poke UI redraw gently so startup
+                            // layout bursts don't stack 50ms full scene rebuilds.
                             crate::embedded::gpui::request_redraw_from_worker();
                         }
                     }
