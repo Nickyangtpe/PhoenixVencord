@@ -382,6 +382,16 @@ pub(super) unsafe fn build_ml_log_view(b: &Builders) -> AnySlot {
             let meta_left = b.div_box(Some(false), Some(&meta_left_st), None, meta_items);
 
             let mut row_btns = Vec::new();
+            if slot_idx < 100 && m.channel_id.parse::<u64>().is_ok() {
+                row_btns.push(build_icon_button(
+                    b,
+                    "icons/ChevronSmallRight.svg",
+                    crate::embedded::i18n::tr_ml_open_channel(),
+                    KEY_ML_LOG_OPEN_CHAN_BASE + slot_idx as u64,
+                    "pv_ml_open_chan",
+                    bg_pill(),
+                ));
+            }
             if !m.edit_history.is_empty() && slot_idx < 100 {
                 row_btns.push(build_icon_button(
                     b,

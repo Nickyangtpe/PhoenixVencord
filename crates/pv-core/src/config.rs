@@ -1142,6 +1142,25 @@ pub struct NotificationsConfig {
     pub timeout_ms: u64,
     /// Maximum entries kept in Notification Log (`0` = disabled, `200` = unlimited).
     pub log_limit: usize,
+    /// Show notifications for `NotificationKind::Info` events.
+    pub kind_info: bool,
+    /// Show notifications for `NotificationKind::Success` events.
+    pub kind_success: bool,
+    /// Show notifications for `NotificationKind::Warning` events.
+    pub kind_warning: bool,
+    /// Show notifications for `NotificationKind::Error` events.
+    pub kind_error: bool,
+}
+
+impl NotificationsConfig {
+    pub fn kind_enabled(&self, kind: crate::NotificationKind) -> bool {
+        match kind {
+            crate::NotificationKind::Info => self.kind_info,
+            crate::NotificationKind::Success => self.kind_success,
+            crate::NotificationKind::Warning => self.kind_warning,
+            crate::NotificationKind::Error => self.kind_error,
+        }
+    }
 }
 
 impl Default for NotificationsConfig {
@@ -1151,6 +1170,10 @@ impl Default for NotificationsConfig {
             position: "bottom-right".to_string(),
             timeout_ms: 5000,
             log_limit: 50,
+            kind_info: true,
+            kind_success: true,
+            kind_warning: true,
+            kind_error: true,
         }
     }
 }

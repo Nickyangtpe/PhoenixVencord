@@ -556,7 +556,21 @@ pub(crate) fn timeline_scrub_preview() -> Option<u64> {
     }
 }
 
-fn active_input_hwnd() -> usize {
+/// Posts Escape to Discord's main HWND (no focus steal) to close the Settings overlay.
+pub(super) fn post_escape_to_close_settings() {
+    let hwnd = active_input_hwnd();
+    if hwnd == 0 {
+        return;
+    }
+    const WM_KEYDOWN: u32 = 0x0100;
+    const WM_KEYUP: u32 = 0x0101;
+    unsafe {
+        let _ = PostMessageW(hwnd as isize, WM_KEYDOWN, VK_ESCAPE, 0);
+        let _ = PostMessageW(hwnd as isize, WM_KEYUP, VK_ESCAPE, 0);
+    }
+}
+
+pub(super) fn active_input_hwnd() -> usize {
     let hwnd = SEARCH_SUBCLASS_HWND.load(Ordering::Acquire);
     if hwnd != 0 {
         hwnd
@@ -716,9 +730,28 @@ fn is_any_modal_open() -> bool {
 }
 
 fn is_on_plugins_grid() -> bool {
-    SELECTION.current() == Some(VencordPage::Plugins)
-        && current_plugins_subview() == PluginsSubView::Grid
-        && SELECTED_PLUGIN.lock().ok().and_then(|g| *g).is_none()
+    if SELECTION.current() != Some(VencordPage::Plugins)
+        || current_plugins_subview() != PluginsSubView::Grid
+        || SELECTED_PLUGIN.lock().ok().and_then(|g| *g).is_some()
+    {
+        return false;
+    }
+    // Verify the Plugins settings page is actually visible in the live
+    // AccessKit tree so closing Settings never leaves `WM_MOUSEWHEEL` eating
+    // chat-list scroll events. Use the same markers that `plugins_list_geometry`
+    // uses (localized heading / collapse / required label) rather than relying
+    // solely on `author_id` (AccessKit doesn't expose GPUI element IDs).
+    let nodes = crate::embedded::ui_accesskit::cached_nodes();
+    if nodes.is_empty() {
+        return false;
+    }
+    let has_chat = nodes
+        .iter()
+        .any(|n| n.author_id == "chat-composer" || n.author_id.starts_with("chat-messages-"));
+    if has_chat {
+        return false;
+    }
+    plugins_list_geometry().is_some()
 }
 
 /// Returns `(hit_left, track_top, hit_right, track_bottom)` in client coordinates
@@ -1824,37 +1857,31 @@ unsafe extern "system" fn search_wnd_proc(
             let max_scroll = PLUGINS_EST_MAX_SCROLL_PX.load(Ordering::Acquire).max(1) as f32;
             let cur_ratio =
                 (PLUGINS_SCROLL_RATIO_MILLI.load(Ordering::Acquire) as f32 / 1000.0).clamp(0.0, 1.0);
-            let at_bot = cur_ratio >= 0.9995;
-            let at_top = cur_ratio <= 0.0005;
-            if pt.x > 250 {
-                if wheel_delta < 0.0 {
-                    // Scrolling down while expanded: always scroll the plugin list
-                    // to the bottom first regardless of cursor position, then allow
-                    // the outer page to scroll down.
-                    if !at_bot {
-                        let dy_px = -(wheel_delta / 120.0) * WHEEL_PX_PER_NOTCH;
-                        let next_ratio = (cur_ratio + dy_px / max_scroll).clamp(0.0, 1.0);
-                        PLUGINS_SCROLL_RATIO_MILLI.store((next_ratio * 1000.0).round() as u32, Ordering::Release);
-                        PLUGINS_SCROLL_SEGMENT.store(((next_ratio * 7.0).round() as u8).min(7), Ordering::Release);
-                        notify_redraw();
-                        return 0;
-                    }
-                } else if wheel_delta > 0.0 {
-                    // Scrolling up while expanded: scroll the outer page up to the top
-                    // first; once the outer page is at the top (plugin list top >= 110px),
-                    // scroll the plugin list up.
-                    let outer_at_top = plugins_list_geometry()
-                        .map(|geo| geo.top >= 110)
-                        .unwrap_or(true);
-                    if outer_at_top && !at_top {
-                        let dy_px = -(wheel_delta / 120.0) * WHEEL_PX_PER_NOTCH;
-                        let next_ratio = (cur_ratio + dy_px / max_scroll).clamp(0.0, 1.0);
-                        PLUGINS_SCROLL_RATIO_MILLI.store((next_ratio * 1000.0).round() as u32, Ordering::Release);
-                        PLUGINS_SCROLL_SEGMENT.store(((next_ratio * 7.0).round() as u8).min(7), Ordering::Release);
-                        notify_redraw();
-                        return 0;
-                    }
+            // Only intercept the wheel when the cursor is actually over the
+            // plugin list viewport so the outer Settings page and plugin list
+            // scroll independently (use DPI scale matching `plugins_list_geometry`).
+            let nodes = crate::embedded::ui_accesskit::cached_nodes();
+            let scale = accesskit_to_client_scale(hwnd as usize, &nodes);
+            let over_list = plugins_list_geometry()
+                .map(|geo| {
+                    let l = (geo.left as f64 * scale).round() as i32;
+                    let t = (geo.top as f64 * scale).round() as i32;
+                    let r = ((geo.right as f64 + 16.0) * scale).round() as i32;
+                    let b = (geo.bottom as f64 * scale).round() as i32;
+                    pt.x >= l && pt.x <= r && pt.y >= t && pt.y <= b
+                })
+                .unwrap_or(false);
+            if over_list {
+                let dy_px = -(wheel_delta / 120.0) * WHEEL_PX_PER_NOTCH;
+                let next_ratio = (cur_ratio + dy_px / max_scroll).clamp(0.0, 1.0);
+                if (next_ratio - cur_ratio).abs() > 0.0001 {
+                    PLUGINS_SCROLL_RATIO_MILLI.store((next_ratio * 1000.0).round() as u32, Ordering::Release);
+                    PLUGINS_SCROLL_SEGMENT.store(((next_ratio * 7.0).round() as u8).min(7), Ordering::Release);
+                    notify_redraw();
                 }
+                // Always consume wheel events inside the plugin list so reaching
+                // the top/bottom never drags the outer Settings page along.
+                return 0;
             }
         }
     }

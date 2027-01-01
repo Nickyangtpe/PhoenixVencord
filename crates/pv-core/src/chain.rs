@@ -94,8 +94,10 @@ impl HostState {
             source: source.into(),
             kind,
         };
-        if let Some(listener) = NOTIFICATION_LISTENER.get() {
-            listener(&entry, &self.config.notifications);
+        if self.config.notifications.kind_enabled(kind) {
+            if let Some(listener) = NOTIFICATION_LISTENER.get() {
+                listener(&entry, &self.config.notifications);
+            }
         }
         if limit > 0 {
             self.notifications.insert(0, entry);

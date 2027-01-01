@@ -15,6 +15,43 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static PENDING_DELETE_HITS: AtomicU64 = AtomicU64::new(0);
 static LOCAL_DELETE_HITS: AtomicU64 = AtomicU64::new(0);
 static LOCAL_DELETE_SUPPRESSED: AtomicU64 = AtomicU64::new(0);
+static LOCAL_DELETE_TRAMP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Cached heap `StoreInner*` (dereferenced from `local_delete_apply`'s `a1`,
+/// which is a temporary stack `&mut StoreInner*`). Storing `a1` directly was
+/// a dangling stack pointer that crashed at `sub_14C1AB1B0` writing `0x1098`.
+static LAST_STORE_INNER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static BYPASS_SUPPRESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Removes `(channel_id, message_id)` directly via Discord's native
+/// `local_delete_apply` (`sub_14C831880`) trampoline so MessageStore deletes
+/// the row and re-groups the next message's avatar/username/timestamp instantly.
+/// Returns `false` if no valid `StoreInner*` has been captured yet.
+pub(crate) fn apply_native_local_delete(channel_id: u64, message_id: u64) -> bool {
+    let tramp = LOCAL_DELETE_TRAMP.load(Ordering::Acquire);
+    let inner = LAST_STORE_INNER.load(Ordering::Acquire);
+    if tramp == 0 || inner < 0x10000 || channel_id == 0 || message_id == 0 {
+        return false;
+    }
+    // Validate `StoreInner` header + `*(inner + 2024)` + `*(inner + 4232)` before calling.
+    if !crate::embedded::memory::is_readable(inner, 4240) {
+        LAST_STORE_INNER.store(0, Ordering::Release);
+        return false;
+    }
+    let sub = unsafe { std::ptr::read_unaligned((inner + 2024) as *const usize) };
+    if sub < 0x10000 || !crate::embedded::memory::is_readable(sub, 32) {
+        LAST_STORE_INNER.store(0, Ordering::Release);
+        return false;
+    }
+    type LocalDeleteFn = unsafe extern "C" fn(*mut usize, u64, u64) -> usize;
+    let f: LocalDeleteFn = unsafe { std::mem::transmute(tramp) };
+    let mut store_cell: usize = inner;
+    let prev = BYPASS_SUPPRESS.swap(true, Ordering::AcqRel);
+    unsafe {
+        let _ = f(&mut store_cell as *mut usize, channel_id, message_id);
+    }
+    BYPASS_SUPPRESS.store(prev, Ordering::Release);
+    true
+}
 
 extern "C" fn should_suppress_pending_delete(
     _store: usize,
@@ -202,10 +239,19 @@ pub(crate) fn install_pending_delete_hook(
 }
 
 extern "C" fn should_suppress_local_delete(
-    _client: usize,
+    client_ptr_ptr: usize,
     channel_id: u64,
     message_id: u64,
 ) -> u8 {
+    if client_ptr_ptr >= 0x10000 && crate::embedded::memory::is_readable(client_ptr_ptr, 8) {
+        let inner = unsafe { std::ptr::read_unaligned(client_ptr_ptr as *const usize) };
+        if inner >= 0x10000 && crate::embedded::memory::is_readable(inner, 4240) {
+            LAST_STORE_INNER.store(inner, Ordering::Release);
+        }
+    }
+    if BYPASS_SUPPRESS.load(Ordering::Acquire) {
+        return 0;
+    }
     let hit = LOCAL_DELETE_HITS.fetch_add(1, Ordering::Relaxed) + 1;
     let active = NET_ACTIVE_MODE.lock().map(|g| *g).unwrap_or(false);
     if !active {
@@ -325,6 +371,7 @@ pub(crate) fn install_local_delete_apply_hook(
     }
     let patch = detour::encode_abs_jmp_rax(page_addr as u64);
     apply_patch(target, &patch)?;
+    LOCAL_DELETE_TRAMP.store(trampoline_addr, Ordering::Release);
     Ok((page_addr, trampoline_addr))
 }
 

@@ -1507,3 +1507,108 @@ pub fn tr_ml_one_deleted_message() -> &'static str {
     )
 }
 
+pub fn tr_ml_open_channel() -> &'static str {
+    tr_lang!(
+        en: "Open Channel",
+        zh_tw: "開啟頻道",
+        zh_cn: "打开频道",
+        ja: "チャンネルを開く",
+        ko: "채널 열기",
+        de: "Kanal öffnen",
+        fr: "Ouvrir le salon",
+        es: "Abrir canal",
+        pt_br: "Abrir canal",
+        ru: "Открыть канал",
+    )
+}
+
+pub fn tr_notif_types() -> &'static str {
+    tr_lang!(
+        en: "Notification Types",
+        zh_tw: "通知類型",
+        zh_cn: "通知类型",
+        ja: "通知の種類",
+        ko: "알림 유형",
+        de: "Benachrichtigungstypen",
+        fr: "Types de notifications",
+        es: "Tipos de notificación",
+        pt_br: "Tipos de notificação",
+        ru: "Типы уведомлений",
+    )
+}
+
+pub fn tr_notif_types_desc() -> &'static str {
+    tr_lang!(
+        en: "Choose which notification severity levels are shown as popups.",
+        zh_tw: "選擇哪些類型的通知要顯示彈出提醒。",
+        zh_cn: "选择哪些类型的通知显示弹出提醒。",
+        ja: "ポップアップ表示する通知の種類を選択します。",
+        ko: "팝업으로 표시할 알림 유형을 선택합니다.",
+        de: "Wähle aus, welche Benachrichtigungsstufen als Popup angezeigt werden.",
+        fr: "Choisissez les niveaux de notification affichés en popup.",
+        es: "Elige qué tipos de notificación se muestran como ventana emergente.",
+        pt_br: "Escolha quais tipos de notificação aparecem como popup.",
+        ru: "Выберите типы уведомлений для показа во всплывающих окнах.",
+    )
+}
+
+pub fn tr_notif_kind_info() -> &'static str {
+    tr_lang!(
+        en: "Info",
+        zh_tw: "資訊",
+        zh_cn: "信息",
+        ja: "情報",
+        ko: "정보",
+        de: "Info",
+        fr: "Info",
+        es: "Info",
+        pt_br: "Info",
+        ru: "Инфо",
+    )
+}
+
+pub fn tr_notif_kind_success() -> &'static str {
+    tr_lang!(
+        en: "Success",
+        zh_tw: "成功",
+        zh_cn: "成功",
+        ja: "成功",
+        ko: "성공",
+        de: "Erfolg",
+        fr: "Succès",
+        es: "Éxito",
+        pt_br: "Sucesso",
+        ru: "Успех",
+    )
+}
+
+pub fn tr_notif_kind_warning() -> &'static str {
+    tr_lang!(
+        en: "Warning",
+        zh_tw: "警告",
+        zh_cn: "警告",
+        ja: "警告",
+        ko: "경고",
+        de: "Warnung",
+        fr: "Avertissement",
+        es: "Advertencia",
+        pt_br: "Aviso",
+        ru: "Предупреждение",
+    )
+}
+
+pub fn tr_notif_kind_error() -> &'static str {
+    tr_lang!(
+        en: "Error",
+        zh_tw: "錯誤",
+        zh_cn: "错误",
+        ja: "エラー",
+        ko: "오류",
+        de: "Fehler",
+        fr: "Erreur",
+        es: "Error",
+        pt_br: "Erro",
+        ru: "Ошибка",
+    )
+}
+

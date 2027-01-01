@@ -401,6 +401,74 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
         )
     };
 
+    // 4b. Notification Types toggles
+    let kinds_card = {
+        let kind_row = |label: &'static str, enabled: bool, key: u64, eid: &'static str| -> AnySlot {
+            let mut r_st = Style::row();
+            r_st.align = Some(ALIGN_CENTER);
+            r_st.justify = Some(JUSTIFY_SPACE_BETWEEN);
+            r_st.width = Some(Length::Fraction(1.0));
+            r_st.padding = Some([4.0, 0.0, 4.0, 0.0]);
+            let pill = crate::embedded::widgets::preset_pill(
+                b,
+                if enabled {
+                    crate::embedded::i18n::tr_state_on().to_string()
+                } else {
+                    crate::embedded::i18n::tr_state_off().to_string()
+                },
+                enabled,
+                false,
+                key,
+                eid,
+            );
+            b.div_box(
+                Some(false),
+                Some(&r_st),
+                None,
+                vec![label_text(b, label, 13.5, text_primary()), pill],
+            )
+        };
+        let mut card_st = Style::column();
+        card_st.gap = Some(8.0);
+        card_st.padding = Some([16.0, 18.0, 16.0, 18.0]);
+        card_st.radius = Some(8.0);
+        card_st.background = Some(bg_card());
+        card_st.border = Some((1.0, border_subtle()));
+        b.div_box(
+            Some(true),
+            Some(&card_st),
+            None,
+            vec![
+                label_text_semibold(b, crate::embedded::i18n::tr_notif_types(), 15.0, text_primary()),
+                label_text(b, crate::embedded::i18n::tr_notif_types_desc(), 12.5, text_muted()),
+                kind_row(
+                    crate::embedded::i18n::tr_notif_kind_info(),
+                    cfg.kind_info,
+                    KEY_NOTIF_KIND_INFO_TOGGLE,
+                    "pv_notif_kind_info",
+                ),
+                kind_row(
+                    crate::embedded::i18n::tr_notif_kind_success(),
+                    cfg.kind_success,
+                    KEY_NOTIF_KIND_SUCCESS_TOGGLE,
+                    "pv_notif_kind_success",
+                ),
+                kind_row(
+                    crate::embedded::i18n::tr_notif_kind_warning(),
+                    cfg.kind_warning,
+                    KEY_NOTIF_KIND_WARNING_TOGGLE,
+                    "pv_notif_kind_warning",
+                ),
+                kind_row(
+                    crate::embedded::i18n::tr_notif_kind_error(),
+                    cfg.kind_error,
+                    KEY_NOTIF_KIND_ERROR_TOGGLE,
+                    "pv_notif_kind_error",
+                ),
+            ],
+        )
+    };
+
     // 5. Footer actions
     let mut act_st = Style::row();
     act_st.gap = Some(10.0);
@@ -443,6 +511,7 @@ pub(super) unsafe fn build_notif_settings_view(b: &Builders) -> AnySlot {
             pos_card,
             timeout_card,
             limit_card,
+            kinds_card,
             actions,
         ],
     )

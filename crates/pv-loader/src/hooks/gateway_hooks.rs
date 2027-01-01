@@ -322,6 +322,15 @@ fn observe_gateway_frame_inner(
     let mut outcome = ChainOutcome::Pass;
     let mut plugin_logs = Vec::new();
     if op == Some(0) {
+        // Short-circuit synthetic MessageLogger purge frames so MessageLogger does
+        // not re-intercept the MESSAGE_DELETE that it just requested to remove a
+        // cleared row from Discord's MessageStore.
+        if v.pointer("/d/mlDeleted")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false)
+        {
+            return;
+        }
         let mut rewrite_t: Option<String> = None;
         if let (Some(ref ev_name), Some(d_val)) = (t_owned.as_deref(), v.get_mut("d")) {
             match *ev_name {
@@ -567,6 +576,63 @@ fn observe_gateway_frame_inner(
     }
     for line in plugin_logs {
         abi_log(format!("[plugin] {line}"));
+    }
+
+    // Inject a queued synthetic `MESSAGE_DELETE` (`mlDeleted: true`) into the
+    // very next `op == 11` heartbeat ACK, `TYPING_START`, or `PRESENCE_UPDATE`
+    // frame (safe to replace without losing unread/message state).
+    let can_inject_purge = op == Some(11)
+        || (op == Some(0) && matches!(t_owned.as_deref(), Some("TYPING_START" | "PRESENCE_UPDATE")));
+    if can_inject_purge {
+        if let Some(purge_json) = embedded::message_logger_ui::pop_pending_purge_delete_json() {
+            let purge_bytes = purge_json.into_bytes();
+            let active = NET_ACTIVE_MODE.lock().map(|g| *g).unwrap_or(false);
+            if active && !len_slot.is_null() {
+                if w[0] == 0 {
+                    let inner = unsafe { std::slice::from_raw_parts_mut(w[1] as *mut usize, 3) };
+                    let cap = inner[0];
+                    if purge_bytes.len() <= cap {
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(
+                                purge_bytes.as_ptr(),
+                                inner[1] as *mut u8,
+                                purge_bytes.len(),
+                            );
+                            inner[2] = purge_bytes.len();
+                        }
+                        abi_log(format!(
+                            "[ml-purge] injected synthetic MESSAGE_DELETE on op={op:?} t={t_owned:?} (in-place)"
+                        ));
+                        return;
+                    } else if let Some((new_cap, new_ptr)) =
+                        unsafe { rust_alloc_copy_cap(&purge_bytes) }
+                    {
+                        inner[0] = new_cap;
+                        inner[1] = new_ptr;
+                        inner[2] = purge_bytes.len();
+                        abi_log(format!(
+                            "[ml-purge] injected synthetic MESSAGE_DELETE on op={op:?} t={t_owned:?} (alloc)"
+                        ));
+                        return;
+                    }
+                } else if purge_bytes.len() <= len {
+                    slice[..purge_bytes.len()].copy_from_slice(&purge_bytes);
+                    unsafe { *len_slot = purge_bytes.len() };
+                    abi_log(format!(
+                        "[ml-purge] injected synthetic MESSAGE_DELETE on op={op:?} t={t_owned:?} (slice)"
+                    ));
+                    return;
+                } else {
+                    let (new_ptr, new_len) = stash_gw_frame_bytes(&purge_bytes);
+                    w[0] = new_ptr;
+                    w[1] = new_len;
+                    abi_log(format!(
+                        "[ml-purge] injected synthetic MESSAGE_DELETE on op={op:?} t={t_owned:?} (stashed)"
+                    ));
+                    return;
+                }
+            }
+        }
     }
 
     let active = NET_ACTIVE_MODE.lock().map(|g| *g).unwrap_or(false);

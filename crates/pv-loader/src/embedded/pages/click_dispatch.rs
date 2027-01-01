@@ -222,7 +222,16 @@ pub(super) fn handle_click(key: u64) {
         KEY_CLEAR_UNUSED_CACHE => {
             let (files, bytes) = crate::backdrop::clear_unused_cache();
             let mb = format!("{:.2}", bytes as f64 / (1024.0 * 1024.0));
-            set_status(crate::embedded::i18n::tr_cleared_unused_cache(files, &mb));
+            let msg = crate::embedded::i18n::tr_cleared_unused_cache(files, &mb);
+            if let Ok(mut h) = host_state().lock() {
+                h.push_notification(
+                    crate::embedded::i18n::tr_settings_heading(),
+                    msg.clone(),
+                    "Vencord",
+                    pv_core::NotificationKind::Success,
+                );
+            }
+            set_status(msg);
             notify_redraw();
         }
         KEY_NOTIF_SETTINGS => {
@@ -1830,7 +1839,16 @@ pub(super) fn handle_click(key: u64) {
                 .and_then(|h| h.config.theme.css.as_ref().map(|s| s.len()))
                 .unwrap_or(0);
             let count = list_local_themes().len();
-            set_status(crate::embedded::i18n::tr_reloaded_themes(count, css_len));
+            let msg = crate::embedded::i18n::tr_reloaded_themes(count, css_len);
+            if let Ok(mut h) = host_state().lock() {
+                h.push_notification(
+                    "Themes",
+                    msg.clone(),
+                    "Themes",
+                    pv_core::NotificationKind::Success,
+                );
+            }
+            set_status(msg);
             notify_redraw();
         }
         KEY_ENABLE_CSS => {
@@ -1861,7 +1879,16 @@ pub(super) fn handle_click(key: u64) {
             match export_settings_json() {
                 Ok(p) => {
                     let p_str = p.display().to_string();
-                    set_status(crate::embedded::i18n::tr_exported_status(&p_str));
+                    let msg = crate::embedded::i18n::tr_exported_status(&p_str);
+                    if let Ok(mut h) = host_state().lock() {
+                        h.push_notification(
+                            crate::embedded::i18n::tr_backup_exported_title(),
+                            msg.clone(),
+                            "Backup",
+                            pv_core::NotificationKind::Success,
+                        );
+                    }
+                    set_status(msg);
                     show_message_box(
                         crate::embedded::i18n::tr_backup_exported_title(),
                         &crate::embedded::i18n::tr_backup_exported_body(&p_str),

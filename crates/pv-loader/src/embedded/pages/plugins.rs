@@ -1105,8 +1105,8 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
     PLUGINS_SHOW_SCROLLBAR.store(list_scrolls, Ordering::Release);
 
     let sb_gutter = if can_collapse || list_scrolls {
-        // Reserve identical right-side gutter whether collapsed or expanded so
-        // plugin cards never jump horizontally when the scrollbar appears.
+        // Reserve identical right-side gutter whether collapsed, animating, or
+        // expanded so plugin cards never snap wider at the end of collapse.
         SB_HIT_W + 8.0 + 4.0
     } else {
         0.0
@@ -1172,15 +1172,36 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
         }
         children.push(b.div_box(Some(true), Some(&clip_st), None, wrap_items));
     } else if list_scrolls {
-        let ratio = (PLUGINS_SCROLL_RATIO_MILLI.load(Ordering::Acquire) as f32 / 1000.0).clamp(0.0, 1.0);
-        let scroll_offset_px = ratio * (est_max_scroll as f32);
+        // Dedicated plugin list viewport with exponential smoothing, Blurple
+        // scrollbar, and row windowing so GPUI only mounts visible rows
+        // (dropping full rebuild time from ~60-80ms down to smooth ~60 FPS).
+        let scroll_offset_px = plugins_scroll_display_offset_px(est_max_scroll as f32);
+        let display_ratio = if est_max_scroll > 0 {
+            (scroll_offset_px / est_max_scroll as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+
+        const ROW_STRIDE_PX: f32 = 136.0;
+        let total_rows = optional_rows.len();
+        let first_vis = ((scroll_offset_px / ROW_STRIDE_PX).floor() as isize - 1)
+            .clamp(0, total_rows as isize) as usize;
+        let last_vis = (((scroll_offset_px + SB_LIST_HEIGHT) / ROW_STRIDE_PX).ceil() as usize + 1)
+            .min(total_rows);
+        let top_pad = (first_vis as f32) * ROW_STRIDE_PX;
+        let bottom_pad = (total_rows.saturating_sub(last_vis) as f32) * ROW_STRIDE_PX;
+        let windowed_rows: Vec<AnySlot> = optional_rows
+            .into_iter()
+            .skip(first_vis)
+            .take(last_vis.saturating_sub(first_vis))
+            .collect();
 
         let mut grid_col_st = Style::column();
         grid_col_st.gap = Some(16.0);
         grid_col_st.width = Some(Length::Fraction(1.0));
-        grid_col_st.padding = Some([0.0, 4.0, 8.0, 0.0]);
+        grid_col_st.padding = Some([top_pad, 4.0, 8.0 + bottom_pad, 0.0]);
         grid_col_st.inset = Some([Some(-scroll_offset_px), Some(0.0), None, Some(0.0)]);
-        let grid_col = b.div_box(Some(true), Some(&grid_col_st), None, optional_rows);
+        let grid_col = b.div_box(Some(true), Some(&grid_col_st), None, windowed_rows);
 
         let mut viewport_st = Style::column();
         viewport_st.grow = Some(1.0);
@@ -1192,7 +1213,7 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
         viewport_st.clip = true;
         let viewport = b.div_box(Some(true), Some(&viewport_st), None, vec![grid_col]);
 
-        let sb_rail = build_plugins_scrollbar_overlay(b);
+        let sb_rail = build_plugins_scrollbar_overlay(b, display_ratio);
         let mut list_row_st = Style::row();
         list_row_st.align = Some(ALIGN_CENTER);
         list_row_st.gap = Some(8.0);
@@ -1200,7 +1221,13 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
         list_row_st.height = Some(Length::Px(SB_LIST_HEIGHT));
         children.push(b.div_box(Some(false), Some(&list_row_st), None, vec![viewport, sb_rail]));
     } else {
-        children.extend(optional_rows);
+        let mut grid_col_st = Style::column();
+        grid_col_st.gap = Some(16.0);
+        grid_col_st.width = Some(Length::Fraction(1.0));
+        if sb_gutter > 0.0 {
+            grid_col_st.padding = Some([0.0, sb_gutter, 0.0, 0.0]);
+        }
+        children.push(b.div_box(Some(true), Some(&grid_col_st), None, optional_rows));
     }
 
     if can_collapse {
@@ -1266,9 +1293,9 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
         children.push(b.div_box(Some(false), Some(&bar_st), None, vec![left_line, expand_btn, right_line]));
     }
 
-    // 5. Divider + Required Plugins section (shown when expanded or filtering).
+    // 5. Divider + Required Plugins section (always visible, outside collapse).
     // When `can_collapse` is true, the expand/collapse bar above already serves as the divider.
-    let show_required = !can_collapse || expanded || expand_prog > 0.05;
+    let show_required = true;
     if show_required {
         if !can_collapse {
             children.push(build_divider(b));
@@ -1371,16 +1398,80 @@ pub(super) unsafe fn build_plugins_tab(b: &Builders) -> AnySlot {
     b.div_box(Some(true), Some(&col_st), None, children)
 }
 
-pub(super) const SB_LIST_HEIGHT: f32 = 460.0;
-pub(super) const SB_TRACK_H: f32 = 220.0;
+pub(super) const SB_LIST_HEIGHT: f32 = 640.0;
+pub(super) const SB_TRACK_H: f32 = 300.0;
 pub(super) const SB_THUMB_H: f32 = 46.0;
 pub(super) const SB_TRACK_W: f32 = 4.0;
 pub(super) const SB_THUMB_W: f32 = 10.0;
 pub(super) const SB_HIT_W: f32 = 24.0;
 
-pub(super) unsafe fn build_plugins_scrollbar_overlay(b: &Builders) -> AnySlot {
-    // Instant 1:1 tracking with no animation lag so scrolling and dragging stay locked in sync.
-    let ratio = (PLUGINS_SCROLL_RATIO_MILLI.load(Ordering::Acquire) as f32 / 1000.0).clamp(0.0, 1.0);
+/// Critically-damped exponential scroll smoother driven on the UI timer.
+/// Uses closed-form exponential decay (zero velocity oscillation / zero end
+/// jitter, frame-rate independent) while dragging stays locked 1:1.
+fn plugins_scroll_display_offset_px(max_scroll_px: f32) -> f32 {
+    struct ScrollSmoothState {
+        cur_px: f32,
+        initialized: bool,
+        last_at: std::time::Instant,
+    }
+    static SMOOTH: std::sync::OnceLock<std::sync::Mutex<ScrollSmoothState>> =
+        std::sync::OnceLock::new();
+    let target_ratio =
+        (PLUGINS_SCROLL_RATIO_MILLI.load(Ordering::Acquire) as f32 / 1000.0).clamp(0.0, 1.0);
+    let target_px = target_ratio * max_scroll_px;
+    let lock = SMOOTH.get_or_init(|| {
+        std::sync::Mutex::new(ScrollSmoothState {
+            cur_px: target_px,
+            initialized: false,
+            last_at: std::time::Instant::now(),
+        })
+    });
+    if PLUGINS_SB_DRAGGING.load(Ordering::Acquire) {
+        if let Ok(mut st) = lock.lock() {
+            st.cur_px = target_px;
+            st.initialized = true;
+            st.last_at = std::time::Instant::now();
+        }
+        return target_px;
+    }
+    let mut need_tick = false;
+    let cur_px = lock
+        .lock()
+        .map(|mut st| {
+            let now = std::time::Instant::now();
+            if !st.initialized {
+                st.cur_px = target_px;
+                st.initialized = true;
+                st.last_at = now;
+                return target_px;
+            }
+            let dt = now.duration_since(st.last_at).as_secs_f32().clamp(0.001, 0.05);
+            st.last_at = now;
+            let diff = target_px - st.cur_px;
+            if diff.abs() <= 0.5 {
+                st.cur_px = target_px;
+            } else {
+                // Exact exponential decay: monotonic, never overshoots or jitters.
+                const RATE: f32 = 16.0;
+                let alpha = 1.0 - (-RATE * dt).exp();
+                st.cur_px += diff * alpha;
+                if (target_px - st.cur_px).abs() > 0.5 {
+                    need_tick = true;
+                } else {
+                    st.cur_px = target_px;
+                }
+            }
+            st.cur_px
+        })
+        .unwrap_or(target_px);
+    if need_tick {
+        crate::embedded::gpui::request_anim_frame();
+    }
+    cur_px.round()
+}
+
+pub(super) unsafe fn build_plugins_scrollbar_overlay(b: &Builders, ratio: f32) -> AnySlot {
+    let ratio = ratio.clamp(0.0, 1.0);
     let dragging = PLUGINS_SB_DRAGGING.load(Ordering::Acquire);
     let thumb_top = ratio * (SB_TRACK_H - SB_THUMB_H);
 

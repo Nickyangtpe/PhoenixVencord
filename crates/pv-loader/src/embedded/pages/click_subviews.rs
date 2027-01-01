@@ -37,6 +37,13 @@ pub(super) fn handle_subview_click(key: u64) -> bool {
                 if let Ok(mut host) = host_state().lock() {
                     host.run_plugin_action(plugin.as_ref(), "clear_all");
                     crate::embedded::message_logger_ui::drain_host_ui_signals(&mut host);
+                    let msg = crate::embedded::i18n::tr_notif_log_cleared();
+                    host.push_notification(
+                        crate::embedded::i18n::tr_message_log(),
+                        msg,
+                        "MessageLogger",
+                        pv_core::NotificationKind::Info,
+                    );
                 }
             }
             notify_redraw();
@@ -235,6 +242,139 @@ pub(super) fn handle_subview_click(key: u64) -> bool {
             let v_idx = (k - KEY_ML_HIST_VER_BASE) as usize;
             ML_HIST_VER_IDX.store(v_idx, Ordering::Release);
             notify_redraw();
+        }
+        KEY_NOTIF_KIND_INFO_TOGGLE
+        | KEY_NOTIF_KIND_SUCCESS_TOGGLE
+        | KEY_NOTIF_KIND_WARNING_TOGGLE
+        | KEY_NOTIF_KIND_ERROR_TOGGLE => {
+            if let Ok(mut h) = host_state().lock() {
+                match key {
+                    KEY_NOTIF_KIND_INFO_TOGGLE => {
+                        h.config.notifications.kind_info = !h.config.notifications.kind_info;
+                    }
+                    KEY_NOTIF_KIND_SUCCESS_TOGGLE => {
+                        h.config.notifications.kind_success = !h.config.notifications.kind_success;
+                    }
+                    KEY_NOTIF_KIND_WARNING_TOGGLE => {
+                        h.config.notifications.kind_warning = !h.config.notifications.kind_warning;
+                    }
+                    _ => {
+                        h.config.notifications.kind_error = !h.config.notifications.kind_error;
+                    }
+                }
+            }
+            save_config_to_env();
+            notify_redraw();
+        }
+        k if (KEY_ML_LOG_OPEN_CHAN_BASE..KEY_ML_LOG_OPEN_CHAN_BASE + 100).contains(&k) => {
+            let slot_idx = (k - KEY_ML_LOG_OPEN_CHAN_BASE) as usize;
+            let filter = current_ml_log_filter();
+            let target_ch = host_state().lock().ok().and_then(|hs| {
+                let map = hs.kv.get("messageLogger")?;
+                let mut rows: Vec<(u64, String, bool, bool)> = map
+                    .iter()
+                    .filter(|(k, _)| k.starts_with("msg:"))
+                    .filter_map(|(_, v)| {
+                        let del = v.get("deleted").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                        let has_ed = v
+                            .get("editHistory")
+                            .and_then(serde_json::Value::as_array)
+                            .is_some_and(|a| !a.is_empty());
+                        if !del && !has_ed {
+                            return None;
+                        }
+                        let id = v.get("id").and_then(serde_json::Value::as_str)?;
+                        let ch = v.get("channel_id").and_then(serde_json::Value::as_str)?;
+                        Some((id.parse::<u64>().unwrap_or(0), ch.to_string(), del, has_ed))
+                    })
+                    .collect();
+                rows.sort_by(|a, b| b.0.cmp(&a.0));
+                rows.into_iter()
+                    .filter(|(_, _, del, has_ed)| match filter {
+                        MlLogFilter::All => true,
+                        MlLogFilter::Deleted => *del,
+                        MlLogFilter::Edited => *has_ed,
+                    })
+                    .nth(slot_idx)
+                    .map(|(_, ch, _, _)| ch)
+            });
+            if let Some(ch_id) = target_ch {
+                win32_input::post_escape_to_close_settings();
+                let ch_owned = ch_id.clone();
+                let cached_gid = host_state().lock().ok().and_then(|hs| {
+                    let map = hs.kv.get("messageLogger")?;
+                    map.iter().find_map(|(k, v)| {
+                        if k.starts_with("msg:")
+                            && v.get("channel_id").and_then(serde_json::Value::as_str)
+                                == Some(ch_owned.as_str())
+                        {
+                            v.get("guild_id")
+                                .and_then(serde_json::Value::as_str)
+                                .and_then(|g| g.parse::<u64>().ok())
+                        } else {
+                            None
+                        }
+                    })
+                });
+                let _ = std::thread::Builder::new()
+                    .name("pv-ml-open-chan".into())
+                    .spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(160));
+                        let target = format!("channel-actions-{ch_owned}");
+                        let gid_opt = cached_gid.or_else(|| {
+                            crate::embedded::ui_accesskit::lookup_guild_for_channel(&ch_owned)
+                                .and_then(|g| g.parse::<u64>().ok())
+                        });
+                        if let Some(guild_id) = gid_opt {
+                            let res =
+                                crate::embedded::ui_accesskit::dispatch_gpui_jump_to_guild(guild_id);
+                            crate::abi_log(format!(
+                                "[ml-open-chan] jump_to_guild={guild_id} ch={ch_owned} res={res:?}"
+                            ));
+                            std::thread::sleep(std::time::Duration::from_millis(320));
+                        }
+                        let mut clicked = false;
+                        let suffix = format!("/{ch_owned}");
+                        for _ in 0..8 {
+                            let nodes = crate::embedded::ui_accesskit::cached_nodes();
+                            let matched_id = if let Some(pos) =
+                                nodes.iter().position(|n| n.author_id == target)
+                            {
+                                if pos > 0 && nodes[pos - 1].author_id == "sidebar-channel" {
+                                    Some(nodes[pos - 1].id)
+                                } else {
+                                    Some(nodes[pos].id)
+                                }
+                            } else {
+                                nodes
+                                    .iter()
+                                    .find(|n| {
+                                        (n.role == 0x5 && n.placeholder.ends_with(&suffix))
+                                            || n.value.ends_with(&suffix)
+                                    })
+                                    .map(|n| n.id)
+                            };
+                            if let Some(node_id) = matched_id {
+                                let res = crate::embedded::ui_accesskit::dispatch_action(
+                                    node_id,
+                                    crate::embedded::ui_accesskit::ActionKind::Click,
+                                    None,
+                                );
+                                crate::abi_log(format!(
+                                    "[ml-open-chan] clicked node={node_id:#x} ch={ch_owned} res={res:?}"
+                                ));
+                                clicked = true;
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(120));
+                        }
+                        if !clicked {
+                            crate::abi_log(format!(
+                                "[ml-open-chan] channel node not found ch={ch_owned} gid={gid_opt:?}"
+                            ));
+                        }
+                    });
+            }
         }
         k if (KEY_ML_LOG_OPEN_HIST_BASE..KEY_ML_LOG_OPEN_HIST_BASE + 100).contains(&k) => {
             let slot_idx = (k - KEY_ML_LOG_OPEN_HIST_BASE) as usize;

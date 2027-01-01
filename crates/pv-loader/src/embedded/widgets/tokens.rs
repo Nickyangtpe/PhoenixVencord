@@ -340,7 +340,7 @@ pub(crate) fn palette_from_live(live: LiveThemeColors) -> ThemePalette {
         p.border_warn = c.with_alpha(0.50);
         p.bg_warn = c.with_alpha(0.14);
     }
-    p.text_on_accent = if perceived_luma(p.bg_accent) > 0.56 {
+    p.text_on_accent = if perceived_luma(p.bg_accent) > 0.72 {
         Hsla::rgb(0x111214, 1.0)
     } else {
         Hsla::rgb(0xffffff, 1.0)
@@ -461,7 +461,7 @@ pub fn text_on_bg(bg: Hsla) -> Hsla {
     } else {
         bg
     };
-    if perceived_luma(effective) > 0.54 {
+    if perceived_luma(effective) > 0.72 {
         Hsla::rgb(0x111214, 1.0)
     } else {
         Hsla::rgb(0xffffff, 1.0)

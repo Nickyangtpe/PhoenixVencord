@@ -119,6 +119,10 @@ pub const KEY_NOTIF_TIMEOUT_INC: u64 = 296;
 pub const KEY_NOTIF_LIMIT_DEC: u64 = 297;
 pub const KEY_NOTIF_LIMIT_INC: u64 = 298;
 pub const KEY_NOTIF_TEST_SEND: u64 = 299;
+pub const KEY_NOTIF_KIND_INFO_TOGGLE: u64 = 6624;
+pub const KEY_NOTIF_KIND_SUCCESS_TOGGLE: u64 = 6625;
+pub const KEY_NOTIF_KIND_WARNING_TOGGLE: u64 = 6626;
+pub const KEY_NOTIF_KIND_ERROR_TOGGLE: u64 = 6627;
 
 // ---------------------------------------------------------------------------
 // Indexed ranges (disjoint; modal.rs reserves 500..=582)
@@ -156,6 +160,7 @@ pub const KEY_ML_HIST_VER_BASE: u64 = 6000; // + version idx (max 32)
 pub const KEY_ML_LOG_OPEN_HIST_BASE: u64 = 6050; // + msg idx (max 100)
 pub const KEY_ML_LOG_CLEAR_MSG_BASE: u64 = 6150; // + msg idx (max 100)
 pub const KEY_ML_HIST_SELECT_MSG_BASE: u64 = 6250; // + msg idx (max 100)
+pub const KEY_ML_LOG_OPEN_CHAN_BASE: u64 = 8130; // + msg idx (max 100)
 pub const KEY_LOG_CATEGORY_BASE: u64 = 6400; // + category idx (max 32)
 pub const KEY_LOG_PLUGIN_BASE: u64 = 6500; // + plugin idx (max 64)
 pub const KEY_NOTIF_TIMEOUT_PRESET_BASE: u64 = 6600; // + idx (5 presets)
@@ -433,7 +438,7 @@ mod tests {
             ("log_plugin", KEY_LOG_PLUGIN_BASE, 6563),
             ("notif_timeout_preset", KEY_NOTIF_TIMEOUT_PRESET_BASE, 6604),
             ("notif_limit_preset", KEY_NOTIF_LIMIT_PRESET_BASE, 6614),
-            ("notif_log_controls", KEY_NOTIF_LOG_CLEAR_ALL, 6623),
+            ("notif_log_controls", KEY_NOTIF_LOG_CLEAR_ALL, 6627),
             ("notif_log_delete", KEY_NOTIF_LOG_DELETE_BASE, 6749),
             ("plugin_extra_subview", KEY_PLUGIN_EXTRA_SUBVIEW_BASE, 6792),
             ("vencord_subview", KEY_VENCORD_SUBVIEW_BASE, 6816),
@@ -453,6 +458,7 @@ mod tests {
             ("theme_studio_v2", KEY_THEME_STUDIO_TRACK_BASE, 7999),
             ("timestamp_picker", KEY_TIMESTAMP_MODAL_CLOSE, 8029),
             ("media_lib_delete", KEY_MEDIA_LIB_DELETE_BASE, 8129),
+            ("ml_log_open_chan", KEY_ML_LOG_OPEN_CHAN_BASE, 8229),
         ];
         for i in 0..ranges.len() {
             for j in (i + 1)..ranges.len() {

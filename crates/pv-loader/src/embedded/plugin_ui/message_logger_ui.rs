@@ -618,10 +618,31 @@ pub fn drain_host_ui_signals(hs: &mut pv_core::HostState) {
                     "d": serde_json::Value::Object(d),
                 });
                 let json = frame.to_string();
-                crate::abi_log(format!(
-                    "[ml-ui] queued synthetic MESSAGE_DELETE purge ch={ch} id={mid}"
-                ));
-                enqueue_purge_delete_json(json);
+                // Try instant (<1ms) native `local_delete_apply` using the
+                // dereferenced heap `StoreInner*` captured from Discord's own
+                // delete hook. Falls back to the async gateway `MESSAGE_DELETE`
+                // queue if no valid `StoreInner*` is available yet.
+                let native_purged = match (ch.parse::<u64>(), mid.parse::<u64>()) {
+                    (Ok(ch_u64), Ok(mid_u64)) => {
+                        crate::delete_hooks::apply_native_local_delete(ch_u64, mid_u64)
+                    }
+                    _ => false,
+                };
+                if native_purged {
+                    if let Ok(mid_u64) = mid.parse::<u64>() {
+                        if let Ok(mut s) = state().write() {
+                            s.cleared_deleted.remove(&mid_u64);
+                        }
+                    }
+                    crate::abi_log(format!(
+                        "[ml-ui] native local_delete_apply purged ch={ch} id={mid}"
+                    ));
+                } else {
+                    crate::abi_log(format!(
+                        "[ml-ui] queued synthetic MESSAGE_DELETE purge ch={ch} id={mid}"
+                    ));
+                    enqueue_purge_delete_json(json);
+                }
                 dirty = true;
             }
         }

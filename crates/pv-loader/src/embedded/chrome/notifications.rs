@@ -310,6 +310,16 @@ pub unsafe fn build_toast_layer(b: &Builders) -> Option<AnySlot> {
     let mut cards: Vec<AnySlot> = Vec::with_capacity(snapshot.len());
     for (idx, toast) in snapshot.iter().enumerate() {
         let (opacity, offset_x, progress) = toast_anim_params(toast, now);
+        let height_scale = if let Some(dismissed_at) = toast.dismissing_at {
+            let exit_ms = now.duration_since(dismissed_at).as_secs_f32() * 1000.0;
+            let e = ease_in_cubic(exit_ms / EXIT_MS);
+            (1.0 - e).clamp(0.0, 1.0)
+        } else if now.duration_since(toast.created_at).as_secs_f32() * 1000.0 < ENTER_MS {
+            let age_ms = now.duration_since(toast.created_at).as_secs_f32() * 1000.0;
+            ease_out_cubic(age_ms / ENTER_MS).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         let (icon_path, accent, accent_bg) = kind_visual(toast.kind, p);
         let dismiss_key = KEY_NOTIF_TOAST_DISMISS_BASE + idx as u64;
 
@@ -400,6 +410,7 @@ pub unsafe fn build_toast_layer(b: &Builders) -> Option<AnySlot> {
 
         let mut card_st = Style::column();
         card_st.width = Some(Length::Px(340.0));
+        card_st.max_height = Some(Length::Px(120.0 * height_scale));
         card_st.radius = Some(10.0);
         card_st.background = Some(p.bg_modal.with_alpha(0.98));
         card_st.border = Some((1.0, p.border_subtle));
@@ -415,11 +426,16 @@ pub unsafe fn build_toast_layer(b: &Builders) -> Option<AnySlot> {
             Some((dismiss_key, "toast_card")),
             card_children,
         );
-        cards.push(card);
+        // Smoothly collapse vertical slot height & gap during exit/enter so
+        // adjacent toasts glide instead of snapping downward abruptly.
+        let mut slot_st = Style::column();
+        slot_st.width = Some(Length::Px(340.0));
+        slot_st.padding = Some([0.0, 0.0, 8.0 * height_scale, 0.0]);
+        slot_st.clip = true;
+        cards.push(b.div_box(Some(false), Some(&slot_st), None, vec![card]));
     }
 
     let mut stack_st = Style::column();
-    stack_st.gap = Some(8.0);
     stack_st.inset = if top_right {
         Some([Some(44.0), Some(20.0), None, None])
     } else {
