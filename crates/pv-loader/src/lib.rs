@@ -14,29 +14,58 @@
 //!
 //! Nothing here reads account data or tokens.
 
-mod access_gate;
-pub(crate) mod backdrop;
+// Platform, OS, and diagnostics
+#[path = "platform/build.rs"]
 mod build;
-mod d3d11_video;
-mod delete_hooks;
-mod detour;
-mod embedded;
-pub mod hook_registry;
-mod http_poll;
+#[path = "platform/crash_diag.rs"]
 mod crash_diag;
-mod gateway_hooks;
-mod http_send;
+#[path = "platform/isolated_singleton.rs"]
 mod isolated_singleton;
+#[path = "platform/no_activate.rs"]
 mod no_activate;
+#[path = "platform/ui.rs"]
+mod ui;
+#[path = "platform/win32.rs"]
+pub(crate) mod win32;
+
+// PE scanning, detours, and Discord hooks
+#[path = "hooks/access_gate.rs"]
+mod access_gate;
+#[path = "hooks/delete_hooks.rs"]
+mod delete_hooks;
+#[path = "hooks/detour.rs"]
+mod detour;
+#[path = "hooks/gateway_hooks.rs"]
+mod gateway_hooks;
+#[path = "hooks/hook_registry.rs"]
+pub mod hook_registry;
+#[path = "hooks/sigscan.rs"]
+mod sigscan;
+
+// Network intercept and polling
+#[path = "net/http_poll.rs"]
+mod http_poll;
+#[path = "net/http_send.rs"]
+mod http_send;
+
+// Media, backdrop, video/audio, and theme overlay
+#[path = "media/backdrop.rs"]
+pub(crate) mod backdrop;
+#[path = "media/d3d11_video.rs"]
+mod d3d11_video;
+#[path = "media/theme_overlay.rs"]
+mod theme_overlay;
+#[path = "media/video_atlas_sink.rs"]
+pub(crate) mod video_atlas_sink;
+#[path = "media/video_audio.rs"]
+pub(crate) mod video_audio;
+#[path = "media/video_backdrop.rs"]
+pub(crate) mod video_backdrop;
+
+// Embedded GPUI settings, MCP, and plugin UI hooks
+mod embedded;
 
 pub(crate) use crash_diag::{install_crash_diagnostics, process_memory_bytes, ExceptionPointers};
-mod sigscan;
-mod theme_overlay;
-mod ui;
-pub(crate) mod video_atlas_sink;
-pub(crate) mod video_audio;
-pub(crate) mod video_backdrop;
-pub(crate) mod win32;
 
 pub(crate) use theme_overlay::{
     apply_theme_now, live_theme_colors, mark_theme_dirty, refresh_theme_overlay_from_host,

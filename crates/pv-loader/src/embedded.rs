@@ -12,29 +12,56 @@
 
 #![allow(dead_code)]
 
-pub mod composer_buttons_ui;
-pub mod force_owner_crown_ui;
+// Core GPUI ABI, stubs, styling, memory, and AccessKit
+#[path = "embedded/core/gpui.rs"]
 pub mod gpui;
-pub mod hide_attachments_ui;
-pub mod i18n;
+#[path = "embedded/core/keys.rs"]
 pub mod keys;
-pub mod mcp;
+#[path = "embedded/core/memory.rs"]
 pub mod memory;
-pub mod message_logger_ui;
-pub mod modal;
-pub mod no_server_emojis_ui;
-pub mod notifications;
-pub mod overlay_host;
-pub mod pages;
-pub mod section;
-pub mod selection;
-pub mod sidebar;
+#[path = "embedded/core/stub.rs"]
 pub mod stub;
+#[path = "embedded/core/style.rs"]
 pub mod style;
-pub mod context_menu;
-pub mod view_raw_ui;
+#[path = "embedded/core/ui_accesskit.rs"]
 pub mod ui_accesskit;
+
+// Settings shell and overlay chrome
+#[path = "embedded/chrome/context_menu.rs"]
+pub mod context_menu;
+#[path = "embedded/chrome/modal.rs"]
+pub mod modal;
+#[path = "embedded/chrome/notifications.rs"]
+pub mod notifications;
+#[path = "embedded/chrome/overlay_host.rs"]
+pub mod overlay_host;
+#[path = "embedded/chrome/section.rs"]
+pub mod section;
+#[path = "embedded/chrome/selection.rs"]
+pub mod selection;
+#[path = "embedded/chrome/sidebar.rs"]
+pub mod sidebar;
+
+// Per-plugin embedded UI hooks
+#[path = "embedded/plugin_ui/composer_buttons_ui.rs"]
+pub mod composer_buttons_ui;
+#[path = "embedded/plugin_ui/force_owner_crown_ui.rs"]
+pub mod force_owner_crown_ui;
+#[path = "embedded/plugin_ui/hide_attachments_ui.rs"]
+pub mod hide_attachments_ui;
+#[path = "embedded/plugin_ui/message_logger_ui.rs"]
+pub mod message_logger_ui;
+#[path = "embedded/plugin_ui/no_server_emojis_ui.rs"]
+pub mod no_server_emojis_ui;
+#[path = "embedded/plugin_ui/user_panel_buttons_ui.rs"]
 pub mod user_panel_buttons_ui;
+#[path = "embedded/plugin_ui/view_raw_ui.rs"]
+pub mod view_raw_ui;
+
+// Structured submodules
+pub mod i18n;
+pub mod mcp;
+pub mod pages;
 pub mod widgets;
 
 use pv_core::{pv_log, LogCategory, LogLevel};
