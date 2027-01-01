@@ -238,9 +238,7 @@ extern "system" {
     pub(super) fn GlobalUnlock(h_mem: *mut c_void) -> i32;
 }
 
-pub(super) fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
+pub(super) use crate::wide_z as wide;
 
 pub(super) fn copy_to_clipboard(hwnd: Hwnd, text: &str) {
     let utf16 = wide(text);

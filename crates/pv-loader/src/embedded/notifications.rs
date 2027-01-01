@@ -218,10 +218,7 @@ pub fn handle_click(key: u64) -> bool {
     true
 }
 
-fn ease_out_cubic(t: f32) -> f32 {
-    let u = 1.0 - t.clamp(0.0, 1.0);
-    1.0 - u * u * u
-}
+use crate::win32::ease_out_cubic;
 
 fn ease_in_cubic(t: f32) -> f32 {
     let x = t.clamp(0.0, 1.0);

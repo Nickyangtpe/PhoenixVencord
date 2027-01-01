@@ -209,9 +209,7 @@ pub struct RawResponse {
     pub body: Vec<u8>,
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
+use crate::win32::wide_z as wide;
 
 fn query_param_escape(value: &str) -> String {
     percent_encode(value, false)

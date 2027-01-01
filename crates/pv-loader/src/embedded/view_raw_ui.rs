@@ -13,8 +13,7 @@ use super::keys::{
 use super::style::{Hsla, Length, Style, ALIGN_CENTER, JUSTIFY_CENTER, JUSTIFY_SPACE_BETWEEN};
 use super::widgets::tokens::{bg_accent, bg_card, bg_card_alt, bg_input, bg_pill, bg_scrim, bg_success, border_subtle, is_light_theme, text_muted, text_primary, WEIGHT_BOLD, WEIGHT_MEDIUM, WEIGHT_SEMIBOLD};
 use pv_core::{copy_to_clipboard, pv_log, ContextMenuTarget, LogCategory, LogLevel};
-use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::sync::Mutex;
 
 fn json_key_color() -> Hsla {
     if is_light_theme() { Hsla::rgb(0x0550ae, 1.0) } else { Hsla { h: 0.58, s: 0.90, l: 0.74, a: 1.0 } }
@@ -42,10 +41,7 @@ struct ViewerState {
 
 static VIEWER_STATE: Mutex<Option<ViewerState>> = Mutex::new(None);
 
-fn now_ms() -> u64 {
-    static START: OnceLock<Instant> = OnceLock::new();
-    START.get_or_init(Instant::now).elapsed().as_millis() as u64
-}
+use crate::win32::now_ms;
 
 pub fn is_open() -> bool {
     VIEWER_STATE.lock().map(|g| g.is_some()).unwrap_or(false)

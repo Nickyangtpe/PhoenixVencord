@@ -49,19 +49,13 @@ pub unsafe fn checkbox(
     b.div_box(Some(false), Some(&box_st), click, mark)
 }
 
-/// Standard button with text label.
-pub unsafe fn button(
-    b: &Builders,
-    label: SharedString,
-    key: u64,
-    elem_id: &'static str,
-    bg: Hsla,
-) -> AnySlot {
+fn resolve_button_style_and_fg(bg: Hsla, padding: [f32; 4], gap: Option<f32>) -> (Style, Hsla) {
     let p = current_palette();
     let mut st = Style::row();
     st.align = Some(ALIGN_CENTER);
     st.justify = Some(JUSTIFY_CENTER);
-    st.padding = Some([7.0, 14.0, 7.0, 14.0]);
+    st.gap = gap;
+    st.padding = Some(padding);
     st.radius = Some(6.0);
     st.background = Some(bg);
     if bg == p.bg_pill || bg == p.bg_card_alt {
@@ -77,6 +71,18 @@ pub unsafe fn button(
     } else {
         text_on_bg(bg)
     };
+    (st, fg)
+}
+
+/// Standard button with text label.
+pub unsafe fn button(
+    b: &Builders,
+    label: SharedString,
+    key: u64,
+    elem_id: &'static str,
+    bg: Hsla,
+) -> AnySlot {
+    let (st, fg) = resolve_button_style_and_fg(bg, [7.0, 14.0, 7.0, 14.0], None);
     let txt = text_styled(b, label, 12.5, fg, Some(WEIGHT_MEDIUM));
     b.div_box(Some(false), Some(&st), Some((key, elem_id)), vec![txt])
 }
@@ -90,27 +96,7 @@ pub unsafe fn icon_button(
     elem_id: &'static str,
     bg: Hsla,
 ) -> AnySlot {
-    let p = current_palette();
-    let mut st = Style::row();
-    st.align = Some(ALIGN_CENTER);
-    st.justify = Some(JUSTIFY_CENTER);
-    st.gap = Some(6.0);
-    st.padding = Some([7.0, 12.0, 7.0, 12.0]);
-    st.radius = Some(6.0);
-    st.background = Some(bg);
-    if bg == p.bg_pill || bg == p.bg_card_alt {
-        st.border = Some((1.0, p.border_subtle));
-    }
-    st.pointer = true;
-    let fg = if bg == p.bg_pill || bg == p.bg_card_alt || bg == p.bg_input || bg == p.bg_card {
-        if (p.is_light && bg.l > 0.55) || (!p.is_light && bg.l <= 0.55) {
-            p.text_primary
-        } else {
-            text_on_bg(bg)
-        }
-    } else {
-        text_on_bg(bg)
-    };
+    let (st, fg) = resolve_button_style_and_fg(bg, [7.0, 12.0, 7.0, 12.0], Some(6.0));
     let mut children = Vec::with_capacity(2);
     if let Some(ic) = b.icon(icon_path, 14.0, fg) {
         children.push(ic);
@@ -122,6 +108,29 @@ pub unsafe fn icon_button(
         fg,
         Some(WEIGHT_MEDIUM),
     ));
+    b.div_box(Some(false), Some(&st), Some((key, elem_id)), children)
+}
+
+/// Compact 24x24 icon step button used in RGB and Theme Studio slider rows.
+pub unsafe fn step_icon_button(
+    b: &Builders,
+    key: u64,
+    icon_path: &'static str,
+    elem_id: &'static str,
+) -> AnySlot {
+    let p = current_palette();
+    let mut st = Style::row();
+    st.align = Some(ALIGN_CENTER);
+    st.justify = Some(JUSTIFY_CENTER);
+    st.width = Some(Length::Px(24.0));
+    st.height = Some(Length::Px(24.0));
+    st.min_width = Some(Length::Px(24.0));
+    st.min_height = Some(Length::Px(24.0));
+    st.radius = Some(6.0);
+    st.background = Some(p.bg_input);
+    st.border = Some((1.0, p.border_subtle));
+    st.pointer = true;
+    let children = b.icon(icon_path, 12.0, p.text_primary).into_iter().collect();
     b.div_box(Some(false), Some(&st), Some((key, elem_id)), children)
 }
 

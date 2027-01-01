@@ -564,10 +564,7 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-pub(crate) fn wide_z(s: &str) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
-    std::ffi::OsStr::new(s).encode_wide().chain(Some(0)).collect()
-}
+pub(crate) use crate::win32::wide_z;
 
 extern "system" {
     fn LoadLibraryW(lpLibFileName: *const u16) -> *mut c_void;

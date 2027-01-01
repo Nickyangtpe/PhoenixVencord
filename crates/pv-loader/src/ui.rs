@@ -86,21 +86,7 @@ const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
 const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
 const OFN_EXPLORER: u32 = 0x0008_0000;
 
-#[repr(C)]
-struct WndClassExW {
-    cb_size: u32,
-    style: u32,
-    lpfn_wnd_proc: Option<unsafe extern "system" fn(Hwnd, u32, usize, isize) -> isize>,
-    cb_cls_extra: i32,
-    cb_wnd_extra: i32,
-    h_instance: Hinstance,
-    h_icon: *mut c_void,
-    h_cursor: *mut c_void,
-    h_br_background: *mut c_void,
-    lpsz_menu_name: *const u16,
-    lpsz_class_name: *const u16,
-    h_icon_sm: *mut c_void,
-}
+use crate::win32::{wide_z as wide, RegisterClassExW, WinRect as Rect, WndClassExW};
 
 #[repr(C)]
 struct Msg {
@@ -111,14 +97,6 @@ struct Msg {
     time: u32,
     pt_x: i32,
     pt_y: i32,
-}
-
-#[repr(C)]
-struct Rect {
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
 }
 
 #[repr(C)]
@@ -160,7 +138,6 @@ struct OpenFileNameW {
 
 #[link(name = "user32")]
 extern "system" {
-    fn RegisterClassExW(lpwcx: *const WndClassExW) -> u16;
     fn CreateWindowExW(
         dw_ex_style: u32,
         lp_class_name: *const u16,
@@ -243,10 +220,6 @@ static mut ACCENT_HWND: Hwnd = std::ptr::null_mut();
 static mut CSS_HWND: Hwnd = std::ptr::null_mut();
 static mut STATUS_HWND: Hwnd = std::ptr::null_mut();
 static mut BG_BRUSH: *mut c_void = std::ptr::null_mut();
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
 
 unsafe fn set_text(hwnd: Hwnd, text: &str) {
     if hwnd.is_null() {

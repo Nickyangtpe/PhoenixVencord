@@ -6,7 +6,7 @@ use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VideoBehaviorState {
@@ -100,10 +100,7 @@ pub fn sync_from_config(cfg: &pv_core::VideoBehaviorConfig) {
     crate::backdrop::set_bg_fit(cfg.bg_fit);
 }
 
-fn now_ms() -> u64 {
-    static START: OnceLock<Instant> = OnceLock::new();
-    START.get_or_init(Instant::now).elapsed().as_millis() as u64
-}
+use crate::win32::now_ms;
 
 /// Returns `true` when at least one *other* process has an active Windows audio
 /// session with audible peak level (`> 0.002`). Refreshed asynchronously on a

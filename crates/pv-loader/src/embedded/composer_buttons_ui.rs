@@ -23,8 +23,7 @@ use super::widgets::tokens::{bg_accent, bg_card_alt, border_subtle, text_muted, 
 use crate::{build, detour};
 use pv_core::{pv_log, LogCategory, LogLevel};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::sync::Mutex;
 
 #[derive(Clone, Copy)]
 struct ToggleAnimState {
@@ -43,14 +42,7 @@ static SILENT_MSG_ANIM: Mutex<ToggleAnimState> = Mutex::new(ToggleAnimState {
     cur: 0.0,
 });
 
-fn now_ms() -> u64 {
-    static START: OnceLock<Instant> = OnceLock::new();
-    START.get_or_init(Instant::now).elapsed().as_millis() as u64
-}
-
-fn ease_out_cubic(t: f32) -> f32 {
-    1.0 - (1.0 - t).powi(3)
-}
+use crate::win32::{ease_out_cubic, now_ms};
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t

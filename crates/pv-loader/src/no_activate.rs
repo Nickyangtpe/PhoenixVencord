@@ -81,21 +81,7 @@ extern "system" {
     fn IsWindow(h_wnd: Hwnd) -> Bool;
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Point {
-    x: i32,
-    y: i32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Rect {
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
-}
+use crate::win32::{WinPoint as Point, WinRect as Rect};
 
 #[repr(C)]
 #[derive(Clone, Copy)]

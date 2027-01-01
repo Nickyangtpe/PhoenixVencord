@@ -217,9 +217,7 @@ fn last_error() -> u32 {
     unsafe { GetLastError() }
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
+use crate::wide_z as wide;
 
 struct WinHandle(Handle);
 

@@ -22,7 +22,7 @@ pub const DISCORD_FLAVORS: &[&str] = &[
 #[cfg(windows)]
 mod win_reg {
     use std::ffi::OsString;
-    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::os::windows::ffi::OsStringExt;
 
     pub type Hkey = isize;
     pub const HKEY_CURRENT_USER: Hkey = -0x7FFF_FFFF_isize; // 0x80000001
@@ -68,12 +68,7 @@ mod win_reg {
 
     pub const DRIVE_FIXED: u32 = 3;
 
-    fn to_wide(s: &str) -> Vec<u16> {
-        std::ffi::OsStr::new(s)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect()
-    }
+    use crate::wide_z as to_wide;
 
     pub fn enum_subkeys(root: Hkey, subkey: &str) -> Vec<String> {
         let mut hkey: Hkey = 0;

@@ -172,12 +172,8 @@ unsafe fn theme_card(
 }
 
 /// Subtle 1px horizontal divider inside cards to separate logical sections.
-unsafe fn soft_divider(b: &Builders, p: ThemePalette) -> AnySlot {
-    let mut st = Style::default();
-    st.width = Some(Length::Fraction(1.0));
-    st.height = Some(Length::Px(1.0));
-    st.background = Some(p.border_subtle);
-    b.div_box(None, Some(&st), None, Vec::new())
+unsafe fn soft_divider(b: &Builders, _p: ThemePalette) -> AnySlot {
+    crate::embedded::widgets::divider(b)
 }
 
 /// Small muted uppercase-style section label used inside multi-group cards.
@@ -191,14 +187,7 @@ unsafe fn sub_section_label(b: &Builders, p: ThemePalette, text: &'static str) -
     )
 }
 
-fn now_ms() -> u64 {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
-}
-
-fn ease_out_cubic(t: f32) -> f32 {
-    1.0 - (1.0 - t).powi(3)
-}
+use crate::win32::{ease_out_cubic, now_ms};
 
 #[derive(Clone, Copy)]
 struct SectionAnimState {
@@ -1003,24 +992,18 @@ unsafe fn rgb_slider_row_with_keys(
         )],
     );
 
-    let step_btn = |key: u64, icon: &'static str, eid: &'static str| -> AnySlot {
-        let mut bst = Style::row();
-        bst.align = Some(ALIGN_CENTER);
-        bst.justify = Some(JUSTIFY_CENTER);
-        bst.width = Some(Length::Px(24.0));
-        bst.height = Some(Length::Px(24.0));
-        bst.min_width = Some(Length::Px(24.0));
-        bst.min_height = Some(Length::Px(24.0));
-        bst.radius = Some(6.0);
-        bst.background = Some(p.bg_input);
-        bst.border = Some((1.0, p.border_subtle));
-        bst.pointer = true;
-        let children = b.icon(icon, 12.0, p.text_primary).into_iter().collect();
-        b.div_box(Some(false), Some(&bst), Some((key, eid)), children)
-    };
-
-    let dec_btn = step_btn(dec_base + ch as u64, "icons/Minus.svg", "pv_rgb_dec");
-    let inc_btn = step_btn(inc_base + ch as u64, "icons/PlusSmall.svg", "pv_rgb_inc");
+    let dec_btn = crate::embedded::widgets::step_icon_button(
+        b,
+        dec_base + ch as u64,
+        "icons/Minus.svg",
+        "pv_rgb_dec",
+    );
+    let inc_btn = crate::embedded::widgets::step_icon_button(
+        b,
+        inc_base + ch as u64,
+        "icons/PlusSmall.svg",
+        "pv_rgb_inc",
+    );
 
     let mut track_st = Style::row();
     track_st.align = Some(ALIGN_CENTER);
@@ -1108,13 +1091,12 @@ unsafe fn rgb_slider_row(
     )
 }
 
-/// Compact switch pill without a wrapping row box, suitable for card headers.
-unsafe fn themed_switch_pill(
+/// Shared switch pill geometry used by both compact card-header switches and full toggle rows.
+unsafe fn switch_pill_node(
     b: &Builders,
     p: ThemePalette,
     on: bool,
-    key: u64,
-    elem_id: &'static str,
+    click: Option<(u64, &'static str)>,
 ) -> AnySlot {
     let mut pill_st = Style::row();
     pill_st.align = Some(ALIGN_CENTER);
@@ -1127,7 +1109,7 @@ unsafe fn themed_switch_pill(
     pill_st.background = Some(if on { p.bg_accent } else { p.bg_pill });
     pill_st.border = Some((1.0, if on { p.bg_accent } else { p.border_subtle }));
     pill_st.shrink = Some(0.0);
-    pill_st.pointer = true;
+    pill_st.pointer = click.is_some();
 
     let mut knob_st = Style::default();
     knob_st.width = Some(Length::Px(16.0));
@@ -1140,7 +1122,49 @@ unsafe fn themed_switch_pill(
         knob_st.margin = Some([0.0, 0.0, 0.0, 18.0]);
     }
     let knob = b.div_box(None, Some(&knob_st), None, Vec::new());
-    b.div_box(Some(false), Some(&pill_st), Some((key, elem_id)), vec![knob])
+    b.div_box(Some(false), Some(&pill_st), click, vec![knob])
+}
+
+/// Compact 46x22 numeric readout pill beside studio sliders; highlights on active drag.
+unsafe fn slider_value_box(
+    b: &Builders,
+    p: ThemePalette,
+    text: SharedString,
+    is_dragging: bool,
+) -> AnySlot {
+    let mut val_st = Style::row();
+    val_st.justify = Some(JUSTIFY_CENTER);
+    val_st.align = Some(ALIGN_CENTER);
+    val_st.width = Some(Length::Px(46.0));
+    val_st.min_width = Some(Length::Px(46.0));
+    val_st.height = Some(Length::Px(22.0));
+    val_st.radius = Some(6.0);
+    if is_dragging {
+        val_st.background = Some(p.bg_accent);
+    }
+    b.div_box(
+        Some(false),
+        Some(&val_st),
+        None,
+        vec![styled_text_weighted(
+            b,
+            text,
+            12.0,
+            if is_dragging { p.text_on_accent } else { p.text_primary },
+            Some(WEIGHT_SEMIBOLD),
+        )],
+    )
+}
+
+/// Compact switch pill without a wrapping row box, suitable for card headers.
+unsafe fn themed_switch_pill(
+    b: &Builders,
+    p: ThemePalette,
+    on: bool,
+    key: u64,
+    elem_id: &'static str,
+) -> AnySlot {
+    switch_pill_node(b, p, on, Some((key, elem_id)))
 }
 
 /// Custom theme-aware toggle switch so Light/Dark/Nitro contrast is always sharp.
@@ -1171,31 +1195,7 @@ unsafe fn themed_toggle_row(
         p.text_primary,
         Some(WEIGHT_MEDIUM),
     );
-
-    let mut pill_st = Style::row();
-    pill_st.align = Some(ALIGN_CENTER);
-    pill_st.width = Some(Length::Px(42.0));
-    pill_st.height = Some(Length::Px(24.0));
-    pill_st.min_width = Some(Length::Px(42.0));
-    pill_st.min_height = Some(Length::Px(24.0));
-    pill_st.radius = Some(12.0);
-    pill_st.padding = Some([3.0, 3.0, 3.0, 3.0]);
-    pill_st.background = Some(if on { p.bg_accent } else { p.bg_pill });
-    pill_st.border = Some((1.0, if on { p.bg_accent } else { p.border_subtle }));
-    pill_st.shrink = Some(0.0);
-
-    let mut knob_st = Style::default();
-    knob_st.width = Some(Length::Px(16.0));
-    knob_st.height = Some(Length::Px(16.0));
-    knob_st.min_width = Some(Length::Px(16.0));
-    knob_st.min_height = Some(Length::Px(16.0));
-    knob_st.radius = Some(8.0);
-    knob_st.background = Some(if on { p.text_on_accent } else { p.text_muted });
-    if on {
-        knob_st.margin = Some([0.0, 0.0, 0.0, 18.0]);
-    }
-    let knob = b.div_box(None, Some(&knob_st), None, Vec::new());
-    let pill = b.div_box(Some(false), Some(&pill_st), None, vec![knob]);
+    let pill = switch_pill_node(b, p, on, None);
 
     b.div_box(Some(false), Some(&row_st), Some((key, elem_id)), vec![lbl, pill])
 }
@@ -1397,28 +1397,14 @@ unsafe fn studio_stepper_row(
         )],
     );
 
-    let step_btn = |key: u64, icon: &'static str, eid: &'static str| -> AnySlot {
-        let mut bst = Style::row();
-        bst.align = Some(ALIGN_CENTER);
-        bst.justify = Some(JUSTIFY_CENTER);
-        bst.width = Some(Length::Px(24.0));
-        bst.height = Some(Length::Px(24.0));
-        bst.min_width = Some(Length::Px(24.0));
-        bst.min_height = Some(Length::Px(24.0));
-        bst.radius = Some(6.0);
-        bst.background = Some(p.bg_input);
-        bst.border = Some((1.0, p.border_subtle));
-        bst.pointer = true;
-        let children = b.icon(icon, 12.0, p.text_primary).into_iter().collect();
-        b.div_box(Some(false), Some(&bst), Some((key, eid)), children)
-    };
-
-    let dec_btn = step_btn(
+    let dec_btn = crate::embedded::widgets::step_icon_button(
+        b,
         studio_dec_key(idx),
         "icons/Minus.svg",
         "pv_studio_dec",
     );
-    let inc_btn = step_btn(
+    let inc_btn = crate::embedded::widgets::step_icon_button(
+        b,
         studio_inc_key(idx),
         "icons/PlusSmall.svg",
         "pv_studio_inc",
@@ -1437,27 +1423,11 @@ unsafe fn studio_stepper_row(
 
     let is_dragging = super::win32_input::active_slider_track_key()
         == Some(KEY_THEME_STUDIO_TRACK_BASE + idx as u64);
-    let mut val_st = Style::row();
-    val_st.justify = Some(JUSTIFY_CENTER);
-    val_st.align = Some(ALIGN_CENTER);
-    val_st.width = Some(Length::Px(46.0));
-    val_st.min_width = Some(Length::Px(46.0));
-    val_st.height = Some(Length::Px(22.0));
-    val_st.radius = Some(6.0);
-    if is_dragging {
-        val_st.background = Some(p.bg_accent);
-    }
-    let val_box = b.div_box(
-        Some(false),
-        Some(&val_st),
-        None,
-        vec![styled_text_weighted(
-            b,
-            SharedString::from_owned(format!("{value}{unit}")),
-            12.0,
-            if is_dragging { p.text_on_accent } else { p.text_primary },
-            Some(WEIGHT_SEMIBOLD),
-        )],
+    let val_box = slider_value_box(
+        b,
+        p,
+        SharedString::from_owned(format!("{value}{unit}")),
+        is_dragging,
     );
     let reset_btn = studio_reset_icon_btn(
         b,
@@ -3708,23 +3678,18 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
                         Some(WEIGHT_MEDIUM),
                     )],
                 );
-                let step_btn = |key: u64, icon: &'static str, eid: &'static str| -> AnySlot {
-                    let mut bst = Style::row();
-                    bst.align = Some(ALIGN_CENTER);
-                    bst.justify = Some(JUSTIFY_CENTER);
-                    bst.width = Some(Length::Px(24.0));
-                    bst.height = Some(Length::Px(24.0));
-                    bst.min_width = Some(Length::Px(24.0));
-                    bst.min_height = Some(Length::Px(24.0));
-                    bst.radius = Some(6.0);
-                    bst.background = Some(p.bg_input);
-                    bst.border = Some((1.0, p.border_subtle));
-                    bst.pointer = true;
-                    let children = b.icon(icon, 12.0, p.text_primary).into_iter().collect();
-                    b.div_box(Some(false), Some(&bst), Some((key, eid)), children)
-                };
-                let dec_btn = step_btn(dec_key, "icons/Minus.svg", "pv_studio_obj_dec");
-                let inc_btn = step_btn(inc_key, "icons/PlusSmall.svg", "pv_studio_obj_inc");
+                let dec_btn = crate::embedded::widgets::step_icon_button(
+                    b,
+                    dec_key,
+                    "icons/Minus.svg",
+                    "pv_studio_obj_dec",
+                );
+                let inc_btn = crate::embedded::widgets::step_icon_button(
+                    b,
+                    inc_key,
+                    "icons/PlusSmall.svg",
+                    "pv_studio_obj_inc",
+                );
                 let frac = (val_opt.unwrap_or(50) as f32 / 100.0).clamp(0.0, 1.0);
                 let track = studio_slider_track(
                     b,
@@ -3739,28 +3704,7 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
                     None => SharedString::of(crate::embedded::i18n::tr_studio_obj_auto()),
                 };
                 let is_dragging = super::win32_input::active_slider_track_key() == Some(track_key);
-                let mut val_st = Style::row();
-                val_st.justify = Some(JUSTIFY_CENTER);
-                val_st.align = Some(ALIGN_CENTER);
-                val_st.width = Some(Length::Px(46.0));
-                val_st.min_width = Some(Length::Px(46.0));
-                val_st.height = Some(Length::Px(22.0));
-                val_st.radius = Some(6.0);
-                if is_dragging {
-                    val_st.background = Some(p.bg_accent);
-                }
-                let val_box = b.div_box(
-                    Some(false),
-                    Some(&val_st),
-                    None,
-                    vec![styled_text_weighted(
-                        b,
-                        val_txt,
-                        12.0,
-                        if is_dragging { p.text_on_accent } else { p.text_primary },
-                        Some(WEIGHT_SEMIBOLD),
-                    )],
-                );
+                let val_box = slider_value_box(b, p, val_txt, is_dragging);
                 let reset_btn = studio_reset_icon_btn(
                     b,
                     p,

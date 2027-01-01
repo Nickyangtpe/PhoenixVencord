@@ -36,6 +36,7 @@ mod ui;
 pub(crate) mod video_atlas_sink;
 pub(crate) mod video_audio;
 pub(crate) mod video_backdrop;
+pub(crate) mod win32;
 
 pub(crate) use theme_overlay::{
     apply_theme_now, live_theme_colors, mark_theme_dirty, refresh_theme_overlay_from_host,

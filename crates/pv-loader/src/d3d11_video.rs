@@ -167,14 +167,7 @@ struct D3d11MappedSubresource {
     depth_pitch: u32,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct WinRect {
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
-}
+use crate::win32::WinRect;
 
 #[link(name = "kernel32")]
 extern "system" {

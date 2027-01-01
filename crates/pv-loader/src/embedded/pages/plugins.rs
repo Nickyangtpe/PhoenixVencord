@@ -19,14 +19,7 @@ use super::{
     text_primary,
 };
 
-fn now_ms() -> u64 {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
-}
-
-fn ease_out_cubic(t: f32) -> f32 {
-    1.0 - (1.0 - t).powi(3)
-}
+use crate::win32::{ease_out_cubic, now_ms};
 
 #[derive(Clone, Copy)]
 struct ModalAnimState {

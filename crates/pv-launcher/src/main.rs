@@ -46,6 +46,11 @@ mod embedded_bundle {
     include!(concat!(env!("OUT_DIR"), "/embedded_bundle.rs"));
 }
 
+#[cfg(windows)]
+pub(crate) fn wide_z(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
 pub(crate) fn format_installer_version(
     pkg_version: &str,
     build_number: u64,

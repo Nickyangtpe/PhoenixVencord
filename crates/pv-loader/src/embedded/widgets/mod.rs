@@ -12,6 +12,6 @@ pub mod layout;
 pub mod text;
 pub mod tokens;
 
-pub use controls::{button, checkbox, icon_button, icon_only_button, option_row, preset_pill, SegmentedTab};
+pub use controls::{button, checkbox, icon_button, icon_only_button, option_row, preset_pill, step_icon_button, SegmentedTab};
 pub use layout::{card, equal_grid_2col, notice_banner, section_card, subview_nav_bar};
 pub use text::{badge, divider, label_text, label_text_bold, label_text_semibold, status_tag, text_styled};

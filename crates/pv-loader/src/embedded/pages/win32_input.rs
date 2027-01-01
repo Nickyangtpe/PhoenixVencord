@@ -387,10 +387,7 @@ pub(crate) fn now_ms_pub() -> u64 {
     now_ms()
 }
 
-fn now_ms() -> u64 {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
-}
+use crate::win32::{now_ms, RegisterClassExW, WinPoint, WinRect, WndClassExW};
 
 const GWLP_WNDPROC: i32 = -4;
 const WM_KILLFOCUS: u32 = 0x0008;
@@ -463,7 +460,6 @@ extern "system" {
     fn ReleaseCapture() -> i32;
     fn GetCursorPos(lp_point: *mut WinPoint) -> i32;
     fn DefWindowProcW(hwnd: *mut std::ffi::c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
-    fn RegisterClassExW(lpwcx: *const WndClassExW) -> u16;
     fn CreateWindowExW(
         dw_ex_style: u32,
         lp_class_name: *const u16,
@@ -490,21 +486,7 @@ extern "system" {
     ) -> i32;
 }
 
-#[repr(C)]
-struct WndClassExW {
-    cb_size: u32,
-    style: u32,
-    lpfn_wnd_proc: unsafe extern "system" fn(*mut std::ffi::c_void, u32, usize, isize) -> isize,
-    cb_cls_extra: i32,
-    cb_wnd_extra: i32,
-    h_instance: *mut std::ffi::c_void,
-    h_icon: *mut std::ffi::c_void,
-    h_cursor: *mut std::ffi::c_void,
-    hbr_background: *mut std::ffi::c_void,
-    lpsz_menu_name: *const u16,
-    lpsz_class_name: *const u16,
-    h_icon_sm: *mut std::ffi::c_void,
-}
+
 
 static DCOMP_CHILD_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static DCOMP_CLASS_REG: AtomicBool = AtomicBool::new(false);
@@ -538,19 +520,7 @@ pub(crate) fn destroy_dcomp_child_hwnd(parent: usize, child: isize) {
     }
 }
 
-#[repr(C)]
-struct WinPoint {
-    x: i32,
-    y: i32,
-}
 
-#[repr(C)]
-struct WinRect {
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
-}
 
 static SB_DRAG_ANCHOR_TOP: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 static SB_DRAG_ANCHOR_H: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(220);
@@ -1496,25 +1466,25 @@ unsafe extern "system" fn search_wnd_proc(
         if prev != 0 {
             let _ = DestroyWindow(prev as *mut std::ffi::c_void);
         }
-        let cls = crate::backdrop::wide_z("PvDcompVideoLayer");
+        let cls = crate::win32::wide_z("PvDcompVideoLayer");
         if !DCOMP_CLASS_REG.swap(true, Ordering::AcqRel) {
             let wc = WndClassExW {
                 cb_size: std::mem::size_of::<WndClassExW>() as u32,
                 style: 0,
-                lpfn_wnd_proc: dcomp_child_wnd_proc,
+                lpfn_wnd_proc: Some(dcomp_child_wnd_proc),
                 cb_cls_extra: 0,
                 cb_wnd_extra: 0,
                 h_instance: std::ptr::null_mut(),
                 h_icon: std::ptr::null_mut(),
                 h_cursor: std::ptr::null_mut(),
-                hbr_background: std::ptr::null_mut(),
+                h_br_background: std::ptr::null_mut(),
                 lpsz_menu_name: std::ptr::null(),
                 lpsz_class_name: cls.as_ptr(),
                 h_icon_sm: std::ptr::null_mut(),
             };
             let _ = RegisterClassExW(&wc);
         }
-        let empty = crate::backdrop::wide_z("");
+        let empty = crate::win32::wide_z("");
         let w = (wparam as i32).max(1);
         let h = (lparam as i32).max(1);
         const WS_CHILD: u32 = 0x4000_0000;

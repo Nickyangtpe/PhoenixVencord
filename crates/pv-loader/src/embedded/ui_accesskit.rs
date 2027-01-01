@@ -492,18 +492,14 @@ pub fn scroll_at_client(x: i32, y: i32, delta_y: i16) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        #[repr(C)]
-        struct Point {
-            x: i32,
-            y: i32,
-        }
+        use crate::win32::WinPoint;
         #[link(name = "user32")]
         extern "system" {
-            fn ClientToScreen(hwnd: isize, lp_point: *mut Point) -> i32;
+            fn ClientToScreen(hwnd: isize, lp_point: *mut WinPoint) -> i32;
             fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
         }
         const WM_MOUSEWHEEL: u32 = 0x020A;
-        let mut pt = Point { x, y };
+        let mut pt = WinPoint { x, y };
         unsafe {
             if ClientToScreen(hwnd as isize, &mut pt) == 0 {
                 return Err("ClientToScreen failed on captured HWND.".to_string());

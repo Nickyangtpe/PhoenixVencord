@@ -458,18 +458,7 @@ static PLUGINS_EXTRA_RAIL_ANIM: Mutex<RailThumbState> = Mutex::new(RailThumbStat
 static VENCORD_EXTRA_ANIM: Mutex<AnimState> = Mutex::new(AnimState::zero());
 static VENCORD_EXTRA_RAIL_ANIM: Mutex<RailThumbState> = Mutex::new(RailThumbState::zero());
 
-fn now_ms() -> u64 {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
-}
-
-fn ease_in_out_cubic(t: f32) -> f32 {
-    if t < 0.5 {
-        4.0 * t * t * t
-    } else {
-        1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
-    }
-}
+use crate::win32::{ease_in_out_cubic, now_ms};
 
 /// Computes `(height_progress, opacity_progress, still_animating)` matching
 /// Discord's native `sub_14017299A` accordion transition:
