@@ -14,9 +14,8 @@ use super::stub::{
     encode_title_entry,
 };
 use crate::build;
-use crate::detour::apply_patch;
+use crate::detour::{alloc_exec_page_err, apply_patch};
 use pv_core::{pv_log, LogCategory, LogLevel};
-use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub const EXPECTED_TITLE_PROLOGUE: [u8; 14] = [
@@ -25,20 +24,6 @@ pub const EXPECTED_TITLE_PROLOGUE: [u8; 14] = [
 pub const EXPECTED_PROLOGUE: [u8; 12] = [
     0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53,
 ];
-
-const MEM_COMMIT: u32 = 0x0000_1000;
-const MEM_RESERVE: u32 = 0x0000_2000;
-const PAGE_EXECUTE_READWRITE: u32 = 0x40;
-
-#[link(name = "kernel32")]
-extern "system" {
-    fn VirtualAlloc(
-        lp_address: *mut c_void,
-        dw_size: usize,
-        fl_allocation_type: u32,
-        fl_protect: u32,
-    ) -> *mut c_void;
-}
 
 static BASE_ADDR: AtomicUsize = AtomicUsize::new(0);
 static LOGGED_ENTER: AtomicBool = AtomicBool::new(false);
@@ -69,17 +54,7 @@ fn install_developer_render(base: usize, dev_rva: usize) -> Result<(), String> {
         ));
     }
 
-    let page = unsafe {
-        VirtualAlloc(
-            std::ptr::null_mut(),
-            4096,
-            MEM_COMMIT | MEM_RESERVE,
-            PAGE_EXECUTE_READWRITE,
-        )
-    };
-    if page.is_null() {
-        return Err("VirtualAlloc failed for developer_render stub".into());
-    }
+    let page = alloc_exec_page_err("developer_render stub")?;
 
     let page_addr = page as usize;
     let tramp_addr = page_addr + 0x100;
@@ -177,17 +152,7 @@ fn install_settings_title(base: usize) -> Result<(), String> {
         return Err(format!("settings_title unreadable at {target:#x}"));
     }
 
-    let page = unsafe {
-        VirtualAlloc(
-            std::ptr::null_mut(),
-            4096,
-            MEM_COMMIT | MEM_RESERVE,
-            PAGE_EXECUTE_READWRITE,
-        )
-    };
-    if page.is_null() {
-        return Err("VirtualAlloc failed for settings_title trampoline".into());
-    }
+    let page = alloc_exec_page_err("settings_title trampoline")?;
 
     let entry_addr = page as usize;
     let tramp_addr = entry_addr + 0x100;
@@ -294,17 +259,7 @@ pub fn install(base: usize) -> Result<(), String> {
         ));
     }
 
-    let page = unsafe {
-        VirtualAlloc(
-            std::ptr::null_mut(),
-            4096,
-            MEM_COMMIT | MEM_RESERVE,
-            PAGE_EXECUTE_READWRITE,
-        )
-    };
-    if page.is_null() {
-        return Err("VirtualAlloc failed for settings_section stub".into());
-    }
+    let page = alloc_exec_page_err("settings_section stub")?;
 
     let page_addr = page as usize;
     let tramp_addr = page_addr + 0x100;

@@ -1834,9 +1834,7 @@ fn install_single_detour(
             "auto-relocated {name} rva={rva:#x} -> {resolved_rva:#x}"
         );
     }
-    let page = unsafe {
-        detour::alloc_exec_page().ok_or_else(|| format!("{name}: VirtualAlloc failed"))?
-    };
+    let page = detour::alloc_exec_page_err(name)?;
     let trampoline = detour::encode_trampoline(expected, (target + expected.len()) as u64);
     unsafe {
         std::ptr::copy_nonoverlapping(trampoline.as_ptr(), page as *mut u8, trampoline.len());

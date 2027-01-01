@@ -53,6 +53,16 @@ pub(crate) unsafe fn alloc_exec_page() -> Option<*mut c_void> {
     }
 }
 
+/// Allocates a 4 KiB RWX page, returning a descriptive Win32 error on failure.
+pub(crate) fn alloc_exec_page_err(context: &str) -> Result<*mut c_void, String> {
+    unsafe { alloc_exec_page() }.ok_or_else(|| {
+        format!(
+            "VirtualAlloc failed for {context} (Win32 error {})",
+            unsafe { GetLastError() }
+        )
+    })
+}
+
 /// Target descriptor for a known hook point.
 #[derive(Clone, Copy)]
 pub struct HookTarget {
@@ -142,20 +152,7 @@ pub fn install_observer_detour(
 ) -> Result<(usize, usize), String> {
     let target = resolve_hook_target(base, spec)?;
 
-    let page = unsafe {
-        VirtualAlloc(
-            std::ptr::null_mut(),
-            4096,
-            MEM_COMMIT | MEM_RESERVE,
-            PAGE_EXECUTE_READWRITE,
-        )
-    };
-    if page.is_null() {
-        return Err(format!(
-            "VirtualAlloc failed (Win32 error {})",
-            unsafe { GetLastError() }
-        ));
-    }
+    let page = alloc_exec_page_err("detour")?;
 
     let page_addr = page as usize;
     let trampoline_addr = page_addr + 0x80;
@@ -196,20 +193,7 @@ pub fn install_wrapper_detour(
 ) -> Result<(usize, usize), String> {
     let target = resolve_hook_target(base, spec)?;
 
-    let page = unsafe {
-        VirtualAlloc(
-            std::ptr::null_mut(),
-            4096,
-            MEM_COMMIT | MEM_RESERVE,
-            PAGE_EXECUTE_READWRITE,
-        )
-    };
-    if page.is_null() {
-        return Err(format!(
-            "VirtualAlloc failed (Win32 error {})",
-            unsafe { GetLastError() }
-        ));
-    }
+    let page = alloc_exec_page_err("detour")?;
 
     let page_addr = page as usize;
     let trampoline = encode_trampoline(
@@ -270,20 +254,7 @@ pub fn install_counting_detour(
 ) -> Result<(usize, usize), String> {
     let target = resolve_hook_target(base, spec)?;
 
-    let page = unsafe {
-        VirtualAlloc(
-            std::ptr::null_mut(),
-            4096,
-            MEM_COMMIT | MEM_RESERVE,
-            PAGE_EXECUTE_READWRITE,
-        )
-    };
-    if page.is_null() {
-        return Err(format!(
-            "VirtualAlloc failed (Win32 error {})",
-            unsafe { GetLastError() }
-        ));
-    }
+    let page = alloc_exec_page_err("detour")?;
 
     let page_addr = page as usize;
     let trampoline_addr = page_addr + 0x40;

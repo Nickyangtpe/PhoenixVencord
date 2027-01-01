@@ -173,10 +173,7 @@ pub(crate) fn install_pending_delete_hook(
         ));
     }
     let drop_action_fn = (base + prof.rva_pending_delete_drop_action) as u64;
-    let page = unsafe {
-        detour::alloc_exec_page()
-            .ok_or_else(|| "VirtualAlloc failed for pending_delete detour".to_string())?
-    };
+    let page = detour::alloc_exec_page_err("pending_delete detour")?;
     let page_addr = page as usize;
     let trampoline_addr = page_addr + 0x80;
     let stub = encode_pending_delete_detour(
@@ -304,10 +301,7 @@ pub(crate) fn install_local_delete_apply_hook(
             target.saturating_sub(base)
         ));
     }
-    let page = unsafe {
-        detour::alloc_exec_page()
-            .ok_or_else(|| "VirtualAlloc failed for local_delete_apply detour".to_string())?
-    };
+    let page = detour::alloc_exec_page_err("local_delete_apply detour")?;
     let page_addr = page as usize;
     let trampoline_addr = page_addr + 0x80;
     let stub = encode_local_delete_apply_detour(

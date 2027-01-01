@@ -13,7 +13,6 @@ use pv_core::{
     LogCategory, LogLevel,
 };
 use std::collections::HashMap;
-use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -811,20 +810,6 @@ unsafe extern "C" fn open_context_menu_detour(
     0
 }
 
-#[link(name = "kernel32")]
-extern "system" {
-    fn VirtualAlloc(
-        lp_address: *mut c_void,
-        dw_size: usize,
-        fl_allocation_type: u32,
-        fl_protect: u32,
-    ) -> *mut c_void;
-}
-
-const MEM_COMMIT: u32 = 0x0000_1000;
-const MEM_RESERVE: u32 = 0x0000_2000;
-const PAGE_EXECUTE_READWRITE: u32 = 0x40;
-
 /// Installs the context menu hook on Phoenix 2.0.101652.
 pub fn install(base: usize) -> Result<(), String> {
     if INSTALLED.swap(true, Ordering::AcqRel) {
@@ -878,18 +863,13 @@ pub fn install(base: usize) -> Result<(), String> {
     let _ = GROW_ONE.set(grow_fn);
 
     // Allocate page for detour & trampoline
-    let page = unsafe {
-        VirtualAlloc(
-            std::ptr::null_mut(),
-            4096,
-            MEM_COMMIT | MEM_RESERVE,
-            PAGE_EXECUTE_READWRITE,
-        )
+    let page = match crate::detour::alloc_exec_page_err("context menu detour") {
+        Ok(p) => p,
+        Err(e) => {
+            INSTALLED.store(false, Ordering::Release);
+            return Err(e);
+        }
     };
-    if page.is_null() {
-        INSTALLED.store(false, Ordering::Release);
-        return Err("VirtualAlloc failed for context menu detour".into());
-    }
 
     let page_addr = page as usize;
     let trampoline_addr = page_addr + 0x80;
