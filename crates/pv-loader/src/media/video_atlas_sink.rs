@@ -107,14 +107,48 @@ pub(crate) fn take_render_timing() -> RenderTiming {
     }
 }
 
+const RENDERER_MIN_VP: u32 = 100;
+const RENDERER_MAX_VP: u32 = 16384;
+const RENDERER_DEVICE_OFFSET: usize = 5456;
+const RENDERER_VP_W_OFFSET: usize = 5644;
+const RENDERER_VP_H_OFFSET: usize = 5648;
+const RENDERER_MIN_READ_LEN: usize = RENDERER_VP_H_OFFSET + std::mem::size_of::<u32>();
+
+fn is_valid_vp(vw: u32, vh: u32) -> bool {
+    (RENDERER_MIN_VP..=RENDERER_MAX_VP).contains(&vw)
+        && (RENDERER_MIN_VP..=RENDERER_MAX_VP).contains(&vh)
+}
+
+/// Safely reads `(has_device, vw, vh)` from a `DirectXRenderer` pointer.
+/// Returns `None` if null, unmapped, or unreadable (e.g. a freed overlay/popup renderer).
+fn read_renderer_header(renderer: usize) -> Option<(bool, u32, u32)> {
+    if renderer == 0 || !crate::embedded::memory::is_readable(renderer, RENDERER_MIN_READ_LEN) {
+        return None;
+    }
+    unsafe {
+        let has_device = *((renderer + RENDERER_DEVICE_OFFSET) as *const usize) != 0;
+        let vw = *((renderer + RENDERER_VP_W_OFFSET) as *const u32);
+        let vh = *((renderer + RENDERER_VP_H_OFFSET) as *const u32);
+        Some((has_device, vw, vh))
+    }
+}
+
 /// Drops the cached direct-draw scene until the next real GPUI render refreshes it.
 pub(crate) fn invalidate_direct_scene() {
     DIRECT_SCENE_VALID.store(false, Ordering::Release);
 }
 
+/// Clears cached renderer/scene pointers completely (used when a pointer becomes unreadable).
+fn clear_cached_renderer() {
+    DIRECT_SCENE_VALID.store(false, Ordering::Release);
+    LAST_RENDERER.store(0, Ordering::Relaxed);
+    LAST_SCENE.store(0, Ordering::Relaxed);
+    DIRECT_SCENE_VP.store(0, Ordering::Relaxed);
+}
+
 /// Returns 0 when direct replay is possible, otherwise a diagnostic block code:
 /// 1 no render addr, 2 scene invalid, 3 tile unbound, 4 no pending frame,
-/// 5 null renderer/scene, 6 no device, 7 viewport mismatch.
+/// 5 null/unreadable renderer or scene, 6 no device, 7 viewport mismatch.
 pub(crate) fn direct_draw_block_code() -> u8 {
     if RENDER_SCENE_ADDR.load(Ordering::Acquire) == 0 {
         return 1;
@@ -128,20 +162,27 @@ pub(crate) fn direct_draw_block_code() -> u8 {
     if !PENDING_READY.load(Ordering::Acquire) {
         return 4;
     }
-    let renderer = LAST_RENDERER.load(Ordering::Relaxed);
-    let scene = LAST_SCENE.load(Ordering::Relaxed);
+    let renderer = LAST_RENDERER.load(Ordering::Relaxed) as usize;
+    let scene = LAST_SCENE.load(Ordering::Relaxed) as usize;
     if renderer == 0 || scene == 0 {
         return 5;
     }
-    unsafe {
-        if *((renderer as usize + 5456) as *const usize) == 0 {
-            return 6;
-        }
-        let vw = *((renderer as usize + 5644) as *const u32);
-        let vh = *((renderer as usize + 5648) as *const u32);
-        if DIRECT_SCENE_VP.load(Ordering::Relaxed) != (((vw as u64) << 32) | vh as u64) {
-            return 7;
-        }
+    let Some((has_device, vw, vh)) = read_renderer_header(renderer) else {
+        clear_cached_renderer();
+        return 5;
+    };
+    if !crate::embedded::memory::is_readable(scene, 8) {
+        clear_cached_renderer();
+        return 5;
+    }
+    if !has_device {
+        return 6;
+    }
+    if !is_valid_vp(vw, vh)
+        || DIRECT_SCENE_VP.load(Ordering::Relaxed) != (((vw as u64) << 32) | vh as u64)
+    {
+        invalidate_direct_scene();
+        return 7;
     }
     0
 }
@@ -558,20 +599,25 @@ extern "C" fn renderer_draw_wrapper(rcx: usize, rdx: usize, r8: usize, r9: usize
     let t0 = std::time::Instant::now();
     renderer_draw_observer(rcx, rdx, r8, r9);
     if rcx != 0 && rdx != 0 {
-        LAST_RENDERER.store(rcx as u64, Ordering::Relaxed);
-        LAST_SCENE.store(rdx as u64, Ordering::Relaxed);
-        LAST_SCENE_FLAG.store(r8 as u64, Ordering::Relaxed);
-        unsafe {
-            let has_device = *((rcx + 5456) as *const usize) != 0;
-            let vw = *((rcx + 5644) as *const u32);
-            let vh = *((rcx + 5648) as *const u32);
-            if has_device && vw > 0 && vh > 0 {
+        match read_renderer_header(rcx) {
+            Some((has_device, vw, vh)) if has_device && is_valid_vp(vw, vh) => {
+                LAST_RENDERER.store(rcx as u64, Ordering::Relaxed);
+                LAST_SCENE.store(rdx as u64, Ordering::Relaxed);
+                LAST_SCENE_FLAG.store(r8 as u64, Ordering::Relaxed);
                 DIRECT_SCENE_VP.store(((vw as u64) << 32) | vh as u64, Ordering::Relaxed);
                 DIRECT_SCENE_VALID.store(
                     RENDER_SCENE_ADDR.load(Ordering::Acquire) != 0,
                     Ordering::Release,
                 );
             }
+            // If the previously cached renderer became unreadable or collapsed
+            // (e.g. an overlay/popup window closing or resizing to 1x1), drop the cache.
+            _ if LAST_RENDERER.load(Ordering::Relaxed) == rcx as u64 => {
+                clear_cached_renderer();
+            }
+            // Ignore tiny/transient overlay renderers (e.g. vp=1x1) so they never
+            // overwrite the main window's cached `(renderer, scene)`.
+            _ => {}
         }
     }
     let tramp = DRAW_TRAMPOLINE.load(Ordering::Acquire);
@@ -593,10 +639,9 @@ extern "C" fn renderer_draw_wrapper(rcx: usize, rdx: usize, r8: usize, r9: usize
 extern "C" fn renderer_draw_observer(rcx: usize, _rdx: usize, _r8: usize, _r9: usize) {
     DRAW_OBSERVER_HITS.fetch_add(1, Ordering::Relaxed);
     crate::embedded::pages::win32_input::notify_draw_completed();
-    if rcx == 0 {
+    let Some((has_swapchain, _vw, _vh)) = read_renderer_header(rcx) else {
         return;
-    }
-    let has_swapchain = unsafe { *((rcx + 5456) as *const usize) != 0 };
+    };
     if !has_swapchain {
         return;
     }
@@ -671,21 +716,24 @@ extern "C" fn renderer_draw_observer(rcx: usize, _rdx: usize, _r8: usize, _r9: u
                 // dirty rects and perform a full-screen `Present(0, 0)`.
                 let mut forced_full = false;
                 let (vp_w, vp_h, sc_ptr, f4560, f5176, f5336, f5456, f3284, f2024, presented, occluded, skip_flag, ok_flag) =
-        if rcx != 0 {
-            let vw = *((rcx + 5644) as *const u32);
-            let vh = *((rcx + 5648) as *const u32);
+        if crate::embedded::memory::is_readable(rcx, RENDERER_MIN_READ_LEN) {
+            let vw = *((rcx + RENDERER_VP_W_OFFSET) as *const u32);
+            let vh = *((rcx + RENDERER_VP_H_OFFSET) as *const u32);
             let sc = *((rcx + 4576) as *const usize);
             let m4 = *((rcx + 4560) as *const u32);
             let dc = *((rcx + 5176) as *const i64);
             let ds = *((rcx + 5336) as *const u8);
-            let w5 = *((rcx + 5456) as *const usize);
+            let w5 = *((rcx + RENDERER_DEVICE_OFFSET) as *const usize);
             let d3 = *((rcx + 3284) as *const u8);
             let f2 = *((rcx + 2024) as *const u8);
             let p = *((rcx + 2424) as *const u64);
             let o = *((rcx + 2740) as *const u8);
             let s = *((rcx + 2742) as *const u8);
             let k = *((rcx + 2744) as *const u8);
-            if (100..=16384).contains(&vw) && (100..=16384).contains(&vh) {
+            if is_valid_vp(vw, vh)
+                && crate::embedded::memory::is_writable(rcx + 2024, 1)
+                && crate::embedded::memory::is_writable(rcx + 2742, 1)
+            {
                 // Set `*(rcx + 2024) = 1` so `DirectXRenderer::draw` resets its
                 // damage tracker (`sub_14B92A510` — just clears the vec) and sets
                 // `*(rcx + 2742) = 1` (`skip_dirty_rects`). Without `+2024 = 1`,
@@ -893,5 +941,49 @@ mod tests {
         clear();
         assert!(!POSTER_ARMED.load(Ordering::Acquire));
         assert!(!PENDING_READY.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn is_valid_vp_rejects_tiny_overlay_and_accepts_main_window() {
+        assert!(!is_valid_vp(0, 0));
+        assert!(!is_valid_vp(1, 1));
+        assert!(!is_valid_vp(99, 720));
+        assert!(!is_valid_vp(16385, 720));
+        assert!(is_valid_vp(100, 100));
+        assert!(is_valid_vp(352, 214));
+        assert!(is_valid_vp(1280, 720));
+        assert!(is_valid_vp(2560, 1440));
+    }
+
+    #[test]
+    fn read_renderer_header_fails_closed_on_null_and_unmapped_ptr() {
+        assert_eq!(read_renderer_header(0), None);
+        // Canonical unmapped user-space address (mirrors freed overlay pointer). 
+        assert_eq!(read_renderer_header(0x1000), None);
+    }
+
+    #[test]
+    fn direct_draw_block_code_invalidates_stale_unmapped_renderer() {
+        let prev_render = RENDER_SCENE_ADDR.swap(0x1, Ordering::AcqRel);
+        let prev_valid = DIRECT_SCENE_VALID.swap(true, Ordering::AcqRel);
+        let prev_bound = TILE_BOUND.swap(true, Ordering::AcqRel);
+        let prev_ready = PENDING_READY.swap(true, Ordering::AcqRel);
+        let prev_r = LAST_RENDERER.swap(0x1000, Ordering::AcqRel);
+        let prev_s = LAST_SCENE.swap(0x2000, Ordering::AcqRel);
+        let prev_vp = DIRECT_SCENE_VP.swap((1280u64 << 32) | 720, Ordering::AcqRel);
+
+        let code = direct_draw_block_code();
+        assert_eq!(code, 5);
+        assert!(!DIRECT_SCENE_VALID.load(Ordering::Acquire));
+        assert_eq!(LAST_RENDERER.load(Ordering::Relaxed), 0);
+        assert_eq!(LAST_SCENE.load(Ordering::Relaxed), 0);
+
+        RENDER_SCENE_ADDR.store(prev_render, Ordering::Release);
+        DIRECT_SCENE_VALID.store(prev_valid, Ordering::Release);
+        TILE_BOUND.store(prev_bound, Ordering::Release);
+        PENDING_READY.store(prev_ready, Ordering::Release);
+        LAST_RENDERER.store(prev_r, Ordering::Relaxed);
+        LAST_SCENE.store(prev_s, Ordering::Relaxed);
+        DIRECT_SCENE_VP.store(prev_vp, Ordering::Relaxed);
     }
 }
