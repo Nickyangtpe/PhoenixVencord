@@ -170,7 +170,7 @@ pub struct ImagePathSource {
 /// Strictly bounded to `MAX_INTERNED_PATHS` entries so transient paths (e.g.
 /// video frames) can never cause an unbounded allocation leak.
 fn intern_arc_path(path: &str) -> (*const u8, usize) {
-    const MAX_INTERNED_PATHS: usize = 256;
+    const MAX_INTERNED_PATHS: usize = 4096;
     static CACHE: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
     static WARNED_CAP: AtomicBool = AtomicBool::new(false);
     let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
