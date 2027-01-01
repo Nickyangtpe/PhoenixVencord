@@ -38,7 +38,8 @@ pub use themepack::{
 };
 pub use ui::{
     close_modal, collect_context_menu_items, copy_to_clipboard, dismiss_top_modal, get_top_modal,
-    has_active_modal, open_modal, register_context_menu_provider, set_modal_change_hook,
-    show_confirm_dialog, show_message_box, ContextMenuKind, ContextMenuItem, ContextMenuProvider,
-    ContextMenuTarget, ModalAction, ModalActionVariant, ModalDef, ModalResult, ModalTab,
+    has_active_modal, open_external_url, open_modal, register_context_menu_provider,
+    set_modal_change_hook, set_url_opener, show_confirm_dialog, show_message_box,
+    ContextMenuItem, ContextMenuKind, ContextMenuProvider, ContextMenuTarget, ModalAction,
+    ModalActionVariant, ModalDef, ModalResult, ModalTab,
 };

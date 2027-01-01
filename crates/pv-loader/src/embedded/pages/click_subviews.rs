@@ -325,12 +325,46 @@ pub(super) fn handle_subview_click(key: u64) -> bool {
                             crate::embedded::ui_accesskit::lookup_guild_for_channel(&ch_owned)
                                 .and_then(|g| g.parse::<u64>().ok())
                         });
+                        // Switch to the target server (via rail-guild name click, NOT
+                        // `JumpToGuild` which expects a 1..9 hotkey index) or DM home
+                        // (`rail-home`) before clicking the target channel.
+                        let mut switched_context = false;
                         if let Some(guild_id) = gid_opt {
-                            let res =
-                                crate::embedded::ui_accesskit::dispatch_gpui_jump_to_guild(guild_id);
-                            crate::abi_log(format!(
-                                "[ml-open-chan] jump_to_guild={guild_id} ch={ch_owned} res={res:?}"
-                            ));
+                            if let Some(g_name) =
+                                crate::embedded::ui_accesskit::lookup_guild_name(&guild_id.to_string())
+                            {
+                                let q = g_name.to_ascii_lowercase();
+                                if let Some(rail) = crate::embedded::ui_accesskit::cached_nodes()
+                                    .into_iter()
+                                    .find(|n| {
+                                        n.author_id == "rail-guild"
+                                            && n.name.to_ascii_lowercase().contains(&q)
+                                    })
+                                {
+                                    let res = crate::embedded::ui_accesskit::dispatch_action(
+                                        rail.id,
+                                        crate::embedded::ui_accesskit::ActionKind::Click,
+                                        None,
+                                    );
+                                    crate::abi_log(format!(
+                                        "[ml-open-chan] clicked rail-guild={guild_id} ({g_name:?}) res={res:?}"
+                                    ));
+                                    switched_context = res.is_ok();
+                                }
+                            }
+                        } else if let Some(home) = crate::embedded::ui_accesskit::cached_nodes()
+                            .into_iter()
+                            .find(|n| n.author_id == "rail-home")
+                        {
+                            let res = crate::embedded::ui_accesskit::dispatch_action(
+                                home.id,
+                                crate::embedded::ui_accesskit::ActionKind::Click,
+                                None,
+                            );
+                            crate::abi_log(format!("[ml-open-chan] clicked rail-home res={res:?}"));
+                            switched_context = res.is_ok();
+                        }
+                        if switched_context {
                             std::thread::sleep(std::time::Duration::from_millis(320));
                         }
                         let mut clicked = false;

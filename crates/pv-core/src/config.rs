@@ -1238,6 +1238,10 @@ pub struct Config {
     pub notifications: NotificationsConfig,
     #[serde(default)]
     pub video: VideoBehaviorConfig,
+    #[serde(default)]
+    pub show_plugin_tags: bool,
+    #[serde(default)]
+    pub show_verified_badges: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

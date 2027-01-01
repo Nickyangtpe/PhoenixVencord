@@ -35,6 +35,8 @@ pub mod no_typing_animation;
 pub mod one_ping_per_dm;
 pub mod pause_invites_forever;
 pub mod relationship_notifier;
+pub mod replace_google_search;
+pub mod reverse_image_search;
 pub mod send_timestamps;
 pub mod show_hidden_channels;
 pub mod silent_message_toggle;
@@ -46,6 +48,7 @@ pub mod text_replace;
 pub mod unindent;
 pub mod unsuppress_embeds;
 pub mod valid_reply;
+pub mod valid_user;
 pub mod view_icons;
 pub mod view_raw;
 
@@ -97,6 +100,9 @@ pub fn builtin_plugins() -> Vec<Box<dyn Plugin>> {
         Box::new(copy_user_urls::CopyUserUrls),
         Box::new(view_raw::ViewRaw),
         Box::new(view_icons::ViewIcons),
+        Box::new(valid_user::ValidUser),
+        Box::new(reverse_image_search::ReverseImageSearch),
+        Box::new(replace_google_search::ReplaceGoogleSearch),
     ]
 }
 

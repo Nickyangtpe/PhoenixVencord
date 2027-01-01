@@ -188,6 +188,30 @@ pub fn set_modal_change_hook(cb: ModalChangeHook) {
     *guard = Some(cb);
 }
 
+pub type UrlOpenerHook = fn(&str) -> bool;
+
+fn url_opener_hook() -> &'static Mutex<Option<UrlOpenerHook>> {
+    static HOOK: OnceLock<Mutex<Option<UrlOpenerHook>>> = OnceLock::new();
+    HOOK.get_or_init(|| Mutex::new(None))
+}
+
+pub fn set_url_opener(cb: UrlOpenerHook) {
+    let mut guard = url_opener_hook().lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(cb);
+}
+
+pub fn open_external_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return false;
+    }
+    let cb = *url_opener_hook().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(f) = cb {
+        return f(trimmed);
+    }
+    false
+}
+
 fn notify_modal_changed(reason: &str) {
     let cb = *modal_change_hook().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(f) = cb {

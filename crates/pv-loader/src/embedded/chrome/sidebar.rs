@@ -837,6 +837,7 @@ fn extend_sidebar_list(list_ptr: usize) {
     let mut active_ours = SELECTION.current();
     if sidebar_reopened || (active_ours.is_some() && selected_client_page.is_some_and(|p| p != CARRIER))
     {
+        super::context_menu::reset_locked_message_menu();
         let _ = pv_core::close_modal("mcp_enable_risk_warning");
         reset_all_sidebar_collapse_states();
         if active_ours.is_some() && selected_client_page.is_some_and(|p| p != CARRIER) {
@@ -871,6 +872,9 @@ fn extend_sidebar_list(list_ptr: usize) {
     //     with left `2px` rail + active thumb and `{}-rows` text-only child rows.
     super::pages::ensure_handlers_registered();
     cache_carrier_captures(base, donor.captures);
+
+    let old_len = len;
+    let first_divider_idx = (0..old_len).find(|&i| read_u32(items_ptr + i * ITEM_LEN) == Some(KIND_DIVIDER));
 
     let divider = make_divider();
     push_item(base, list_ptr, &divider);
@@ -996,6 +1000,28 @@ fn extend_sidebar_list(list_ptr: usize) {
     }
     if need_anim_redraw {
         super::gpui::request_sidebar_anim_frame();
+    }
+
+    // Move our newly appended Vencord section right after the first native
+    // Settings group (Account / Data & Privacy / Messaging / Notifications).
+    // Note: `ListItem` is `align(16)` so `size_of::<ListItem>() == 0xb0`, NOT `ITEM_LEN` (`0xa8`);
+    // rotate raw bytes at stride `ITEM_LEN` to avoid corrupting the Vec.
+    if let Some(insert_idx) = first_divider_idx {
+        if let (Some(new_ptr), Some(new_len)) = (read_word(list_ptr + 8), read_word(list_ptr + 16)) {
+            let added = new_len.saturating_sub(old_len);
+            if added > 0 && insert_idx < old_len && new_ptr != 0 {
+                let total_bytes = new_len * ITEM_LEN;
+                let start_byte = insert_idx * ITEM_LEN;
+                let rotate_bytes = added * ITEM_LEN;
+                if is_readable(new_ptr, total_bytes) {
+                    unsafe {
+                        std::slice::from_raw_parts_mut(new_ptr as *mut u8, total_bytes)
+                            [start_byte..]
+                            .rotate_right(rotate_bytes);
+                    }
+                }
+            }
+        }
     }
 
     if !LOGGED_ONCE.swap(true, Ordering::AcqRel) {

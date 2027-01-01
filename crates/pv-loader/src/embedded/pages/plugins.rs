@@ -363,6 +363,9 @@ pub(super) fn is_verified_plugin(id: &str) -> bool {
             | "silentTyping"
             | "silentMessageToggle"
             | "viewRaw"
+            | "validUser"
+            | "reverseImageSearch"
+            | "replaceGoogleSearch"
     )
 }
 

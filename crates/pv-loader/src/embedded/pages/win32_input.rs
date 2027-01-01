@@ -749,7 +749,32 @@ fn is_on_plugins_grid() -> bool {
         .iter()
         .any(|n| n.author_id == "chat-composer" || n.author_id.starts_with("chat-messages-"));
     if has_chat {
-        return false;
+        // Discord keeps channel `chat-composer` / `chat-messages-*` nodes reachable
+        // in the live AccessKit tree behind the Settings overlay (especially after
+        // opening or right-clicking in a channel). Only reject when Settings/Plugins
+        // markers are absent so closing Settings still hands wheel scroll back to chat.
+        let header_name = crate::embedded::i18n::tr_page_label(
+            crate::embedded::selection::VencordPage::Plugins.number(),
+        );
+        let required_name = crate::embedded::i18n::tr_required_plugins();
+        let collapse_name = crate::embedded::i18n::tr_collapse_plugins();
+        let settings_heading = crate::embedded::i18n::tr_vencord_settings_heading();
+        let has_heading = nodes
+            .iter()
+            .any(|n| n.name == header_name && n.bounds.is_some_and(|b| b.x0 > 250.0));
+        let has_required = nodes
+            .iter()
+            .any(|n| n.name == required_name && n.bounds.is_some_and(|b| b.x0 > 250.0));
+        let has_collapse = nodes
+            .iter()
+            .any(|n| n.name == collapse_name && n.bounds.is_some_and(|b| b.x0 > 250.0));
+        let has_settings_heading = nodes.iter().any(|n| n.name == settings_heading);
+        let settings_plugins_visible = has_settings_heading
+            || (has_required && has_collapse)
+            || (has_heading && has_required);
+        if !settings_plugins_visible {
+            return false;
+        }
     }
     plugins_list_geometry().is_some()
 }

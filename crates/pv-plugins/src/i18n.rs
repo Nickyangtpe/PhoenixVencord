@@ -58,6 +58,9 @@ pub fn plugin_name(plugin_id: &str, fallback: &'static str) -> &'static str {
         "unindent" => Some(&["Unindent", "取消程式碼縮排", "取消代码缩进", "インデント解除", "들여쓰기 제거", "Einrückung entfernen", "Désindenter", "Quitar sangría", "Remover Indentação", "Убрать отступы"]),
         "unsuppressEmbeds" => Some(&["UnsuppressEmbeds", "顯示隱藏嵌入內容", "显示隐藏嵌入内容", "埋め込みの非表示解除", "임베드 숨김 해제", "Einbettungen einblenden", "Réafficher les intégrations", "Mostrar incrustaciones", "Reexibir Incorporações", "Показать скрытые вложения"]),
         "validReply" => Some(&["ValidReply", "有效回覆修復", "有效回复修复", "有効な返信の修復", "유효한 답장 복구", "Gültige Antworten", "Réponse valide", "Respuesta válida", "Resposta Válida", "Корректные ответы"]),
+        "validUser" => Some(&["ValidUser", "有效使用者修復", "有效用户修复", "有効なユーザー修復", "유효한 사용자 복구", "Gültige Benutzer", "Utilisateur valide", "Usuario válido", "Usuário Válido", "Корректный пользователь"]),
+        "reverseImageSearch" => Some(&["ReverseImageSearch", "以圖搜圖", "以图搜图", "画像逆検索", "이미지 역검색", "Rückwärts-Bildersuche", "Recherche d'image inversée", "Búsqueda inversa de imágenes", "Pesquisa reversa de imagem", "Обратный поиск по картинке"]),
+        "replaceGoogleSearch" => Some(&["ReplaceGoogleSearch", "自訂搜尋引擎", "自定义搜索引擎", "検索エンジン変更", "검색 엔진 변경", "Suchmaschine ersetzen", "Remplacer Google Search", "Reemplazar búsqueda de Google", "Substituir busca do Google", "Замена поиска Google"]),
         "viewIcons" => Some(&["ViewIcons", "檢視頭像與圖示", "查看头像与图标", "アイコン表示", "아이콘 보기", "Symbole ansehen", "Voir les icônes", "Ver iconos", "Ver Ícones", "Просмотр значков"]),
         "viewRaw" => Some(&["ViewRaw", "檢視原始資料", "查看原始数据", "生データを表示", "원본 데이터 보기", "Rohdaten anzeigen", "Voir les données brutes", "Ver datos sin procesar", "Ver dados brutos", "Просмотр исходных данных"]),
         _ => None,
@@ -109,6 +112,9 @@ pub fn plugin_desc(plugin_id: &str, fallback: &'static str) -> &'static str {
         "unindent" => Some(&["Trims leading indentation from codeblocks", "修剪程式碼區塊前方多餘的縮排", "修剪代码块前方多余的缩进", "コードブロックの先頭インデントを取り除きます", "코드 블록의 앞쪽 들여쓰기를 제거합니다", "Entfernt führende Einrückungen aus Codeblöcken", "Supprime l'indentation initiale des blocs de code", "Recorta la sangría inicial de los bloques de código", "Remove a indentação inicial dos blocos de código", "Удаляет начальные отступы из блоков кода"]),
         "unsuppressEmbeds" => Some(&["Allows you to unsuppress or suppress embeds in messages", "讓您取消隱藏或隱藏訊息中的嵌入內容", "让您取消隐藏或隐藏消息中的嵌入内容", "メッセージ内の埋め込みを非表示解除または非表示にできます", "메시지의 임베드를 숨기거나 다시 표시할 수 있습니다", "Ermöglicht das Ein- oder Ausblenden von Einbettungen in Nachrichten", "Permet d'afficher ou de masquer les intégrations dans les messages", "Te permite mostrar u ocultar incrustaciones en los mensajes", "Permite reexibir ou ocultar incorporações nas mensagens", "Позволяет показывать или скрывать вложения в сообщениях"]),
         "validReply" => Some(&["Fixes 'Message could not be loaded' on replies using cached message data", "使用快取資料修復回覆訊息顯示「無法載入訊息」的問題", "使用缓存数据修复回复消息显示“无法加载消息”的问题", "キャッシュ済みデータを使用して返信時の「メッセージを読み込めませんでした」を修正します", "캐시된 데이터를 사용해 답장의 '메시지를 불러올 수 없음' 문제를 수정합니다", "Behebt „Nachricht konnte nicht geladen werden“ bei Antworten mithilfe zwischengespeicherter Daten", "Corrige « Impossible de charger le message » sur les réponses grâce aux données en cache", "Corrige «No se pudo cargar el mensaje» en las respuestas usando datos en caché", "Corrige 'Não foi possível carregar a mensagem' em respostas usando dados em cache", "Исправляет ошибку «Не удалось загрузить сообщение» в ответах с помощью кэшированных данных"]),
+        "validUser" => Some(&["Fix mentions for unknown users showing up as '@unknown-user'", "自動取得未知提及使用者的資料，修復顯示為「@unknown-user」的問題", "自动获取未知提及用户的资料，修复显示为“@unknown-user”的问题", "不明なユーザーのメンションが '@unknown-user' と表示される問題を修正します", "알 수 없는 사용자 멘션이 '@unknown-user'로 표시되는 문제를 수정합니다", "Behebt Erwähnungen unbekannter Benutzer, die als '@unknown-user' angezeigt werden", "Corrige les mentions d'utilisateurs inconnus affichées comme '@unknown-user'", "Corrige menciones de usuarios desconocidos que aparecen como '@unknown-user'", "Corrige menções de usuários desconhecidos exibidas como '@unknown-user'", "Исправляет упоминания неизвестных пользователей, отображаемые как '@unknown-user'"]),
+        "reverseImageSearch" => Some(&["Adds ImageSearch to image context menus", "在圖片訊息右鍵選單中新增以圖搜圖選項", "在图片消息右键菜单中添加以图搜图选项", "画像メッセージのコンテキストメニューに画像検索を追加します", "이미지 메시지 컨텍스트 메뉴에 이미지 검색을 추가합니다", "Fügt Bild-Kontextmenüs eine Rückwärts-Bildersuche hinzu", "Ajoute la recherche d'image inversée aux menus contextuels", "Añade búsqueda de imagen a los menús contextuales", "Adiciona pesquisa de imagem aos menus de contexto", "Добавляет обратный поиск по картинке в контекстное меню"]),
+        "replaceGoogleSearch" => Some(&["Adds a message context menu search action with configurable search engine", "在訊息右鍵選單中新增搜尋文字功能，並可自訂搜尋引擎", "在消息右键菜单中添加搜索文本功能，并可自定义搜索引擎", "メッセージのコンテキストメニューに設定可能な検索エンジンでの検索を追加します", "메시지 컨텍스트 메뉴에 사용자 지정 검색 엔진으로 검색 기능을 추가합니다", "Fügt dem Nachrichten-Kontextmenü eine Suche mit konfigurierbarer Suchmaschine hinzu", "Ajoute une action de recherche au menu contextuel avec moteur configurable", "Añade una acción de búsqueda al menú contextual con motor configurable", "Adiciona uma ação de busca no menu de contexto com mecanismo configurável", "Добавляет поиск текста в контекстное меню с выбором поисковой системы"]),
         "viewIcons" => Some(&["Adds options to view and copy user avatars, server icons, and banners directly from context menus", "在右鍵選單中新增直接檢視與複製使用者頭像、伺服器圖示與橫幅的選項", "在右键菜单中新增直接查看与复制用户头像、服务器图标与横幅的选项", "コンテキストメニューからユーザーのアイコン、サーバーアイコン、バナーを直接表示・コピーするオプションを追加します", "컨텍스트 메뉴에서 사용자 아바타, 서버 아이콘 및 배너를 바로 보고 복사하는 옵션을 추가합니다", "Fügt Optionen im Kontextmenü hinzu, um Benutzeravatare, Serversymbole und Banner direkt anzusehen und zu kopieren", "Ajoute des options dans le menu contextuel pour afficher et copier les avatars, icônes de serveur et bannières", "Agrega opciones en el menú contextual para ver y copiar avatares, iconos de servidor y banners", "Adiciona opções no menu de contexto para ver e copiar avatares, ícones de servidor e banners", "Добавляет в контекстное меню просмотр и копирование аватаров, значков сервера и баннеров"]),
         "viewRaw" => Some(&["Adds a 'View Raw' option to context menus to inspect and copy raw objects", "在右鍵選單中新增「檢視原始資料」選項，以檢查並複製原始物件", "在右键菜单中添加“查看原始数据”选项，用于检查和复制原始对象", "コンテキストメニューに「生データを表示」オプションを追加し、生のオブジェクトを検査・コピーできるようにします", "컨텍스트 메뉴에 '원본 보기' 옵션을 추가하여 원본 개체를 검사하고 복사합니다", "Fügt Kontextmenüs die Option „Rohdaten anzeigen“ hinzu, um Rohobjekte zu prüfen und zu kopieren", "Ajoute une option « Voir les données brutes » aux menus contextuels pour inspecter et copier des objets bruts", "Añade una opción «Ver datos sin procesar» a los menús contextuales para inspeccionar y copiar objetos sin procesar", "Adiciona uma opção \"Ver dados brutos\" aos menus de contexto para inspecionar e copiar objetos brutos", "Добавляет в контекстные меню пункт «Просмотр исходных данных» для просмотра и копирования исходных объектов"]),
         _ => None,
@@ -234,6 +240,9 @@ pub fn setting_label(plugin_id: &str, setting_key: &str, fallback: &'static str)
         ("viewRaw", "messageContextMenu") => Some(&["Message context menu", "訊息右鍵選單", "消息右键菜单", "メッセージのコンテキストメニュー", "메시지 컨텍스트 메뉴", "Nachrichten-Kontextmenü", "Menu contextuel des messages", "Menú contextual de mensajes", "Menu de contexto de mensagens", "Контекстное меню сообщений"]),
         ("viewRaw", "sortKeys") => Some(&["Sort keys", "排序鍵值", "排序键", "キーを並べ替え", "키 정렬", "Schlüssel sortieren", "Trier les clés", "Ordenar claves", "Ordenar chaves", "Сортировать ключи"]),
         ("viewRaw", "stripSensitiveData") => Some(&["Strip sensitive data", "移除敏感資料", "移除敏感数据", "機密データを除去", "민감한 데이터 제거", "Sensible Daten entfernen", "Supprimer les données sensibles", "Eliminar datos sensibles", "Remover dados sensíveis", "Удалять конфиденциальные данные"]),
+        ("reverseImageSearch", "engine") => Some(&["Search engine", "搜尋引擎", "搜索引擎", "検索エンジン", "검색 엔진", "Suchmaschine", "Moteur de recherche", "Motor de búsqueda", "Mecanismo de pesquisa", "Поисковик"]),
+        ("replaceGoogleSearch", "engine") => Some(&["Search engine", "搜尋引擎", "搜索引擎", "検索エンジン", "검색 엔진", "Suchmaschine", "Moteur de recherche", "Motor de búsqueda", "Mecanismo de pesquisa", "Поисковик"]),
+        ("replaceGoogleSearch", "customEngineUrl") => Some(&["Custom engine URL", "自訂引擎 URL", "自定义引擎 URL", "カスタムエンジン URL", "사용자 지정 엔진 URL", "Benutzerdefinierte Engine-URL", "URL du moteur personnalisé", "URL del motor personalizado", "URL do mecanismo personalizado", "URL своего поисковика"]),
         _ => None,
     };
     row.map_or(fallback, pick)
@@ -357,6 +366,9 @@ pub fn setting_desc(plugin_id: &str, setting_key: &str, fallback: &'static str) 
         ("viewRaw", "messageContextMenu") => Some(&["Show 'View Raw' in message context menu", "在訊息右鍵選單中顯示「檢視原始資料」", "在消息右键菜单中显示“查看原始数据”", "メッセージのコンテキストメニューに「生データを表示」を表示する", "메시지 컨텍스트 메뉴에 '원본 보기' 표시", "„Rohdaten anzeigen“ im Nachrichten-Kontextmenü anzeigen", "Afficher « Voir les données brutes » dans le menu contextuel des messages", "Mostrar «Ver datos sin procesar» en el menú contextual de mensajes", "Mostrar \"Ver dados brutos\" no menu de contexto de mensagens", "Показывать «Просмотр исходных данных» в контекстном меню сообщений"]),
         ("viewRaw", "sortKeys") => Some(&["Alphabetically sort the keys of the raw data", "依字母順序排序原始資料的鍵值", "按字母顺序对原始数据的键进行排序", "生データのキーをアルファベット順に並べ替えます", "원본 데이터의 키를 알파벳순으로 정렬합니다", "Sortiert die Schlüssel der Rohdaten alphabetisch", "Trie les clés des données brutes par ordre alphabétique", "Ordena alfabéticamente las claves de los datos sin procesar", "Ordena alfabeticamente as chaves dos dados brutos", "Сортирует ключи исходных данных по алфавиту"]),
         ("viewRaw", "stripSensitiveData") => Some(&["Remove sensitive fields (email, phone) from the raw view", "從原始檢視中移除敏感欄位（電子郵件、電話）", "从原始视图中移除敏感字段（邮箱、电话）", "生データ表示から機密フィールド（メール、電話）を削除します", "원본 보기에서 민감한 필드(이메일, 전화번호)를 제거합니다", "Entfernt sensible Felder (E-Mail, Telefon) aus der Rohansicht", "Supprime les champs sensibles (e-mail, téléphone) de la vue brute", "Elimina los campos sensibles (correo electrónico, teléfono) de la vista sin procesar", "Remove campos sensíveis (e-mail, telefone) da visualização bruta", "Удаляет конфиденциальные поля (эл. почта, телефон) из исходного представления"]),
+        ("reverseImageSearch", "engine") => Some(&["Reverse image search engine", "以圖搜圖引擎", "以图搜图引擎", "画像検索エンジン", "이미지 검색 엔진", "Bildersuchmaschine", "Moteur de recherche d'image", "Motor de búsqueda de imágenes", "Mecanismo de pesquisa de imagem", "Поисковик по изображениям"]),
+        ("replaceGoogleSearch", "engine") => Some(&["Search engine to open", "要開啟的搜尋引擎", "要打开的搜索引擎", "開く検索エンジン", "열 검색 엔진", "Zu öffnende Suchmaschine", "Moteur de recherche à ouvrir", "Motor de búsqueda a abrir", "Mecanismo de pesquisa a abrir", "Открываемый поисковик"]),
+        ("replaceGoogleSearch", "customEngineUrl") => Some(&["Custom search engine URL prefix (optional)", "自訂搜尋引擎 URL 前綴（選填）", "自定义搜索引擎 URL 前缀（可选）", "カスタム検索エンジンの URL プレフィックス（任意）", "사용자 지정 검색 엔진 URL 접두사(선택)", "Benutzerdefiniertes Suchmaschinen-URL-Präfix (optional)", "Préfixe d'URL du moteur personnalisé (optionnel)", "Prefijo de URL del motor personalizado (opcional)", "Prefixo de URL do mecanismo personalizado (opcional)", "Префикс URL своего поисковика (необязательно)"]),
         _ => None,
     };
     row.map_or(fallback, pick)
@@ -385,6 +397,22 @@ pub fn setting_choice_label(plugin_id: &str, setting_key: &str, idx: usize, fall
         ("onePingPerDM", "channelToAffect", 0) => Some(&["Direct and group DMs", "直接私訊與群組私訊", "直接私信与群组私信", "ダイレクト DM とグループ DM", "개인 DM 및 그룹 DM", "Direkte und Gruppen-DMs", "DM directs et de groupe", "MD directos y grupales", "DMs diretas e em grupo", "Личные и групповые ЛС"]),
         ("onePingPerDM", "channelToAffect", 1) => Some(&["Direct messages only", "僅直接私訊", "仅直接私信", "ダイレクト DM のみ", "개인 DM만", "Nur direkte DMs", "DM directs uniquement", "Solo MD directos", "Apenas DMs diretas", "Только личные ЛС"]),
         ("onePingPerDM", "channelToAffect", 2) => Some(&["Group DMs only", "僅群組私訊", "仅群组私信", "グループ DM のみ", "그룹 DM만", "Nur Gruppen-DMs", "DM de groupe uniquement", "Solo MD grupales", "Apenas DMs em grupo", "Только групповые ЛС"]),
+        ("reverseImageSearch", "engine", 0) => Some(&["Google Lens", "Google 智慧鏡頭", "Google 镜头", "Google レンズ", "Google 렌즈", "Google Lens", "Google Lens", "Google Lens", "Google Lens", "Google Объектив"]),
+        ("reverseImageSearch", "engine", 1) => Some(&["SauceNAO", "SauceNAO", "SauceNAO", "SauceNAO", "SauceNAO", "SauceNAO", "SauceNAO", "SauceNAO", "SauceNAO", "SauceNAO"]),
+        ("reverseImageSearch", "engine", 2) => Some(&["Yandex", "Yandex", "Yandex", "Yandex", "Yandex", "Yandex", "Yandex", "Yandex", "Yandex", "Яндекс"]),
+        ("reverseImageSearch", "engine", 3) => Some(&["TinEye", "TinEye", "TinEye", "TinEye", "TinEye", "TinEye", "TinEye", "TinEye", "TinEye", "TinEye"]),
+        ("reverseImageSearch", "engine", 4) => Some(&["Bing", "Bing", "Bing", "Bing", "Bing", "Bing", "Bing", "Bing", "Bing", "Bing"]),
+        ("replaceGoogleSearch", "engine", 0) => Some(&["DuckDuckGo", "DuckDuckGo", "DuckDuckGo", "DuckDuckGo", "DuckDuckGo", "DuckDuckGo", "DuckDuckGo", "DuckDuckGo", "DuckDuckGo", "DuckDuckGo"]),
+        ("replaceGoogleSearch", "engine", 1) => Some(&["Google", "Google", "Google", "Google", "Google", "Google", "Google", "Google", "Google", "Google"]),
+        ("replaceGoogleSearch", "engine", 2) => Some(&["Brave", "Brave", "Brave", "Brave", "Brave", "Brave", "Brave", "Brave", "Brave", "Brave"]),
+        ("replaceGoogleSearch", "engine", 3) => Some(&["Bing", "Bing", "Bing", "Bing", "Bing", "Bing", "Bing", "Bing", "Bing", "Bing"]),
+        ("replaceGoogleSearch", "engine", 4) => Some(&["Yahoo", "Yahoo", "Yahoo", "Yahoo", "Yahoo", "Yahoo", "Yahoo", "Yahoo", "Yahoo", "Yahoo"]),
+        ("replaceGoogleSearch", "engine", 5) => Some(&["Yandex", "Yandex", "Yandex", "Yandex", "Yandex", "Yandex", "Yandex", "Yandex", "Yandex", "Яндекс"]),
+        ("replaceGoogleSearch", "engine", 6) => Some(&["GitHub", "GitHub", "GitHub", "GitHub", "GitHub", "GitHub", "GitHub", "GitHub", "GitHub", "GitHub"]),
+        ("replaceGoogleSearch", "engine", 7) => Some(&["Reddit", "Reddit", "Reddit", "Reddit", "Reddit", "Reddit", "Reddit", "Reddit", "Reddit", "Reddit"]),
+        ("replaceGoogleSearch", "engine", 8) => Some(&["Wikipedia", "維基百科", "维基百科", "Wikipedia", "위키백과", "Wikipedia", "Wikipédia", "Wikipedia", "Wikipédia", "Википедия"]),
+        ("replaceGoogleSearch", "engine", 9) => Some(&["Startpage", "Startpage", "Startpage", "Startpage", "Startpage", "Startpage", "Startpage", "Startpage", "Startpage", "Startpage"]),
+        ("replaceGoogleSearch", "engine", 10) => Some(&["Kagi", "Kagi", "Kagi", "Kagi", "Kagi", "Kagi", "Kagi", "Kagi", "Kagi", "Kagi"]),
         _ => None,
     };
     row.map_or(fallback, pick)
@@ -514,6 +542,48 @@ pub fn tr_ctx_view_raw(kind: impl Display) -> String {
     const ROW: LocaleRow = ["View Raw {type}", "檢視原始 {type}", "查看原始 {type}", "{type}の生データを表示", "원본 {type} 보기", "{type} als Rohdaten anzeigen", "Voir {type} brut", "Ver {type} sin procesar", "Ver {type} bruto", "Просмотр исходных данных: {type}"];
     let mut s = pick(&ROW).to_string();
     s = s.replace("{type}", &kind.to_string());
+    s
+}
+
+pub fn tr_ctx_search_image() -> &'static str {
+    const ROW: LocaleRow = ["Search Image", "以圖搜圖", "以图搜图", "画像を検索", "이미지 검색", "Bild suchen", "Rechercher l'image", "Buscar imagen", "Pesquisar imagem", "Найти изображение"];
+    pick(&ROW)
+}
+
+pub fn tr_ctx_search_text() -> &'static str {
+    const ROW: LocaleRow = ["Search Message", "搜尋訊息文字", "搜索消息文本", "メッセージを検索", "메시지 검색", "Nachricht suchen", "Rechercher le message", "Buscar mensaje", "Pesquisar mensagem", "Искать текст сообщения"];
+    pick(&ROW)
+}
+
+pub fn tr_reverse_img_opened(engine: impl Display) -> String {
+    const ROW: LocaleRow = ["Opened image search in {engine}", "已在 {engine} 開啟以圖搜圖", "已在 {engine} 打开以图搜图", "{engine} で画像検索を開きました", "{engine}에서 이미지 검색을 열었습니다", "Bildersuche in {engine} geöffnet", "Recherche d'image ouverte dans {engine}", "Búsqueda de imagen abierta en {engine}", "Pesquisa de imagem aberta no {engine}", "Открыт поиск изображения в {engine}"];
+    let mut s = pick(&ROW).to_string();
+    s = s.replace("{engine}", &engine.to_string());
+    s
+}
+
+pub fn tr_search_text_opened(engine: impl Display) -> String {
+    const ROW: LocaleRow = ["Opened search in {engine}", "已在 {engine} 開啟搜尋", "已在 {engine} 打开搜索", "{engine} で検索を開きました", "{engine}에서 검색을 열었습니다", "Suche in {engine} geöffnet", "Recherche ouverte dans {engine}", "Búsqueda abierta en {engine}", "Pesquisa aberta no {engine}", "Открыт поиск в {engine}"];
+    let mut s = pick(&ROW).to_string();
+    s = s.replace("{engine}", &engine.to_string());
+    s
+}
+
+pub fn tr_search_open_failed(engine: impl Display) -> String {
+    const ROW: LocaleRow = [
+        "Could not open {engine}. Check that a default browser is installed.",
+        "無法開啟 {engine}，請確認已安裝預設瀏覽器或搜尋網址正確。",
+        "无法打开 {engine}，请确认已安装默认浏览器或搜索网址正确。",
+        "{engine} を開けませんでした。既定のブラウザーがインストールされているか確認してください。",
+        "{engine}을(를) 열 수 없습니다. 기본 브라우저가 설치되어 있는지 확인하세요.",
+        "{engine} konnte nicht geöffnet werden. Prüfe, ob ein Standardbrowser installiert ist.",
+        "Impossible d'ouvrir {engine}. Vérifiez qu'un navigateur par défaut est installé.",
+        "No se pudo abrir {engine}. Comprueba que haya un navegador predeterminado instalado.",
+        "Não foi possível abrir {engine}. Verifique se há um navegador padrão instalado.",
+        "Не удалось открыть {engine}. Проверьте, установлен ли браузер по умолчанию.",
+    ];
+    let mut s = pick(&ROW).to_string();
+    s = s.replace("{engine}", &engine.to_string());
     s
 }
 
@@ -943,7 +1013,7 @@ mod tests {
     fn all_plugins_settings_choices_actions_have_ten_language_entries() {
         let langs = ["en", "zh-TW", "zh-CN", "ja", "ko", "de", "fr", "es", "pt-BR", "ru"];
         let plugins = crate::builtin_plugins();
-        assert_eq!(plugins.len(), 44);
+        assert_eq!(plugins.len(), 47);
         let mut missing = Vec::new();
         pv_core::i18n::set_manual_language(Some("en"));
         for p in &plugins {

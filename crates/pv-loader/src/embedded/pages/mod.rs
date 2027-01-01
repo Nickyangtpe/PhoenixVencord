@@ -1769,6 +1769,10 @@ pub(crate) fn plugin_matches_query(meta: &pv_core::PluginMeta, query_lower: &str
 
 pub fn ensure_handlers_registered() {
     if !HANDLERS_INIT.swap(true, Ordering::AcqRel) {
+        if let Ok(h) = host_state().lock() {
+            SHOW_PLUGIN_TAGS.store(h.config.show_plugin_tags, Ordering::Release);
+            SHOW_VERIFIED_BADGES.store(h.config.show_verified_badges, Ordering::Release);
+        }
         register_handlers(handle_click, handle_switch);
         register_anim_pump_start(start_anim_timer_on_ui_thread);
         register_ui_redraw_poster(post_ui_redraw_from_worker);

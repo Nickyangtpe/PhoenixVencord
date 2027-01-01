@@ -9,7 +9,7 @@ use crate::host_state;
 use pv_core::SettingValue;
 
 use super::{
-    build_divider, build_icon_button, build_styled_button, label_text, label_text_semibold,
+    build_divider, build_icon_button, label_text, label_text_semibold,
     styled_text, bg_accent, bg_card_alt, bg_input, bg_modal, bg_pill, bg_special, border_special,
     border_subtle, LANG_DROPDOWN_OPEN, text_muted, text_on_special, text_primary,
 };
@@ -98,9 +98,17 @@ pub(super) unsafe fn build_vencord_tab(b: &Builders) -> AnySlot {
             Some(&grid_st),
             None,
             vec![
-                build_styled_button(b, crate::embedded::i18n::tr_notif_log(), KEY_QUICK_LOG, "pv_qa_log", bg_pill()),
-                build_styled_button(
+                build_icon_button(
                     b,
+                    "icons/ClipboardList.svg",
+                    crate::embedded::i18n::tr_notif_log(),
+                    KEY_QUICK_LOG,
+                    "pv_qa_log",
+                    bg_pill(),
+                ),
+                build_icon_button(
+                    b,
+                    "icons/Folder.svg",
                     crate::embedded::i18n::tr_open_settings_folder(),
                     KEY_OPEN_SETTINGS_DIR,
                     "pv_qa_folder",

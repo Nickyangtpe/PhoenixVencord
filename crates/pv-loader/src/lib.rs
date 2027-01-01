@@ -799,6 +799,53 @@ pub(crate) fn open_path_in_shell(path: &std::path::Path) {
     }
 }
 
+fn open_url_from_core(url: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: isize,
+                lp_operation: *const u16,
+                lp_file: *const u16,
+                lp_parameters: *const u16,
+                lp_directory: *const u16,
+                n_show_cmd: i32,
+            ) -> isize;
+        }
+
+        let op: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
+        let target: Vec<u16> = OsStr::new(url).encode_wide().chain(Some(0)).collect();
+        // `ShellExecuteW` returns a value > 32 on success; values <= 32 indicate
+        // missing association/handler (e.g. no default browser) or launch error.
+        let res = unsafe {
+            ShellExecuteW(
+                0,
+                op.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1, // SW_SHOWNORMAL
+            )
+        };
+        if res <= 32 {
+            abi_log(format!(
+                "[url] ShellExecuteW failed code={res} url={url}"
+            ));
+            return false;
+        }
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = url;
+        false
+    }
+}
+
 /// Export current `Config` as JSON to `<settings_dir>/vencord-backup.json`.
 pub(crate) fn export_settings_json() -> Result<std::path::PathBuf, String> {
     let dir = settings_dir();
@@ -1244,6 +1291,7 @@ fn early_install(mode: &str) -> Result<(), String> {
     }
     isolated_singleton::install_if_isolated(base);
     let prof = build::detect_and_latch(base)?;
+    pv_core::set_url_opener(open_url_from_core);
     early_log(format!("detected Phoenix build {}", prof.build.as_str()));
     pv_log!(
         LogCategory::Startup,

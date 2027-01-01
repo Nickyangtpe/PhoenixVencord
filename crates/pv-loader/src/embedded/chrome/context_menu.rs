@@ -442,6 +442,9 @@ fn icon_index_for_menu_item(id: &str) -> u16 {
         "ml-remove-history" => 138,  // ClockX
         "vc-ml-clear-channel" => 648, // Trash
         "vc_view_raw" => 448,         // Paper
+        "vc_hide_media" => 287,       // Eye
+        "vc_search_image" => 356,     // Image
+        "vc_search_text" => 395,      // MagnifyingGlass
         _ => 0xFFFF,                 // None
     }
 }
@@ -795,17 +798,19 @@ unsafe extern "C" fn open_context_menu_detour(
         "open_context_menu detour rcx={rcx:#x} rdx={rdx:#x} r8={r8:#x} r9={r9:#x} vec_addr={menu_vec_addr:#x}"
     );
     if menu_vec_addr != 0 && is_writable(menu_vec_addr, std::mem::size_of::<MenuVec>()) {
-        let vec = &mut *(menu_vec_addr as *mut MenuVec);
-        pv_log!(
-            LogCategory::ContextMenu,
-            LogLevel::Trace,
-            "pv-loader/context_menu",
-            "menu vec ptr={:?} len={} cap={}",
-            vec.ptr,
-            vec.len,
-            vec.cap
-        );
-        inject_custom_items(vec);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let vec = &mut *(menu_vec_addr as *mut MenuVec);
+            pv_log!(
+                LogCategory::ContextMenu,
+                LogLevel::Trace,
+                "pv-loader/context_menu",
+                "menu vec ptr={:?} len={} cap={}",
+                vec.ptr,
+                vec.len,
+                vec.cap
+            );
+            inject_custom_items(vec);
+        }));
     } else {
         pv_log!(
             LogCategory::ContextMenu,

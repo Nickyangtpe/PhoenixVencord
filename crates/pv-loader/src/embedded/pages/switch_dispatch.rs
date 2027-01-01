@@ -11,11 +11,19 @@ pub(super) fn handle_switch(key: u64, on: bool) {
     );
     if key == KEY_PLUGINS_SHOW_TAGS_TOGGLE {
         SHOW_PLUGIN_TAGS.store(on, Ordering::Release);
+        if let Ok(mut h) = host_state().lock() {
+            h.config.show_plugin_tags = on;
+        }
+        save_config_to_env();
         notify_redraw();
         return;
     }
     if key == KEY_PLUGINS_SHOW_VERIFIED_TOGGLE {
         SHOW_VERIFIED_BADGES.store(on, Ordering::Release);
+        if let Ok(mut h) = host_state().lock() {
+            h.config.show_verified_badges = on;
+        }
+        save_config_to_env();
         notify_redraw();
         return;
     }
