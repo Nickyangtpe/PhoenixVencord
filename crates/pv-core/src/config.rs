@@ -443,6 +443,8 @@ pub struct BackdropConfig {
     pub blur_px: f32,
     pub blur_mode: u8, // 0 = Gaussian, 1 = Frosted Acrylic, 2 = Soft Bloom, 3 = Off/Crisp
     pub background_brightness: f32,
+    pub background_contrast: f32,
+    pub background_saturation: f32,
     pub serverlist_brightness: f32,
     pub left_brightness: f32,
     pub middle_brightness: f32,
@@ -454,6 +456,7 @@ pub struct BackdropConfig {
     pub user_panel_opacity: f32,
     pub header_opacity: f32,
     pub border_opacity: f32,
+    pub divider_opacity: f32,
     pub hover_opacity: f32,
     pub gradient_primary: Option<u32>,
     pub gradient_secondary: Option<u32>,
@@ -480,6 +483,8 @@ impl Default for BackdropConfig {
             blur_px: 0.0,
             blur_mode: 0,
             background_brightness: 1.0,
+            background_contrast: 1.0,
+            background_saturation: 1.0,
             serverlist_brightness: 0.8,
             left_brightness: 0.8,
             middle_brightness: 0.6,
@@ -491,6 +496,7 @@ impl Default for BackdropConfig {
             user_panel_opacity: 0.75,
             header_opacity: 0.0,
             border_opacity: 0.16,
+            divider_opacity: 0.08,
             hover_opacity: 0.08,
             gradient_primary: None,
             gradient_secondary: None,
@@ -780,8 +786,49 @@ pub fn parse_css_backdrop_config(
     if let Some(v) = raw_vars.get("pv-header-opacity").and_then(|s| parse_css_unit_f32(s)) {
         cfg.header_opacity = v;
     }
+    if let Some(v) = raw_vars
+        .get("pv-background-contrast")
+        .or_else(|| raw_vars.get("background-contrast"))
+        .and_then(|s| {
+            s.trim()
+                .trim_end_matches("!important")
+                .trim()
+                .trim_end_matches('%')
+                .parse::<f32>()
+                .ok()
+                .map(|n| if s.contains('%') { n / 100.0 } else { n })
+        })
+    {
+        if v.is_finite() {
+            cfg.background_contrast = v.clamp(0.5, 1.5);
+        }
+    }
+    if let Some(v) = raw_vars
+        .get("pv-background-saturation")
+        .or_else(|| raw_vars.get("background-saturation"))
+        .and_then(|s| {
+            s.trim()
+                .trim_end_matches("!important")
+                .trim()
+                .trim_end_matches('%')
+                .parse::<f32>()
+                .ok()
+                .map(|n| if s.contains('%') { n / 100.0 } else { n })
+        })
+    {
+        if v.is_finite() {
+            cfg.background_saturation = v.clamp(0.0, 2.0);
+        }
+    }
     if let Some(v) = raw_vars.get("pv-border-opacity").and_then(|s| parse_css_unit_f32(s)) {
         cfg.border_opacity = v;
+    }
+    if let Some(v) = raw_vars
+        .get("pv-divider-opacity")
+        .or_else(|| raw_vars.get("divider-opacity"))
+        .and_then(|s| parse_css_unit_f32(s))
+    {
+        cfg.divider_opacity = v.clamp(0.0, 0.6);
     }
     if let Some(v) = raw_vars.get("pv-hover-opacity").and_then(|s| parse_css_unit_f32(s)) {
         cfg.hover_opacity = v;
@@ -841,7 +888,13 @@ pub fn parse_css_backdrop_config(
         "pv-composer-opacity",
         "pv-user-panel-opacity",
         "pv-header-opacity",
+        "pv-background-contrast",
+        "background-contrast",
+        "pv-background-saturation",
+        "background-saturation",
         "pv-border-opacity",
+        "pv-divider-opacity",
+        "divider-opacity",
         "pv-hover-opacity",
         "pv-user-panel-bg",
         "window-padding",
@@ -1121,6 +1174,8 @@ pub struct VideoBehaviorConfig {
     /// When enabled, caps background video FPS to 15 whenever the Discord window
     /// is not the foreground window.
     pub unfocused_low_fps: bool,
+    /// When enabled, pauses background video playback while watching a VC livestream.
+    pub pause_on_vc_stream: bool,
     /// Background image/video scaling mode (`0` = Fill, `1` = Contain, `2` = Cover, `3` = ScaleDown).
     pub bg_fit: u8,
     /// Whether the user dismissed the video performance warning modal.
@@ -1138,6 +1193,7 @@ impl Default for VideoBehaviorConfig {
             other_audio_behavior: 1,
             auto_pause_mode: 1,
             unfocused_low_fps: false,
+            pause_on_vc_stream: false,
             bg_fit: 2,
             perf_warn_video_dismissed: false,
             perf_warn_quickcss_dismissed: false,

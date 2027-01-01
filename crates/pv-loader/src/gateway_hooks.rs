@@ -19,12 +19,29 @@ static GW_REWRITE_IDX: AtomicUsize = AtomicUsize::new(0);
 static GW_REWRITE_RING: OnceLock<[Mutex<Vec<u8>>; 16]> = OnceLock::new();
 static CURRENT_USER_ID: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static IN_VOICE_CHANNEL: AtomicBool = AtomicBool::new(false);
+static WATCHING_VC_STREAM: AtomicBool = AtomicBool::new(false);
+static ACTIVE_VC_STREAMS: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
 
 pub(crate) fn is_in_voice_channel() -> bool {
     IN_VOICE_CHANNEL.load(Ordering::Acquire)
 }
 
+pub(crate) fn is_watching_vc_stream() -> bool {
+    WATCHING_VC_STREAM.load(Ordering::Acquire)
+}
+
 pub(crate) extern "C" fn observe_gateway_send_text(
+    sret: usize,
+    self_ptr: usize,
+    str_ptr: usize,
+    r9: usize,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        observe_gateway_send_text_inner(sret, self_ptr, str_ptr, r9);
+    }));
+}
+
+fn observe_gateway_send_text_inner(
     _sret: usize,
     _self_ptr: usize,
     str_ptr: usize,
@@ -102,6 +119,17 @@ pub(crate) extern "C" fn observe_gateway_send_text(
 }
 
 pub(crate) extern "C" fn observe_gateway_inflate(
+    sret: usize,
+    buf: usize,
+    ptr: usize,
+    len: usize,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        observe_gateway_inflate_inner(sret, buf, ptr, len);
+    }));
+}
+
+fn observe_gateway_inflate_inner(
     _sret: usize,
     _buf: usize,
     ptr: usize,
@@ -170,12 +198,10 @@ fn bridge_message_logger_dispatch(
                 LogCategory::MessageLogger,
                 LogLevel::Debug,
                 "pv-loader/gateway_bridge",
-                "MESSAGE_DELETE_BULK dropped ids={} -> mark_deleted",
+                "MESSAGE_DELETE_BULK dropped ids={} -> mark_deleted_batch",
                 pre_bulk_ids.len()
             );
-            for id in pre_bulk_ids {
-                embedded::message_logger_ui::mark_deleted(*id);
-            }
+            embedded::message_logger_ui::mark_deleted_batch(pre_bulk_ids);
         }
         "MESSAGE_UPDATE" if pre_msg_id != 0 && !pre_ch_id.is_empty() => {
             let key = format!("msg:{pre_ch_id}:{pre_msg_id}");
@@ -240,6 +266,17 @@ fn bridge_message_logger_dispatch(
 }
 
 pub(crate) extern "C" fn observe_gateway_frame(
+    sret: usize,
+    state: usize,
+    payload_ptr: usize,
+    meta: usize,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        observe_gateway_frame_inner(sret, state, payload_ptr, meta);
+    }));
+}
+
+fn observe_gateway_frame_inner(
     _sret: usize,
     _state: usize,
     payload_ptr: usize,
@@ -295,6 +332,13 @@ pub(crate) extern "C" fn observe_gateway_frame(
                         }
                     }
                     IN_VOICE_CHANNEL.store(false, Ordering::Release);
+                    WATCHING_VC_STREAM.store(false, Ordering::Release);
+                    if let Ok(mut st) = ACTIVE_VC_STREAMS
+                        .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+                        .lock()
+                    {
+                        st.clear();
+                    }
                     if let Some(loc) = d_val
                         .pointer("/user_settings/locale")
                         .or_else(|| d_val.get("locale"))
@@ -317,6 +361,37 @@ pub(crate) extern "C" fn observe_gateway_frame(
                                 .and_then(|x| x.as_str())
                                 .is_some();
                             IN_VOICE_CHANNEL.store(in_vc, Ordering::Release);
+                            if !in_vc {
+                                WATCHING_VC_STREAM.store(false, Ordering::Release);
+                                if let Ok(mut st) = ACTIVE_VC_STREAMS
+                                    .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+                                    .lock()
+                                {
+                                    st.clear();
+                                }
+                            }
+                        }
+                    }
+                }
+                "STREAM_CREATE" => {
+                    if let Some(sk) = d_val.get("stream_key").and_then(|x| x.as_str()) {
+                        if let Ok(mut st) = ACTIVE_VC_STREAMS
+                            .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+                            .lock()
+                        {
+                            st.insert(sk.to_string());
+                            WATCHING_VC_STREAM.store(!st.is_empty(), Ordering::Release);
+                        }
+                    }
+                }
+                "STREAM_DELETE" => {
+                    if let Some(sk) = d_val.get("stream_key").and_then(|x| x.as_str()) {
+                        if let Ok(mut st) = ACTIVE_VC_STREAMS
+                            .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+                            .lock()
+                        {
+                            st.remove(sk);
+                            WATCHING_VC_STREAM.store(!st.is_empty(), Ordering::Release);
                         }
                     }
                 }

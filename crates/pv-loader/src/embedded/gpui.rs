@@ -9,7 +9,7 @@ use super::style::{self, Style};
 use crate::build;
 use pv_core::{pv_log, LogCategory, LogLevel};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 pub const ANY_ELEMENT_WORDS: usize = 4;
@@ -956,6 +956,59 @@ static NOTIFY_BASE: AtomicUsize = AtomicUsize::new(0);
 static ANIM_FRAME_REQUESTED: AtomicBool = AtomicBool::new(false);
 static ANIM_FULL_REDRAW_REQUESTED: AtomicBool = AtomicBool::new(false);
 static ANIM_PUMP_START: AtomicUsize = AtomicUsize::new(0);
+static UI_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+static UI_NOTIFY_POSTED: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn clear_ui_notify_posted() {
+    UI_NOTIFY_POSTED.store(false, Ordering::Release);
+}
+
+fn record_ui_thread_id() {
+    if UI_THREAD_ID.load(Ordering::Relaxed) == 0 {
+        let tid = unsafe { crate::GetCurrentThreadId() };
+        if tid != 0 {
+            let _ = UI_THREAD_ID.compare_exchange(0, tid, Ordering::AcqRel, Ordering::Acquire);
+        }
+    }
+}
+
+/// Ensures `App::notify` is only ever called on the GPUI main UI thread.
+/// When called from a background thread (e.g. gateway dispatch, video/backdrop worker),
+/// coalesces and posts `WM_PV_UI_NOTIFY_REDRAW` to the subclassed HWND instead of
+/// racing GPUI's `RefCell` borrows (`discord_invalidation.rs:124`).
+fn ensure_ui_thread_for_notify() -> bool {
+    let ui_tid = UI_THREAD_ID.load(Ordering::Acquire);
+    if ui_tid == 0 {
+        return false;
+    }
+    let cur_tid = unsafe { crate::GetCurrentThreadId() };
+    if cur_tid == ui_tid {
+        return true;
+    }
+    let hwnd = super::pages::win32_input::current_hwnd();
+    if hwnd != 0
+        && UI_NOTIFY_POSTED
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+        }
+        let ok = unsafe {
+            PostMessageW(
+                hwnd,
+                super::pages::win32_input::WM_PV_UI_NOTIFY_REDRAW,
+                0,
+                0,
+            )
+        };
+        if ok == 0 {
+            UI_NOTIFY_POSTED.store(false, Ordering::Release);
+        }
+    }
+    false
+}
 static UI_REDRAW_POSTER: AtomicUsize = AtomicUsize::new(0);
 
 pub fn register_anim_pump_start(f: fn()) {
@@ -1010,6 +1063,7 @@ pub fn take_anim_frame_request() -> (bool, bool) {
 }
 
 pub fn record_redraw_context(base: usize, cx: usize) {
+    record_ui_thread_id();
     let Some(app) = read_word(cx + CX_APP_OFFSET) else {
         return;
     };
@@ -1032,6 +1086,7 @@ pub fn record_wroot_app_entity(_base: usize, _app: usize, _entity_ptr: usize) {
 }
 
 pub fn record_root_app_entity(base: usize, app: usize, entity: usize) {
+    record_ui_thread_id();
     if app != 0 && (entity >> 32) != 0 {
         NOTIFY_BASE.store(base, Ordering::Release);
         ROOT_APP.store(app, Ordering::Release);
@@ -1040,6 +1095,7 @@ pub fn record_root_app_entity(base: usize, app: usize, entity: usize) {
 }
 
 pub fn record_root_redraw_context(base: usize, cx: usize) {
+    record_ui_thread_id();
     let Some(app) = read_word(cx + CX_APP_OFFSET) else {
         return;
     };
@@ -1054,6 +1110,7 @@ pub fn record_root_redraw_context(base: usize, cx: usize) {
 }
 
 pub fn record_chrome_redraw_context(base: usize, cx: usize) {
+    record_ui_thread_id();
     let Some(app) = read_word(cx + CX_APP_OFFSET) else {
         return;
     };
@@ -1123,6 +1180,9 @@ fn is_valid_app_notify_target(app: usize) -> bool {
 }
 
 pub fn notify_sidebar_only_redraw() {
+    if !ensure_ui_thread_for_notify() {
+        return;
+    }
     let base = NOTIFY_BASE.load(Ordering::Acquire);
     if base == 0 {
         return;
@@ -1150,6 +1210,9 @@ pub fn notify_sidebar_only_redraw() {
 /// re-composites the updated atlas texture with minimal main-thread layout work.
 /// Returns `true` if a valid target was notified.
 pub fn notify_root_only() -> bool {
+    if !ensure_ui_thread_for_notify() {
+        return false;
+    }
     let base = NOTIFY_BASE.load(Ordering::Acquire);
     if base == 0 {
         return false;
@@ -1175,6 +1238,9 @@ pub fn notify_root_only() -> bool {
 }
 
 pub fn notify_redraw() {
+    if !ensure_ui_thread_for_notify() {
+        return;
+    }
     let base = NOTIFY_BASE.load(Ordering::Acquire);
     if base == 0 {
         pv_log!(

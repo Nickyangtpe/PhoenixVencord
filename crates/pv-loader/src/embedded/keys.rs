@@ -240,6 +240,7 @@ pub const KEY_VIDEO_BG_FIT_BASE: u64 = 7140;      // + 0..=3 (Fill, Contain, Cov
 pub const KEY_THEME_VIDEO_SEEK_BACK_10S: u64 = 7144;
 pub const KEY_THEME_VIDEO_SEEK_FWD_10S: u64 = 7145;
 pub const KEY_THEME_VIDEO_TIMELINE_TRACK: u64 = 7146;
+pub const KEY_VIDEO_VC_STREAM_PAUSE: u64 = 7147;
 // Forced Nitro base themes & custom Nitro gradient (7150..=7249)
 pub const KEY_THEME_NITRO_PRESET_BASE: u64 = 7150; // + 0..=23 (24 Discord Nitro presets)
 pub const KEY_THEME_NITRO_CUSTOM_APPLY: u64 = 7180;
@@ -328,6 +329,52 @@ pub const KEY_STUDIO_PROJECT_SWITCH_TOGGLE: u64 = 7871;
 pub const KEY_STUDIO_PROJECT_NON_EDITABLE_BACK: u64 = 7872;
 pub const KEY_STUDIO_PROJECT_NON_EDITABLE_DELETE: u64 = 7873;
 pub const KEY_STUDIO_PROJECT_NON_EDITABLE_UNPACK: u64 = 7874;
+pub const KEY_THEME_STUDIO_DEC_EXT_BASE: u64 = 7880; // + 0..=11 (studio param idx 20..=31)
+pub const KEY_THEME_STUDIO_INC_EXT_BASE: u64 = 7900; // + 0..=11 (studio param idx 20..=31)
+
+pub fn studio_dec_key(idx: usize) -> u64 {
+    if idx < 20 {
+        KEY_THEME_STUDIO_DEC_BASE + idx as u64
+    } else {
+        KEY_THEME_STUDIO_DEC_EXT_BASE + (idx - 20) as u64
+    }
+}
+
+pub fn studio_inc_key(idx: usize) -> u64 {
+    if idx < 20 {
+        KEY_THEME_STUDIO_INC_BASE + idx as u64
+    } else {
+        KEY_THEME_STUDIO_INC_EXT_BASE + (idx - 20) as u64
+    }
+}
+
+pub fn studio_dec_idx(key: u64, count: usize) -> Option<usize> {
+    if (KEY_THEME_STUDIO_DEC_BASE..KEY_THEME_STUDIO_DEC_BASE + count.min(20) as u64).contains(&key)
+    {
+        Some((key - KEY_THEME_STUDIO_DEC_BASE) as usize)
+    } else if count > 20
+        && (KEY_THEME_STUDIO_DEC_EXT_BASE..KEY_THEME_STUDIO_DEC_EXT_BASE + (count - 20) as u64)
+            .contains(&key)
+    {
+        Some(20 + (key - KEY_THEME_STUDIO_DEC_EXT_BASE) as usize)
+    } else {
+        None
+    }
+}
+
+pub fn studio_inc_idx(key: u64, count: usize) -> Option<usize> {
+    if (KEY_THEME_STUDIO_INC_BASE..KEY_THEME_STUDIO_INC_BASE + count.min(20) as u64).contains(&key)
+    {
+        Some((key - KEY_THEME_STUDIO_INC_BASE) as usize)
+    } else if count > 20
+        && (KEY_THEME_STUDIO_INC_EXT_BASE..KEY_THEME_STUDIO_INC_EXT_BASE + (count - 20) as u64)
+            .contains(&key)
+    {
+        Some(20 + (key - KEY_THEME_STUDIO_INC_EXT_BASE) as usize)
+    } else {
+        None
+    }
+}
 // SendTimestamps modal picker controls (8000..=8029)
 pub const KEY_TIMESTAMP_MODAL_CLOSE: u64 = 8000;
 pub const KEY_TIMESTAMP_PRESET_BASE: u64 = 8001; // + 0..=6 (Now, +5m, +15m, +30m, +1h, +3h, +1d)

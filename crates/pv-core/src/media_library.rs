@@ -47,17 +47,68 @@ pub fn is_supported_media_path(path: &Path) -> bool {
         )
 }
 
-fn hash_bytes_128(data: &[u8]) -> String {
-    // Dual FNV-1a 64-bit hashes with different seeds + length mix (16 hex chars + len).
+fn hash_file_128(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)
+        .map_err(|e| format!("failed to open {}: {e}", path.display()))?;
+    let total_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
+    let mut buf = [0u8; 64 * 1024];
     let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
     let mut h2: u64 = 0x9e37_79b9_7f4a_7c15;
-    for &b in data {
-        h1 ^= b as u64;
-        h1 = h1.wrapping_mul(0x0100_0000_01b3);
-        h2 = h2.rotate_left(7) ^ (b as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let mut actual_len: u64 = 0;
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        actual_len = actual_len.wrapping_add(n as u64);
+        for &b in &buf[..n] {
+            h1 ^= b as u64;
+            h1 = h1.wrapping_mul(0x0100_0000_01b3);
+            h2 = h2.rotate_left(7) ^ (b as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        }
     }
-    h1 ^= data.len() as u64;
-    format!("{h1:016x}{h2:016x}")
+    let len_mix = if total_len > 0 { total_len } else { actual_len };
+    h1 ^= len_mix;
+    Ok(format!("{h1:016x}{h2:016x}"))
+}
+
+fn copy_file_with_progress(
+    src: &Path,
+    dst: &Path,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<(), String> {
+    use std::io::{Read, Write};
+    let src_file = std::fs::File::open(src)
+        .map_err(|e| format!("failed to open {}: {e}", src.display()))?;
+    let total = src_file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut reader = std::io::BufReader::with_capacity(256 * 1024, src_file);
+    let dst_file = std::fs::File::create(dst)
+        .map_err(|e| format!("failed to create {}: {e}", dst.display()))?;
+    let mut writer = std::io::BufWriter::with_capacity(256 * 1024, dst_file);
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut copied: u64 = 0;
+    on_progress(0, total);
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("failed to read {}: {e}", src.display()))?;
+        if n == 0 {
+            break;
+        }
+        writer
+            .write_all(&buf[..n])
+            .map_err(|e| format!("failed to write {}: {e}", dst.display()))?;
+        copied = copied.saturating_add(n as u64);
+        on_progress(copied, total);
+    }
+    writer
+        .flush()
+        .map_err(|e| format!("failed to flush {}: {e}", dst.display()))?;
+    Ok(())
 }
 
 fn ensure_dirs(library_dir: &Path) -> Result<(PathBuf, PathBuf), String> {
@@ -102,6 +153,16 @@ fn save_manifest(library_dir: &Path, manifest: &MediaLibraryManifest) -> Result<
 /// and deduplication. If an identical file (by content hash) already exists, returns
 /// the existing entry without duplicating or overwriting.
 pub fn import_media_to_library(library_dir: &Path, src_path: &Path) -> Result<MediaItem, String> {
+    import_media_to_library_with_progress(library_dir, src_path, &mut |_, _| {})
+}
+
+/// Streaming version of `import_media_to_library` that avoids loading the entire
+/// file into RAM and reports `(bytes_copied, total_bytes)` progress.
+pub fn import_media_to_library_with_progress(
+    library_dir: &Path,
+    src_path: &Path,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<MediaItem, String> {
     if !src_path.is_file() {
         return Err(format!("file not found: {}", src_path.display()));
     }
@@ -109,15 +170,14 @@ pub fn import_media_to_library(library_dir: &Path, src_path: &Path) -> Result<Me
         return Err(format!("unsupported media format: {}", src_path.display()));
     }
     let (_items_dir, _presets_dir) = ensure_dirs(library_dir)?;
-    let bytes = std::fs::read(src_path)
-        .map_err(|e| format!("failed to read {}: {e}", src_path.display()))?;
-    let hash = hash_bytes_128(&bytes);
+    let hash = hash_file_128(src_path)?;
     let mut manifest = load_manifest(library_dir);
 
     // Return existing item if hash matches and file still exists on disk.
     if let Some(existing) = manifest.items.iter().find(|it| it.hash == hash) {
         let abs = library_dir.join(&existing.rel_path);
         if abs.exists() {
+            on_progress(1, 1);
             return Ok(existing.clone());
         }
     }
@@ -140,8 +200,7 @@ pub fn import_media_to_library(library_dir: &Path, src_path: &Path) -> Result<Me
     let file_name = format!("{id}_{short_hash}.{ext}");
     let rel_path = format!("items/{file_name}");
     let dest = library_dir.join(&rel_path);
-    std::fs::write(&dest, &bytes)
-        .map_err(|e| format!("failed to write {}: {e}", dest.display()))?;
+    copy_file_with_progress(src_path, &dest, on_progress)?;
 
     let item = MediaItem {
         id,
@@ -276,9 +335,7 @@ pub fn list_media_library(library_dir: &Path) -> Vec<MediaItem> {
             .strip_prefix(library_dir)
             .map(|r| r.to_string_lossy().replace('\\', "/"))
             .unwrap_or_else(|_| format!("presets/{file_name}"));
-        let hash = std::fs::read(&p)
-            .map(|b| hash_bytes_128(&b))
-            .unwrap_or_else(|_| format!("preset_{idx:04}"));
+        let hash = hash_file_128(&p).unwrap_or_else(|_| format!("preset_{idx:04}"));
         out.push(MediaItem {
             id: format!("preset_{idx:03}"),
             hash,
@@ -317,6 +374,15 @@ pub fn install_media_to_workspace(
     item: &MediaItem,
     workspace_dir: &Path,
 ) -> Result<(String, String), String> {
+    install_media_to_workspace_with_progress(library_dir, item, workspace_dir, &mut |_, _| {})
+}
+
+pub fn install_media_to_workspace_with_progress(
+    library_dir: &Path,
+    item: &MediaItem,
+    workspace_dir: &Path,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<(String, String), String> {
     let src = library_dir.join(&item.rel_path);
     if !src.is_file() {
         return Err(format!("library media missing: {}", src.display()));
@@ -334,8 +400,9 @@ pub fn install_media_to_workspace(
     let dest_name = format!("{}_{}.{}", item.id, short_hash, ext);
     let dest = assets_dir.join(&dest_name);
     if !dest.exists() {
-        std::fs::copy(&src, &dest)
-            .map_err(|e| format!("failed to copy media to {}: {e}", dest.display()))?;
+        copy_file_with_progress(&src, &dest, on_progress)?;
+    } else {
+        on_progress(1, 1);
     }
     Ok((dest_name, item.display_name.clone()))
 }

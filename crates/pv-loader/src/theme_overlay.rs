@@ -1103,8 +1103,8 @@ fn extract_backdrop_config(cfg: &Config) -> Option<BackdropConfig> {
             }
         }
     }
-    if let Some(css) = crate::quickcss_css_text(&cfg.theme.css) {
-        if let Some(b) = parse_css_backdrop_config(&css, base_ref) {
+    if let Some(ref css) = cfg.theme.css {
+        if let Some(b) = parse_css_backdrop_config(css, base_ref) {
             out = Some(b);
         }
     }
@@ -1121,8 +1121,8 @@ fn extract_tint_surface_config(cfg: &Config) -> Option<TintSurfaceConfig> {
             }
         }
     }
-    if let Some(css) = crate::quickcss_css_text(&cfg.theme.css) {
-        if let Some(t) = parse_css_tint_surface_config(&css, base_ref) {
+    if let Some(ref css) = cfg.theme.css {
+        if let Some(t) = parse_css_tint_surface_config(css, base_ref) {
             out = Some(t);
         }
     }
@@ -1550,6 +1550,13 @@ fn apply_frosted_glass_surfaces(
     // Right activity / members pane
     out.insert("home-background".to_string(), right);
 
+    // Voice & video call tiles (keep translucent so background video stays visible behind VC streams)
+    let vc_tile = make_glass(0x0d10_18, (b.middle_brightness * 0.72).clamp(0.0, 0.78));
+    out.entry("voice-video-video-tile-background".to_string())
+        .or_insert(vc_tile);
+    out.entry("voice-video-video-tile-blur-fallback".to_string())
+        .or_insert(vc_tile);
+
     // Middle workspace (single layer only)
     for tok in ["background-base-low", "bg-base-primary"] {
         out.insert(tok.to_string(), mid);
@@ -1605,12 +1612,15 @@ fn apply_frosted_glass_surfaces(
     let msg_hov_a = (b.msg_opacity.clamp(0.0, 0.80) * 255.0).round() as u32;
     out.entry("message-background-hover".to_string())
         .or_insert(0x0000_0000 | msg_hov_a);
+    let div_a = (b.divider_opacity.clamp(0.0, 0.60) * 255.0).round() as u32;
+    let div_muted_a = ((div_a * 3) / 2).min(190);
+    let div_normal_a = (div_a * 2).min(220);
     out.entry("background-mod-subtle".to_string())
-        .or_insert(0xffff_ff0d);
+        .or_insert(0xffff_ff00 | div_a);
     out.entry("background-mod-muted".to_string())
-        .or_insert(0xffff_ff14);
+        .or_insert(0xffff_ff00 | div_muted_a);
     out.entry("background-mod-normal".to_string())
-        .or_insert(0xffff_ff1a);
+        .or_insert(0xffff_ff00 | div_normal_a);
     if let Some(t) = tint {
         apply_panel_object_overrides(&t.panel_overrides, out);
     }
@@ -1690,9 +1700,9 @@ fn build_theme_overlay(cfg: &Config, backdrop: Option<&BackdropConfig>) -> Theme
             );
         }
     }
-    if let Some(css) = crate::quickcss_css_text(&cfg.theme.css) {
+    if let Some(ref css) = cfg.theme.css {
         has_css_accent |= insert_css_vars_with_aliases(
-            parse_css_color_vars_for_theme(&css, base_ref),
+            parse_css_color_vars_for_theme(css, base_ref),
             &mut overlay.palette,
             allow_translucent,
         );

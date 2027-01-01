@@ -36,6 +36,17 @@ static LAST_MODAL_ID: Mutex<Option<String>> = Mutex::new(None);
 
 static MEDIA_LIBRARY_MODAL_OPEN: AtomicBool = AtomicBool::new(false);
 static MEDIA_LIBRARY_ITEMS: Mutex<Vec<pv_core::media_library::MediaItem>> = Mutex::new(Vec::new());
+static MEDIA_LIB_BUSY: Mutex<Option<(String, u8)>> = Mutex::new(None);
+
+pub fn set_media_lib_busy(state: Option<(String, u8)>) {
+    if let Ok(mut g) = MEDIA_LIB_BUSY.lock() {
+        *g = state;
+    }
+}
+
+pub fn is_media_lib_busy() -> bool {
+    MEDIA_LIB_BUSY.lock().ok().is_some_and(|g| g.is_some())
+}
 
 #[derive(Clone)]
 pub enum PerfWarnKind {
@@ -708,7 +719,9 @@ unsafe fn render_perf_warn_modal(
 }
 
 unsafe fn render_media_library_modal(b: &Builders) -> AnySlot {
+    super::pages::click_dispatch::flush_pending_media_install();
     let p = current_palette();
+    let busy = MEDIA_LIB_BUSY.lock().ok().and_then(|g| g.clone());
     let items = MEDIA_LIBRARY_ITEMS
         .lock()
         .map(|g| g.clone())
@@ -940,6 +953,37 @@ unsafe fn render_media_library_modal(b: &Builders) -> AnySlot {
     body_st.clip = true;
     let body_scroll = b.div_scroll_box("pv_media_lib_scroll", &body_st, vec![grid]);
 
+    let mut card_children = vec![title_row, desc_elem, bar];
+    if let Some((label, pct)) = busy {
+        let pct_clamped = pct.min(100);
+        let mut busy_box_st = Style::column();
+        busy_box_st.width = Some(Length::Fraction(1.0));
+        busy_box_st.padding = Some([10.0, 12.0, 10.0, 12.0]);
+        busy_box_st.radius = Some(8.0);
+        busy_box_st.background = Some(p.bg_input);
+        busy_box_st.border = Some((1.0, p.bg_accent.with_alpha(0.55)));
+        busy_box_st.gap = Some(6.0);
+
+        let mut track_st = Style::row();
+        track_st.width = Some(Length::Fraction(1.0));
+        track_st.height = Some(Length::Px(6.0));
+        track_st.radius = Some(3.0);
+        track_st.background = Some(p.bg_pill);
+        track_st.clip = true;
+
+        let mut fill_st = Style::default();
+        fill_st.width = Some(Length::Fraction((pct_clamped as f32 / 100.0).clamp(0.03, 1.0)));
+        fill_st.height = Some(Length::Fraction(1.0));
+        fill_st.radius = Some(3.0);
+        fill_st.background = Some(p.bg_accent);
+
+        let fill = b.div_box(None, Some(&fill_st), None, Vec::new());
+        let track = b.div_box(None, Some(&track_st), None, vec![fill]);
+        let busy_lbl = owned_text(b, label, 12.0, p.text_primary);
+        card_children.push(b.div_box(Some(false), Some(&busy_box_st), None, vec![busy_lbl, track]));
+    }
+    card_children.push(body_scroll);
+
     let mut card_st = Style::column();
     card_st.background = Some(p.bg_modal);
     card_st.border = Some((1.0, p.border_subtle));
@@ -952,7 +996,7 @@ unsafe fn render_media_library_modal(b: &Builders) -> AnySlot {
         Some(true),
         Some(&card_st),
         Some((KEY_MODAL_ABSORB, "media_lib_card")),
-        vec![title_row, desc_elem, bar, body_scroll],
+        card_children,
     );
 
     let mut backdrop_st = Style::default();

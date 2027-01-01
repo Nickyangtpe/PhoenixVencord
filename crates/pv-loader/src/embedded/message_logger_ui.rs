@@ -414,6 +414,30 @@ pub fn mark_deleted(message_id: u64) {
     super::gpui::notify_redraw();
 }
 
+pub fn mark_deleted_batch(message_ids: &[u64]) {
+    let mut marked = 0usize;
+    if let Ok(mut s) = state().write() {
+        for &message_id in message_ids {
+            if message_id == 0 {
+                continue;
+            }
+            let entry = s.marks.entry(message_id).or_default();
+            entry.deleted = true;
+            s.cleared_deleted.remove(&message_id);
+            marked += 1;
+        }
+    }
+    if marked > 0 {
+        pv_log!(
+            LogCategory::MessageLogger,
+            LogLevel::Debug,
+            "pv-loader/message_logger_ui",
+            "mark_deleted_batch count={marked}"
+        );
+        super::gpui::notify_redraw();
+    }
+}
+
 pub fn set_edit_history(message_id: u64, edits: Vec<EditEntry>) {
     if message_id == 0 {
         return;

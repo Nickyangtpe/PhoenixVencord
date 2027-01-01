@@ -269,10 +269,6 @@ pub fn has_pending_frame() -> bool {
     PENDING_READY.load(Ordering::Acquire)
 }
 
-pub fn notify_ui_route_changed() {
-    NEED_FULL_DAMAGE_RESET.store(true, Ordering::Release);
-}
-
 /// Clears any armed poster, bound tile, and pending frame (called on stop or
 /// when switching videos).
 pub fn clear() {
@@ -420,6 +416,13 @@ unsafe extern "C" fn atlas_free_tile_detour(storage: usize, tile_id_ptr: *const 
 extern "C" fn renderer_draw_observer(rcx: usize, _rdx: usize, _r8: usize, _r9: usize) {
     DRAW_OBSERVER_HITS.fetch_add(1, Ordering::Relaxed);
     crate::embedded::pages::win32_input::notify_draw_completed();
+    if rcx == 0 {
+        return;
+    }
+    let has_swapchain = unsafe { *((rcx + 5456) as *const usize) != 0 };
+    if !has_swapchain {
+        return;
+    }
     if !TILE_BOUND.load(Ordering::Acquire) || !PENDING_READY.swap(false, Ordering::AcqRel) {
         return;
     }
@@ -539,11 +542,16 @@ extern "C" fn renderer_draw_observer(rcx: usize, _rdx: usize, _r8: usize, _r9: u
                         .map(|prev| now.duration_since(prev).as_millis() as u64)
                         .unwrap_or(0);
                     st.last_log_at = Some(now);
+                    let upload_fps = if span_ms > 0 {
+                        120_000.0 / (span_ms as f64)
+                    } else {
+                        0.0
+                    };
                     let avg_up_us = st.upload_total_us / st.uploaded_count;
                     let max_up_us = st.upload_max_us;
                     st.upload_max_us = 0;
                     crate::abi_log(format!(
-                        "[video-sink] uploaded frame #{} (draws={draws} span_ms={span_ms} up_us={up_us} avg_up_us={avg_up_us} max_up_us={max_up_us} rcx={rcx:#x} vp={vp_w}x{vp_h} sc={sc_ptr:#x} f4560={f4560} f5176={f5176:#x} f5336={f5336} f5456={f5456:#x} f3284={f3284} f2024={f2024} forced={forced_full} presented={presented} +{presented_delta} occ={occluded} skip={skip_flag} ok={ok_flag} hash={frame_hash:#018x} changed={hash_changed}) gen={} tex_id={} kind={} bounds={:?}",
+                        "[video-sink] uploaded frame #{} (fps={upload_fps:.1} draws={draws} span_ms={span_ms} up_us={up_us} avg_up_us={avg_up_us} max_up_us={max_up_us} rcx={rcx:#x} vp={vp_w}x{vp_h} sc={sc_ptr:#x} f4560={f4560} f5176={f5176:#x} f5336={f5336} f5456={f5456:#x} f3284={f3284} f2024={f2024} forced={forced_full} presented={presented} +{presented_delta} occ={occluded} skip={skip_flag} ok={ok_flag} hash={frame_hash:#018x} changed={hash_changed}) gen={} tex_id={} kind={} bounds={:?}",
                         st.uploaded_count, tile.gen_id, tile.tex_id, tile.kind, tile.bounds
                     ));
                 }
@@ -555,6 +563,7 @@ extern "C" fn renderer_draw_observer(rcx: usize, _rdx: usize, _r8: usize, _r9: u
             PENDING_READY.store(false, Ordering::Release);
             if st.poster.is_some() {
                 POSTER_ARMED.store(true, Ordering::Release);
+                crate::embedded::gpui::request_redraw_from_worker();
             }
         }
 

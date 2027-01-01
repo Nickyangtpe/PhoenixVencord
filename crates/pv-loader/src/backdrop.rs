@@ -141,6 +141,8 @@ fn fnv1a_key(cfg: &BackdropConfig) -> u64 {
     feed(&cfg.blur_px.to_bits().to_le_bytes());
     feed(&[cfg.blur_mode]);
     feed(&cfg.background_brightness.to_bits().to_le_bytes());
+    feed(&cfg.background_contrast.to_bits().to_le_bytes());
+    feed(&cfg.background_saturation.to_bits().to_le_bytes());
     feed(&cfg.tint_colour.unwrap_or(0).to_le_bytes());
     feed(&cfg.tint_brightness.to_bits().to_le_bytes());
     h
@@ -779,6 +781,46 @@ fn process_and_save(
                     px[2] = (px[2] as f32 * br).round().clamp(0.0, 255.0) as u8;
                 }
             }
+            if (cfg.background_contrast - 1.0).abs() > 0.01 {
+                let ct = cfg.background_contrast.clamp(0.5, 1.5);
+                for px in buf.chunks_exact_mut(4) {
+                    px[0] = ((px[0] as f32 - 128.0) * ct + 128.0).round().clamp(0.0, 255.0) as u8;
+                    px[1] = ((px[1] as f32 - 128.0) * ct + 128.0).round().clamp(0.0, 255.0) as u8;
+                    px[2] = ((px[2] as f32 - 128.0) * ct + 128.0).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+            if (cfg.background_saturation - 1.0).abs() > 0.01 {
+                let sat = cfg.background_saturation.clamp(0.0, 2.0);
+                for px in buf.chunks_exact_mut(4) {
+                    let b = px[0] as f32;
+                    let g = px[1] as f32;
+                    let r = px[2] as f32;
+                    let luma = r * 0.299 + g * 0.587 + b * 0.114;
+                    px[0] = (luma + (b - luma) * sat).round().clamp(0.0, 255.0) as u8;
+                    px[1] = (luma + (g - luma) * sat).round().clamp(0.0, 255.0) as u8;
+                    px[2] = (luma + (r - luma) * sat).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+            if (cfg.background_contrast - 1.0).abs() > 0.01 {
+                let ct = cfg.background_contrast.clamp(0.5, 1.5);
+                for px in buf.chunks_exact_mut(4) {
+                    px[0] = ((px[0] as f32 - 128.0) * ct + 128.0).round().clamp(0.0, 255.0) as u8;
+                    px[1] = ((px[1] as f32 - 128.0) * ct + 128.0).round().clamp(0.0, 255.0) as u8;
+                    px[2] = ((px[2] as f32 - 128.0) * ct + 128.0).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+            if (cfg.background_saturation - 1.0).abs() > 0.01 {
+                let sat = cfg.background_saturation.clamp(0.0, 2.0);
+                for px in buf.chunks_exact_mut(4) {
+                    let b = px[0] as f32;
+                    let g = px[1] as f32;
+                    let r = px[2] as f32;
+                    let luma = r * 0.299 + g * 0.587 + b * 0.114;
+                    px[0] = (luma + (b - luma) * sat).round().clamp(0.0, 255.0) as u8;
+                    px[1] = (luma + (g - luma) * sat).round().clamp(0.0, 255.0) as u8;
+                    px[2] = (luma + (r - luma) * sat).round().clamp(0.0, 255.0) as u8;
+                }
+            }
             if let Some(tint) = cfg.tint_colour {
                 let alpha = cfg.tint_brightness.clamp(0.0, 1.0);
                 if alpha > 0.001 {
@@ -891,30 +933,74 @@ pub(crate) fn box_blur_h_rgb(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: 
     let recip = (1u32 << 16).div_ceil(win);
     let max_x = w - 1;
     let row_bytes = w * 4;
+    let r_u32 = r as u32 + 1;
+    let interior_end = w.saturating_sub(r + 1);
     for y in 0..h {
         let row = y * row_bytes;
         let src_row = &src[row..row + row_bytes];
         let dst_row = &mut dst[row..row + row_bytes];
-        let mut s0 = src_row[0] as u32 * (r as u32 + 1);
-        let mut s1 = src_row[1] as u32 * (r as u32 + 1);
-        let mut s2 = src_row[2] as u32 * (r as u32 + 1);
-        for i in 1..=r {
-            let px = i.min(max_x) * 4;
-            s0 += src_row[px] as u32;
-            s1 += src_row[px + 1] as u32;
-            s2 += src_row[px + 2] as u32;
-        }
-        for x in 0..w {
-            let out_px = x * 4;
-            dst_row[out_px] = ((s0 * recip) >> 16).min(255) as u8;
-            dst_row[out_px + 1] = ((s1 * recip) >> 16).min(255) as u8;
-            dst_row[out_px + 2] = ((s2 * recip) >> 16).min(255) as u8;
-            dst_row[out_px + 3] = 0xFF;
-            let sub_px = x.saturating_sub(r) * 4;
-            let add_px = (x + r + 1).min(max_x) * 4;
-            s0 = s0 + src_row[add_px] as u32 - src_row[sub_px] as u32;
-            s1 = s1 + src_row[add_px + 1] as u32 - src_row[sub_px + 1] as u32;
-            s2 = s2 + src_row[add_px + 2] as u32 - src_row[sub_px + 2] as u32;
+        let sp = src_row.as_ptr();
+        let dp = dst_row.as_mut_ptr();
+        unsafe {
+            let mut s0 = *sp as u32 * r_u32;
+            let mut s1 = *sp.add(1) as u32 * r_u32;
+            let mut s2 = *sp.add(2) as u32 * r_u32;
+            for i in 1..=r {
+                let px = i.min(max_x) * 4;
+                s0 += *sp.add(px) as u32;
+                s1 += *sp.add(px + 1) as u32;
+                s2 += *sp.add(px + 2) as u32;
+            }
+            if r < interior_end {
+                for x in 0..r {
+                    let out_px = x * 4;
+                    *dp.add(out_px) = ((s0 * recip) >> 16).min(255) as u8;
+                    *dp.add(out_px + 1) = ((s1 * recip) >> 16).min(255) as u8;
+                    *dp.add(out_px + 2) = ((s2 * recip) >> 16).min(255) as u8;
+                    *dp.add(out_px + 3) = 0xFF;
+                    let add_px = (x + r + 1) * 4;
+                    s0 = s0 + *sp.add(add_px) as u32 - *sp as u32;
+                    s1 = s1 + *sp.add(add_px + 1) as u32 - *sp.add(1) as u32;
+                    s2 = s2 + *sp.add(add_px + 2) as u32 - *sp.add(2) as u32;
+                }
+                for x in r..interior_end {
+                    let out_px = x * 4;
+                    *dp.add(out_px) = ((s0 * recip) >> 16).min(255) as u8;
+                    *dp.add(out_px + 1) = ((s1 * recip) >> 16).min(255) as u8;
+                    *dp.add(out_px + 2) = ((s2 * recip) >> 16).min(255) as u8;
+                    *dp.add(out_px + 3) = 0xFF;
+                    let sub_px = (x - r) * 4;
+                    let add_px = (x + r + 1) * 4;
+                    s0 = s0 + *sp.add(add_px) as u32 - *sp.add(sub_px) as u32;
+                    s1 = s1 + *sp.add(add_px + 1) as u32 - *sp.add(sub_px + 1) as u32;
+                    s2 = s2 + *sp.add(add_px + 2) as u32 - *sp.add(sub_px + 2) as u32;
+                }
+                for x in interior_end..w {
+                    let out_px = x * 4;
+                    *dp.add(out_px) = ((s0 * recip) >> 16).min(255) as u8;
+                    *dp.add(out_px + 1) = ((s1 * recip) >> 16).min(255) as u8;
+                    *dp.add(out_px + 2) = ((s2 * recip) >> 16).min(255) as u8;
+                    *dp.add(out_px + 3) = 0xFF;
+                    let sub_px = (x - r) * 4;
+                    let add_px = (x + r + 1).min(max_x) * 4;
+                    s0 = s0 + *sp.add(add_px) as u32 - *sp.add(sub_px) as u32;
+                    s1 = s1 + *sp.add(add_px + 1) as u32 - *sp.add(sub_px + 1) as u32;
+                    s2 = s2 + *sp.add(add_px + 2) as u32 - *sp.add(sub_px + 2) as u32;
+                }
+            } else {
+                for x in 0..w {
+                    let out_px = x * 4;
+                    *dp.add(out_px) = ((s0 * recip) >> 16).min(255) as u8;
+                    *dp.add(out_px + 1) = ((s1 * recip) >> 16).min(255) as u8;
+                    *dp.add(out_px + 2) = ((s2 * recip) >> 16).min(255) as u8;
+                    *dp.add(out_px + 3) = 0xFF;
+                    let sub_px = x.saturating_sub(r) * 4;
+                    let add_px = (x + r + 1).min(max_x) * 4;
+                    s0 = s0 + *sp.add(add_px) as u32 - *sp.add(sub_px) as u32;
+                    s1 = s1 + *sp.add(add_px + 1) as u32 - *sp.add(sub_px + 1) as u32;
+                    s2 = s2 + *sp.add(add_px + 2) as u32 - *sp.add(sub_px + 2) as u32;
+                }
+            }
         }
     }
 }
@@ -972,15 +1058,22 @@ pub(crate) fn box_blur_v_rgb_with_scratch(
         let add_off = (y + r + 1).min(max_y) * row_bytes;
         let sub_row = &src[sub_off..sub_off + row_bytes];
         let add_row = &src[add_off..add_off + row_bytes];
-        for (x, s) in col_sum.iter_mut().enumerate() {
-            let px = x * 4;
-            dst_row[px] = ((s[0] * recip) >> 16).min(255) as u8;
-            dst_row[px + 1] = ((s[1] * recip) >> 16).min(255) as u8;
-            dst_row[px + 2] = ((s[2] * recip) >> 16).min(255) as u8;
-            dst_row[px + 3] = 0xFF;
-            s[0] = s[0] + add_row[px] as u32 - sub_row[px] as u32;
-            s[1] = s[1] + add_row[px + 1] as u32 - sub_row[px + 1] as u32;
-            s[2] = s[2] + add_row[px + 2] as u32 - sub_row[px + 2] as u32;
+        let dp = dst_row.as_mut_ptr();
+        let subp = sub_row.as_ptr();
+        let addp = add_row.as_ptr();
+        let cp = col_sum.as_mut_ptr();
+        unsafe {
+            for x in 0..w {
+                let px = x * 4;
+                let s = &mut *cp.add(x);
+                *dp.add(px) = ((s[0] * recip) >> 16).min(255) as u8;
+                *dp.add(px + 1) = ((s[1] * recip) >> 16).min(255) as u8;
+                *dp.add(px + 2) = ((s[2] * recip) >> 16).min(255) as u8;
+                *dp.add(px + 3) = 0xFF;
+                s[0] = s[0] + *addp.add(px) as u32 - *subp.add(px) as u32;
+                s[1] = s[1] + *addp.add(px + 1) as u32 - *subp.add(px + 1) as u32;
+                s[2] = s[2] + *addp.add(px + 2) as u32 - *subp.add(px + 2) as u32;
+            }
         }
     }
 }

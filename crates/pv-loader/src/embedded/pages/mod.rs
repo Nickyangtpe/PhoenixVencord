@@ -17,7 +17,7 @@ mod notif_views;
 mod plugins;
 mod plugins_modal;
 mod themes;
-mod click_dispatch;
+pub(super) mod click_dispatch;
 mod click_mcp;
 mod click_subviews;
 mod switch_dispatch;
@@ -33,7 +33,7 @@ use super::style::{Hsla, Length, Style};
 use crate::{
     apply_theme_now, build, export_settings_json, host_state,
     import_settings_json, list_local_themes, mark_theme_dirty, open_path_in_shell, plugin_chain,
-    refresh_theme_overlay_from_host, reload_quickcss, save_config_to_env, set_quickcss_enabled,
+    refresh_theme_overlay_from_host, save_config_to_env, set_quickcss_enabled,
     settings_dir, themes_dir,
 };
 use pv_core::pv_log;
@@ -268,7 +268,10 @@ pub(super) const STUDIO_BIT_VIDEO: u32 = 1 << 23;
 /// Set when the user cleared the backdrop media in an Installed project whose
 /// base CSS still contains `--background-image`; emits `--background-image: none;`.
 pub(super) const STUDIO_BIT_BG_CLEAR: u32 = 1 << 24;
-pub(super) const STUDIO_ALL_BITS: u32 = (1 << 25) - 1;
+pub(super) const STUDIO_BIT_BG_CONTRAST: u32 = 1 << 25;
+pub(super) const STUDIO_BIT_BG_SATURATION: u32 = 1 << 26;
+pub(super) const STUDIO_BIT_DIVIDER_ALPHA: u32 = 1 << 27;
+pub(super) const STUDIO_ALL_BITS: u32 = (1 << 28) - 1;
 
 /// Interactive `.pvtheme` visual studio parameters (CSS-level customization, applied live & exported to CSS).
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -294,6 +297,9 @@ pub(super) struct StudioDraft {
     pub card_alpha_pct: u8,     // 0..=100
     pub header_alpha_pct: u8,   // 0..=100
     pub hover_alpha_pct: u8,    // 0..=50
+    pub bg_contrast_pct: u8,    // 50..=150
+    pub bg_saturation_pct: u8,  // 0..=200
+    pub divider_alpha_pct: u8,  // 0..=60
     pub accent_rgba: u32,       // --accent-color (0xRRGGBBFF)
     pub tint_rgba: u32,         // --tint-colour (0xRRGGBBFF)
     pub panel_rgba: Option<u32>, // --pv-user-panel-bg (None = follow theme)
@@ -309,7 +315,7 @@ pub(super) struct StudioDraft {
     pub panel_overrides: [pv_core::config::PanelObjectOverride; pv_core::config::STUDIO_OBJECT_COUNT],
 }
 
-pub(super) const STUDIO_PARAM_COUNT: usize = 19;
+pub(super) const STUDIO_PARAM_COUNT: usize = 22;
 pub(super) const STUDIO_PRESET_COUNT: usize = 8;
 
 pub(super) const STUDIO_ACCENT_SWATCHES: [&str; 8] = [
@@ -350,6 +356,9 @@ impl Default for StudioDraft {
             card_alpha_pct: 35,
             header_alpha_pct: 0,
             hover_alpha_pct: 10,
+            bg_contrast_pct: 100,
+            bg_saturation_pct: 100,
+            divider_alpha_pct: 8,
             accent_rgba: 0x5865_f2ff,
             tint_rgba: 0x5865_f2ff,
             panel_rgba: None,
@@ -572,10 +581,18 @@ impl StudioDraft {
         self.edited_mask = STUDIO_ALL_BITS & !STUDIO_BIT_BG_CLEAR;
     }
 
-    pub fn mark_edited(&mut self, idx: usize) {
-        if idx < 19 {
-            self.edited_mask |= 1 << idx;
+    pub fn mask_for(idx: usize) -> u32 {
+        match idx {
+            0..=18 => 1u32 << idx,
+            19 => STUDIO_BIT_BG_CONTRAST,
+            20 => STUDIO_BIT_BG_SATURATION,
+            21 => STUDIO_BIT_DIVIDER_ALPHA,
+            _ => 0,
         }
+    }
+
+    pub fn mark_edited(&mut self, idx: usize) {
+        self.edited_mask |= Self::mask_for(idx);
     }
 
     pub fn mark_bit(&mut self, bit: u32) {
@@ -618,6 +635,18 @@ impl StudioDraft {
             decls.push(format!(
                 "  --background-image-brightness: {:.2};",
                 self.bg_brightness_pct as f32 / 100.0
+            ));
+        }
+        if m & STUDIO_BIT_BG_CONTRAST != 0 {
+            decls.push(format!(
+                "  --pv-background-contrast: {:.2};",
+                self.bg_contrast_pct as f32 / 100.0
+            ));
+        }
+        if m & STUDIO_BIT_BG_SATURATION != 0 {
+            decls.push(format!(
+                "  --pv-background-saturation: {:.2};",
+                self.bg_saturation_pct as f32 / 100.0
             ));
         }
         let tint = self.tint_rgb();
@@ -701,6 +730,12 @@ impl StudioDraft {
             decls.push(format!(
                 "  --pv-border-opacity: {:.2};",
                 self.border_alpha_pct as f32 / 100.0
+            ));
+        }
+        if m & STUDIO_BIT_DIVIDER_ALPHA != 0 {
+            decls.push(format!(
+                "  --pv-divider-opacity: {:.2};",
+                self.divider_alpha_pct as f32 / 100.0
             ));
         }
         if m & (1 << 16) != 0 {
@@ -833,6 +868,9 @@ impl StudioDraft {
             16 => Some(&mut self.card_alpha_pct),
             17 => Some(&mut self.header_alpha_pct),
             18 => Some(&mut self.hover_alpha_pct),
+            19 => Some(&mut self.bg_contrast_pct),
+            20 => Some(&mut self.bg_saturation_pct),
+            21 => Some(&mut self.divider_alpha_pct),
             _ => None,
         }
     }
@@ -842,11 +880,12 @@ impl StudioDraft {
             0 => 30,
             1 => 32,
             2 => 24,
-            8 => 150,
+            8 | 19 => 150,
             9 | 10 => 80,
-            13 => 60,
+            13 | 21 => 60,
             14 => 16,
             15 | 18 => 50,
+            20 => 200,
             _ => 100,
         }
     }
@@ -855,6 +894,7 @@ impl StudioDraft {
         match idx {
             8 => 20,
             14 => 2,
+            19 => 50,
             _ => 0,
         }
     }
@@ -862,7 +902,7 @@ impl StudioDraft {
     pub fn step_for(idx: usize) -> u8 {
         match idx {
             0 | 1 | 2 => 2,
-            13 | 15 | 18 => 5,
+            13 | 15 | 18 | 19 | 21 => 5,
             14 => 1,
             _ => 10,
         }
@@ -890,18 +930,20 @@ impl StudioDraft {
             16 => def.card_alpha_pct,
             17 => def.header_alpha_pct,
             18 => def.hover_alpha_pct,
+            19 => def.bg_contrast_pct,
+            20 => def.bg_saturation_pct,
+            21 => def.divider_alpha_pct,
             _ => 0,
         }
     }
 
     pub fn clear_edited(&mut self, idx: usize) {
-        if idx < STUDIO_PARAM_COUNT {
-            self.edited_mask &= !(1u32 << idx);
-        }
+        self.edited_mask &= !Self::mask_for(idx);
     }
 
     pub fn is_edited(&self, idx: usize) -> bool {
-        idx < STUDIO_PARAM_COUNT && (self.edited_mask & (1u32 << idx)) != 0
+        let bit = Self::mask_for(idx);
+        bit != 0 && (self.edited_mask & bit) != 0
     }
 }
 
@@ -926,6 +968,9 @@ pub(super) static THEME_STUDIO_DRAFT: Mutex<StudioDraft> = Mutex::new(StudioDraf
     card_alpha_pct: 35,
     header_alpha_pct: 0,
     hover_alpha_pct: 10,
+    bg_contrast_pct: 100,
+    bg_saturation_pct: 100,
+    divider_alpha_pct: 8,
     accent_rgba: 0x5865_f2ff,
     tint_rgba: 0x5865_f2ff,
     panel_rgba: None,

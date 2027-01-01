@@ -16,7 +16,7 @@ use crate::embedded::widgets::tokens::{
     current_palette, hsla_to_rgb_u8, text_on_bg, ThemePalette, WEIGHT_BOLD, WEIGHT_MEDIUM,
     WEIGHT_SEMIBOLD,
 };
-use crate::{host_state, list_local_themes, live_theme_colors, quickcss_path, themes_dir};
+use crate::{host_state, list_local_themes, live_theme_colors, themes_dir};
 use std::sync::atomic::Ordering;
 
 /// Returns the active backdrop media filename from the in-memory studio cache,
@@ -1381,8 +1381,8 @@ unsafe fn studio_stepper_row(
     row_st.min_width = Some(Length::Px(0.0));
 
     let mut lbl_st = Style::row();
-    lbl_st.width = Some(Length::Px(165.0));
-    lbl_st.min_width = Some(Length::Px(165.0));
+    lbl_st.width = Some(Length::Px(192.0));
+    lbl_st.min_width = Some(Length::Px(192.0));
     lbl_st.shrink = Some(0.0);
     let lbl = b.div_box(
         Some(false),
@@ -1414,12 +1414,12 @@ unsafe fn studio_stepper_row(
     };
 
     let dec_btn = step_btn(
-        KEY_THEME_STUDIO_DEC_BASE + idx as u64,
+        studio_dec_key(idx),
         "icons/Minus.svg",
         "pv_studio_dec",
     );
     let inc_btn = step_btn(
-        KEY_THEME_STUDIO_INC_BASE + idx as u64,
+        studio_inc_key(idx),
         "icons/PlusSmall.svg",
         "pv_studio_inc",
     );
@@ -2567,13 +2567,7 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
                 )
             })
             .unwrap_or_default();
-    let quickcss_bytes = if quickcss_on {
-        crate::load_quickcss_text()
-            .map(|s| s.len())
-            .unwrap_or(cached_quickcss_bytes)
-    } else {
-        0
-    };
+    let quickcss_bytes = if quickcss_on { cached_quickcss_bytes } else { 0 };
     let is_active_pvtheme = css_file
         .as_deref()
         .is_some_and(|s| pv_core::is_theme_pack_path(Path::new(s)));
@@ -2622,38 +2616,13 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
             "pv_theme_quickcss_switch",
         );
 
-        let mut path_pill_st = Style::row();
-        path_pill_st.align = Some(ALIGN_CENTER);
-        path_pill_st.gap = Some(8.0);
-        path_pill_st.padding = Some([8.0, 12.0, 8.0, 12.0]);
-        path_pill_st.radius = Some(7.0);
-        path_pill_st.background = Some(p.bg_input);
-        path_pill_st.border = Some((1.0, p.border_subtle));
-        path_pill_st.width = Some(Length::Fraction(1.0));
-        path_pill_st.min_width = Some(Length::Px(0.0));
-        let mut path_items = Vec::with_capacity(2);
-        if let Some(ic) = b.icon(
-            "icons/Paper.svg",
-            13.0,
-            if quickcss_on { p.bg_accent } else { p.text_muted },
-        ) {
-            path_items.push(ic);
-        }
-        path_items.push(styled_text(
-            b,
-            SharedString::from_owned(quickcss_path().display().to_string()),
-            11.5,
-            p.text_muted,
-        ));
-        let quickcss_path_pill = b.div_box(Some(false), Some(&path_pill_st), None, path_items);
-
         let quickcss_card = theme_card(
             b,
             p,
             crate::embedded::i18n::tr_themes_quickcss_title(),
-            Some(SharedString::of(crate::embedded::i18n::tr_themes_quickcss_desc())),
+            None,
             Some(quickcss_switch),
-            vec![quickcss_path_pill],
+            Vec::new(),
         );
 
         // Installed `.theme.css` / `.pvtheme` files (moved here from Themes tab).
@@ -3578,12 +3547,15 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
                 // 1) 背景圖片與染色
                 srow(0, draft.blur_px, "px"),
                 srow(8, draft.bg_brightness_pct, "%"),
+                srow(19, draft.bg_contrast_pct, "%"),
+                srow(20, draft.bg_saturation_pct, "%"),
                 srow(9, draft.tint_alpha_pct, "%"),
                 // 2) 視窗外框
                 srow(1, draft.padding_px, "px"),
                 srow(2, draft.roundness_px, "px"),
                 srow(13, draft.border_alpha_pct, "%"),
-                // 3) 各區域背景濃度
+                srow(21, draft.divider_alpha_pct, "%"),
+                // 3) 各區域不透明度
                 srow(3, draft.serverlist_pct, "%"),
                 srow(4, draft.left_pct, "%"),
                 srow(5, draft.middle_pct, "%"),
@@ -4251,6 +4223,13 @@ pub(super) unsafe fn build_themes_tab(b: &Builders, subtab: u8) -> AnySlot {
                 if video_cfg.vc_behavior == mode { p.bg_accent } else { p.bg_pill },
             ));
         }
+        vc_items.push(build_styled_button(
+            b,
+            crate::embedded::i18n::tr_video_vc_stream_pause(),
+            KEY_VIDEO_VC_STREAM_PAUSE,
+            "pv_video_vc_stream_pause",
+            if video_cfg.pause_on_vc_stream { p.bg_accent } else { p.bg_pill },
+        ));
         let vfx_vc_row = b.div_box(Some(false), Some(&vfx_row_st), None, vc_items);
 
         let mut other_app_items = vec![styled_text(

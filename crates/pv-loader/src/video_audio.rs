@@ -18,6 +18,7 @@ pub struct VideoBehaviorState {
     pub other_audio_behavior: u8,
     /// `0` = never, `1` = minimized, `2` = unfocused or minimized.
     pub auto_pause_mode: u8,
+    pub pause_on_vc_stream: bool,
 }
 
 impl Default for VideoBehaviorState {
@@ -28,6 +29,7 @@ impl Default for VideoBehaviorState {
             vc_behavior: 1,
             other_audio_behavior: 1,
             auto_pause_mode: 1,
+            pause_on_vc_stream: false,
         }
     }
 }
@@ -92,6 +94,7 @@ pub fn sync_from_config(cfg: &pv_core::VideoBehaviorConfig) {
         s.vc_behavior = cfg.vc_behavior.min(2);
         s.other_audio_behavior = cfg.other_audio_behavior.min(2);
         s.auto_pause_mode = cfg.auto_pause_mode.min(2);
+        s.pause_on_vc_stream = cfg.pause_on_vc_stream;
     });
     crate::video_backdrop::set_unfocused_low_fps(cfg.unfocused_low_fps);
     crate::backdrop::set_bg_fit(cfg.bg_fit);
@@ -149,6 +152,7 @@ pub fn evaluate_suspension(
         || finished_once
         || sys_suspend
         || (in_vc && b.vc_behavior == 2)
+        || (b.pause_on_vc_stream && crate::gateway_hooks::is_watching_vc_stream())
         || (other_audio && b.other_audio_behavior == 2);
 
     let mute_audio = pause_video

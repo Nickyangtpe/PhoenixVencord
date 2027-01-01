@@ -522,6 +522,9 @@ unsafe extern "C" fn window_root_detour(
         if base == 0 {
             return;
         }
+        if !super::pages::win32_input::has_search_wndproc_installed() {
+            super::pages::win32_input::ensure_search_wndproc_installed();
+        }
         // Note: `window_root_render` (0x0661_bf7f) does NOT receive `(app, entity_id_ptr)`
         // in `(rdx, r8)` — `rdx` is a struct whose `[rdx+0x580]` is not `App`'s notify table,
         // and calling `rva_app_notify` with it crashes with 0xC0000005 at +0xb9293d4.

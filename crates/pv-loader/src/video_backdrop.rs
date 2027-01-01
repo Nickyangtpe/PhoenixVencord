@@ -61,7 +61,7 @@ pub fn quality_bounds(quality: u8) -> (usize, usize) {
 
 /// Computes the target frame interval in ms from the video's native FPS, user
 /// FPS limit (`0` = follow video), and playback speed (`25..=200`).
-fn target_frame_interval_ms(source_fps: f32, fps_limit: u8, speed_pct: u8) -> u64 {
+fn target_frame_interval_us(source_fps: f32, fps_limit: u8, speed_pct: u8) -> u64 {
     let base_fps = if source_fps.is_finite() && source_fps > 0.0 {
         source_fps.clamp(1.0, 240.0)
     } else {
@@ -73,11 +73,16 @@ fn target_frame_interval_ms(source_fps: f32, fps_limit: u8, speed_pct: u8) -> u6
         base_fps.min(fps_limit as f32).max(1.0)
     };
     let speed = (speed_pct as f32 / 100.0).clamp(0.25, 2.0);
-    (1000.0 / (effective_fps * speed)).round().clamp(4.0, 250.0) as u64
+    (1_000_000.0 / (effective_fps * speed)).round().clamp(4_000.0, 250_000.0) as u64
 }
 
-/// Hard memory budget for the ping-pong reverse ring buffer (24 MiB).
-const PINGPONG_MAX_BYTES: usize = 24 * 1024 * 1024;
+#[cfg(test)]
+fn target_frame_interval_ms(source_fps: f32, fps_limit: u8, speed_pct: u8) -> u64 {
+    (target_frame_interval_us(source_fps, fps_limit, speed_pct) + 500) / 1000
+}
+
+/// Hard memory budget for the ping-pong reverse ring buffer (16 MiB).
+const PINGPONG_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 static PLAYBACK_STATE: OnceLock<Mutex<VideoPlaybackState>> = OnceLock::new();
 static ACTIVE_CONFIG: OnceLock<Mutex<Option<BackdropConfig>>> = OnceLock::new();
@@ -361,10 +366,12 @@ fn extract_poster_frames_bmp(src_path: &Path, out_dir: &Path, hash: u64) -> usiz
             return 0;
         }
         let mut attrs: *mut c_void = std::ptr::null_mut();
-        if mf_create_attrs(&mut attrs, 1) >= 0 && !attrs.is_null() {
+        if mf_create_attrs(&mut attrs, 3) >= 0 && !attrs.is_null() {
             let set_u32: unsafe extern "system" fn(*mut c_void, *const Guid, u32) -> i32 =
                 std::mem::transmute(*com_vtbl(attrs).add(21));
             let _ = set_u32(attrs, &MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1);
+            let _ = set_u32(attrs, &MF_LOW_LATENCY, 1);
+            let _ = set_u32(attrs, &MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
         }
         let wide_src = crate::backdrop::wide_z(&src_path.to_string_lossy());
         let mut reader: *mut c_void = std::ptr::null_mut();
@@ -542,6 +549,9 @@ fn extract_poster_frames_bmp(src_path: &Path, out_dir: &Path, hash: u64) -> usiz
         }
         com_release(reader);
         let _ = mf_shutdown();
+        if vid_w >= 1920 {
+            trim_process_working_set();
+        }
         extracted
     }
 }
@@ -691,6 +701,13 @@ struct Guid {
 // MFVideoFormat_RGB32 = {00000016-0000-0010-8000-00AA00389B71}
 const MF_VIDEO_FORMAT_RGB32: Guid = Guid {
     d1: 0x0000_0016,
+    d2: 0x0000,
+    d3: 0x0010,
+    d4: [0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71],
+};
+// MFVideoFormat_NV12 = {3231564E-0000-0010-8000-00AA00389B71}
+const MF_VIDEO_FORMAT_NV12: Guid = Guid {
+    d1: 0x3231_564E,
     d2: 0x0000,
     d3: 0x0010,
     d4: [0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71],
@@ -859,29 +876,42 @@ fn downscale_bgra_into(
     let row_bytes = dw * 4;
     if dw == src_w && dh == src_h && stride >= 0 {
         let src_stride = stride as usize;
+        #[cfg(target_arch = "x86_64")]
+        let sse2_alpha = is_x86_feature_detected!("sse2");
         for y in 0..dh {
             let row_off = y.saturating_mul(src_stride);
             if row_off.saturating_add(row_bytes) <= src.len() {
                 let src_ptr = unsafe { src.as_ptr().add(row_off) };
                 let dst_ptr = unsafe { out.as_mut_ptr().add(y * row_bytes) };
-                let n8 = row_bytes / 8;
-                let mut i = 0usize;
-                while i < n8 {
+                let mut off = 0usize;
+                #[cfg(target_arch = "x86_64")]
+                if sse2_alpha && row_bytes >= 16 {
                     unsafe {
-                        let v = std::ptr::read_unaligned(src_ptr.add(i * 8) as *const u64);
+                        use std::arch::x86_64::*;
+                        let alpha_mask = _mm_set1_epi32(0xFF00_0000u32 as i32);
+                        while off + 16 <= row_bytes {
+                            let v = _mm_loadu_si128(src_ptr.add(off) as *const __m128i);
+                            let o = _mm_or_si128(v, alpha_mask);
+                            _mm_storeu_si128(dst_ptr.add(off) as *mut __m128i, o);
+                            off += 16;
+                        }
+                    }
+                }
+                while off + 8 <= row_bytes {
+                    unsafe {
+                        let v = std::ptr::read_unaligned(src_ptr.add(off) as *const u64);
                         std::ptr::write_unaligned(
-                            dst_ptr.add(i * 8) as *mut u64,
+                            dst_ptr.add(off) as *mut u64,
                             v | 0xFF00_0000_FF00_0000,
                         );
                     }
-                    i += 1;
+                    off += 8;
                 }
                 if (row_bytes & 4) != 0 {
-                    let rem_off = n8 * 8;
                     unsafe {
-                        let v = std::ptr::read_unaligned(src_ptr.add(rem_off) as *const u32);
+                        let v = std::ptr::read_unaligned(src_ptr.add(off) as *const u32);
                         std::ptr::write_unaligned(
-                            dst_ptr.add(rem_off) as *mut u32,
+                            dst_ptr.add(off) as *mut u32,
                             v | 0xFF00_0000,
                         );
                     }
@@ -919,6 +949,78 @@ fn downscale_bgra_into(
     (dw, dh)
 }
 
+/// Converts + downscales an `NV12` frame directly to `BGRA32` at `(dw, dh)` in a
+/// single pass, avoiding Media Foundation's full-resolution YUV->RGB32 MFT copy.
+fn downscale_nv12_to_bgra_into(
+    src: &[u8],
+    src_w: usize,
+    src_h: usize,
+    stride: isize,
+    max_w: usize,
+    max_h: usize,
+    out: &mut Vec<u8>,
+    x_offsets: &mut Vec<usize>,
+) -> (usize, usize) {
+    if src_w == 0 || src_h == 0 || max_w == 0 || max_h == 0 || stride <= 0 {
+        out.clear();
+        return (0, 0);
+    }
+    let y_stride = stride as usize;
+    let uv_plane_off = y_stride.saturating_mul(src_h);
+    let need_uv_rows = src_h / 2;
+    if uv_plane_off.saturating_add(y_stride.saturating_mul(need_uv_rows)) > src.len() {
+        out.clear();
+        return (0, 0);
+    }
+    let scale = (max_w as f32 / src_w as f32)
+        .min(max_h as f32 / src_h as f32)
+        .min(1.0);
+    let dw = ((src_w as f32 * scale).round() as usize).max(1);
+    let dh = ((src_h as f32 * scale).round() as usize).max(1);
+    let Some(total_bytes) = dw.checked_mul(dh).and_then(|n| n.checked_mul(4)) else {
+        out.clear();
+        return (0, 0);
+    };
+    out.resize(total_bytes, 0);
+    if x_offsets.len() != dw {
+        x_offsets.clear();
+        x_offsets.reserve(dw.saturating_sub(x_offsets.capacity()));
+        for x in 0..dw {
+            x_offsets.push(((x * src_w) / dw).min(src_w - 1));
+        }
+    }
+    // BT.709 for HD (>=720p), BT.601 for SD.
+    let (cr_r, cb_g, cr_g, cb_b) = if src_w >= 1280 || src_h >= 720 {
+        (459i32, 55i32, 136i32, 541i32)
+    } else {
+        (409i32, 100i32, 208i32, 516i32)
+    };
+    let row_bytes = dw * 4;
+    let sp = src.as_ptr();
+    let dp_base = out.as_mut_ptr();
+    for y in 0..dh {
+        let sy = (y * src_h / dh).min(src_h - 1);
+        let y_row = sy * y_stride;
+        let uv_row = uv_plane_off + (sy >> 1) * y_stride;
+        let dst_row = unsafe { dp_base.add(y * row_bytes) as *mut u32 };
+        let y_ptr = unsafe { sp.add(y_row) };
+        let uv_ptr = unsafe { sp.add(uv_row) };
+        for (x, &sx) in x_offsets.iter().enumerate() {
+            let uv_x = sx & !1;
+            unsafe {
+                let yy = (*y_ptr.add(sx) as i32 - 16) * 298 + 128;
+                let uu = *uv_ptr.add(uv_x) as i32 - 128;
+                let vv = *uv_ptr.add(uv_x + 1) as i32 - 128;
+                let r = ((yy + cr_r * vv) >> 8).clamp(0, 255) as u32;
+                let g = ((yy - cb_g * uu - cr_g * vv) >> 8).clamp(0, 255) as u32;
+                let b = ((yy + cb_b * uu) >> 8).clamp(0, 255) as u32;
+                std::ptr::write_unaligned(dst_row.add(x), 0xFF00_0000 | (r << 16) | (g << 8) | b);
+            }
+        }
+    }
+    (dw, dh)
+}
+
 /// Copyable subset of `BackdropConfig` used in the video decode hot loop
 /// to avoid per-frame `String` clones under lock.
 #[derive(Clone, Copy, Debug)]
@@ -926,6 +1028,8 @@ struct VideoEffectConfig {
     blur_px: f32,
     blur_mode: u8,
     background_brightness: f32,
+    background_contrast: f32,
+    background_saturation: f32,
     tint_colour: Option<u32>,
     tint_brightness: f32,
 }
@@ -936,6 +1040,8 @@ impl VideoEffectConfig {
             blur_px: cfg.blur_px,
             blur_mode: cfg.blur_mode,
             background_brightness: cfg.background_brightness,
+            background_contrast: cfg.background_contrast,
+            background_saturation: cfg.background_saturation,
             tint_colour: cfg.tint_colour,
             tint_brightness: cfg.tint_brightness,
         }
@@ -951,6 +1057,8 @@ fn has_video_effects(cfg: VideoEffectConfig, pb: &VideoPlaybackState) -> bool {
         || (blur_r > 0 && cfg.blur_mode != 3)
         || pb.grayscale
         || (cfg.background_brightness - 1.0).abs() > 0.01
+        || (cfg.background_contrast - 1.0).abs() > 0.01
+        || (cfg.background_saturation - 1.0).abs() > 0.01
         || has_tint
         || pb.vignette_pct > 0
 }
@@ -988,34 +1096,13 @@ fn apply_video_effects_inplace(
         }
     }
 
-    let radius = (cfg.blur_px.round() as usize).min(16);
-    if radius > 0 && cfg.blur_mode != 3 {
-        blur_tmp.resize(buf.len(), 0);
-        if cfg.blur_mode == 2 {
-            // Soft Bloom on live video: reuse scratch buffer to avoid per-frame 1MB+ allocs
-            bloom_tmp.clear();
-            bloom_tmp.extend_from_slice(buf);
-            crate::backdrop::box_blur_h_rgb(buf, blur_tmp, w, h, radius);
-            crate::backdrop::box_blur_v_rgb_with_scratch(blur_tmp, buf, w, h, radius, blur_col_sum);
-            crate::backdrop::box_blur_h_rgb(buf, blur_tmp, w, h, radius);
-            crate::backdrop::box_blur_v_rgb_with_scratch(blur_tmp, buf, w, h, radius, blur_col_sum);
-            for (d, s) in buf.chunks_exact_mut(4).zip(bloom_tmp.chunks_exact(4)) {
-                d[0] = ((s[0] as u16 * 140 + d[0] as u16 * 116) >> 8).min(255) as u8;
-                d[1] = ((s[1] as u16 * 140 + d[1] as u16 * 116) >> 8).min(255) as u8;
-                d[2] = ((s[2] as u16 * 140 + d[2] as u16 * 116) >> 8).min(255) as u8;
-            }
-        } else {
-            let r1 = (radius / 2).max(1);
-            crate::backdrop::box_blur_h_rgb(buf, blur_tmp, w, h, r1);
-            crate::backdrop::box_blur_v_rgb_with_scratch(blur_tmp, buf, w, h, r1, blur_col_sum);
-            crate::backdrop::box_blur_h_rgb(buf, blur_tmp, w, h, radius);
-            crate::backdrop::box_blur_v_rgb_with_scratch(blur_tmp, buf, w, h, radius, blur_col_sum);
-        }
-    }
-
     let do_gray = pb.grayscale;
     let do_br = (cfg.background_brightness - 1.0).abs() > 0.01;
     let br_q8 = (cfg.background_brightness.clamp(0.15, 2.0) * 256.0).round() as u32;
+    let do_ct = (cfg.background_contrast - 1.0).abs() > 0.01;
+    let ct_q8 = (cfg.background_contrast.clamp(0.5, 1.5) * 256.0).round() as i32;
+    let do_sat = (cfg.background_saturation - 1.0).abs() > 0.01;
+    let sat_q8 = (cfg.background_saturation.clamp(0.0, 2.0) * 256.0).round() as i32;
     let (do_tint, inv_q8, tr, tg, tb) = if let Some(tint) = cfg.tint_colour {
         let alpha = cfg.tint_brightness.clamp(0.0, 1.0);
         if alpha > 0.001 {
@@ -1036,7 +1123,317 @@ fn apply_video_effects_inplace(
     };
     let do_vig = pb.vignette_pct > 0 && w > 0 && h > 0;
 
-    if !do_gray && !do_br && !do_tint && !do_vig {
+    let radius = (cfg.blur_px.round() as usize).min(16);
+    if radius > 0 && cfg.blur_mode != 3 {
+        if cfg.blur_mode == 2 {
+            // Soft Bloom on live video: reuse scratch buffer to avoid per-frame 1MB+ allocs
+            blur_tmp.resize(buf.len(), 0);
+            bloom_tmp.clear();
+            bloom_tmp.extend_from_slice(buf);
+            crate::backdrop::box_blur_h_rgb(buf, blur_tmp, w, h, radius);
+            crate::backdrop::box_blur_v_rgb_with_scratch(blur_tmp, buf, w, h, radius, blur_col_sum);
+            crate::backdrop::box_blur_h_rgb(buf, blur_tmp, w, h, radius);
+            crate::backdrop::box_blur_v_rgb_with_scratch(blur_tmp, buf, w, h, radius, blur_col_sum);
+            for (d, s) in buf.chunks_exact_mut(4).zip(bloom_tmp.chunks_exact(4)) {
+                d[0] = ((s[0] as u16 * 140 + d[0] as u16 * 116) >> 8).min(255) as u8;
+                d[1] = ((s[1] as u16 * 140 + d[1] as u16 * 116) >> 8).min(255) as u8;
+                d[2] = ((s[2] as u16 * 140 + d[2] as u16 * 116) >> 8).min(255) as u8;
+            }
+        } else if radius >= 3 && w >= 64 && h >= 64 {
+            // 2x2 downsampled L2-cache blur + bilinear upsample (4x fewer pixels).
+            // Also fuses the 256-entry brightness/contrast/tint LUT into the
+            // upsample writeback to eliminate a second full-frame memory pass.
+            let hw = w / 2;
+            let hh = h / 2;
+            let half_bytes = hw * hh * 4;
+            blur_tmp.resize(half_bytes, 0);
+            bloom_tmp.resize(half_bytes, 0);
+            let src_stride = w * 4;
+            let dst_stride = hw * 4;
+            unsafe {
+                let sp = buf.as_ptr();
+                let dp = blur_tmp.as_mut_ptr();
+                for hy in 0..hh {
+                    let r0 = sp.add((hy * 2) * src_stride);
+                    let r1 = sp.add((hy * 2 + 1) * src_stride);
+                    let out_row = dp.add(hy * dst_stride);
+                    for hx in 0..hw {
+                        let sx = hx * 8;
+                        let p00 = std::ptr::read_unaligned(r0.add(sx) as *const u32);
+                        let p10 = std::ptr::read_unaligned(r0.add(sx + 4) as *const u32);
+                        let p01 = std::ptr::read_unaligned(r1.add(sx) as *const u32);
+                        let p11 = std::ptr::read_unaligned(r1.add(sx + 4) as *const u32);
+                        let b = ((p00 & 0xFF) + (p10 & 0xFF) + (p01 & 0xFF) + (p11 & 0xFF) + 2) >> 2;
+                        let g = (((p00 >> 8) & 0xFF)
+                            + ((p10 >> 8) & 0xFF)
+                            + ((p01 >> 8) & 0xFF)
+                            + ((p11 >> 8) & 0xFF)
+                            + 2)
+                            >> 2;
+                        let r = (((p00 >> 16) & 0xFF)
+                            + ((p10 >> 16) & 0xFF)
+                            + ((p01 >> 16) & 0xFF)
+                            + ((p11 >> 16) & 0xFF)
+                            + 2)
+                            >> 2;
+                        let packed = b | (g << 8) | (r << 16) | 0xFF00_0000;
+                        std::ptr::write_unaligned(out_row.add(hx * 4) as *mut u32, packed);
+                    }
+                }
+            }
+            let r_half = (radius / 2).max(1);
+            let r1 = (r_half / 2).max(1);
+            if r1 != r_half {
+                crate::backdrop::box_blur_h_rgb(blur_tmp, bloom_tmp, hw, hh, r1);
+                crate::backdrop::box_blur_v_rgb_with_scratch(
+                    bloom_tmp,
+                    blur_tmp,
+                    hw,
+                    hh,
+                    r1,
+                    blur_col_sum,
+                );
+            }
+            crate::backdrop::box_blur_h_rgb(blur_tmp, bloom_tmp, hw, hh, r_half);
+            crate::backdrop::box_blur_v_rgb_with_scratch(
+                bloom_tmp,
+                blur_tmp,
+                hw,
+                hh,
+                r_half,
+                blur_col_sum,
+            );
+
+            let fuse_lut = !do_gray && !do_sat && !do_vig && (do_br || do_ct || do_tint);
+            let mut lut_b = [0u8; 256];
+            let mut lut_g = [0u8; 256];
+            let mut lut_r = [0u8; 256];
+            if fuse_lut {
+                for i in 0..256u32 {
+                    let (mut b, mut g, mut r) = (i, i, i);
+                    if do_br {
+                        b = ((b * br_q8) >> 8).min(255);
+                        g = ((g * br_q8) >> 8).min(255);
+                        r = ((r * br_q8) >> 8).min(255);
+                    }
+                    if do_ct {
+                        b = (((b as i32 - 128) * ct_q8) / 256 + 128).clamp(0, 255) as u32;
+                        g = (((g as i32 - 128) * ct_q8) / 256 + 128).clamp(0, 255) as u32;
+                        r = (((r as i32 - 128) * ct_q8) / 256 + 128).clamp(0, 255) as u32;
+                    }
+                    if do_tint {
+                        b = ((b * inv_q8 + tb) >> 8).min(255);
+                        g = ((g * inv_q8 + tg) >> 8).min(255);
+                        r = ((r * inv_q8 + tr) >> 8).min(255);
+                    }
+                    lut_b[i as usize] = b as u8;
+                    lut_g[i as usize] = g as u8;
+                    lut_r[i as usize] = r as u8;
+                }
+            }
+
+            let max_hx = hw - 1;
+            let max_hy = hh - 1;
+            #[inline(always)]
+            unsafe fn upsample_rows<const FUSE: bool>(
+                sp: *const u8,
+                dp: *mut u8,
+                w: usize,
+                h: usize,
+                hw: usize,
+                max_hx: usize,
+                max_hy: usize,
+                src_stride: usize,
+                dst_stride: usize,
+                lut_b: &[u8; 256],
+                lut_g: &[u8; 256],
+                lut_r: &[u8; 256],
+            ) {
+                let pair_cols = (w / 2).min(max_hx);
+                for y in 0..h {
+                    let sy = y / 2;
+                    let sy0 = sy.min(max_hy);
+                    let sy1 = (sy + 1).min(max_hy);
+                    let wy0 = if (y & 1) == 0 { 3u32 } else { 1u32 };
+                    let wy1 = 4 - wy0;
+                    let row0 = sp.add(sy0 * dst_stride);
+                    let row1 = sp.add(sy1 * dst_stride);
+                    let out_row = dp.add(y * src_stride);
+
+                    let p00 = std::ptr::read_unaligned(row0 as *const u32);
+                    let p01 = std::ptr::read_unaligned(row1 as *const u32);
+                    let mut v0_b = (p00 & 0xFF) * wy0 + (p01 & 0xFF) * wy1;
+                    let mut v0_g = ((p00 >> 8) & 0xFF) * wy0 + ((p01 >> 8) & 0xFF) * wy1;
+                    let mut v0_r = ((p00 >> 16) & 0xFF) * wy0 + ((p01 >> 16) & 0xFF) * wy1;
+
+                    for hx in 0..pair_cols {
+                        let sx1 = (hx + 1) * 4;
+                        let p10 = std::ptr::read_unaligned(row0.add(sx1) as *const u32);
+                        let p11 = std::ptr::read_unaligned(row1.add(sx1) as *const u32);
+                        let v1_b = (p10 & 0xFF) * wy0 + (p11 & 0xFF) * wy1;
+                        let v1_g = ((p10 >> 8) & 0xFF) * wy0 + ((p11 >> 8) & 0xFF) * wy1;
+                        let v1_r = ((p10 >> 16) & 0xFF) * wy0 + ((p11 >> 16) & 0xFF) * wy1;
+
+                        let b0 = ((v0_b * 3 + v1_b + 8) >> 4) as usize;
+                        let g0 = ((v0_g * 3 + v1_g + 8) >> 4) as usize;
+                        let r0 = ((v0_r * 3 + v1_r + 8) >> 4) as usize;
+                        let b1 = ((v0_b + v1_b * 3 + 8) >> 4) as usize;
+                        let g1 = ((v0_g + v1_g * 3 + 8) >> 4) as usize;
+                        let r1 = ((v0_r + v1_r * 3 + 8) >> 4) as usize;
+
+                        let (px0, px1) = if FUSE {
+                            (
+                                (lut_b[b0] as u32)
+                                    | ((lut_g[g0] as u32) << 8)
+                                    | ((lut_r[r0] as u32) << 16)
+                                    | 0xFF00_0000,
+                                (lut_b[b1] as u32)
+                                    | ((lut_g[g1] as u32) << 8)
+                                    | ((lut_r[r1] as u32) << 16)
+                                    | 0xFF00_0000,
+                            )
+                        } else {
+                            (
+                                (b0 as u32) | ((g0 as u32) << 8) | ((r0 as u32) << 16) | 0xFF00_0000,
+                                (b1 as u32) | ((g1 as u32) << 8) | ((r1 as u32) << 16) | 0xFF00_0000,
+                            )
+                        };
+                        let dx = hx * 8;
+                        std::ptr::write_unaligned(out_row.add(dx) as *mut u32, px0);
+                        std::ptr::write_unaligned(out_row.add(dx + 4) as *mut u32, px1);
+                        v0_b = v1_b;
+                        v0_g = v1_g;
+                        v0_r = v1_r;
+                    }
+
+                    for x in (pair_cols * 2)..w {
+                        let sx = (x / 2).min(max_hx);
+                        let sx0 = sx * 4;
+                        let sx1 = (sx + 1).min(max_hx) * 4;
+                        let wx0 = if (x & 1) == 0 { 3u32 } else { 1u32 };
+                        let wx1 = 4 - wx0;
+                        let w00 = wx0 * wy0;
+                        let w10 = wx1 * wy0;
+                        let w01 = wx0 * wy1;
+                        let w11 = wx1 * wy1;
+                        let b = ((*row0.add(sx0) as u32 * w00
+                            + *row0.add(sx1) as u32 * w10
+                            + *row1.add(sx0) as u32 * w01
+                            + *row1.add(sx1) as u32 * w11
+                            + 8)
+                            >> 4) as usize;
+                        let g = ((*row0.add(sx0 + 1) as u32 * w00
+                            + *row0.add(sx1 + 1) as u32 * w10
+                            + *row1.add(sx0 + 1) as u32 * w01
+                            + *row1.add(sx1 + 1) as u32 * w11
+                            + 8)
+                            >> 4) as usize;
+                        let r = ((*row0.add(sx0 + 2) as u32 * w00
+                            + *row0.add(sx1 + 2) as u32 * w10
+                            + *row1.add(sx0 + 2) as u32 * w01
+                            + *row1.add(sx1 + 2) as u32 * w11
+                            + 8)
+                            >> 4) as usize;
+                        let px = if FUSE {
+                            (lut_b[b] as u32)
+                                | ((lut_g[g] as u32) << 8)
+                                | ((lut_r[r] as u32) << 16)
+                                | 0xFF00_0000
+                        } else {
+                            (b as u32) | ((g as u32) << 8) | ((r as u32) << 16) | 0xFF00_0000
+                        };
+                        std::ptr::write_unaligned(out_row.add(x * 4) as *mut u32, px);
+                    }
+                }
+                let _ = hw;
+            }
+            unsafe {
+                let sp = blur_tmp.as_ptr();
+                let dp = buf.as_mut_ptr();
+                if fuse_lut {
+                    upsample_rows::<true>(
+                        sp,
+                        dp,
+                        w,
+                        h,
+                        hw,
+                        max_hx,
+                        max_hy,
+                        src_stride,
+                        dst_stride,
+                        &lut_b,
+                        &lut_g,
+                        &lut_r,
+                    );
+                } else {
+                    upsample_rows::<false>(
+                        sp,
+                        dp,
+                        w,
+                        h,
+                        hw,
+                        max_hx,
+                        max_hy,
+                        src_stride,
+                        dst_stride,
+                        &lut_b,
+                        &lut_g,
+                        &lut_r,
+                    );
+                }
+            }
+            if fuse_lut {
+                return;
+            }
+        } else {
+            blur_tmp.resize(buf.len(), 0);
+            let r1 = (radius / 2).max(1);
+            if r1 != radius {
+                crate::backdrop::box_blur_h_rgb(buf, blur_tmp, w, h, r1);
+                crate::backdrop::box_blur_v_rgb_with_scratch(blur_tmp, buf, w, h, r1, blur_col_sum);
+            }
+            crate::backdrop::box_blur_h_rgb(buf, blur_tmp, w, h, radius);
+            crate::backdrop::box_blur_v_rgb_with_scratch(blur_tmp, buf, w, h, radius, blur_col_sum);
+        }
+    }
+
+    if !do_gray && !do_br && !do_ct && !do_sat && !do_tint && !do_vig {
+        return;
+    }
+
+    // Fast 256-entry LUT path when only per-channel transforms (brightness,
+    // contrast, tint) are active: reduces per-pixel work to 3 table lookups
+    // with zero multiplies, shifts, clamps, or branches.
+    if !do_gray && !do_sat && !do_vig {
+        let mut lut_b = [0u8; 256];
+        let mut lut_g = [0u8; 256];
+        let mut lut_r = [0u8; 256];
+        for i in 0..256u32 {
+            let (mut b, mut g, mut r) = (i, i, i);
+            if do_br {
+                b = ((b * br_q8) >> 8).min(255);
+                g = ((g * br_q8) >> 8).min(255);
+                r = ((r * br_q8) >> 8).min(255);
+            }
+            if do_ct {
+                b = (((b as i32 - 128) * ct_q8) / 256 + 128).clamp(0, 255) as u32;
+                g = (((g as i32 - 128) * ct_q8) / 256 + 128).clamp(0, 255) as u32;
+                r = (((r as i32 - 128) * ct_q8) / 256 + 128).clamp(0, 255) as u32;
+            }
+            if do_tint {
+                b = ((b * inv_q8 + tb) >> 8).min(255);
+                g = ((g * inv_q8 + tg) >> 8).min(255);
+                r = ((r * inv_q8 + tr) >> 8).min(255);
+            }
+            lut_b[i as usize] = b as u8;
+            lut_g[i as usize] = g as u8;
+            lut_r[i as usize] = r as u8;
+        }
+        for px in buf.chunks_exact_mut(4) {
+            px[0] = lut_b[px[0] as usize];
+            px[1] = lut_g[px[1] as usize];
+            px[2] = lut_r[px[2] as usize];
+        }
         return;
     }
 
@@ -1080,6 +1477,17 @@ fn apply_video_effects_inplace(
                 b = ((b * br_q8) >> 8).min(255);
                 g = ((g * br_q8) >> 8).min(255);
                 r = ((r * br_q8) >> 8).min(255);
+            }
+            if do_ct {
+                b = (((b as i32 - 128) * ct_q8) / 256 + 128).clamp(0, 255) as u32;
+                g = (((g as i32 - 128) * ct_q8) / 256 + 128).clamp(0, 255) as u32;
+                r = (((r as i32 - 128) * ct_q8) / 256 + 128).clamp(0, 255) as u32;
+            }
+            if do_sat {
+                let luma = ((r * 77 + g * 150 + b * 29) >> 8) as i32;
+                b = (luma + (((b as i32 - luma) * sat_q8) >> 8)).clamp(0, 255) as u32;
+                g = (luma + (((g as i32 - luma) * sat_q8) >> 8)).clamp(0, 255) as u32;
+                r = (luma + (((r as i32 - luma) * sat_q8) >> 8)).clamp(0, 255) as u32;
             }
             if do_tint {
                 b = ((b * inv_q8 + tb) >> 8).min(255);
@@ -1189,20 +1597,45 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
         }
 
         let wide_src = crate::backdrop::wide_z(&src_path.to_string_lossy());
+        let mut d3d_session = crate::d3d11_video::D3d11VideoSession::new();
         let mut hw_decode = false;
-        let open_reader = |enable_hw: bool| -> (*mut c_void, i32) {
+        let open_reader = |enable_hw: bool, dxgi_mgr: *mut c_void| -> (*mut c_void, i32) {
             let mut attrs: *mut c_void = std::ptr::null_mut();
-            let cap = if enable_hw { 3 } else { 2 };
+            let cap = if !dxgi_mgr.is_null() {
+                4
+            } else if enable_hw {
+                3
+            } else {
+                2
+            };
             if mf_create_attrs(&mut attrs, cap) >= 0 && !attrs.is_null() {
-                // IMFAttributes::SetUINT32 is vtable slot 21
+                // IMFAttributes::SetUINT32 is vtable slot 21.
                 let set_u32: unsafe extern "system" fn(*mut c_void, *const Guid, u32) -> i32 =
                     std::mem::transmute(*com_vtbl(attrs).add(21));
-                let _ = set_u32(attrs, &MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1);
+                // `MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING` is mutually exclusive
+                // with `MF_SOURCE_READER_D3D_MANAGER` (causes E_INVALIDARG 0x80070057);
+                // when D3D11VA is active, `ID3D11VideoProcessorBlt` handles conversion & scaling.
+                if dxgi_mgr.is_null() {
+                    let _ = set_u32(attrs, &MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1);
+                }
                 // Prevent Media Foundation from pre-buffering dozens of uncompressed
                 // 1080p/4K frames in its internal decoder queue (~250MB-1GB RAM).
                 let _ = set_u32(attrs, &MF_LOW_LATENCY, 1);
                 if enable_hw {
                     let _ = set_u32(attrs, &MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
+                }
+                if !dxgi_mgr.is_null() {
+                    // IMFAttributes::SetUnknown is vtable slot 27
+                    let set_unk: unsafe extern "system" fn(
+                        *mut c_void,
+                        *const crate::d3d11_video::Guid,
+                        *mut c_void,
+                    ) -> i32 = std::mem::transmute(*com_vtbl(attrs).add(27));
+                    let _ = set_unk(
+                        attrs,
+                        &crate::d3d11_video::MF_SOURCE_READER_D3D_MANAGER,
+                        dxgi_mgr,
+                    );
                 }
             }
             let mut r: *mut c_void = std::ptr::null_mut();
@@ -1213,14 +1646,19 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
             (r, hr)
         };
 
-        let (mut reader, mut hr) = open_reader(true);
+        let mgr_ptr = d3d_session
+            .as_ref()
+            .map(|s| s.dxgi_manager)
+            .unwrap_or(std::ptr::null_mut());
+        let (mut reader, mut hr) = open_reader(true, mgr_ptr);
         if hr >= 0 && !reader.is_null() {
             hw_decode = true;
         } else {
             crate::abi_log(format!(
                 "[video] HW decode reader failed hr={hr:#x}, falling back to software"
             ));
-            let (sw_r, sw_hr) = open_reader(false);
+            d3d_session = None;
+            let (sw_r, sw_hr) = open_reader(false, std::ptr::null_mut());
             reader = sw_r;
             hr = sw_hr;
         }
@@ -1230,14 +1668,16 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
             return;
         }
 
-        // Configure RGB32 output media type (falling back to software reader if HW rejects RGB32).
-        let set_rgb32 = |r: *mut c_void| -> i32 {
+        // Prefer native NV12 output (avoids Media Foundation's full-res CPU
+        // YUV->RGB32 conversion and cuts decoder->CPU bandwidth by 2.67x),
+        // falling back to RGB32 if the codec/MFT rejects NV12.
+        let set_subtype = |r: *mut c_void, subtype: &Guid| -> i32 {
             let mut req_type: *mut c_void = std::ptr::null_mut();
             if mf_create_media_type(&mut req_type) >= 0 && !req_type.is_null() {
                 let set_guid: unsafe extern "system" fn(*mut c_void, *const Guid, *const Guid) -> i32 =
                     std::mem::transmute(*com_vtbl(req_type).add(24));
                 let _ = set_guid(req_type, &MF_MT_MAJOR_TYPE, &MF_MEDIA_TYPE_VIDEO);
-                let _ = set_guid(req_type, &MF_MT_SUBTYPE, &MF_VIDEO_FORMAT_RGB32);
+                let _ = set_guid(req_type, &MF_MT_SUBTYPE, subtype);
                 // IMFSourceReader::SetCurrentMediaType is vtable slot 7
                 let set_cur_type: unsafe extern "system" fn(
                     *mut c_void,
@@ -1257,13 +1697,20 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                 -1
             }
         };
-        let mt_hr = set_rgb32(reader);
+        let mut is_nv12 = false;
+        let mut mt_hr = set_subtype(reader, &MF_VIDEO_FORMAT_NV12);
+        if mt_hr >= 0 {
+            is_nv12 = true;
+        } else {
+            mt_hr = set_subtype(reader, &MF_VIDEO_FORMAT_RGB32);
+        }
         if mt_hr < 0 && hw_decode {
             crate::abi_log(format!(
-                "[video] HW decode rejected RGB32 hr={mt_hr:#x}, falling back to software"
+                "[video] HW decode rejected NV12/RGB32 hr={mt_hr:#x}, falling back to software"
             ));
             com_release(reader);
-            let (sw_r, sw_hr) = open_reader(false);
+            d3d_session = None;
+            let (sw_r, sw_hr) = open_reader(false, std::ptr::null_mut());
             if sw_hr < 0 || sw_r.is_null() {
                 crate::abi_log(format!(
                     "[video] software fallback reader failed hr={sw_hr:#x}"
@@ -1273,10 +1720,16 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
             }
             reader = sw_r;
             hw_decode = false;
-            let sw_mt_hr = set_rgb32(reader);
+            is_nv12 = false;
+            let mut sw_mt_hr = set_subtype(reader, &MF_VIDEO_FORMAT_NV12);
+            if sw_mt_hr >= 0 {
+                is_nv12 = true;
+            } else {
+                sw_mt_hr = set_subtype(reader, &MF_VIDEO_FORMAT_RGB32);
+            }
             if sw_mt_hr < 0 {
                 crate::abi_log(format!(
-                    "[video] software fallback rejected RGB32 hr={sw_mt_hr:#x} file={}",
+                    "[video] software fallback rejected NV12/RGB32 hr={sw_mt_hr:#x} file={}",
                     src_path.display()
                 ));
                 com_release(reader);
@@ -1285,7 +1738,7 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
             }
         } else if mt_hr < 0 {
             crate::abi_log(format!(
-                "[video] SetCurrentMediaType(RGB32) failed hr={mt_hr:#x} file={}",
+                "[video] SetCurrentMediaType failed hr={mt_hr:#x} file={}",
                 src_path.display()
             ));
             com_release(reader);
@@ -1326,7 +1779,11 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
             if get_u32(cur_type, &MF_MT_DEFAULT_STRIDE, &mut st_u32) >= 0 && st_u32 != 0 {
                 vid_stride = (st_u32 as i32) as isize;
             } else {
-                vid_stride = (vid_w * 4) as isize;
+                vid_stride = if is_nv12 {
+                    vid_w as isize
+                } else {
+                    (vid_w * 4) as isize
+                };
             }
             com_release(cur_type);
         }
@@ -1393,7 +1850,7 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                 let gct: unsafe extern "system" fn() -> *mut c_void = std::mem::transmute(get_cur_thr);
                 let stp: unsafe extern "system" fn(*mut c_void, i32) -> i32 =
                     std::mem::transmute(set_thr_prio);
-                let _ = stp(gct(), -1); // THREAD_PRIORITY_BELOW_NORMAL
+                let _ = stp(gct(), 0); // THREAD_PRIORITY_NORMAL for smooth FPS
             }
         }
 
@@ -1414,7 +1871,8 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
 
         let (max_w, max_h) = quality_bounds(playback_state().quality);
         crate::abi_log(format!(
-            "[video] started gen={gen_id} hw_decode={hw_decode} size={vid_w}x{vid_h} target<={max_w}x{max_h} fps={source_fps:.2} stride={vid_stride} file={}",
+            "[video] started gen={gen_id} hw_decode={hw_decode} fmt={} size={vid_w}x{vid_h} target<={max_w}x{max_h} fps={source_fps:.2} stride={vid_stride} file={}",
+            if is_nv12 { "NV12" } else { "RGB32" },
             src_path.display()
         ));
 
@@ -1459,11 +1917,18 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
             let (suspend_video, _) =
                 crate::video_audio::evaluate_suspension(pb.paused, pb.loop_mode == 2 && finished_once);
             if wrote_poster && suspend_video {
-                std::thread::sleep(Duration::from_millis(100));
+                if !blur_tmp.is_empty() || !bloom_tmp.is_empty() || !blur_col_sum.is_empty() {
+                    blur_tmp = Vec::new();
+                    blur_col_sum = Vec::new();
+                    bloom_tmp = Vec::new();
+                    trim_process_working_set();
+                }
+                std::thread::sleep(Duration::from_millis(120));
                 next_deadline = Instant::now();
                 sync_origin = None;
                 continue;
             }
+            let mut gpu_filtered = false;
             let mut frame_size: Option<(usize, usize)> = None;
             let frame_src_is_pingpong;
             if pb.loop_mode == 1 && pingpong_rev && !pingpong_buf.is_empty() {
@@ -1510,7 +1975,11 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                         if get_u32(new_type, &MF_MT_DEFAULT_STRIDE, &mut st_u32) >= 0 && st_u32 != 0 {
                             vid_stride = (st_u32 as i32) as isize;
                         } else {
-                            vid_stride = (vid_w * 4) as isize;
+                            vid_stride = if is_nv12 {
+                                vid_w as isize
+                            } else {
+                                (vid_w * 4) as isize
+                            };
                         }
                         com_release(new_type);
                     }
@@ -1536,12 +2005,19 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                     next_deadline = Instant::now();
                     continue;
                 }
-                // Keep video PTS paced to real time * speed_pct even when fps_limit < source_fps
-                // or speed_pct > 100 by skipping intermediate decode/effects work.
+                // Keep video PTS paced to real time * speed_pct when `speed_pct > 100`
+                // or `fps_limit < source_fps`. Never enter a decode-skip spiral when
+                // `ReadSample` itself is the bottleneck (e.g. 4K RGB32 on CPU):
+                // skipping frames via `ReadSample` still runs YUV->RGB32 per frame!
                 let mut skip_count = 0u8;
+                let max_skips = if pb.speed_pct > 105 || (pb.fps_limit > 0 && (pb.fps_limit as f32) < source_fps * 0.9) {
+                    2u8
+                } else {
+                    0u8
+                };
                 while (flags & MF_SOURCE_READERF_ENDOFSTREAM) == 0
                     && !sample.is_null()
-                    && skip_count < 4
+                    && skip_count < max_skips
                 {
                     let now_pts = Instant::now();
                     let (orig_t, orig_pts) = match sync_origin {
@@ -1560,7 +2036,7 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                         break;
                     }
                     let frame_step_100ns = (10_000_000.0 / source_fps.clamp(1.0, 240.0) as f64) as i64;
-                    if ts + frame_step_100ns >= target_pts {
+                    if ts + frame_step_100ns * 2 >= target_pts {
                         break;
                     }
                     com_release(sample);
@@ -1631,47 +2107,90 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                         buf_hr = to_buf(sample, &mut media_buf);
                     }
                     if buf_hr >= 0 && !media_buf.is_null() {
-                        // IMFMediaBuffer::Lock (slot 3) & Unlock (slot 4)
-                        let lock_fn: unsafe extern "system" fn(
-                            *mut c_void,
-                            *mut *mut u8,
-                            *mut u32,
-                            *mut u32,
-                        ) -> i32 = std::mem::transmute(*com_vtbl(media_buf).add(3));
-                        let unlock_fn: unsafe extern "system" fn(*mut c_void) -> i32 =
-                            std::mem::transmute(*com_vtbl(media_buf).add(4));
-                        let mut ptr: *mut u8 = std::ptr::null_mut();
-                        let mut max_len: u32 = 0;
-                        let mut cur_len: u32 = 0;
-                        if lock_fn(media_buf, &mut ptr, &mut max_len, &mut cur_len) >= 0
-                            && !ptr.is_null()
-                            && cur_len > 0
-                        {
-                            let raw = std::slice::from_raw_parts(ptr, cur_len as usize);
-                            let (dw, dh) = downscale_bgra_into(
-                                raw,
-                                vid_w,
-                                vid_h,
-                                vid_stride,
+                        let gpu_res = if let Some(ref mut sess) = d3d_session {
+                            sess.convert_dxgi_buffer_to_bgra_with_filters(
+                                media_buf,
+                                vid_w as u32,
+                                vid_h as u32,
                                 max_w,
                                 max_h,
+                                fx_cfg.background_brightness,
+                                fx_cfg.background_contrast,
+                                fx_cfg.background_saturation,
                                 &mut frame_buf,
-                                &mut x_offsets,
-                            );
-                            if dw > 0 && dh > 0 {
-                                frame_size = Some((dw, dh));
-                                if pb.loop_mode == 1
-                                    && LIVE_TEXTURE_SINK.load(Ordering::Acquire)
-                                    && pingpong_buf.len() < pingpong_frame_cap(dw, dh)
-                                {
-                                    pingpong_buf.push(DecodedFrame {
-                                        w: dw,
-                                        h: dh,
-                                        bgra: frame_buf.clone(),
-                                    });
-                                }
+                            )
+                        } else {
+                            None
+                        };
+                        if let Some((dw, dh)) = gpu_res {
+                            gpu_filtered = true;
+                            frame_size = Some((dw, dh));
+                            if pb.loop_mode == 1
+                                && LIVE_TEXTURE_SINK.load(Ordering::Acquire)
+                                && pingpong_buf.len() < pingpong_frame_cap(dw, dh)
+                            {
+                                pingpong_buf.push(DecodedFrame {
+                                    w: dw,
+                                    h: dh,
+                                    bgra: frame_buf.clone(),
+                                });
                             }
-                            let _ = unlock_fn(media_buf);
+                        } else {
+                            // IMFMediaBuffer::Lock (slot 3) & Unlock (slot 4)
+                            let lock_fn: unsafe extern "system" fn(
+                                *mut c_void,
+                                *mut *mut u8,
+                                *mut u32,
+                                *mut u32,
+                            ) -> i32 = std::mem::transmute(*com_vtbl(media_buf).add(3));
+                            let unlock_fn: unsafe extern "system" fn(*mut c_void) -> i32 =
+                                std::mem::transmute(*com_vtbl(media_buf).add(4));
+                            let mut ptr: *mut u8 = std::ptr::null_mut();
+                            let mut max_len: u32 = 0;
+                            let mut cur_len: u32 = 0;
+                            if lock_fn(media_buf, &mut ptr, &mut max_len, &mut cur_len) >= 0
+                                && !ptr.is_null()
+                                && cur_len > 0
+                            {
+                                let raw = std::slice::from_raw_parts(ptr, cur_len as usize);
+                                let (dw, dh) = if is_nv12 {
+                                    downscale_nv12_to_bgra_into(
+                                        raw,
+                                        vid_w,
+                                        vid_h,
+                                        vid_stride,
+                                        max_w,
+                                        max_h,
+                                        &mut frame_buf,
+                                        &mut x_offsets,
+                                    )
+                                } else {
+                                    downscale_bgra_into(
+                                        raw,
+                                        vid_w,
+                                        vid_h,
+                                        vid_stride,
+                                        max_w,
+                                        max_h,
+                                        &mut frame_buf,
+                                        &mut x_offsets,
+                                    )
+                                };
+                                if dw > 0 && dh > 0 {
+                                    frame_size = Some((dw, dh));
+                                    if pb.loop_mode == 1
+                                        && LIVE_TEXTURE_SINK.load(Ordering::Acquire)
+                                        && pingpong_buf.len() < pingpong_frame_cap(dw, dh)
+                                    {
+                                        pingpong_buf.push(DecodedFrame {
+                                            w: dw,
+                                            h: dh,
+                                            bgra: frame_buf.clone(),
+                                        });
+                                    }
+                                }
+                                let _ = unlock_fn(media_buf);
+                            }
                         }
                         com_release(media_buf);
                     } else if !logged_buf_err {
@@ -1686,12 +2205,22 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
 
             let _ = frame_src_is_pingpong;
             if let Some((dw, dh)) = frame_size {
-                if has_video_effects(fx_cfg, &pb) {
+                let cpu_fx_cfg = if gpu_filtered {
+                    VideoEffectConfig {
+                        background_brightness: 1.0,
+                        background_contrast: 1.0,
+                        background_saturation: 1.0,
+                        ..fx_cfg
+                    }
+                } else {
+                    fx_cfg
+                };
+                if has_video_effects(cpu_fx_cfg, &pb) {
                     apply_video_effects_inplace(
                         &mut frame_buf,
                         dw,
                         dh,
-                        fx_cfg,
+                        cpu_fx_cfg,
                         &pb,
                         &mut blur_tmp,
                         &mut blur_col_sum,
@@ -1712,7 +2241,7 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
                 }
                 let out_buf: &mut Vec<u8> = &mut frame_buf;
                 let seq = FRAME_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
-                if seq == 60 || seq % 900 == 0 {
+                if seq == 30 || (vid_w >= 1920 && seq % 300 == 0) || seq % 900 == 0 {
                     trim_process_working_set();
                 }
 
@@ -1799,7 +2328,7 @@ fn video_worker(gen_id: u64, initial_cfg: BackdropConfig) {
             } else {
                 pb.fps_limit
             };
-            let interval = Duration::from_millis(target_frame_interval_ms(
+            let interval = Duration::from_micros(target_frame_interval_us(
                 source_fps,
                 effective_fps_limit,
                 pb.speed_pct,

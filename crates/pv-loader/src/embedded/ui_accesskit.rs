@@ -1000,6 +1000,19 @@ unsafe fn ingest_tree_update(update_ptr: usize) {
         return;
     }
 
+    // Coalesce high-frequency AccessKit tree updates (e.g. 30 Hz background video
+    // force-renders) when no tree root replacement occurred, avoiding thousands of
+    // per-second String/Vec allocations on the GPUI main thread.
+    static LAST_INGEST_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if tree_tag == TREE_UPDATE_TREE_NONE && vec_len > 4 {
+        let now = crate::embedded::pages::win32_input::now_ms_pub();
+        let prev = LAST_INGEST_MS.load(Ordering::Relaxed);
+        if now.saturating_sub(prev) < 100 {
+            return;
+        }
+        LAST_INGEST_MS.store(now, Ordering::Relaxed);
+    }
+
     let mut parsed = Vec::with_capacity(vec_len.min(2048));
     let cap = vec_len.min(2048);
     for i in 0..cap {

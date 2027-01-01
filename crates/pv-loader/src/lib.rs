@@ -17,6 +17,7 @@
 mod access_gate;
 pub(crate) mod backdrop;
 mod build;
+mod d3d11_video;
 mod delete_hooks;
 mod detour;
 mod embedded;
@@ -597,26 +598,6 @@ pub(crate) fn media_library_dir() -> std::path::PathBuf {
     dir
 }
 
-/// Path to the user's QuickCSS file.
-pub(crate) fn quickcss_path() -> std::path::PathBuf {
-    settings_dir().join("quickCss.css")
-}
-
-/// Read the current `quickCss.css` contents from disk, if readable.
-pub(crate) fn load_quickcss_text() -> Option<String> {
-    std::fs::read_to_string(quickcss_path()).ok()
-}
-
-/// CSS text for QuickCSS. `cached` is `config.theme.css`; `None` means QuickCSS
-/// is disabled. When enabled, `quickCss.css` on disk is authoritative and the
-/// cached value is only a fallback when the file cannot be read.
-pub(crate) fn quickcss_css_text(cached: &Option<String>) -> Option<String> {
-    if cached.is_none() {
-        return None;
-    }
-    load_quickcss_text().or_else(|| cached.clone())
-}
-
 fn load_config_from_env() -> Config {
     let path = config_file_path();
     std::fs::read_to_string(path)
@@ -627,12 +608,7 @@ fn load_config_from_env() -> Config {
 
 fn host_state() -> &'static Mutex<HostState> {
     HOST_STATE.get_or_init(|| {
-        let mut cfg = load_config_from_env();
-        if cfg.theme.css.is_some() {
-            if let Some(text) = load_quickcss_text() {
-                cfg.theme.css = Some(text);
-            }
-        }
+        let cfg = load_config_from_env();
         pv_core::set_manual_language(cfg.language.as_deref());
         pvlog::apply_config(&cfg.logging);
         video_audio::sync_from_config(&cfg.video);
@@ -764,56 +740,23 @@ pub(crate) fn dispatch_pending_rest(pending: Vec<pv_core::PendingRestRequest>) {
         .ok();
 }
 
-/// Ensure `quickCss.css` exists and return its path.
-pub(crate) fn ensure_quickcss_file() -> std::path::PathBuf {
-    let p = quickcss_path();
-    if let Some(parent) = p.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if !p.exists() {
-        let _ = std::fs::write(&p, "/* PhoenixVencord QuickCSS (--token: #RRGGBB;) */\n");
-    }
-    p
-}
-
-/// Reload `quickCss.css` contents into `host.config.theme.css` when QuickCSS is
-/// already enabled, refresh the overlay snapshot, and apply it immediately.
-/// Preserves the enabled/disabled state (`theme.css.is_some()`).
-pub(crate) fn reload_quickcss() -> usize {
-    ensure_quickcss_file();
-    let text = load_quickcss_text().unwrap_or_default();
-    let len = text.len();
-    if let Ok(mut hs) = host_state().lock() {
-        if hs.config.theme.css.is_some() {
-            hs.config.theme.css = Some(text);
-        }
-    }
-    save_config_to_env();
-    refresh_theme_overlay_from_host();
-    mark_theme_dirty();
-    let _ = apply_theme_now();
-    len
-}
-
 /// Enable or disable QuickCSS without touching the selected local `.theme.css`
 /// file (`theme.css_file`) or explicit token color overrides.
 pub(crate) fn set_quickcss_enabled(on: bool) -> usize {
-    let mut len = 0usize;
-    if on {
-        let p = ensure_quickcss_file();
-        let text = std::fs::read_to_string(&p).unwrap_or_default();
-        len = text.len();
-        if let Ok(mut hs) = host_state().lock() {
-            hs.config.theme.css = Some(text);
+    if let Ok(mut hs) = host_state().lock() {
+        if on {
+            if hs.config.theme.css.is_none() {
+                hs.config.theme.css = Some(String::new());
+            }
+        } else {
+            hs.config.theme.css = None;
         }
-    } else if let Ok(mut hs) = host_state().lock() {
-        hs.config.theme.css = None;
     }
     save_config_to_env();
     refresh_theme_overlay_from_host();
     mark_theme_dirty();
     let _ = apply_theme_now();
-    len
+    0
 }
 
 /// Open a file or directory using the Windows shell (best-effort, non-blocking).
@@ -1828,16 +1771,6 @@ mod tests {
         assert_eq!(found.len(), 2);
         assert!(found[0].ends_with("a.theme.css"));
         assert!(found[1].ends_with("b.theme.css"));
-
-        let qc = ensure_quickcss_file();
-        assert!(qc.is_file());
-        std::fs::write(&qc, ":root { --brand-500: #ff55aa; }").unwrap();
-        assert!(reload_quickcss() > 0);
-        // QuickCSS is read live from quickCss.css when enabled, independent of
-        // the cached config value; disabled (`None`) never loads the file.
-        let live = quickcss_css_text(&Some("stale cache".to_string()));
-        assert_eq!(live.as_deref(), Some(":root { --brand-500: #ff55aa; }"));
-        assert_eq!(quickcss_css_text(&None), None);
 
         let exported = export_settings_json().unwrap();
         assert!(exported.is_file());

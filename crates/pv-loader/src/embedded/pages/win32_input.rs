@@ -24,6 +24,8 @@ static LAST_FORCE_RENDER_DURATION_MS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 static LAST_USER_INPUT_MS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
+static IN_WINDOW_SIZE_MOVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 fn slider_target_from_key(key: u64) -> Option<(u8, usize)> {
     if (KEY_THEME_STUDIO_TRACK_BASE..KEY_THEME_STUDIO_TRACK_BASE + STUDIO_PARAM_COUNT as u64)
@@ -258,8 +260,20 @@ fn notify_force_render_completed(duration_ms: u64) {
     LAST_FORCE_RENDER_DURATION_MS.store(duration_ms, Ordering::Release);
     LAST_DRAW_DONE_MS.store(now_ms(), Ordering::Release);
     UI_REDRAW_POSTED.store(false, Ordering::Release);
+    static LAST_ZERO_RETRY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if SLIDER_REDRAW_PENDING.swap(false, Ordering::AcqRel) {
         post_slider_force_render(false);
+    } else if crate::video_atlas_sink::has_pending_frame() {
+        if duration_ms > 0 {
+            post_ui_redraw_from_worker_inner(true);
+        } else {
+            let now = now_ms();
+            let prev = LAST_ZERO_RETRY_MS.load(Ordering::Acquire);
+            if now.saturating_sub(prev) >= 8 {
+                LAST_ZERO_RETRY_MS.store(now, Ordering::Release);
+                post_ui_redraw_from_worker_inner(true);
+            }
+        }
     }
 }
 
@@ -304,6 +318,10 @@ pub(crate) fn should_suspend_video(auto_pause_mode: u8) -> bool {
     }
 }
 
+pub(crate) fn now_ms_pub() -> u64 {
+    now_ms()
+}
+
 fn now_ms() -> u64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
@@ -314,13 +332,19 @@ const WM_KILLFOCUS: u32 = 0x0008;
 const WM_KEYDOWN: u32 = 0x0100;
 const WM_CHAR: u32 = 0x0102;
 const WM_TIMER: u32 = 0x0113;
+const WM_SIZE: u32 = 0x0005;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_RBUTTONDOWN: u32 = 0x0204;
 const WM_MOUSEWHEEL: u32 = 0x020A;
 const WM_CAPTURECHANGED: u32 = 0x0215;
+const WM_ENTERSIZEMOVE: u32 = 0x0231;
+const WM_EXITSIZEMOVE: u32 = 0x0232;
 const WM_PV_VIDEO_REDRAW: u32 = 0x8056; // WM_APP + 0x56: thread-safe UI-thread redraw request
+pub(crate) const WM_PV_UI_NOTIFY_REDRAW: u32 = 0x8057; // WM_APP + 0x57: cross-thread GPUI App::notify trampoline
+const WM_PV_DCOMP_CREATE_CHILD: u32 = 0x8058; // WM_APP + 0x58: create DComp bottom child HWND on UI thread
+const WM_PV_DCOMP_DESTROY_CHILD: u32 = 0x8059; // WM_APP + 0x59: destroy DComp child HWND on UI thread
 /// GPUI `gpui_platform_windows` (`sub_14F095000` @ `0x14f095bc5` in `2.0.102170`)
 /// internal wake message (`33463` = `0x82B7`) that calls `sub_14F071FF0(..., a3 = 1)`
 /// with `force_render = true`, bypassing `WM_PAINT`'s `v50[24]` / `dirty_views` skip.
@@ -364,12 +388,87 @@ extern "system" {
     fn GetClientRect(hwnd: *mut std::ffi::c_void, lp_rect: *mut WinRect) -> i32;
     fn ClientToScreen(hwnd: isize, lp_point: *mut WinPoint) -> i32;
     fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+    fn SendMessageW(hwnd: *mut std::ffi::c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
     fn InvalidateRect(hwnd: *mut std::ffi::c_void, lp_rect: *const WinRect, erase: i32) -> i32;
     fn IsIconic(hwnd: *mut std::ffi::c_void) -> i32;
     fn GetForegroundWindow() -> *mut std::ffi::c_void;
     fn SetCapture(hwnd: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
     fn ReleaseCapture() -> i32;
     fn GetCursorPos(lp_point: *mut WinPoint) -> i32;
+    fn DefWindowProcW(hwnd: *mut std::ffi::c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
+    fn RegisterClassExW(lpwcx: *const WndClassExW) -> u16;
+    fn CreateWindowExW(
+        dw_ex_style: u32,
+        lp_class_name: *const u16,
+        lp_window_name: *const u16,
+        dw_style: u32,
+        x: i32,
+        y: i32,
+        n_width: i32,
+        n_height: i32,
+        h_wnd_parent: *mut std::ffi::c_void,
+        h_menu: *mut std::ffi::c_void,
+        h_instance: *mut std::ffi::c_void,
+        lp_param: *mut std::ffi::c_void,
+    ) -> *mut std::ffi::c_void;
+    fn DestroyWindow(h_wnd: *mut std::ffi::c_void) -> i32;
+    fn SetWindowPos(
+        h_wnd: *mut std::ffi::c_void,
+        h_wnd_insert_after: isize,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        u_flags: u32,
+    ) -> i32;
+}
+
+#[repr(C)]
+struct WndClassExW {
+    cb_size: u32,
+    style: u32,
+    lpfn_wnd_proc: unsafe extern "system" fn(*mut std::ffi::c_void, u32, usize, isize) -> isize,
+    cb_cls_extra: i32,
+    cb_wnd_extra: i32,
+    h_instance: *mut std::ffi::c_void,
+    h_icon: *mut std::ffi::c_void,
+    h_cursor: *mut std::ffi::c_void,
+    hbr_background: *mut std::ffi::c_void,
+    lpsz_menu_name: *const u16,
+    lpsz_class_name: *const u16,
+    h_icon_sm: *mut std::ffi::c_void,
+}
+
+static DCOMP_CHILD_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static DCOMP_CLASS_REG: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn get_client_size(hwnd: usize) -> Option<(u32, u32)> {
+    if hwnd == 0 {
+        return None;
+    }
+    let mut rc = WinRect { left: 0, top: 0, right: 0, bottom: 0 };
+    if unsafe { GetClientRect(hwnd as *mut std::ffi::c_void, &mut rc) } == 0 {
+        return None;
+    }
+    let w = (rc.right - rc.left).max(1) as u32;
+    let h = (rc.bottom - rc.top).max(1) as u32;
+    Some((w, h))
+}
+
+pub(crate) fn create_dcomp_child_hwnd(parent: usize, w: u32, h: u32) -> isize {
+    if parent == 0 || w == 0 || h == 0 {
+        return 0;
+    }
+    unsafe { SendMessageW(parent as *mut std::ffi::c_void, WM_PV_DCOMP_CREATE_CHILD, w as usize, h as isize) }
+}
+
+pub(crate) fn destroy_dcomp_child_hwnd(parent: usize, child: isize) {
+    if child == 0 {
+        return;
+    }
+    if parent != 0 {
+        unsafe { let _ = SendMessageW(parent as *mut std::ffi::c_void, WM_PV_DCOMP_DESTROY_CHILD, child as usize, 0); }
+    }
 }
 
 #[repr(C)]
@@ -445,15 +544,20 @@ fn accesskit_to_client_scale(
     if unsafe { GetClientRect(hwnd as *mut std::ffi::c_void, &mut rc) } == 0 || rc.right <= 200 {
         return 1.0;
     }
-    let max_w = nodes
+    // Use the root window node (`role == 0x85`) width rather than `max_w` across
+    // arbitrary child nodes (an overflowing row or clipped container must never
+    // skew the coordinate scale!).
+    let root_w = nodes
         .iter()
-        .filter_map(|n| n.bounds)
+        .find(|n| n.role == 0x85)
+        .and_then(|n| n.bounds)
         .map(|b| b.width())
-        .fold(0.0_f64, f64::max);
-    if max_w <= 200.0 {
+        .filter(|&w| w > 200.0)
+        .unwrap_or(0.0);
+    if root_w <= 200.0 {
         return 1.0;
     }
-    let ratio = (rc.right as f64) / max_w;
+    let ratio = (rc.right as f64) / root_w;
     if (ratio - 1.0).abs() <= 0.03 {
         1.0
     } else if (0.5..=4.0).contains(&ratio) {
@@ -701,9 +805,14 @@ fn hit_test_slider_track_mode(
         }
         let x0 = (b.x0 * scale).round() as i32;
         let x1 = (b.x1 * scale).round() as i32;
-        let y0 = ((b.y0 - 6.0) * scale).round() as i32;
-        let y1 = ((b.y1 + 6.0) * scale).round() as i32;
+        let y0 = (b.y0 * scale).round() as i32;
+        let y1 = (b.y1 * scale).round() as i32;
         if x_client < x0 || x_client > x1 || y_client < y0 || y_client > y1 {
+            continue;
+        }
+        if !is_point_inside_settings_viewport(hwnd, &nodes, scale, x0, y0)
+            || !is_point_inside_settings_viewport(hwnd, &nodes, scale, x1, y1)
+        {
             continue;
         }
         for cand in [n.author_id.as_str(), n.name.as_str()] {
@@ -808,7 +917,7 @@ fn hit_test_slider_track_mode(
         }
     }
     let mut best: Option<(i32, u8, usize, i32, i32)> = None;
-    let max_dy = (12.0 * scale).round() as i32;
+    let max_dy = (10.0 * scale).round() as i32;
     for (kind, idx, lx0, ly0, lx1, ly1) in labels {
         let cy = (ly0 + ly1) * 0.5;
         let dy = (y_client as f64 - cy * scale).abs().round() as i32;
@@ -1225,6 +1334,21 @@ fn mutate_focused_plugin_string(f: impl FnOnce(&mut String)) {
     save_config_to_env();
 }
 
+unsafe extern "system" fn dcomp_child_wnd_proc(
+    hwnd: *mut std::ffi::c_void,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    const WM_ERASEBKGND: u32 = 0x0014;
+    const WM_NCHITTEST: u32 = 0x0084;
+    match msg {
+        WM_ERASEBKGND => 1,
+        WM_NCHITTEST => -1, // HTTRANSPARENT
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
 unsafe extern "system" fn search_wnd_proc(
     hwnd: *mut std::ffi::c_void,
     msg: u32,
@@ -1232,7 +1356,96 @@ unsafe extern "system" fn search_wnd_proc(
     lparam: isize,
 ) -> isize {
     let orig = SEARCH_ORIG_WNDPROC.load(Ordering::Acquire);
+    if msg == WM_PV_DCOMP_CREATE_CHILD {
+        let prev = DCOMP_CHILD_HWND.swap(0, Ordering::AcqRel);
+        if prev != 0 {
+            let _ = DestroyWindow(prev as *mut std::ffi::c_void);
+        }
+        let cls = crate::backdrop::wide_z("PvDcompVideoLayer");
+        if !DCOMP_CLASS_REG.swap(true, Ordering::AcqRel) {
+            let wc = WndClassExW {
+                cb_size: std::mem::size_of::<WndClassExW>() as u32,
+                style: 0,
+                lpfn_wnd_proc: dcomp_child_wnd_proc,
+                cb_cls_extra: 0,
+                cb_wnd_extra: 0,
+                h_instance: std::ptr::null_mut(),
+                h_icon: std::ptr::null_mut(),
+                h_cursor: std::ptr::null_mut(),
+                hbr_background: std::ptr::null_mut(),
+                lpsz_menu_name: std::ptr::null(),
+                lpsz_class_name: cls.as_ptr(),
+                h_icon_sm: std::ptr::null_mut(),
+            };
+            let _ = RegisterClassExW(&wc);
+        }
+        let empty = crate::backdrop::wide_z("");
+        let w = (wparam as i32).max(1);
+        let h = (lparam as i32).max(1);
+        const WS_CHILD: u32 = 0x4000_0000;
+        const WS_VISIBLE: u32 = 0x1000_0000;
+        const WS_DISABLED: u32 = 0x0800_0000;
+        const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
+        const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
+        const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+        const WS_EX_NOPARENTNOTIFY: u32 = 0x0000_0004;
+        const HWND_BOTTOM: isize = 1;
+        const SWP_NOACTIVATE: u32 = 0x0010;
+        let child = CreateWindowExW(
+            WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_NOPARENTNOTIFY,
+            cls.as_ptr(),
+            empty.as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_DISABLED | WS_CLIPSIBLINGS,
+            0,
+            0,
+            w,
+            h,
+            hwnd,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+        if !child.is_null() {
+            let _ = SetWindowPos(child, HWND_BOTTOM, 0, 0, w, h, SWP_NOACTIVATE);
+            DCOMP_CHILD_HWND.store(child as isize, Ordering::Release);
+        }
+        return child as isize;
+    }
+    if msg == WM_PV_DCOMP_DESTROY_CHILD {
+        let target = wparam as *mut std::ffi::c_void;
+        if !target.is_null() {
+            if DCOMP_CHILD_HWND.load(Ordering::Acquire) == target as isize {
+                DCOMP_CHILD_HWND.store(0, Ordering::Release);
+            }
+            let _ = DestroyWindow(target);
+        }
+        return 0;
+    }
+    if msg == WM_SIZE {
+        let child = DCOMP_CHILD_HWND.load(Ordering::Acquire);
+        if child != 0 {
+            let cw = ((lparam as usize) & 0xFFFF) as i32;
+            let ch = (((lparam as usize) >> 16) & 0xFFFF) as i32;
+            if cw > 0 && ch > 0 {
+                const HWND_BOTTOM: isize = 1;
+                const SWP_NOACTIVATE: u32 = 0x0010;
+                let _ = SetWindowPos(child as *mut std::ffi::c_void, HWND_BOTTOM, 0, 0, cw, ch, SWP_NOACTIVATE);
+            }
+        }
+    }
+    if msg == WM_ENTERSIZEMOVE {
+        IN_WINDOW_SIZE_MOVE.store(true, Ordering::Release);
+    } else if msg == WM_EXITSIZEMOVE {
+        IN_WINDOW_SIZE_MOVE.store(false, Ordering::Release);
+        UI_REDRAW_POSTED.store(false, Ordering::Release);
+        notify_redraw();
+        post_ui_redraw_from_worker();
+    }
     if msg == WM_GPUI_FORCE_RENDER_102170 {
+        if IN_WINDOW_SIZE_MOVE.load(Ordering::Acquire) {
+            UI_REDRAW_POSTED.store(false, Ordering::Release);
+            return 0;
+        }
         flush_due_studio_live_apply();
         let t0 = std::time::Instant::now();
         let ret = if orig != 0 {
@@ -1240,8 +1453,7 @@ unsafe extern "system" fn search_wnd_proc(
         } else {
             0
         };
-        let dur_ms = t0.elapsed().as_millis() as u64;
-        notify_force_render_completed(dur_ms);
+        notify_force_render_completed(t0.elapsed().as_millis() as u64);
         return ret;
     }
     if matches!(
@@ -1251,8 +1463,13 @@ unsafe extern "system" fn search_wnd_proc(
     {
         LAST_USER_INPUT_MS.store(now_ms(), Ordering::Release);
     }
+    if msg == WM_PV_UI_NOTIFY_REDRAW {
+        crate::embedded::gpui::clear_ui_notify_posted();
+        crate::embedded::gpui::notify_redraw();
+        return 0;
+    }
     if msg == WM_PV_VIDEO_REDRAW {
-        if IsIconic(hwnd) == 0 {
+        if IsIconic(hwnd) == 0 && !IN_WINDOW_SIZE_MOVE.load(Ordering::Acquire) {
             static VIDEO_REDRAW_COUNT: std::sync::atomic::AtomicU64 =
                 std::sync::atomic::AtomicU64::new(0);
             let n = VIDEO_REDRAW_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1274,6 +1491,9 @@ unsafe extern "system" fn search_wnd_proc(
         return 0;
     }
     if msg == WM_TIMER && wparam == ANIM_TIMER_ID {
+        if IN_WINDOW_SIZE_MOVE.load(Ordering::Acquire) {
+            return 0;
+        }
         flush_due_studio_live_apply();
         let now = now_ms();
         let (need_frame, need_full) = crate::embedded::gpui::take_anim_frame_request();
@@ -1322,10 +1542,12 @@ unsafe extern "system" fn search_wnd_proc(
     if msg == WM_LBUTTONDOWN && is_on_themes_slider_page() && !is_any_modal_open() {
         let x = (lparam as u16) as i16 as i32;
         let y = ((lparam >> 16) as u16) as i16 as i32;
-        // Tighten `allow_label_fallback = true` on `WM_LBUTTONDOWN`: require the click to be
-        // strictly inside the horizontal track strip (`[track_left + 2, track_right - 2]`, `dy <= 11`)
-        // so dragging starts immediately on mouse-down while `-` / `+` / Undo / swatch buttons are
-        // NEVER hijacked.
+        // GPUI does not expose `ElementId` (`pv_*_track`) through AccessKit's
+        // `author_id`/`name`, so `WM_LBUTTONDOWN` must allow the strict label+value
+        // bounds resolver (`allow_label_fallback = true`) in order for live dragging
+        // to engage immediately on mouse-down instead of only jumping on release.
+        // The fallback strictly requires `found_val`, `in_viewport`, and tight `y`/`x`
+        // matching to the track strip so buttons and blank areas are never hijacked.
         if let Some((kind, idx, x0, x1)) = hit_test_slider_track_mode(x, y, true) {
             let nodes = crate::embedded::ui_accesskit::cached_nodes();
             let scale = accesskit_to_client_scale(hwnd as usize, &nodes);
@@ -1659,10 +1881,16 @@ fn end_high_res_timer() {
 }
 
 pub(super) fn post_ui_redraw_from_worker() {
+    post_ui_redraw_from_worker_inner(false);
+}
+
+fn post_ui_redraw_from_worker_inner(bypass_done_gap: bool) {
+    if IN_WINDOW_SIZE_MOVE.load(Ordering::Acquire) {
+        return;
+    }
     let now = now_ms();
     let prev_ms = UI_REDRAW_POSTED_MS.load(Ordering::Acquire);
     let last_done_ms = LAST_DRAW_DONE_MS.load(Ordering::Acquire);
-    let last_dur_ms = LAST_FORCE_RENDER_DURATION_MS.load(Ordering::Acquire);
     let last_input_ms = LAST_USER_INPUT_MS.load(Ordering::Acquire);
     // Give active user input (clicks, popout opens, wheel scrolling, typing) a clean
     // 180ms UI-thread window so `0x82B7` force-renders never interrupt GPUI hitboxes
@@ -1670,13 +1898,7 @@ pub(super) fn post_ui_redraw_from_worker() {
     if now.saturating_sub(last_input_ms) < 180 {
         return;
     }
-    // Adaptive UI budget: pace `0x82B7` redraws (~30 Hz max, or slower if a
-    // full GPUI frame + Present takes >16ms) AND guarantee at least 16ms of UI
-    // thread breathing room after the last frame completes.
-    let min_interval_ms = 33u64.max(last_dur_ms.saturating_mul(2)).min(250);
-    if now.saturating_sub(prev_ms) < min_interval_ms || now.saturating_sub(last_done_ms) < 16 {
-        return;
-    }
+    let _ = (bypass_done_gap, last_done_ms);
     if UI_REDRAW_POSTED
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
@@ -1693,7 +1915,12 @@ pub(super) fn post_ui_redraw_from_worker() {
     let target = if hwnd != 0 {
         hwnd
     } else {
-        crate::embedded::ui_accesskit::last_hwnd()
+        let ak = crate::embedded::ui_accesskit::last_hwnd();
+        if ak != 0 {
+            ak
+        } else {
+            crate::d3d11_video::find_self_main_hwnd()
+        }
     };
     if target == 0 {
         UI_REDRAW_POSTED.store(false, Ordering::Release);
@@ -1760,6 +1987,10 @@ pub(crate) fn has_search_wndproc_installed() -> bool {
     SEARCH_SUBCLASS_HWND.load(Ordering::Acquire) != 0
 }
 
+pub(crate) fn current_hwnd() -> isize {
+    SEARCH_SUBCLASS_HWND.load(Ordering::Acquire) as isize
+}
+
 pub(crate) fn ensure_search_wndproc_installed() -> usize {
     unsafe {
         let mut hwnd = GetActiveWindow();
@@ -1767,6 +1998,15 @@ pub(crate) fn ensure_search_wndproc_installed() -> usize {
             let last = crate::embedded::ui_accesskit::last_hwnd();
             if last != 0 {
                 hwnd = last as *mut std::ffi::c_void;
+            }
+        }
+        if hwnd.is_null() {
+            // Isolated test clients run with `PV_NO_ACTIVATE=1` and never become
+            // the active window, so `GetActiveWindow()` can stay NULL. Fall back
+            // to enumerating our own visible top-level window.
+            let own = crate::d3d11_video::find_self_main_hwnd();
+            if own != 0 {
+                hwnd = own as *mut std::ffi::c_void;
             }
         }
         if hwnd.is_null() {

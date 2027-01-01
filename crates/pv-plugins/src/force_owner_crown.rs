@@ -57,72 +57,122 @@ impl Plugin for ForceOwnerCrown {
                     | "GUILD_MEMBER_UPDATE"
                     | "GUILD_MEMBER_LIST_UPDATE"
             }
+        ) || matches!(
+            kind,
+            EventKind::RestResponse {
+                method: pv_core::HttpMethod::Get,
+                route,
+                ..
+            } if pv_core::route_matches("/guilds/*/members/*", route)
         )
     }
 
     fn on_event(&self, host: &mut dyn Host, event: Event<'_>) -> Verdict {
-        let Event::GatewayDispatch { event_name, d } = event else {
-            return Verdict::Pass;
-        };
-        match event_name {
-            "READY" => {
-                if let Some(guilds) = d.get("guilds").and_then(Value::as_array) {
-                    for guild in guilds {
-                        record_guild_owner(host, guild);
-                    }
+        match event {
+            Event::RestResponse {
+                method: pv_core::HttpMethod::Get,
+                route,
+                status: 200..=299,
+                body: Some(body),
+                ..
+            } => {
+                let parts: Vec<&str> = route.split('/').filter(|s| !s.is_empty()).collect();
+                // /guilds/{guild_id}/members/{user_id}
+                if parts.len() == 4 && parts[0] == "guilds" && parts[2] == "members" {
+                    let guild_id = parts[1];
+                    offline_owner::set_fetched_owner_member(guild_id, body.clone());
+                    host.log(
+                        "info",
+                        &format!("[foc-offline] successfully fetched owner member guild={guild_id}"),
+                    );
                 }
             }
-            "GUILD_CREATE" | "GUILD_UPDATE" => {
-                record_guild_owner(host, d);
-            }
-            "GUILD_MEMBERS_CHUNK" => {
-                offline_owner::record_members_chunk(d);
-            }
-            "GUILD_MEMBER_ADD" | "GUILD_MEMBER_UPDATE" => {
-                offline_owner::record_member_event(d);
-            }
-            "GUILD_MEMBER_LIST_UPDATE" => {
-                if host.get_bool("showOfflineOwner", true) {
-                    match offline_owner::inject_offline_owner_in_list_update(d) {
-                        offline_owner::InjectResult::Injected {
-                            guild_id,
-                            owner_id,
-                            group_id,
-                            created_group,
-                        } => {
-                            host.log(
-                                "info",
-                                &format!(
-                                    "[foc-offline] injected owner={owner_id} guild={guild_id} group={group_id} created_group={created_group}"
-                                ),
-                            );
-                            return Verdict::Changed;
-                        }
-                        offline_owner::InjectResult::Shifted { .. } => {
-                            return Verdict::Changed;
-                        }
-                        offline_owner::InjectResult::AlreadyPresent => {
-                            let gid = d.get("guild_id").and_then(Value::as_str).unwrap_or("?");
-                            host.log(
-                                "info",
-                                &format!("[foc-offline] already present guild={gid}"),
-                            );
-                        }
-                        offline_owner::InjectResult::MissingOwnerMember {
-                            guild_id,
-                            owner_id,
-                        } => {
-                            host.log(
-                                "info",
-                                &format!(
-                                    "[foc-offline] missing owner member guild={guild_id} owner={owner_id}"
-                                ),
-                            );
-                        }
-                        offline_owner::InjectResult::NoChange => {}
-                    }
+            Event::RestResponse {
+                method: pv_core::HttpMethod::Get,
+                route,
+                status,
+                ..
+            } if status >= 400 => {
+                let parts: Vec<&str> = route.split('/').filter(|s| !s.is_empty()).collect();
+                if parts.len() == 4 && parts[0] == "guilds" && parts[2] == "members" {
+                    let guild_id = parts[1];
+                    offline_owner::release_owner_fetch(guild_id);
                 }
             }
+            Event::GatewayDispatch { event_name, d } => match event_name {
+                "READY" => {
+                    if let Some(guilds) = d.get("guilds").and_then(Value::as_array) {
+                        for guild in guilds {
+                            record_guild_owner(host, guild);
+                        }
+                    }
+                }
+                "GUILD_CREATE" | "GUILD_UPDATE" => {
+                    record_guild_owner(host, d);
+                }
+                "GUILD_MEMBERS_CHUNK" => {
+                    offline_owner::record_members_chunk(d);
+                }
+                "GUILD_MEMBER_ADD" | "GUILD_MEMBER_UPDATE" => {
+                    offline_owner::record_member_event(d);
+                }
+                "GUILD_MEMBER_LIST_UPDATE" => {
+                    if host.get_bool("showOfflineOwner", true) {
+                        match offline_owner::inject_offline_owner_in_list_update(d) {
+                            offline_owner::InjectResult::Injected {
+                                guild_id,
+                                owner_id,
+                                group_id,
+                                created_group,
+                            } => {
+                                host.log(
+                                    "info",
+                                    &format!(
+                                        "[foc-offline] injected owner={owner_id} guild={guild_id} group={group_id} created_group={created_group}"
+                                    ),
+                                );
+                                return Verdict::Changed;
+                            }
+                            offline_owner::InjectResult::Shifted { .. } => {
+                                return Verdict::Changed;
+                            }
+                            offline_owner::InjectResult::AlreadyPresent => {
+                                let gid = d.get("guild_id").and_then(Value::as_str).unwrap_or("?");
+                                host.log(
+                                    "info",
+                                    &format!("[foc-offline] already present guild={gid}"),
+                                );
+                            }
+                            offline_owner::InjectResult::MissingOwnerMember {
+                                guild_id,
+                                owner_id,
+                            } => {
+                                host.log(
+                                    "info",
+                                    &format!(
+                                        "[foc-offline] missing owner member guild={guild_id} owner={owner_id}"
+                                    ),
+                                );
+                                if let Some(target_owner) = offline_owner::claim_owner_fetch(&guild_id) {
+                                    host.queue_rest(
+                                        pv_core::HttpMethod::Get,
+                                        &format!("/guilds/{guild_id}/members/{target_owner}"),
+                                        None,
+                                    );
+                                    host.log(
+                                        "info",
+                                        &format!(
+                                            "[foc-offline] queued REST member fetch guild={guild_id} owner={target_owner}"
+                                        ),
+                                    );
+                                }
+                            }
+                            offline_owner::InjectResult::NoChange => {}
+                        }
+                    }
+                }
+                _ => {}
+            },
             _ => {}
         }
         Verdict::Pass

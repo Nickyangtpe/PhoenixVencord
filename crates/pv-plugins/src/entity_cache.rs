@@ -218,6 +218,28 @@ pub fn ingest_dispatch(event_name: &str, d: &Value) {
         "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "THREAD_CREATE" | "THREAD_UPDATE" => {
             record_channel(&mut c, d, None);
         }
+        "GUILD_MEMBERS_CHUNK" => {
+            if let Some(gid) = id_str(d, "guild_id") {
+                if let Some(members) = d.get("members").and_then(Value::as_array) {
+                    for m in members {
+                        if let Some(u) = m.get("user") {
+                            record_user(&mut c, u);
+                            if let (Some(uid), Some(av)) = (
+                                id_str(u, "id"),
+                                m.get("avatar").and_then(Value::as_str),
+                            ) {
+                                if !av.is_empty() {
+                                    c.member_avatars.insert(
+                                        format!("{gid}:{uid}"),
+                                        Value::String(av.to_string()),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         "MESSAGE_CREATE" => record_message(&mut c, d, false),
         "MESSAGE_UPDATE" => record_message(&mut c, d, true),
         "GUILD_MEMBER_ADD" | "GUILD_MEMBER_UPDATE" => {

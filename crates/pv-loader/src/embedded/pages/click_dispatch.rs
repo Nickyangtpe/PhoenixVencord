@@ -576,13 +576,11 @@ pub(super) fn handle_click(key: u64) {
             }
             notify_redraw();
         }
-        k if (KEY_THEME_STUDIO_DEC_BASE..KEY_THEME_STUDIO_DEC_BASE + STUDIO_PARAM_COUNT as u64)
-            .contains(&k) =>
-        {
+        k if studio_dec_idx(k, STUDIO_PARAM_COUNT).is_some() => {
             if !require_studio_project() {
                 return;
             }
-            let idx = (k - KEY_THEME_STUDIO_DEC_BASE) as usize;
+            let idx = studio_dec_idx(k, STUDIO_PARAM_COUNT).unwrap_or(0);
             if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
                 let step = StudioDraft::step_for(idx);
                 let min = StudioDraft::min_for(idx);
@@ -594,13 +592,11 @@ pub(super) fn handle_click(key: u64) {
             schedule_studio_live_apply();
             notify_redraw();
         }
-        k if (KEY_THEME_STUDIO_INC_BASE..KEY_THEME_STUDIO_INC_BASE + STUDIO_PARAM_COUNT as u64)
-            .contains(&k) =>
-        {
+        k if studio_inc_idx(k, STUDIO_PARAM_COUNT).is_some() => {
             if !require_studio_project() {
                 return;
             }
-            let idx = (k - KEY_THEME_STUDIO_INC_BASE) as usize;
+            let idx = studio_inc_idx(k, STUDIO_PARAM_COUNT).unwrap_or(0);
             if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
                 let step = StudioDraft::step_for(idx);
                 let max = StudioDraft::max_for(idx);
@@ -1377,16 +1373,52 @@ pub(super) fn handle_click(key: u64) {
             notify_redraw();
         }
         KEY_MEDIA_LIB_IMPORT_NEW => {
+            if crate::embedded::modal::is_media_lib_busy() {
+                return;
+            }
             std::thread::Builder::new()
                 .name("pv-import-media-lib".to_string())
                 .spawn(|| {
                     let Some(src) = (unsafe { crate::ui::pick_media_file_dialog() }) else {
                         return;
                     };
-                    match pv_core::media_library::import_media_to_library(
+                    let disp = src
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("media")
+                        .to_string();
+                    crate::embedded::modal::set_media_lib_busy(Some((
+                        crate::embedded::i18n::tr_media_lib_importing(&disp, 0),
+                        0,
+                    )));
+                    crate::embedded::gpui::request_redraw_from_worker();
+                    let mut last_pct: u8 = 0;
+                    let mut last_tick = std::time::Instant::now();
+                    let res = pv_core::media_library::import_media_to_library_with_progress(
                         &crate::media_library_dir(),
                         &src,
-                    ) {
+                        &mut |copied, total| {
+                            let pct = if total > 0 {
+                                ((copied.saturating_mul(100)) / total).min(100) as u8
+                            } else {
+                                0
+                            };
+                            if pct >= last_pct.saturating_add(2)
+                                || pct == 100
+                                || last_tick.elapsed() >= std::time::Duration::from_millis(120)
+                            {
+                                last_pct = pct;
+                                last_tick = std::time::Instant::now();
+                                crate::embedded::modal::set_media_lib_busy(Some((
+                                    crate::embedded::i18n::tr_media_lib_importing(&disp, pct),
+                                    pct,
+                                )));
+                                crate::embedded::gpui::request_redraw_from_worker();
+                            }
+                        },
+                    );
+                    crate::embedded::modal::set_media_lib_busy(None);
+                    match res {
                         Ok(item) => {
                             crate::embedded::modal::refresh_media_library_items();
                             set_status(crate::embedded::i18n::tr_studio_media_uploaded(
@@ -1395,15 +1427,17 @@ pub(super) fn handle_click(key: u64) {
                         }
                         Err(e) => set_status(format!("Media import error: {e}")),
                     }
-                    notify_redraw();
+                    crate::embedded::gpui::request_redraw_from_worker();
                 })
                 .ok();
         }
         k if (KEY_MEDIA_LIB_ITEM_BASE..KEY_MEDIA_LIB_ITEM_BASE + 100).contains(&k) => {
+            if crate::embedded::modal::is_media_lib_busy() {
+                return;
+            }
             let idx = (k - KEY_MEDIA_LIB_ITEM_BASE) as usize;
             if let Some(item) = crate::embedded::modal::get_media_library_item(idx) {
-                install_media_item_to_workspace(&item);
-                crate::embedded::modal::close_media_library_modal();
+                start_async_media_item_install(item);
             }
         }
         k if (KEY_MEDIA_LIB_DELETE_BASE..KEY_MEDIA_LIB_DELETE_BASE + 100).contains(&k) => {
@@ -1503,6 +1537,14 @@ pub(super) fn handle_click(key: u64) {
         KEY_VIDEO_UNFOCUSED_LOW_FPS => {
             if let Ok(mut host) = host_state().lock() {
                 host.config.video.unfocused_low_fps = !host.config.video.unfocused_low_fps;
+                crate::video_audio::sync_from_config(&host.config.video);
+            }
+            save_config_to_env();
+            notify_redraw();
+        }
+        KEY_VIDEO_VC_STREAM_PAUSE => {
+            if let Ok(mut host) = host_state().lock() {
+                host.config.video.pause_on_vc_stream = !host.config.video.pause_on_vc_stream;
                 crate::video_audio::sync_from_config(&host.config.video);
             }
             save_config_to_env();
@@ -1782,7 +1824,11 @@ pub(super) fn handle_click(key: u64) {
             notify_redraw();
         }
         KEY_RELOAD_THEMES => {
-            let css_len = reload_quickcss();
+            let css_len = host_state()
+                .lock()
+                .ok()
+                .and_then(|h| h.config.theme.css.as_ref().map(|s| s.len()))
+                .unwrap_or(0);
             let count = list_local_themes().len();
             set_status(crate::embedded::i18n::tr_reloaded_themes(count, css_len));
             notify_redraw();
@@ -2103,7 +2149,7 @@ pub(super) fn handle_click(key: u64) {
                 .lock()
                 .map(|h| {
                     (
-                        crate::quickcss_css_text(&h.config.theme.css).unwrap_or_default(),
+                        h.config.theme.css.clone().unwrap_or_default(),
                         h.config.theme.base_theme.clone(),
                         h.config.theme.accent_hex.clone(),
                         h.config.theme.colors.clone(),
@@ -2699,7 +2745,11 @@ fn create_studio_project(source: StudioProjectSource, installed_idx: Option<usiz
     set_status(crate::embedded::i18n::tr_studio_project_created(source.label()));
 }
 
-fn install_media_item_to_workspace(item: &pv_core::media_library::MediaItem) {
+static PENDING_MEDIA_INSTALL:
+    std::sync::Mutex<Option<Result<(std::path::PathBuf, String, String), String>>> =
+        std::sync::Mutex::new(None);
+
+fn start_async_media_item_install(item: pv_core::media_library::MediaItem) {
     if !require_studio_project() {
         return;
     }
@@ -2714,62 +2764,121 @@ fn install_media_item_to_workspace(item: &pv_core::media_library::MediaItem) {
             let _ = std::fs::remove_file(ent.path());
         }
     }
-    match pv_core::media_library::install_media_to_workspace(
-        &crate::media_library_dir(),
-        item,
-        &ws,
-    ) {
-        Ok((dest_name, display_name)) => {
-            let dest = ws.join("assets").join(&dest_name);
-            if let Ok(mut m) = THEME_STUDIO_MEDIA.lock() {
-                *m = Some(dest.to_string_lossy().to_string());
-            }
-            if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
-                d.edited_mask &= !STUDIO_BIT_BG_CLEAR;
-                // When applying a video/image onto the official Discord theme, automatically
-                // switch unedited surface opacities to translucent glass so the media shows through.
-                if studio_project_source() == Some(StudioProjectSource::Original) {
-                    let defaults: &[(usize, u8)] = &[
-                        (3, 20),  // serverlist
-                        (4, 25),  // left sidebar
-                        (5, 15),  // middle workspace
-                        (6, 0),   // right pane
-                        (7, 75),  // modals/popouts
-                        (10, 0),  // messages
-                        (11, 35), // composer
-                        (12, 25), // user panel
-                        (13, 18), // borders
-                        (16, 25), // cards
-                        (17, 0),  // header
-                        (18, 10), // hover
-                    ];
-                    for &(idx, val) in defaults {
-                        if d.edited_mask & (1u32 << idx) == 0 {
-                            if let Some(slot) = d.field_mut(idx) {
-                                *slot = val;
-                            }
-                            d.mark_edited(idx);
-                        }
+    let lib_dir = crate::media_library_dir();
+    let disp = item.display_name.clone();
+    crate::embedded::modal::set_media_lib_busy(Some((
+        crate::embedded::i18n::tr_media_lib_applying(&disp, 0),
+        0,
+    )));
+    notify_redraw();
+
+    std::thread::Builder::new()
+        .name("pv-install-media-lib".to_string())
+        .spawn(move || {
+            let mut last_pct: u8 = 0;
+            let mut last_tick = std::time::Instant::now();
+            let res = pv_core::media_library::install_media_to_workspace_with_progress(
+                &lib_dir,
+                &item,
+                &ws,
+                &mut |copied, total| {
+                    let pct = if total > 0 {
+                        ((copied.saturating_mul(100)) / total).min(100) as u8
+                    } else {
+                        0
+                    };
+                    if pct >= last_pct.saturating_add(2)
+                        || pct == 100
+                        || last_tick.elapsed() >= std::time::Duration::from_millis(120)
+                    {
+                        last_pct = pct;
+                        last_tick = std::time::Instant::now();
+                        crate::embedded::modal::set_media_lib_busy(Some((
+                            crate::embedded::i18n::tr_media_lib_applying(&disp, pct),
+                            pct,
+                        )));
+                        crate::embedded::gpui::request_redraw_from_worker();
                     }
-                }
+                },
+            )
+            .map(|(dest_name, display_name)| (ws, dest_name, display_name));
+            crate::embedded::modal::set_media_lib_busy(None);
+            if let Ok(mut slot) = PENDING_MEDIA_INSTALL.lock() {
+                *slot = Some(res);
             }
-            // Persist original display_name in workspace manifest.json
-            let manifest_path = ws.join("manifest.json");
-            if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
-                if let Ok(mut mf) = serde_json::from_str::<pv_core::ThemePackManifest>(&raw) {
-                    mf.background = Some(format!("assets/{dest_name}"));
-                    mf.background_display_name = Some(display_name.clone());
-                    if let Ok(updated) = serde_json::to_string_pretty(&mf) {
-                        let _ = std::fs::write(&manifest_path, updated);
-                    }
-                }
-            }
-            studio_project_save_draft();
-            apply_studio_draft_live();
-            set_status(crate::embedded::i18n::tr_studio_media_uploaded(&display_name));
+            crate::embedded::gpui::request_redraw_from_worker();
+        })
+        .ok();
+}
+
+pub(crate) fn flush_pending_media_install() {
+    let res = PENDING_MEDIA_INSTALL
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take());
+    let Some(res) = res else {
+        return;
+    };
+    match res {
+        Ok((ws, dest_name, display_name)) => {
+            finish_media_item_install(&ws, &dest_name, &display_name);
+            crate::embedded::modal::close_media_library_modal();
         }
-        Err(e) => set_status(format!("Media install error: {e}")),
+        Err(e) => {
+            set_status(format!("Media install error: {e}"));
+            notify_redraw();
+        }
     }
+}
+
+fn finish_media_item_install(ws: &std::path::Path, dest_name: &str, display_name: &str) {
+    let dest = ws.join("assets").join(dest_name);
+    if let Ok(mut m) = THEME_STUDIO_MEDIA.lock() {
+        *m = Some(dest.to_string_lossy().to_string());
+    }
+    if let Ok(mut d) = THEME_STUDIO_DRAFT.lock() {
+        d.edited_mask &= !STUDIO_BIT_BG_CLEAR;
+        // When applying a video/image onto the official Discord theme, automatically
+        // switch unedited surface opacities to translucent glass so the media shows through.
+        if studio_project_source() == Some(StudioProjectSource::Original) {
+            let defaults: &[(usize, u8)] = &[
+                (3, 20),  // serverlist
+                (4, 25),  // left sidebar
+                (5, 15),  // middle workspace
+                (6, 0),   // right pane
+                (7, 75),  // modals/popouts
+                (10, 0),  // messages
+                (11, 35), // composer
+                (12, 25), // user panel
+                (13, 18), // borders
+                (16, 25), // cards
+                (17, 0),  // header
+                (18, 10), // hover
+            ];
+            for &(idx, val) in defaults {
+                if d.edited_mask & (1u32 << idx) == 0 {
+                    if let Some(slot) = d.field_mut(idx) {
+                        *slot = val;
+                    }
+                    d.mark_edited(idx);
+                }
+            }
+        }
+    }
+    // Persist original display_name in workspace manifest.json
+    let manifest_path = ws.join("manifest.json");
+    if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
+        if let Ok(mut mf) = serde_json::from_str::<pv_core::ThemePackManifest>(&raw) {
+            mf.background = Some(format!("assets/{dest_name}"));
+            mf.background_display_name = Some(display_name.to_string());
+            if let Ok(updated) = serde_json::to_string_pretty(&mf) {
+                let _ = std::fs::write(&manifest_path, updated);
+            }
+        }
+    }
+    studio_project_save_draft();
+    apply_studio_draft_live();
+    set_status(crate::embedded::i18n::tr_studio_media_uploaded(display_name));
     notify_redraw();
 }
 

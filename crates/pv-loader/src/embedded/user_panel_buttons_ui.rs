@@ -150,7 +150,7 @@ unsafe extern "C" fn user_panel_cog_detour(
     // its first dword as the enum discriminant and crashes `sub_14AC9CCF0` (jump table
     // `Discord.exe+0xac9d104`, `0xc0000005`). Keep `orig_cog_div` untouched until we
     // wire a verified `ArcDivChild` builder for interactive buttons.
-    let _ = (hide_activity, build_game_activity_button as usize);
+    let _ = (hide_activity, build_game_activity_button as *const () as usize);
     let n = HITS.fetch_add(1, Ordering::Relaxed) + 1;
     if n == 1 {
         pv_log!(
