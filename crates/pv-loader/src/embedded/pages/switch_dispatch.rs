@@ -316,6 +316,7 @@ pub(super) fn handle_switch(key: u64, on: bool) {
                 host.config.set_enabled(&id, on);
                 if id == "messageLogger" {
                     crate::embedded::message_logger_ui::sync_config_from_host(&host.config);
+                    crate::embedded::show_hidden_channels_ui::sync_config_from_host(&host.config);
                 }
             }
             save_config_to_env();
@@ -347,6 +348,7 @@ pub(super) fn handle_switch(key: u64, on: bool) {
                             .set_setting(meta.id, def.key, SettingValue::Bool(on));
                         if meta.id == "messageLogger" {
                             crate::embedded::message_logger_ui::sync_config_from_host(&host.config);
+                    crate::embedded::show_hidden_channels_ui::sync_config_from_host(&host.config);
                         }
                     }
                     if plugin.setting_restart_needed(def.key) {

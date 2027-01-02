@@ -1489,6 +1489,7 @@ fn mutate_focused_plugin_string(f: impl FnOnce(&mut String)) {
             .set_setting(meta.id, def.key, SettingValue::String(cur));
         if meta.id == "messageLogger" {
             crate::embedded::message_logger_ui::sync_config_from_host(&host.config);
+            crate::embedded::show_hidden_channels_ui::sync_config_from_host(&host.config);
         }
     }
     if plugin.setting_restart_needed(def.key) {

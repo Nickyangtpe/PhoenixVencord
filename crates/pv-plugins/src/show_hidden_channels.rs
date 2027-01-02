@@ -130,6 +130,16 @@ impl Plugin for ShowHiddenChannels {
         if !host.get_bool("showInReady", true) {
             return Verdict::Pass;
         }
+        // When the native `sub_14BE9F2F0` permission hook is active, leave raw
+        // `permission_overwrites` untouched so `libdiscord` computes the exact
+        // `list_id` matching server `GUILD_MEMBER_LIST_UPDATE` frames.
+        if host
+            .kv_get("_pv_native_ui")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            return Verdict::Pass;
+        }
 
         let changed = match event {
             Event::RestResponse {
@@ -204,5 +214,34 @@ mod tests {
         assert_eq!(out, ChainOutcome::Changed);
         assert_eq!(d["roles"][0]["permissions"], "1024");
         assert_eq!(d["channels"][0]["permission_overwrites"][0]["deny"], "0");
+    }
+
+    #[test]
+    fn passes_through_when_native_hook_is_installed() {
+        let mut cfg = Config::default();
+        cfg.set_enabled("showHiddenChannels", true);
+        let mut host = HostState::new(cfg);
+        host.kv
+            .entry("showHiddenChannels".to_string())
+            .or_default()
+            .insert("_pv_native_ui".to_string(), Value::Bool(true));
+        let chain = Chain::new(vec![Box::new(ShowHiddenChannels)]);
+
+        let mut d = json!({
+            "id": "999",
+            "roles": [
+                { "id": "999", "permissions": "0" }
+            ],
+            "channels": [{
+                "id": "10",
+                "permission_overwrites": [
+                    { "id": "1", "type": 0, "allow": "0", "deny": "1024" }
+                ]
+            }]
+        });
+        let out = chain.run_dispatch(&mut host, "GUILD_CREATE", &mut d);
+        assert_eq!(out, ChainOutcome::Pass);
+        assert_eq!(d["roles"][0]["permissions"], "0");
+        assert_eq!(d["channels"][0]["permission_overwrites"][0]["deny"], "1024");
     }
 }

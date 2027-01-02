@@ -1573,6 +1573,7 @@ fn early_install(mode: &str) -> Result<(), String> {
             embedded::pages::ensure_handlers_registered();
             if let Ok(hs) = host_state().lock() {
                 embedded::message_logger_ui::sync_config_from_host(&hs.config);
+                embedded::show_hidden_channels_ui::sync_config_from_host(&hs.config);
                 pvlog::apply_config(&hs.config.logging);
                 let ml_enabled = hs
                     .config

@@ -430,6 +430,7 @@ pub(super) fn handle_click(key: u64) {
                             host.config.set_enabled(meta.id, !cur);
                             if meta.id == "messageLogger" {
                                 crate::embedded::message_logger_ui::sync_config_from_host(&host.config);
+                                crate::embedded::show_hidden_channels_ui::sync_config_from_host(&host.config);
                             }
                         }
                         save_config_to_env();
@@ -460,6 +461,7 @@ pub(super) fn handle_click(key: u64) {
                         }
                         if meta.id == "messageLogger" {
                             crate::embedded::message_logger_ui::sync_config_from_host(&host.config);
+                                crate::embedded::show_hidden_channels_ui::sync_config_from_host(&host.config);
                         }
                     }
                     if let Ok(mut f) = FOCUSED_PLUGIN_STR_IDX.lock() {
@@ -2325,6 +2327,7 @@ pub(super) fn handle_click(key: u64) {
                             );
                             if meta.id == "messageLogger" {
                                 crate::embedded::message_logger_ui::sync_config_from_host(&host.config);
+                                crate::embedded::show_hidden_channels_ui::sync_config_from_host(&host.config);
                             }
                         }
                         if plugin.setting_restart_needed(def.key) {
@@ -2400,6 +2403,7 @@ pub(super) fn handle_click(key: u64) {
                                 );
                                 if meta.id == "messageLogger" {
                                     crate::embedded::message_logger_ui::sync_config_from_host(&host.config);
+                                crate::embedded::show_hidden_channels_ui::sync_config_from_host(&host.config);
                                 }
                             }
                             if plugin.setting_restart_needed(def.key) {

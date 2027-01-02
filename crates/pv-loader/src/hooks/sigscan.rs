@@ -324,6 +324,9 @@ pub mod sigs {
         "55 41 57 41 56 41 55 41 54 56 57 53 48 81 ec 58 0c 00 00 48 8d ac 24 80 00 00 00 48 c7 85 d0 0b 00 00 fe ff ff ff 48 89 ce 45 8a 60 30 45 8b 68";
     pub const USER_PANEL_COG: &str =
         "55 41 57 41 56 56 57 53 48 81 ec e8 02 00 00 48 8d ac 24 80 00 00 00 0f 29 b5 50 02 00 00 48 c7 85 48 02 00 00 fe ff ff ff 45 89 ce 4c 89 c3";
+    // Verified unique in 2.0.102170 `.text` at RVA 0x0be9_f2f0 (`sub_14BE9F2F0`).
+    pub const CHANNEL_PERMS_OVERWRITES: &str =
+        "41 57 41 56 41 55 41 54 56 57 55 53 48 83 ec 48 66 0f 7f 74 24 30 48 b8 ff ff ff ff ff 7f 3f 00";
 }
 
 #[cfg(test)]

@@ -440,14 +440,23 @@ fn observe_gateway_frame_inner(
                 .unwrap_or("")
                 .to_string();
 
+            let shc_native_ui = embedded::show_hidden_channels_ui::is_native_ui_installed();
             if let Ok(mut hs) = host_state().lock() {
                 embedded::message_logger_ui::sync_config_from_host(&hs.config);
+                embedded::show_hidden_channels_ui::sync_config_from_host(&hs.config);
                 hs.kv
                     .entry("messageLogger".to_string())
                     .or_default()
                     .insert(
                         "_pv_native_ui".to_string(),
                         serde_json::Value::Bool(native_ui),
+                    );
+                hs.kv
+                    .entry("showHiddenChannels".to_string())
+                    .or_default()
+                    .insert(
+                        "_pv_native_ui".to_string(),
+                        serde_json::Value::Bool(shc_native_ui),
                     );
                 outcome = plugin_chain().run_dispatch(&mut hs, ev_name, d_val);
                 if *ev_name == "READY" {

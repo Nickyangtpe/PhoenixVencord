@@ -53,6 +53,8 @@ pub mod hide_attachments_ui;
 pub mod message_logger_ui;
 #[path = "embedded/plugin_ui/no_server_emojis_ui.rs"]
 pub mod no_server_emojis_ui;
+#[path = "embedded/plugin_ui/show_hidden_channels_ui.rs"]
+pub mod show_hidden_channels_ui;
 #[path = "embedded/plugin_ui/user_panel_buttons_ui.rs"]
 pub mod user_panel_buttons_ui;
 #[path = "embedded/plugin_ui/view_raw_ui.rs"]
@@ -261,6 +263,22 @@ pub fn install(base: usize) -> Result<(), String> {
             LogLevel::Info,
             "pv-loader/embedded",
             "user_panel_buttons_ui hook installed"
+        );
+    }
+    if let Err(e) = show_hidden_channels_ui::install(base) {
+        crate::early_log(format!("show_hidden_channels_ui hook install note: {e}"));
+        pv_log!(
+            LogCategory::Hook,
+            LogLevel::Warn,
+            "pv-loader/embedded",
+            "show_hidden_channels_ui hook install note: {e}"
+        );
+    } else {
+        pv_log!(
+            LogCategory::Hook,
+            LogLevel::Info,
+            "pv-loader/embedded",
+            "show_hidden_channels_ui hook installed"
         );
     }
     pv_log!(

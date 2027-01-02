@@ -366,6 +366,7 @@ pub(super) fn is_verified_plugin(id: &str) -> bool {
             | "replaceGoogleSearch"
             | "alwaysAnimate"
             | "disableCallIdle"
+            | "showHiddenChannels"
     )
 }
 

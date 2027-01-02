@@ -247,6 +247,9 @@ pub struct BuildProfile {
     // Bottom-left user panel Settings Cog builder (`USER_SETTINGSsettings-cog`, `embedded/user_panel_buttons_ui.rs`)
     pub user_panel_cog: HookSpec,
 
+    // Channel permission overwrite evaluator (`sub_14BE9F2F0`, `embedded/show_hidden_channels_ui.rs`)
+    pub channel_perms_overwrites: HookSpec,
+
     // Auto-relocation signatures for context menu & settings hooks
     pub open_context_menu_sig: Option<&'static str>,
     pub settings_section_sig: Option<&'static str>,
@@ -526,6 +529,12 @@ pub static PROFILE_101652: BuildProfile = BuildProfile {
         expected_prologue: &[],
         fallback_sig: None,
     },
+    channel_perms_overwrites: HookSpec {
+        name: "channel_perms_overwrites",
+        rva: 0,
+        expected_prologue: &[],
+        fallback_sig: None,
+    },
 
     open_context_menu_sig: None,
     settings_section_sig: None,
@@ -801,6 +810,12 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
         expected_prologue: &[],
         fallback_sig: None,
     },
+    channel_perms_overwrites: HookSpec {
+        name: "channel_perms_overwrites",
+        rva: 0,
+        expected_prologue: &[],
+        fallback_sig: None,
+    },
 
     open_context_menu_sig: Some(sigs::OPEN_CONTEXT_MENU),
     settings_section_sig: Some(sigs::SETTINGS_SECTION),
@@ -1012,6 +1027,17 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
             0x00,
         ],
         fallback_sig: Some(sigs::USER_PANEL_COG),
+    },
+    // Verified 16-byte instruction-aligned prologue for `sub_14BE9F2F0` (channel permission overwrites).
+    // `push r15..rbx` (12B) + `sub rsp, 0x48` (4B).
+    channel_perms_overwrites: HookSpec {
+        name: "channel_perms_overwrites",
+        rva: 0x0be9_f2f0,
+        expected_prologue: &[
+            0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83,
+            0xec, 0x48,
+        ],
+        fallback_sig: Some(sigs::CHANNEL_PERMS_OVERWRITES),
     },
 
     ..PROFILE_101989
