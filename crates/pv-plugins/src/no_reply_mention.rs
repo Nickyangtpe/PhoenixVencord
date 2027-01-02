@@ -15,13 +15,13 @@ use std::sync::{Mutex, OnceLock};
 const MAX_CACHE_ENTRIES: usize = 512;
 
 #[derive(Default)]
-struct BoundedStrMap {
-    map: HashMap<String, String>,
+struct BoundedMap<V> {
+    map: HashMap<String, V>,
     order: VecDeque<String>,
 }
 
-impl BoundedStrMap {
-    fn insert(&mut self, key: String, val: String) {
+impl<V: Clone> BoundedMap<V> {
+    fn insert(&mut self, key: String, val: V) {
         if !self.map.contains_key(&key) {
             while self.order.len() >= MAX_CACHE_ENTRIES {
                 if let Some(old) = self.order.pop_front() {
@@ -35,41 +35,15 @@ impl BoundedStrMap {
         self.map.insert(key, val);
     }
 
-    fn get(&self, key: &str) -> Option<String> {
-        self.map.get(key).cloned()
-    }
-}
-
-#[derive(Default)]
-struct BoundedRolesMap {
-    map: HashMap<String, Vec<String>>,
-    order: VecDeque<String>,
-}
-
-impl BoundedRolesMap {
-    fn insert(&mut self, key: String, val: Vec<String>) {
-        if !self.map.contains_key(&key) {
-            while self.order.len() >= MAX_CACHE_ENTRIES {
-                if let Some(old) = self.order.pop_front() {
-                    self.map.remove(&old);
-                } else {
-                    break;
-                }
-            }
-            self.order.push_back(key.clone());
-        }
-        self.map.insert(key, val);
-    }
-
-    fn get(&self, key: &str) -> Option<Vec<String>> {
+    fn get(&self, key: &str) -> Option<V> {
         self.map.get(key).cloned()
     }
 }
 
 #[derive(Default)]
 struct ReplyMentionCache {
-    msg_authors: BoundedStrMap,
-    member_roles: BoundedRolesMap,
+    msg_authors: BoundedMap<String>,
+    member_roles: BoundedMap<Vec<String>>,
 }
 
 static CACHE: OnceLock<Mutex<ReplyMentionCache>> = OnceLock::new();

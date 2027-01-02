@@ -368,6 +368,8 @@ pub(super) fn is_verified_plugin(id: &str) -> bool {
             | "disableCallIdle"
             | "showHiddenChannels"
             | "validUser"
+            | "sendTimestamps"
+            | "clearURLs"
     )
 }
 
