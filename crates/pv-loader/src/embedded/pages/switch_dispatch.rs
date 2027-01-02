@@ -314,10 +314,7 @@ pub(super) fn handle_switch(key: u64, on: bool) {
             let name = plugin.meta().name.to_string();
             if let Ok(mut host) = host_state().lock() {
                 host.config.set_enabled(&id, on);
-                if id == "messageLogger" {
-                    crate::embedded::message_logger_ui::sync_config_from_host(&host.config);
-                    crate::embedded::show_hidden_channels_ui::sync_config_from_host(&host.config);
-                }
+                crate::embedded::sync_plugin_ui_config(&id, &host.config);
             }
             save_config_to_env();
             ensure_plugins_subview_available();
@@ -346,10 +343,7 @@ pub(super) fn handle_switch(key: u64, on: bool) {
                     if let Ok(mut host) = host_state().lock() {
                         host.config
                             .set_setting(meta.id, def.key, SettingValue::Bool(on));
-                        if meta.id == "messageLogger" {
-                            crate::embedded::message_logger_ui::sync_config_from_host(&host.config);
-                    crate::embedded::show_hidden_channels_ui::sync_config_from_host(&host.config);
-                        }
+                        crate::embedded::sync_plugin_ui_config(meta.id, &host.config);
                     }
                     if plugin.setting_restart_needed(def.key) {
                         RESTART_REQUIRED.store(true, Ordering::Release);

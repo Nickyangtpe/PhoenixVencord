@@ -1487,10 +1487,7 @@ fn mutate_focused_plugin_string(f: impl FnOnce(&mut String)) {
         f(&mut cur);
         host.config
             .set_setting(meta.id, def.key, SettingValue::String(cur));
-        if meta.id == "messageLogger" {
-            crate::embedded::message_logger_ui::sync_config_from_host(&host.config);
-            crate::embedded::show_hidden_channels_ui::sync_config_from_host(&host.config);
-        }
+        crate::embedded::sync_plugin_ui_config(meta.id, &host.config);
     }
     if plugin.setting_restart_needed(def.key) {
         RESTART_REQUIRED.store(true, Ordering::Release);
@@ -1901,6 +1898,12 @@ unsafe extern "system" fn search_wnd_proc(
         if msg == WM_LBUTTONUP {
             return 0;
         }
+    }
+
+    if msg == WM_MOUSEMOVE && !is_any_modal_open() {
+        let x = (lparam as u16) as i16 as i32;
+        let y = ((lparam >> 16) as u16) as i16 as i32;
+        crate::embedded::valid_user_ui::on_hover_unknown_mention_at(x, y);
     }
 
     if msg == WM_MOUSEWHEEL

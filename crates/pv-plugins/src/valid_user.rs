@@ -7,7 +7,8 @@
 //! Upstream Vencord reference: `../Vencord/src/plugins/validUser/index.tsx` (GPL-3.0-or-later).
 
 use pv_core::{
-    route_matches, Event, EventKind, Host, HttpMethod, Plugin, PluginMeta, SettingDef, Verdict,
+    route_matches, Event, EventKind, Host, HttpMethod, Plugin, PluginMeta, SettingDef,
+    SettingValue, Verdict,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -16,13 +17,19 @@ use std::sync::{Mutex, OnceLock};
 const MAX_CACHED_USERS: usize = 512;
 const MAX_IN_FLIGHT_IDS: usize = 512;
 
+static SETTINGS: &[SettingDef] = &[SettingDef {
+    key: "autoFix",
+    description: "Automatically fetch unknown mentioned users in messages (default off)",
+    default: SettingValue::Bool(false),
+}];
+
 static META: PluginMeta = PluginMeta {
     id: "validUser",
     name: "ValidUser",
     description: "Fix mentions for unknown users showing up as '@unknown-user'",
     vencord_source: "../Vencord/src/plugins/validUser/index.tsx",
     required: false,
-    settings: &[] as &[SettingDef],
+    settings: SETTINGS,
 };
 
 pub struct ValidUser;
@@ -104,6 +111,17 @@ fn lookup_resolved_user(uid: &str) -> Option<Value> {
         }
     }
     None
+}
+
+/// Returns `true` if `uid` is already cached in `validUser` or `entity_cache`.
+pub fn has_resolved_user(uid: &str) -> bool {
+    lookup_resolved_user(uid).is_some()
+}
+
+/// Marks `uid` as in-flight for a prioritized fetch (e.g. hover), returning
+/// `true` if the caller should issue a REST fetch for it.
+pub fn mark_in_flight_if_needed(uid: &str) -> bool {
+    mark_in_flight(uid)
 }
 
 /// Extracts all Discord user snowflake IDs from `<@id>` and `<@!id>` mention syntax.
@@ -238,6 +256,7 @@ fn inspect_and_patch_message(host: &mut dyn Host, msg: &mut Value) -> bool {
         })
         .unwrap_or_default();
 
+    let auto_fix = host.get_bool("autoFix", false);
     let mut to_inject: Vec<Value> = Vec::new();
     for uid in ids {
         if existing_ids.contains(&uid) {
@@ -246,12 +265,12 @@ fn inspect_and_patch_message(host: &mut dyn Host, msg: &mut Value) -> bool {
         if let Some(user_obj) = lookup_resolved_user(&uid) {
             existing_ids.insert(uid);
             to_inject.push(user_obj);
-        } else if mark_in_flight(&uid) {
-            // Discord returns HTTP 403 (code 40333) for user tokens on GET /users/{id}.
-            // Use the client profile endpoint instead, which returns `{ "user": { ... } }`.
+        } else if auto_fix && mark_in_flight(&uid) {
+            // Match upstream Vencord (`GET /users/{id}`): WinHTTP with HTTP/2 enabled
+            // (`WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL = 133`) passes Discord's edge check.
             host.queue_rest(
                 HttpMethod::Get,
-                &format!("/users/{uid}/profile?with_mutual_guilds=false&with_mutual_friends_count=false"),
+                &format!("/users/{uid}"),
                 None,
             );
         }
@@ -418,6 +437,7 @@ mod tests {
     fn fetches_unknown_user_then_injects_into_mentions() {
         let mut cfg = Config::default();
         cfg.set_enabled("validUser", true);
+        cfg.set_setting("validUser", "autoFix", SettingValue::Bool(true));
         let mut hs = HostState::new(cfg);
         let chain = Chain::new(vec![Box::new(ValidUser)]);
 
@@ -433,7 +453,7 @@ mod tests {
         assert_eq!(rest.len(), 1);
         assert_eq!(
             rest[0].route,
-            format!("/users/{unknown_id}/profile?with_mutual_guilds=false&with_mutual_friends_count=false")
+            format!("/users/{unknown_id}")
         );
 
         // Second dispatch while in-flight should not re-fetch.
@@ -463,6 +483,37 @@ mod tests {
         assert_eq!(mentions.len(), 2);
         assert_eq!(mentions[1]["id"], unknown_id);
         assert_eq!(mentions[1]["username"], "resolved_user");
+    }
+
+    #[test]
+    fn auto_fix_defaults_off_but_still_injects_cached_users() {
+        let mut cfg = Config::default();
+        cfg.set_enabled("validUser", true);
+        let mut hs = HostState::new(cfg);
+        let chain = Chain::new(vec![Box::new(ValidUser)]);
+
+        let uncached_id = "44444444444444444";
+        let mut msg = json!({
+            "content": format!("ping <@{uncached_id}>"),
+            "mentions": []
+        });
+        let out = chain.run_dispatch(&mut hs, "MESSAGE_CREATE", &mut msg);
+        assert_eq!(out, ChainOutcome::Pass);
+        assert!(hs.drain_pending_rest().is_empty());
+
+        let cached_id = "55555555555555555";
+        store_resolved_user(&json!({
+            "id": cached_id,
+            "username": "cached_user",
+            "discriminator": "0"
+        }));
+        let mut msg2 = json!({
+            "content": format!("ping <@{cached_id}>"),
+            "mentions": []
+        });
+        let out2 = chain.run_dispatch(&mut hs, "MESSAGE_CREATE", &mut msg2);
+        assert_eq!(out2, ChainOutcome::Changed);
+        assert_eq!(msg2["mentions"][0]["username"], "cached_user");
     }
 
     #[test]

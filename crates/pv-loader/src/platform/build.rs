@@ -250,6 +250,9 @@ pub struct BuildProfile {
     // Channel permission overwrite evaluator (`sub_14BE9F2F0`, `embedded/show_hidden_channels_ui.rs`)
     pub channel_perms_overwrites: HookSpec,
 
+    // Central user store lookup (`sub_14CB9BA90`, `embedded/valid_user_ui.rs`)
+    pub valid_user_store_lookup: HookSpec,
+
     // Auto-relocation signatures for context menu & settings hooks
     pub open_context_menu_sig: Option<&'static str>,
     pub settings_section_sig: Option<&'static str>,
@@ -535,6 +538,12 @@ pub static PROFILE_101652: BuildProfile = BuildProfile {
         expected_prologue: &[],
         fallback_sig: None,
     },
+    valid_user_store_lookup: HookSpec {
+        name: "valid_user_store_lookup",
+        rva: 0,
+        expected_prologue: &[],
+        fallback_sig: None,
+    },
 
     open_context_menu_sig: None,
     settings_section_sig: None,
@@ -816,6 +825,12 @@ pub static PROFILE_101989: BuildProfile = BuildProfile {
         expected_prologue: &[],
         fallback_sig: None,
     },
+    valid_user_store_lookup: HookSpec {
+        name: "valid_user_store_lookup",
+        rva: 0,
+        expected_prologue: &[],
+        fallback_sig: None,
+    },
 
     open_context_menu_sig: Some(sigs::OPEN_CONTEXT_MENU),
     settings_section_sig: Some(sigs::SETTINGS_SECTION),
@@ -1038,6 +1053,17 @@ pub static PROFILE_102170: BuildProfile = BuildProfile {
             0xec, 0x48,
         ],
         fallback_sig: Some(sigs::CHANNEL_PERMS_OVERWRITES),
+    },
+    // Verified 19-byte instruction-aligned prologue for `sub_14CB9BA90` (central user-store lookup).
+    // `push r15..rbx` (12B) + `sub rsp, 0xf8` (7B).
+    valid_user_store_lookup: HookSpec {
+        name: "valid_user_store_lookup",
+        rva: 0x0cb9_ba90,
+        expected_prologue: &[
+            0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81,
+            0xec, 0xf8, 0x00, 0x00, 0x00,
+        ],
+        fallback_sig: Some(sigs::VALID_USER_STORE_LOOKUP),
     },
 
     ..PROFILE_101989

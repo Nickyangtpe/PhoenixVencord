@@ -367,6 +367,7 @@ pub(super) fn is_verified_plugin(id: &str) -> bool {
             | "alwaysAnimate"
             | "disableCallIdle"
             | "showHiddenChannels"
+            | "validUser"
     )
 }
 

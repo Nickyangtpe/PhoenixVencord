@@ -20,7 +20,7 @@ use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const DEFAULT_BASE_URL: &str = "https://discord.com/api/v10";
+pub const DEFAULT_BASE_URL: &str = "https://discord.com/api/v9";
 pub const MIN_RESPONSE_BYTES: usize = 1024;
 pub const DEFAULT_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 pub const HARD_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
@@ -29,6 +29,29 @@ pub const MAX_RATE_LIMIT_RETRIES: u32 = 3;
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 
 const CHROME_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+
+fn default_super_properties() -> &'static str {
+    static CACHED: OnceLock<String> = OnceLock::new();
+    CACHED.get_or_init(|| {
+        let props = json!({
+            "os": "Windows",
+            "browser": "Discord Client",
+            "release_channel": "stable",
+            "client_version": "1.0.9999",
+            "os_version": "10.0.22631",
+            "os_arch": "x64",
+            "app_arch": "x64",
+            "system_locale": "zh-TW",
+            "browser_user_agent": CHROME_UA,
+            "browser_version": "124.0.0.0",
+            "client_build_number": 350000,
+            "native_build_number": 55000,
+            "client_event_source": Value::Null,
+        });
+        let bytes = serde_json::to_vec(&props).unwrap_or_default();
+        super::sha256::base64_std(&bytes)
+    })
+}
 
 // ---------------------------------------------------------------------------
 // Error model (mirrors api_errors.py)
@@ -272,8 +295,16 @@ pub fn raw_http(
     headers.push_str("Accept: */*\r\n");
     headers.push_str("Accept-Language: en-US,en;q=0.9\r\n");
     headers.push_str(&format!("User-Agent: {CHROME_UA}\r\n"));
+    if let Some(sp) = token::current_super_properties() {
+        headers.push_str(&format!("X-Super-Properties: {sp}\r\n"));
+    } else {
+        headers.push_str(&format!("X-Super-Properties: {}\r\n", default_super_properties()));
+    }
     headers.push_str("X-Discord-Locale: en-US\r\n");
     headers.push_str("X-Discord-Timezone: Etc/UTC\r\n");
+    headers.push_str("X-Debug-Options: bugReporterEnabled\r\n");
+    headers.push_str("Origin: https://discord.com\r\n");
+    headers.push_str("Referer: https://discord.com/channels/@me\r\n");
     if let Some(ct) = content_type {
         headers.push_str(&format!("Content-Type: {ct}\r\n"));
     }
@@ -305,42 +336,105 @@ pub fn raw_http(
         } else {
             WINHTTP_ACCESS_TYPE_DEFAULT_PROXY
         };
-        let agent = wide("PhoenixVencord/0.1");
-        let session = unsafe {
-            WinHttpOpen(
-                agent.as_ptr(),
-                access_type,
-                std::ptr::null(),
-                std::ptr::null(),
-                0,
-            )
+        #[derive(Clone, Copy)]
+        struct CachedDiscordConn {
+            session: usize,
+            connect: usize,
+            port: u16,
+            https: bool,
+        }
+        static DISCORD_CONN: OnceLock<Mutex<Option<CachedDiscordConn>>> = OnceLock::new();
+
+        let open_session_and_connect =
+            |timeout_ms: i32| -> Result<(Handle, Handle), String> {
+                let agent = wide("PhoenixVencord/0.1");
+                let session = unsafe {
+                    WinHttpOpen(
+                        agent.as_ptr(),
+                        access_type,
+                        std::ptr::null(),
+                        std::ptr::null(),
+                        0,
+                    )
+                };
+                if session.is_null() {
+                    return Err(format!("WinHttpOpen failed ({})", last_err()));
+                }
+                unsafe {
+                    let _ = WinHttpSetTimeouts(
+                        session,
+                        timeout_ms,
+                        timeout_ms,
+                        timeout_ms * 3,
+                        timeout_ms * 3,
+                    );
+                    let mut feature = WINHTTP_DISABLE_COOKIES;
+                    let _ = WinHttpSetOption(
+                        session,
+                        WINHTTP_OPTION_DISABLE_FEATURE,
+                        &mut feature as *mut u32 as *mut c_void,
+                        4,
+                    );
+                    // Enable HTTP/2 on WinHTTP (WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL = 133, HTTP2 = 1)
+                    if parsed.https {
+                        let mut h2: u32 = 1;
+                        let _ = WinHttpSetOption(
+                            session,
+                            133,
+                            &mut h2 as *mut u32 as *mut c_void,
+                            4,
+                        );
+                    }
+                }
+                let host_w = wide(&parsed.host);
+                let connect =
+                    unsafe { WinHttpConnect(session, host_w.as_ptr(), parsed.port, 0) };
+                if connect.is_null() {
+                    unsafe {
+                        WinHttpCloseHandle(session);
+                    }
+                    return Err(format!("WinHttpConnect failed ({})", last_err()));
+                }
+                Ok((session, connect))
+            };
+
+        let is_discord_api = parsed.host == "discord.com" && parsed.https && !is_loopback;
+        let (_ephemeral_session, _ephemeral_connect, connect_handle) = if is_discord_api {
+            let slot = DISCORD_CONN.get_or_init(|| Mutex::new(None));
+            let mut g = slot
+                .lock()
+                .map_err(|_| "discord conn lock poisoned".to_string())?;
+            let reusable = g
+                .filter(|c| c.port == parsed.port && c.https == parsed.https)
+                .map(|c| c.connect as Handle);
+            if let Some(ch) = reusable {
+                (None, None, ch)
+            } else {
+                if let Some(old) = g.take() {
+                    unsafe {
+                        WinHttpCloseHandle(old.connect as Handle);
+                        WinHttpCloseHandle(old.session as Handle);
+                    }
+                }
+                let (session, connect) = open_session_and_connect(5_000)?;
+                *g = Some(CachedDiscordConn {
+                    session: session as usize,
+                    connect: connect as usize,
+                    port: parsed.port,
+                    https: parsed.https,
+                });
+                (None, None, connect)
+            }
+        } else {
+            let (session, connect) = open_session_and_connect(10_000)?;
+            (Some(HandleGuard(session)), Some(HandleGuard(connect)), connect)
         };
-        if session.is_null() {
-            return Err(format!("WinHttpOpen failed ({})", last_err()));
-        }
-        let session = HandleGuard(session);
-        unsafe {
-            let _ = WinHttpSetTimeouts(session.0, 10_000, 10_000, 30_000, 30_000);
-            let mut feature = WINHTTP_DISABLE_COOKIES;
-            let _ = WinHttpSetOption(
-                session.0,
-                WINHTTP_OPTION_DISABLE_FEATURE,
-                &mut feature as *mut u32 as *mut c_void,
-                4,
-            );
-        }
-        let host_w = wide(&parsed.host);
-        let connect = unsafe { WinHttpConnect(session.0, host_w.as_ptr(), parsed.port, 0) };
-        if connect.is_null() {
-            return Err(format!("WinHttpConnect failed ({})", last_err()));
-        }
-        let connect = HandleGuard(connect);
         let verb_w = wide(method);
         let target_w = wide(&target);
         let flags = if parsed.https { WINHTTP_FLAG_SECURE } else { 0 };
         let request = unsafe {
             WinHttpOpenRequest(
-                connect.0,
+                connect_handle,
                 verb_w.as_ptr(),
                 target_w.as_ptr(),
                 std::ptr::null(),
@@ -824,6 +918,10 @@ pub fn send_discord(req: DiscordRequest<'_>) -> Result<Value, ApiError> {
                 );
             }
             return Ok(data);
+        }
+        #[cfg(not(test))]
+        if response.status == 401 {
+            token::clear_auth_token();
         }
         pv_log!(
             LogCategory::Rest,

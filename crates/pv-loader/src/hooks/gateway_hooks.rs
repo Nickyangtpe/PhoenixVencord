@@ -21,6 +21,53 @@ static CURRENT_USER_ID: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static IN_VOICE_CHANNEL: AtomicBool = AtomicBool::new(false);
 static WATCHING_VC_STREAM: AtomicBool = AtomicBool::new(false);
 static ACTIVE_VC_STREAMS: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+static SYNTHETIC_GW_QUEUE: OnceLock<Mutex<std::collections::VecDeque<String>>> = OnceLock::new();
+const MAX_SYNTHETIC_GW_QUEUE: usize = 128;
+
+pub(crate) fn current_user_id() -> Option<String> {
+    CURRENT_USER_ID
+        .get()
+        .and_then(|m| m.lock().ok())
+        .and_then(|g| g.clone())
+}
+
+/// Queue a synthetic gateway dispatch JSON frame (without sequence number `"s"`)
+/// to be injected on the next replaceable inbound frame (`op == 11`, `TYPING_START`,
+/// or `PRESENCE_UPDATE`), matching upstream Vencord's `FluxDispatcher.dispatch`.
+pub(crate) fn enqueue_synthetic_gateway_json(json: String) {
+    enqueue_synthetic_gateway_json_inner(json, false);
+}
+
+/// Queue a high-priority synthetic gateway dispatch frame at the front of the
+/// queue (used for hovered/interacted `validUser` mentions).
+pub(crate) fn enqueue_synthetic_gateway_json_front(json: String) {
+    enqueue_synthetic_gateway_json_inner(json, true);
+}
+
+fn enqueue_synthetic_gateway_json_inner(json: String, priority: bool) {
+    let q = SYNTHETIC_GW_QUEUE.get_or_init(|| Mutex::new(std::collections::VecDeque::new()));
+    if let Ok(mut g) = q.lock() {
+        while g.len() >= MAX_SYNTHETIC_GW_QUEUE {
+            if priority {
+                g.pop_back();
+            } else {
+                g.pop_front();
+            }
+        }
+        if priority {
+            g.push_front(json);
+        } else {
+            g.push_back(json);
+        }
+    }
+}
+
+fn pop_synthetic_gateway_json() -> Option<String> {
+    SYNTHETIC_GW_QUEUE
+        .get()
+        .and_then(|m| m.lock().ok())
+        .and_then(|mut g| g.pop_front())
+}
 
 pub(crate) fn is_in_voice_channel() -> bool {
     IN_VOICE_CHANNEL.load(Ordering::Acquire)
@@ -442,8 +489,7 @@ fn observe_gateway_frame_inner(
 
             let shc_native_ui = embedded::show_hidden_channels_ui::is_native_ui_installed();
             if let Ok(mut hs) = host_state().lock() {
-                embedded::message_logger_ui::sync_config_from_host(&hs.config);
-                embedded::show_hidden_channels_ui::sync_config_from_host(&hs.config);
+                embedded::sync_all_plugin_ui_configs(&hs.config);
                 hs.kv
                     .entry("messageLogger".to_string())
                     .or_default()
@@ -542,50 +588,53 @@ fn observe_gateway_frame_inner(
     let can_inject_purge = op == Some(11)
         || (op == Some(0) && matches!(t_owned.as_deref(), Some("TYPING_START" | "PRESENCE_UPDATE")));
     if can_inject_purge {
-        if let Some(purge_json) = embedded::message_logger_ui::pop_pending_purge_delete_json() {
-            let purge_bytes = purge_json.into_bytes();
+        let injected = embedded::message_logger_ui::pop_pending_purge_delete_json()
+            .map(|j| ("ml-purge", j))
+            .or_else(|| pop_synthetic_gateway_json().map(|j| ("synthetic-gw", j)));
+        if let Some((tag, synth_json)) = injected {
+            let synth_bytes = synth_json.into_bytes();
             let active = NET_ACTIVE_MODE.lock().map(|g| *g).unwrap_or(false);
             if active && !len_slot.is_null() {
                 if w[0] == 0 {
                     let inner = unsafe { std::slice::from_raw_parts_mut(w[1] as *mut usize, 3) };
                     let cap = inner[0];
-                    if purge_bytes.len() <= cap {
+                    if synth_bytes.len() <= cap {
                         unsafe {
                             std::ptr::copy_nonoverlapping(
-                                purge_bytes.as_ptr(),
+                                synth_bytes.as_ptr(),
                                 inner[1] as *mut u8,
-                                purge_bytes.len(),
+                                synth_bytes.len(),
                             );
-                            inner[2] = purge_bytes.len();
+                            inner[2] = synth_bytes.len();
                         }
                         abi_log(format!(
-                            "[ml-purge] injected synthetic MESSAGE_DELETE on op={op:?} t={t_owned:?} (in-place)"
+                            "[{tag}] injected synthetic frame on op={op:?} t={t_owned:?} (in-place)"
                         ));
                         return;
                     } else if let Some((new_cap, new_ptr)) =
-                        unsafe { rust_alloc_copy_cap(&purge_bytes) }
+                        unsafe { rust_alloc_copy_cap(&synth_bytes) }
                     {
                         inner[0] = new_cap;
                         inner[1] = new_ptr;
-                        inner[2] = purge_bytes.len();
+                        inner[2] = synth_bytes.len();
                         abi_log(format!(
-                            "[ml-purge] injected synthetic MESSAGE_DELETE on op={op:?} t={t_owned:?} (alloc)"
+                            "[{tag}] injected synthetic frame on op={op:?} t={t_owned:?} (alloc)"
                         ));
                         return;
                     }
-                } else if purge_bytes.len() <= len {
-                    slice[..purge_bytes.len()].copy_from_slice(&purge_bytes);
-                    unsafe { *len_slot = purge_bytes.len() };
+                } else if synth_bytes.len() <= len {
+                    slice[..synth_bytes.len()].copy_from_slice(&synth_bytes);
+                    unsafe { *len_slot = synth_bytes.len() };
                     abi_log(format!(
-                        "[ml-purge] injected synthetic MESSAGE_DELETE on op={op:?} t={t_owned:?} (slice)"
+                        "[{tag}] injected synthetic frame on op={op:?} t={t_owned:?} (slice)"
                     ));
                     return;
                 } else {
-                    let (new_ptr, new_len) = stash_gw_frame_bytes(&purge_bytes);
+                    let (new_ptr, new_len) = stash_gw_frame_bytes(&synth_bytes);
                     w[0] = new_ptr;
                     w[1] = new_len;
                     abi_log(format!(
-                        "[ml-purge] injected synthetic MESSAGE_DELETE on op={op:?} t={t_owned:?} (stashed)"
+                        "[{tag}] injected synthetic frame on op={op:?} t={t_owned:?} (stashed)"
                     ));
                     return;
                 }

@@ -243,6 +243,7 @@ pub fn setting_label(plugin_id: &str, setting_key: &str, fallback: &'static str)
         ("reverseImageSearch", "engine") => Some(&["Search engine", "搜尋引擎", "搜索引擎", "検索エンジン", "검색 엔진", "Suchmaschine", "Moteur de recherche", "Motor de búsqueda", "Mecanismo de pesquisa", "Поисковик"]),
         ("replaceGoogleSearch", "engine") => Some(&["Search engine", "搜尋引擎", "搜索引擎", "検索エンジン", "검색 엔진", "Suchmaschine", "Moteur de recherche", "Motor de búsqueda", "Mecanismo de pesquisa", "Поисковик"]),
         ("replaceGoogleSearch", "customEngineUrl") => Some(&["Custom engine URL", "自訂引擎 URL", "自定义引擎 URL", "カスタムエンジン URL", "사용자 지정 엔진 URL", "Benutzerdefinierte Engine-URL", "URL du moteur personnalisé", "URL del motor personalizado", "URL do mecanismo personalizado", "URL своего поисковика"]),
+        ("validUser", "autoFix") => Some(&["Auto-fix mentions", "自動修正提及", "自动修复提及", "メンションを自動修正", "멘션 자동 수정", "Erwähnungen automatisch reparieren", "Corriger auto les mentions", "Corregir menciones auto", "Corrigir menções auto", "Автоисправление упоминаний"]),
         _ => None,
     };
     row.map_or(fallback, pick)
@@ -369,6 +370,7 @@ pub fn setting_desc(plugin_id: &str, setting_key: &str, fallback: &'static str) 
         ("reverseImageSearch", "engine") => Some(&["Reverse image search engine", "以圖搜圖引擎", "以图搜图引擎", "画像検索エンジン", "이미지 검색 엔진", "Bildersuchmaschine", "Moteur de recherche d'image", "Motor de búsqueda de imágenes", "Mecanismo de pesquisa de imagem", "Поисковик по изображениям"]),
         ("replaceGoogleSearch", "engine") => Some(&["Search engine to open", "要開啟的搜尋引擎", "要打开的搜索引擎", "開く検索エンジン", "열 검색 엔진", "Zu öffnende Suchmaschine", "Moteur de recherche à ouvrir", "Motor de búsqueda a abrir", "Mecanismo de pesquisa a abrir", "Открываемый поисковик"]),
         ("replaceGoogleSearch", "customEngineUrl") => Some(&["Custom search engine URL prefix (optional)", "自訂搜尋引擎 URL 前綴（選填）", "自定义搜索引擎 URL 前缀（可选）", "カスタム検索エンジンの URL プレフィックス（任意）", "사용자 지정 검색 엔진 URL 접두사(선택)", "Benutzerdefiniertes Suchmaschinen-URL-Präfix (optional)", "Préfixe d'URL du moteur personnalisé (optionnel)", "Prefijo de URL del motor personalizado (opcional)", "Prefixo de URL do mecanismo personalizado (opcional)", "Префикс URL своего поисковика (необязательно)"]),
+        ("validUser", "autoFix") => Some(&["Automatically fetch unknown mentioned users in messages (hovering always fetches with priority)", "自動取得訊息中未知提及使用者的資料（滑鼠懸停時一律優先更新）", "自动获取消息中未知提及用户的资料（悬停时始终优先更新）", "メッセージ内の不明なメンションユーザーを自動取得（ホバー時は常に優先更新）", "메시지의 알 수 없는 멘션 사용자를 자동으로 불러옴(마우스를 올리면 항상 우선 업데이트)", "Unbekannte erwähnte Nutzer in Nachrichten automatisch abrufen (Hover lädt immer priorisiert)", "Récupérer automatiquement les utilisateurs mentionnés inconnus (le survol est toujours prioritaire)", "Obtener automáticamente usuarios mencionados desconocidos (pasar el cursor siempre tiene prioridad)", "Buscar automaticamente usuários mencionados desconhecidos (passar o mouse sempre tem prioridade)", "Автоматически загружать неизвестных упомянутых пользователей (наведение всегда в приоритете)"]),
         _ => None,
     };
     row.map_or(fallback, pick)

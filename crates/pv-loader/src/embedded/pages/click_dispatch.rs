@@ -428,10 +428,7 @@ pub(super) fn handle_click(key: u64) {
                         if let Ok(mut host) = host_state().lock() {
                             let cur = host.config.is_enabled(meta.id, meta.required);
                             host.config.set_enabled(meta.id, !cur);
-                            if meta.id == "messageLogger" {
-                                crate::embedded::message_logger_ui::sync_config_from_host(&host.config);
-                                crate::embedded::show_hidden_channels_ui::sync_config_from_host(&host.config);
-                            }
+                            crate::embedded::sync_plugin_ui_config(meta.id, &host.config);
                         }
                         save_config_to_env();
                         ensure_plugins_subview_available();
@@ -459,10 +456,7 @@ pub(super) fn handle_click(key: u64) {
                                 p_cfg.settings.insert("isFavorite".to_string(), f);
                             }
                         }
-                        if meta.id == "messageLogger" {
-                            crate::embedded::message_logger_ui::sync_config_from_host(&host.config);
-                                crate::embedded::show_hidden_channels_ui::sync_config_from_host(&host.config);
-                        }
+                        crate::embedded::sync_plugin_ui_config(meta.id, &host.config);
                     }
                     if let Ok(mut f) = FOCUSED_PLUGIN_STR_IDX.lock() {
                         *f = None;
@@ -2325,10 +2319,7 @@ pub(super) fn handle_click(key: u64) {
                                 def.key,
                                 SettingValue::String(String::new()),
                             );
-                            if meta.id == "messageLogger" {
-                                crate::embedded::message_logger_ui::sync_config_from_host(&host.config);
-                                crate::embedded::show_hidden_channels_ui::sync_config_from_host(&host.config);
-                            }
+                            crate::embedded::sync_plugin_ui_config(meta.id, &host.config);
                         }
                         if plugin.setting_restart_needed(def.key) {
                             RESTART_REQUIRED.store(true, Ordering::Release);
@@ -2401,10 +2392,7 @@ pub(super) fn handle_click(key: u64) {
                                     def.key,
                                     SettingValue::String(choice.to_string()),
                                 );
-                                if meta.id == "messageLogger" {
-                                    crate::embedded::message_logger_ui::sync_config_from_host(&host.config);
-                                crate::embedded::show_hidden_channels_ui::sync_config_from_host(&host.config);
-                                }
+                                crate::embedded::sync_plugin_ui_config(meta.id, &host.config);
                             }
                             if plugin.setting_restart_needed(def.key) {
                                 RESTART_REQUIRED.store(true, Ordering::Release);

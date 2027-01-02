@@ -327,6 +327,9 @@ pub mod sigs {
     // Verified unique in 2.0.102170 `.text` at RVA 0x0be9_f2f0 (`sub_14BE9F2F0`).
     pub const CHANNEL_PERMS_OVERWRITES: &str =
         "41 57 41 56 41 55 41 54 56 57 55 53 48 83 ec 48 66 0f 7f 74 24 30 48 b8 ff ff ff ff ff 7f 3f 00";
+    // Verified unique 80-byte sequence in 2.0.102170 `.text` at RVA 0x0cb9_ba90 (`sub_14CB9BA90`).
+    pub const VALID_USER_STORE_LOOKUP: &str =
+        "41 57 41 56 41 55 41 54 56 57 55 53 48 81 ec f8 00 00 00 66 44 0f 7f 84 24 e0 00 00 00 66 0f 7f bc 24 d0 00 00 00 66 0f 7f b4 24 c0 00 00 00 48 89 d3 48 89 ce 4c 89 44 24 28 48 8d 8a 90 3a 00 00 48 8d 54 24 28 e8 b5 ce ef ff 48 83 f8 01 75";
 }
 
 #[cfg(test)]

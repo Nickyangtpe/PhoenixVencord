@@ -53,8 +53,24 @@ unsafe fn capture_auth_token_from_request(req_ptr: usize) {
     if !looks_like_user_ptr(req_ptr) {
         return;
     }
-    // Observed on 2.0.101989: `req + 0x8` points at the session/auth context,
-    // and `ctx + 0x98` points directly to the raw 70-char token bytes.
+    // Skip unauthenticated endpoints (e.g. `/clips/module-assets`, `/scheduled-maintenances/...`,
+    // `/avatars/...`) where `ctx + 0x98` may hold stale/adjacent heap bytes instead of the live
+    // session token. Wait for a known authenticated API route.
+    let Some((_, _, url)) = try_read_rust_string(req_ptr + 0xb0) else {
+        return;
+    };
+    let route = normalize_route(&url);
+    if !route.starts_with("/users/@me")
+        && !route.starts_with("/guilds/")
+        && !route.starts_with("/channels/")
+        && !route.starts_with("/science")
+    {
+        return;
+    }
+    // Observed on 2.0.101989 / 2.0.102170: `req + 0x8` points at the session/auth context,
+    // and `ctx + 0x90` / `0x98` holds the Rust `String` `(cap, ptr, len)` of the exact token.
+    // Never scan raw heap bytes past `len`, as adjacent ASCII bytes can corrupt a 70-byte token
+    // into 71 bytes and trigger HTTP 401.
     let Some(head) = read_process_bytes(req_ptr.wrapping_add(0x8), 8) else {
         return;
     };
@@ -62,7 +78,7 @@ unsafe fn capture_auth_token_from_request(req_ptr: usize) {
     if !looks_like_user_ptr(ctx) {
         return;
     }
-    for off in [0x90usize, 0x98] {
+    for off in [0x88usize, 0x90, 0x98, 0xa0] {
         if read_process_bytes(ctx.wrapping_add(off), 0x18).is_some() {
             if let Some((_, len, token)) = try_read_rust_string(ctx.wrapping_add(off)) {
                 if (40..=200).contains(&len) && crate::embedded::mcp::looks_like_discord_token(&token)
@@ -95,6 +111,8 @@ unsafe fn capture_auth_token_from_request(req_ptr: usize) {
             }
         }
     }
+    // Fallback when `(cap, ptr, len)` words are shifted on this build: scan ASCII token
+    // characters only up to the first non-token byte (whitespace/NUL/control/etc.).
     let tok_len = raw
         .iter()
         .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))

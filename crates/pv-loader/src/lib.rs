@@ -721,89 +721,252 @@ pub(crate) fn list_local_themes() -> Vec<std::path::PathBuf> {
     out
 }
 
+const MAX_PENDING_REST_WORKERS: usize = 12;
+const MAX_PENDING_REST_QUEUE: usize = 256;
+const MAX_SYNTHETIC_VU_SEEN: usize = 512;
+
+struct PendingRestItem {
+    req: pv_core::PendingRestRequest,
+    priority: bool,
+}
+
+#[derive(Default)]
+struct PendingRestQueue {
+    items: std::collections::VecDeque<PendingRestItem>,
+    active_workers: usize,
+}
+
+#[derive(Default)]
+struct SyntheticVuSeen {
+    set: std::collections::HashSet<String>,
+    order: std::collections::VecDeque<String>,
+}
+
+fn pending_rest_queue() -> &'static Mutex<PendingRestQueue> {
+    static Q: OnceLock<Mutex<PendingRestQueue>> = OnceLock::new();
+    Q.get_or_init(|| Mutex::new(PendingRestQueue::default()))
+}
+
+fn mark_synthetic_vu_queued(uid: &str) -> bool {
+    static SEEN: OnceLock<Mutex<SyntheticVuSeen>> = OnceLock::new();
+    let m = SEEN.get_or_init(|| Mutex::new(SyntheticVuSeen::default()));
+    let Ok(mut g) = m.lock() else {
+        return true;
+    };
+    if g.set.contains(uid) {
+        return false;
+    }
+    while g.order.len() >= MAX_SYNTHETIC_VU_SEEN {
+        if let Some(old) = g.order.pop_front() {
+            g.set.remove(&old);
+        } else {
+            break;
+        }
+    }
+    g.set.insert(uid.to_string());
+    g.order.push_back(uid.to_string());
+    true
+}
+
+fn maybe_queue_synthetic_user_update(
+    user_obj: &serde_json::Value,
+    priority: bool,
+    via: &str,
+) -> bool {
+    let uid = user_obj.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let has_name = user_obj.get("username").and_then(|v| v.as_str()).is_some();
+    let is_self = gateway_hooks::current_user_id()
+        .as_deref()
+        .is_some_and(|me| me == uid);
+    if uid.is_empty() || !has_name || is_self || !mark_synthetic_vu_queued(uid) {
+        return false;
+    }
+    let synth = serde_json::json!({
+        "op": 0,
+        "t": "USER_UPDATE",
+        "d": user_obj,
+    });
+    let Ok(json_str) = serde_json::to_string(&synth) else {
+        return false;
+    };
+    if priority {
+        gateway_hooks::enqueue_synthetic_gateway_json_front(json_str);
+    } else {
+        gateway_hooks::enqueue_synthetic_gateway_json(json_str);
+    }
+    abi_log(format!(
+        "[validUser] queued synthetic USER_UPDATE{via} uid={uid} priority={priority}"
+    ));
+    true
+}
+
+fn run_one_pending_rest(item: PendingRestItem) {
+    let PendingRestItem { req, priority } = item;
+    let path = if req.route.starts_with('/') {
+        req.route.clone()
+    } else {
+        format!("/{}", req.route)
+    };
+    let dreq = embedded::mcp::http::DiscordRequest {
+        method: req.method.as_str(),
+        path: &path,
+        query: Vec::new(),
+        body: req.body,
+        audit_reason: None,
+        idempotent: None,
+    };
+    match embedded::mcp::http::send_discord(dreq) {
+        Ok(val) => {
+            let clean_path = path.split('?').next().unwrap_or(&path);
+            if req.method == pv_core::HttpMethod::Get && clean_path.starts_with("/users/") {
+                let user_obj = val.get("user").unwrap_or(&val);
+                if user_obj.get("id").is_some() {
+                    pv_plugins::entity_cache::ingest_user(user_obj);
+                    if req.plugin_id == "validUser" {
+                        maybe_queue_synthetic_user_update(user_obj, priority, "");
+                    }
+                }
+            }
+            let mut body_json = Some(val);
+            if let Ok(mut hs) = host_state().lock() {
+                let _ = plugin_chain().run_rest_response(
+                    &mut hs,
+                    req.method,
+                    &path,
+                    200,
+                    &mut body_json,
+                );
+                for line in hs.logs.drain(..) {
+                    abi_log(format!("[plugin] {line}"));
+                }
+                let _ = hs.drain_pending_rest();
+            }
+            pv_log!(
+                LogCategory::Rest,
+                LogLevel::Info,
+                "pv-loader/pending_rest",
+                "dispatched plugin={} method={} path={path} priority={priority}",
+                req.plugin_id,
+                req.method.as_str()
+            );
+        }
+        Err(e) => {
+            let status = e.http_status.unwrap_or(500);
+            if let Ok(mut hs) = host_state().lock() {
+                let mut empty: Option<serde_json::Value> = None;
+                let _ = plugin_chain().run_rest_response(
+                    &mut hs,
+                    req.method,
+                    &path,
+                    status,
+                    &mut empty,
+                );
+                for line in hs.logs.drain(..) {
+                    abi_log(format!("[plugin] {line}"));
+                }
+                let _ = hs.drain_pending_rest();
+            }
+            pv_log!(
+                LogCategory::Rest,
+                LogLevel::Warn,
+                "pv-loader/pending_rest",
+                "failed plugin={} method={} path={path} err={:?}",
+                req.plugin_id,
+                req.method.as_str(),
+                e
+            );
+        }
+    }
+}
+
+fn enqueue_pending_rest_items(items: Vec<PendingRestItem>) {
+    if items.is_empty() {
+        return;
+    }
+    let spawn_count = {
+        let Ok(mut q) = pending_rest_queue().lock() else {
+            return;
+        };
+        for item in items {
+            if q.items.len() >= MAX_PENDING_REST_QUEUE {
+                if item.priority {
+                    q.items.pop_back();
+                } else {
+                    continue;
+                }
+            }
+            if item.priority {
+                q.items.push_front(item);
+            } else {
+                q.items.push_back(item);
+            }
+        }
+        let needed = q.items.len().min(MAX_PENDING_REST_WORKERS);
+        let to_spawn = needed.saturating_sub(q.active_workers);
+        q.active_workers += to_spawn;
+        to_spawn
+    };
+    for _ in 0..spawn_count {
+        let spawned = std::thread::Builder::new()
+            .name("pv-pending-rest".into())
+            .spawn(|| loop {
+                let next = {
+                    let Ok(mut q) = pending_rest_queue().lock() else {
+                        return;
+                    };
+                    if let Some(item) = q.items.pop_front() {
+                        Some(item)
+                    } else {
+                        q.active_workers = q.active_workers.saturating_sub(1);
+                        None
+                    }
+                };
+                match next {
+                    Some(item) => run_one_pending_rest(item),
+                    None => break,
+                }
+            });
+        if spawned.is_err() {
+            if let Ok(mut q) = pending_rest_queue().lock() {
+                q.active_workers = q.active_workers.saturating_sub(1);
+            }
+        }
+    }
+}
+
 pub(crate) fn dispatch_pending_rest(pending: Vec<pv_core::PendingRestRequest>) {
     if pending.is_empty() {
         return;
     }
-    std::thread::Builder::new()
-        .name("pv-pending-rest".into())
-        .spawn(move || {
-            for req in pending {
-                let path = if req.route.starts_with('/') {
-                    req.route.clone()
-                } else {
-                    format!("/{}", req.route)
-                };
-                let dreq = embedded::mcp::http::DiscordRequest {
-                    method: req.method.as_str(),
-                    path: &path,
-                    query: Vec::new(),
-                    body: req.body,
-                    audit_reason: None,
-                    idempotent: None,
-                };
-                match embedded::mcp::http::send_discord(dreq) {
-                    Ok(val) => {
-                        let clean_path = path.split('?').next().unwrap_or(&path);
-                        if req.method == pv_core::HttpMethod::Get && clean_path.starts_with("/users/") {
-                            let user_obj = val.get("user").unwrap_or(&val);
-                            if user_obj.get("id").is_some() {
-                                pv_plugins::entity_cache::ingest_user(user_obj);
-                            }
-                        }
-                        let mut body_json = Some(val);
-                        if let Ok(mut hs) = host_state().lock() {
-                            let _ = plugin_chain().run_rest_response(
-                                &mut hs,
-                                req.method,
-                                &path,
-                                200,
-                                &mut body_json,
-                            );
-                            for line in hs.logs.drain(..) {
-                                abi_log(format!("[plugin] {line}"));
-                            }
-                            let _ = hs.drain_pending_rest();
-                        }
-                        pv_log!(
-                            LogCategory::Rest,
-                            LogLevel::Info,
-                            "pv-loader/pending_rest",
-                            "dispatched plugin={} method={} path={path}",
-                            req.plugin_id,
-                            req.method.as_str()
-                        );
-                    }
-                    Err(e) => {
-                        let status = e.http_status.unwrap_or(500);
-                        if let Ok(mut hs) = host_state().lock() {
-                            let mut empty: Option<serde_json::Value> = None;
-                            let _ = plugin_chain().run_rest_response(
-                                &mut hs,
-                                req.method,
-                                &path,
-                                status,
-                                &mut empty,
-                            );
-                            for line in hs.logs.drain(..) {
-                                abi_log(format!("[plugin] {line}"));
-                            }
-                            let _ = hs.drain_pending_rest();
-                        }
-                        pv_log!(
-                            LogCategory::Rest,
-                            LogLevel::Warn,
-                            "pv-loader/pending_rest",
-                            "failed plugin={} method={} path={path} err={:?}",
-                            req.plugin_id,
-                            req.method.as_str(),
-                            e
-                        );
-                    }
-                }
-            }
+    let items = pending
+        .into_iter()
+        .map(|req| PendingRestItem {
+            req,
+            priority: false,
         })
-        .ok();
+        .collect();
+    enqueue_pending_rest_items(items);
+}
+
+/// Queue a high-priority `validUser` lookup at the front of the REST pool and
+/// synthetic gateway queue (for mention hover/interaction hooks).
+pub(crate) fn dispatch_valid_user_priority(uid: String) {
+    if uid.is_empty()
+        || pv_plugins::valid_user::has_resolved_user(&uid)
+        || !pv_plugins::valid_user::mark_in_flight_if_needed(&uid)
+    {
+        return;
+    }
+    let req = pv_core::PendingRestRequest {
+        plugin_id: "validUser".to_string(),
+        method: pv_core::HttpMethod::Get,
+        route: format!("/users/{uid}"),
+        body: None,
+    };
+    enqueue_pending_rest_items(vec![PendingRestItem {
+        req,
+        priority: true,
+    }]);
 }
 
 /// Enable or disable QuickCSS without touching the selected local `.theme.css`
@@ -1572,8 +1735,7 @@ fn early_install(mode: &str) -> Result<(), String> {
             // or toggling them off and back on.
             embedded::pages::ensure_handlers_registered();
             if let Ok(hs) = host_state().lock() {
-                embedded::message_logger_ui::sync_config_from_host(&hs.config);
-                embedded::show_hidden_channels_ui::sync_config_from_host(&hs.config);
+                embedded::sync_all_plugin_ui_configs(&hs.config);
                 pvlog::apply_config(&hs.config.logging);
                 let ml_enabled = hs
                     .config

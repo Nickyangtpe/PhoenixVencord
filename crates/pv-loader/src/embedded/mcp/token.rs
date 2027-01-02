@@ -8,7 +8,27 @@ use serde_json::Value;
 use std::sync::{Mutex, OnceLock};
 
 static AUTH_TOKEN: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+static SUPER_PROPS: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static IDENTITY: OnceLock<Mutex<Option<Value>>> = OnceLock::new();
+
+fn super_props_cache() -> &'static Mutex<Option<String>> {
+    SUPER_PROPS.get_or_init(|| Mutex::new(None))
+}
+
+#[allow(dead_code)]
+pub fn remember_super_properties(value: String) {
+    let trimmed = value.trim().to_string();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = super_props_cache().lock() {
+        *guard = Some(trimmed);
+    }
+}
+
+pub fn current_super_properties() -> Option<String> {
+    super_props_cache().lock().ok().and_then(|g| g.clone())
+}
 
 fn cache() -> &'static Mutex<Option<String>> {
     AUTH_TOKEN.get_or_init(|| Mutex::new(None))
@@ -86,7 +106,6 @@ pub fn token_source() -> &'static str {
     "discord_client_memory"
 }
 
-#[cfg(test)]
 pub fn clear_auth_token() {
     if let Ok(mut guard) = cache().lock() {
         *guard = None;

@@ -57,6 +57,8 @@ pub mod no_server_emojis_ui;
 pub mod show_hidden_channels_ui;
 #[path = "embedded/plugin_ui/user_panel_buttons_ui.rs"]
 pub mod user_panel_buttons_ui;
+#[path = "embedded/plugin_ui/valid_user_ui.rs"]
+pub mod valid_user_ui;
 #[path = "embedded/plugin_ui/view_raw_ui.rs"]
 pub mod view_raw_ui;
 
@@ -70,6 +72,21 @@ use pv_core::{pv_log, LogCategory, LogLevel};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static INSTALLED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn sync_plugin_ui_config(plugin_id: &str, cfg: &pv_core::config::Config) {
+    match plugin_id {
+        "messageLogger" => message_logger_ui::sync_config_from_host(cfg),
+        "showHiddenChannels" => show_hidden_channels_ui::sync_config_from_host(cfg),
+        "validUser" => valid_user_ui::sync_config_from_host(cfg),
+        _ => {}
+    }
+}
+
+pub(crate) fn sync_all_plugin_ui_configs(cfg: &pv_core::config::Config) {
+    message_logger_ui::sync_config_from_host(cfg);
+    show_hidden_channels_ui::sync_config_from_host(cfg);
+    valid_user_ui::sync_config_from_host(cfg);
+}
 
 /// Installs the embedded GPUI settings and UI modification hooks once (fail-closed
 /// on any prologue or byte mismatch).
@@ -279,6 +296,22 @@ pub fn install(base: usize) -> Result<(), String> {
             LogLevel::Info,
             "pv-loader/embedded",
             "show_hidden_channels_ui hook installed"
+        );
+    }
+    if let Err(e) = valid_user_ui::install(base) {
+        crate::early_log(format!("valid_user_ui hook install note: {e}"));
+        pv_log!(
+            LogCategory::Hook,
+            LogLevel::Warn,
+            "pv-loader/embedded",
+            "valid_user_ui hook install note: {e}"
+        );
+    } else {
+        pv_log!(
+            LogCategory::Hook,
+            LogLevel::Info,
+            "pv-loader/embedded",
+            "valid_user_ui hook installed"
         );
     }
     pv_log!(
